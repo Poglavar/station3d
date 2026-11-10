@@ -1147,13 +1147,18 @@ function traceRoadApproach({
     };
 }
 
-function roadMaximumGrade(properties, fallback) {
+export function roadMaximumGrade(properties, fallback) {
     const raw = properties?.max_grade
         ?? properties?.maxgrade
         ?? properties?.tags?.max_grade
         ?? properties?.tags?.maxgrade;
-    const parsed = Number.parseFloat(String(raw ?? '').replace('%', ''));
+    const text = String(raw ?? '');
+    const parsed = Number.parseFloat(text.replace('%', ''));
     if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    // A value written with a percent sign is a percentage whatever its size.
+    // Guessing from the size alone read "1%" as a ratio of 1, a 100% ramp.
+    if (text.includes('%')) return parsed / 100;
+    // A bare number keeps the size rule: above 1 it can only be a percentage.
     return parsed > 1 ? parsed / 100 : parsed;
 }
 

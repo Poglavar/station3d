@@ -564,6 +564,7 @@
     "__tests__/road-ground-lifetime.test.mjs",
     "__tests__/road-ground-orientation.test.mjs",
     "__tests__/road-ground-paint.test.mjs",
+    "__tests__/road-maximum-grade.test.mjs",
     "__tests__/road-path-surface.test.mjs",
     "__tests__/road-receiver-bucket-capacity.test.mjs",
     "__tests__/road-replacement-publication.test.mjs",
