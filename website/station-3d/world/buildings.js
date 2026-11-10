@@ -34,6 +34,7 @@ import {
     makeCircleRing,
 } from '../core/math.js';
 import { offsetPolygonOutward } from '../core/ring-offset.js';
+import { buildingFootprintVerticalExtent } from '../core/walk-building-collision.js';
 import { groundCoverNoteBuildingRect } from './ground-cover.js';
 import { disposeGroup, registerShared, unregisterShared, isShared } from '../core/dispose.js';
 import { brickTextureData } from '../core/brick-texture.js';
@@ -3817,17 +3818,13 @@ export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat,
         // walls end at the roof line for the walker instead of standing an
         // assumed 24 m tall wherever the walker happens to be. Without a
         // terrain reference the world is flat and every base is 0.
-        const properties = feature.properties;
-        const groundZ = Number(properties.ground_z_m);
-        const heightM = [properties.height, properties.ridge_height_m, properties.eave_height_m]
-            .map(Number)
-            .find(value => Number.isFinite(value) && value > 0) ?? null;
-        const baseY = !terrainReference
-            ? 0
-            : Number.isFinite(groundZ) ? terrainReference.absoluteToSceneY(groundZ) : null;
-        footprint.baseY = Number.isFinite(baseY) ? baseY : null;
-        footprint.heightM = heightM;
-        footprint.topY = Number.isFinite(baseY) && heightM !== null ? baseY + heightM : null;
+        const extent = buildingFootprintVerticalExtent(
+            feature.properties,
+            terrainReference ? height => terrainReference.absoluteToSceneY(height) : null,
+        );
+        footprint.baseY = extent.baseY;
+        footprint.heightM = extent.heightM;
+        footprint.topY = extent.topY;
         // Keep the source outline so a live comparison can switch both
         // the prism and its collision wall without recompiling the far tile.
         footprint.outline = feature.geometry;

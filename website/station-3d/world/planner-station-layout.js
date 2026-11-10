@@ -780,9 +780,9 @@ export function buildPlannerStationClearanceVolumes(stops, features, anchorLat, 
         if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
         const local = geoToLocal(lng, lat, anchorLon, anchorLat);
         const level = getPlannerStopLevel(stop);
-        const targetElevation = Number.isFinite(Number(stop.elevM))
-            ? Number(stop.elevM)
-            : level * PLANNER_LEVEL_HEIGHT_M;
+        // A stop with no elevation (null) takes its level's height; cast through
+        // Number() it would read as a measured 0 m and match the surface track.
+        const targetElevation = finiteOrNull(stop.elevM) ?? level * PLANNER_LEVEL_HEIGHT_M;
         let best = null;
         let bestFullLevel = null;
         for (const segment of segments) {

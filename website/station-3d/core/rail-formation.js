@@ -2071,6 +2071,18 @@ function* interpolateUnknownTerrainSteps(samples) {
     }, 'interpolate');
 }
 
+// The authored offsets of a ground-relative alignment, seated on the terrain
+// under it. Ground that has not loaded is bridged exactly as it is for a
+// designed profile: `null + offset` is just the offset, which laid the rail
+// that far above the datum wherever its terrain had yet to stream in. Returns
+// null when no ground is known under any of it, like the designed profile.
+function* groundRelativeRailProfileSteps(samples) {
+    const seated = yield* interpolateUnknownTerrainSteps(samples);
+    if (!seated) return null;
+    return yield* mapRailPreparationSteps(seated,
+        sample => sample.terrainY + sample.elevationM, 'authored');
+}
+
 // Limit neighbourhood scans on the ordered chainage axis. Keep candidates in
 // their original order so floating-point summation and the solved heights do
 // not change. Unordered inputs still use the same distance predicate below.
@@ -3445,8 +3457,7 @@ export class RailFormationModel {
                     // against: seat terrain + offset, no re-design. Over water
                     // the terrain is the sea datum, so an imported bay bridge
                     // keeps its authored deck height.
-                    ? yield* runSlices(mapRailPreparationSteps(samples,
-                        sample => sample.terrainY + sample.elevationM, 'authored'))
+                    ? yield* runSlices(groundRelativeRailProfileSteps(samples))
                     : explicitOsmStructureY || (yield* runSlices(designRailVerticalProfileSteps(samples, {
                         ...this.profileOptions,
                         maxGrade: railMaxGradeForFeature(feature, this.profileOptions.maxGrade),
