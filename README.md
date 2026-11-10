@@ -116,8 +116,14 @@ npx station3d-vendor --force public/vendor/station3d
 ```
 
 Use a dedicated destination whose final directory is named `station3d` or
-`station-3d`. `--force` replaces an existing destination. The command refuses
-unsafe targets such as the repository root, home directory or a Git checkout.
+`station-3d`. A new or empty destination is written directly; `--force`
+replaces a previous Station3D copy, recognised by its top-level
+`build-manifest.json`, and never any other non-empty directory. The new copy is
+assembled beside the destination and swapped in only when complete, so a failed
+run keeps the previous one. The command refuses unsafe targets such as the
+filesystem root, the home directory, the current directory or the package
+itself (or any directory containing them) and Git checkouts. `station3d-build`
+applies the same rules to `--out-dir`, without the name requirement.
 
 Keep the copied directory intact. Its hashed chunks, workers, decoder files,
 CSS and media are one versioned unit.

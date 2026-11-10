@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { STATION3D_ENTRY_POINTS } from '../../../bin/lib/build-contract.mjs';
 
 test('consumer install examples pin the release tag and packed version', async () => {
     const root = new URL('../../../', import.meta.url);
@@ -31,7 +32,7 @@ test('vendored loader marks production independently of its directory name', asy
     assert.match(facade, /configuredAssetConfig\.rootUrl/);
     assert.match(facade, /'render-compiler-worker\.js'/);
     assert.match(facade, /'building-mesh-worker\.js'/);
-    assert.match(build, /'building-mesh-worker': 'website\/station-3d\/workers\/building-mesh-worker\.js'/);
+    assert.equal(STATION3D_ENTRY_POINTS['building-mesh-worker'], 'workers/building-mesh-worker.js');
     assert.match(emptyWorld, /groundReady\(\)\s*\{\s*return true/);
     assert.match(emptyWorld, /manageGroundPublications\(\)/);
 });

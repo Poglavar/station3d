@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { STATION3D_ENTRY_POINTS } from '../../../bin/lib/build-contract.mjs';
 
 test('host, planning, debug, tooling and content-build entries are public package contracts', async () => {
     const [host, planning, debug, terrainTools, voiceTools, builder, packageJson] = await Promise.all([
@@ -51,12 +52,14 @@ test('content build manifest resolves output paths from the installed package, n
     await mkdir(resolve(installedRoot, 'node_modules'), { recursive: true });
     await symlink(resolve(repoRoot, 'node_modules/esbuild'), resolve(installedRoot, 'node_modules/esbuild'), 'dir');
     await copyFile(resolve(repoRoot, 'bin/station3d-build.mjs'), resolve(installedRoot, 'bin/station3d-build.mjs'));
+    await cp(resolve(repoRoot, 'bin/lib'), resolve(installedRoot, 'bin/lib'), { recursive: true });
     await writeFile(resolve(installedRoot, 'package.json'), '{"version":"0.0.0"}\n');
-    for (const entry of [
-        'lazy-entry.js', 'debug.js', 'host.js', 'inspection.js', 'planning.js',
-        'workers/render-compiler-worker.js', 'core/baked-world-shadow-worker.js',
-        'workers/building-mesh-worker.js', 'workers/baked-city-worker.js',
-    ]) {
+    // Hoisted beside the package, as npm installs them; the build records these versions.
+    for (const name of ['three', '@dimforge/rapier3d-compat', '3d-tiles-renderer']) {
+        await mkdir(resolve(consumer, 'node_modules', name), { recursive: true });
+        await writeFile(resolve(consumer, 'node_modules', name, 'package.json'), '{"version":"9.9.9"}\n');
+    }
+    for (const entry of Object.values(STATION3D_ENTRY_POINTS)) {
         await mkdir(dirname(resolve(stationRoot, entry)), { recursive: true });
         await writeFile(resolve(stationRoot, entry), 'export const fixture = true;\n');
     }
@@ -75,8 +78,11 @@ test('content build manifest resolves output paths from the installed package, n
     const manifest = JSON.parse(await readFile(resolve(outdir, 'build-manifest.json'), 'utf8'));
     assert.deepEqual(manifest.outputs.map(output => output.file).sort(), [
         'baked-city-worker.js', 'baked-world-shadow-worker.js', 'building-mesh-worker.js', 'debug.js', 'host.js', 'index.js', 'inspection.js',
-        'planning.js', 'render-compiler-worker.js',
+        'planning.js', 'render-compiler-worker.js', 'terrain-tools.js', 'voice-tools.js',
     ]);
+    assert.equal(manifest.threeVersion, '9.9.9');
+    assert.equal(manifest.rapierVersion, '9.9.9');
+    assert.equal(manifest.tilesRendererVersion, '9.9.9');
     for (const output of manifest.outputs) {
         assert.match(await readFile(resolve(outdir, output.file), 'utf8'), /fixture/);
     }

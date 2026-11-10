@@ -182,7 +182,11 @@ An authored campaign may build a product distribution with
 `station3d-build --overlay-manifest campaign.json --out-dir public/vendor/station3d-campaign --force`.
 The manifest maps package-relative `.js` paths to downstream sources. Only
 listed paths override the exact installed engine; all other imports resolve
-inside Station3D, preventing a copied or duplicate runtime.
+inside Station3D, preventing a copied or duplicate runtime. The output has the
+same public entries as the vendored distribution, including `terrain-tools.js`
+and `voice-tools.js`. Like `station3d-vendor`, `--force` only replaces a
+previous Station3D output (one with a top-level `build-manifest.json`), and the
+new build is swapped in only after it completes.
 
 ## 5. Keep product content downstream
 

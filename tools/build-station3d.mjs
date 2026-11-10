@@ -7,9 +7,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
+import { bundledVersions, entryPointsUnder } from '../bin/lib/build-contract.mjs';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const stationRoot = resolve(repoRoot, 'website/station-3d');
 const outdir = resolve(stationRoot, 'dist');
+// Throws when a bundled library is not installed, so the manifest never records null versions.
+const versions = bundledVersions(repoRoot);
 rmSync(outdir, { recursive: true, force: true });
 
 function filesBelow(path, relativeBase = '') {
@@ -34,19 +37,7 @@ const runtimeAssets = copiedAssetRoots.flatMap(relativePath => filesBelow(
 
 const result = await build({
     absWorkingDir: repoRoot,
-    entryPoints: {
-        index: 'website/station-3d/lazy-entry.js',
-        debug: 'website/station-3d/debug.js',
-        host: 'website/station-3d/host.js',
-        inspection: 'website/station-3d/inspection.js',
-        planning: 'website/station-3d/planning.js',
-        'terrain-tools': 'website/station-3d/terrain-tools.js',
-        'voice-tools': 'website/station-3d/voice-tools.js',
-        'render-compiler-worker': 'website/station-3d/workers/render-compiler-worker.js',
-        'building-mesh-worker': 'website/station-3d/workers/building-mesh-worker.js',
-        'baked-world-shadow-worker': 'website/station-3d/core/baked-world-shadow-worker.js',
-        'baked-city-worker': 'website/station-3d/workers/baked-city-worker.js',
-    },
+    entryPoints: entryPointsUnder('website/station-3d', (root, path) => `${root}/${path}`),
     outdir,
     bundle: true,
     splitting: true,
@@ -102,7 +93,6 @@ const outputs = Object.entries(result.metafile.outputs).map(([file, meta]) => ({
     entryPoint: meta.entryPoint || null,
     imports: meta.imports.map(entry => ({ path: entry.path, kind: entry.kind })),
 })).sort((a, b) => a.file.localeCompare(b.file));
-const packageJson = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
 const inputs = Object.keys(result.metafile.inputs).sort();
 const reviewRequiredInputs = inputs.filter(file => (
     /campaigns\/(?!bootstrap\.js)/i.test(file)
@@ -113,9 +103,7 @@ const reviewRequiredInputs = inputs.filter(file => (
 )).sort();
 writeFileSync(resolve(outdir, 'build-manifest.json'), `${JSON.stringify({
     schemaVersion: 1,
-    threeVersion: packageJson.devDependencies?.three || null,
-    rapierVersion: packageJson.devDependencies?.['@dimforge/rapier3d-compat'] || null,
-    tilesRendererVersion: packageJson.devDependencies?.['3d-tiles-renderer'] || null,
+    ...versions,
     inputs,
     outputs,
     runtimeAssets,

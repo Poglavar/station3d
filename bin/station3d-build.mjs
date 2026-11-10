@@ -4,11 +4,16 @@
 // paths named by the consumer manifest may resolve downstream.
 
 import {
-    cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
+    cpSync, existsSync, mkdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { bundledVersions, entryPointsUnder } from './lib/build-contract.mjs';
+import {
+    BUILD_MANIFEST, MISSING_DISTRIBUTION, checkOutputTarget, replaceDirectory,
+} from './lib/output-directory.mjs';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const stationRoot = resolve(packageRoot, 'website/station-3d');
@@ -26,9 +31,22 @@ if (!manifestPath || !outputArgument) {
     console.error('Usage: station3d-build --overlay-manifest <file> --out-dir <directory> [--force]');
     process.exit(2);
 }
-if (!argv.includes('--force') && existsSync(resolve(outputArgument))) {
-    throw new Error('Output directory exists; pass --force to replace it.');
+function fail(message) {
+    console.error(`[station3d-build] ${message}`);
+    process.exit(1);
 }
+if (!existsSync(resolve(packageDist, BUILD_MANIFEST))) fail(MISSING_DISTRIBUTION);
+// No basename rule here: content distributions use names such as station3d-campaign.
+const { target: outdir, problem } = checkOutputTarget({
+    targetArg: outputArgument,
+    cwd: process.cwd(),
+    home: homedir(),
+    packageRoot,
+    sourceDir: packageDist,
+    force: argv.includes('--force'),
+    basenames: null,
+});
+if (problem) fail(problem);
 
 const absoluteManifestPath = resolve(manifestPath);
 const manifestRoot = dirname(absoluteManifestPath);
@@ -90,52 +108,9 @@ const contentOverlayPlugin = {
     },
 };
 
-const outdir = resolve(outputArgument);
-const packageBuild = JSON.parse(readFileSync(resolve(packageDist, 'build-manifest.json'), 'utf8'));
-rmSync(outdir, { recursive: true, force: true });
-mkdirSync(outdir, { recursive: true });
-const result = await build({
-    absWorkingDir: packageRoot,
-    entryPoints: {
-        index: resolve(stationRoot, 'lazy-entry.js'),
-        debug: resolve(stationRoot, 'debug.js'),
-        host: resolve(stationRoot, 'host.js'),
-        inspection: resolve(stationRoot, 'inspection.js'),
-        planning: resolve(stationRoot, 'planning.js'),
-        'render-compiler-worker': resolve(stationRoot, 'workers/render-compiler-worker.js'),
-        'building-mesh-worker': resolve(stationRoot, 'workers/building-mesh-worker.js'),
-        'baked-world-shadow-worker': resolve(stationRoot, 'core/baked-world-shadow-worker.js'),
-        'baked-city-worker': resolve(stationRoot, 'workers/baked-city-worker.js'),
-    },
-    outdir,
-    bundle: true,
-    splitting: true,
-    format: 'esm',
-    platform: 'browser',
-    target: ['es2022'],
-    minify: true,
-    sourcemap: false,
-    metafile: true,
-    legalComments: 'none',
-    treeShaking: true,
-    entryNames: '[name]',
-    chunkNames: 'chunks/[name]-[hash]',
-    assetNames: 'assets/[name]-[hash]',
-    define: { 'process.env.NODE_ENV': '"production"',
-        __STATION3D_PACKAGED_ASSETS__: JSON.stringify((packageBuild.runtimeAssets || []).map(asset => asset.file)) },
-    plugins: [contentOverlayPlugin],
-});
-
-cpSync(resolve(packageDist, 'draco'), resolve(outdir, 'draco'), { recursive: true });
-for (const name of ['loader.js', 'station3d.css']) {
-    cpSync(resolve(packageDist, name), resolve(outdir, name));
-}
-for (const asset of packageBuild.runtimeAssets || []) {
-    const source = resolve(packageDist, asset.file);
-    const target = resolve(outdir, asset.file);
-    mkdirSync(dirname(target), { recursive: true });
-    cpSync(source, target);
-}
+const packageBuild = JSON.parse(readFileSync(resolve(packageDist, BUILD_MANIFEST), 'utf8'));
+// Recorded like the package build, from the libraries this build actually bundles.
+const versions = bundledVersions(packageRoot);
 
 const logicalBySource = new Map(
     [...overlays.entries()].map(([logical, source]) => [resolve(source), logical]),
@@ -157,19 +132,60 @@ function publicEntryPoint(value) {
     }
     return null;
 }
-// esbuild's relative output keys use absWorkingDir, not the consumer's cwd.
-const outputs = Object.entries(result.metafile.outputs).map(([file, metadata]) => ({
-    file: relative(outdir, resolve(packageRoot, file)).split(sep).join('/'),
-    bytes: metadata.bytes,
-    entryPoint: publicEntryPoint(metadata.entryPoint),
-})).sort((a, b) => a.file.localeCompare(b.file));
-writeFileSync(resolve(outdir, 'build-manifest.json'), `${JSON.stringify({
-    schemaVersion: 1,
-    packageVersion: JSON.parse(readFileSync(resolve(packageRoot, 'package.json'), 'utf8')).version,
-    contentOverlay: [...overlays.keys()],
-    outputs,
-    runtimeAssets: packageBuild.runtimeAssets || [],
-}, null, 2)}\n`);
+// Writes the complete distribution into `buildDir`, a sibling of the target that
+// replaceDirectory swaps into place only after this succeeds.
+let outputs = [];
+async function writeDistribution(buildDir) {
+    const result = await build({
+        absWorkingDir: packageRoot,
+        // The same entries as the package build; loader.js and station3d.css are copied below.
+        entryPoints: entryPointsUnder(stationRoot),
+        outdir: buildDir,
+        bundle: true,
+        splitting: true,
+        format: 'esm',
+        platform: 'browser',
+        target: ['es2022'],
+        minify: true,
+        sourcemap: false,
+        metafile: true,
+        legalComments: 'none',
+        treeShaking: true,
+        entryNames: '[name]',
+        chunkNames: 'chunks/[name]-[hash]',
+        assetNames: 'assets/[name]-[hash]',
+        define: { 'process.env.NODE_ENV': '"production"',
+            __STATION3D_PACKAGED_ASSETS__: JSON.stringify((packageBuild.runtimeAssets || []).map(asset => asset.file)) },
+        plugins: [contentOverlayPlugin],
+    });
+
+    cpSync(resolve(packageDist, 'draco'), resolve(buildDir, 'draco'), { recursive: true });
+    for (const name of ['loader.js', 'station3d.css']) {
+        cpSync(resolve(packageDist, name), resolve(buildDir, name));
+    }
+    for (const asset of packageBuild.runtimeAssets || []) {
+        const source = resolve(packageDist, asset.file);
+        const target = resolve(buildDir, asset.file);
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(source, target);
+    }
+
+    // esbuild's relative output keys use absWorkingDir, not the consumer's cwd.
+    outputs = Object.entries(result.metafile.outputs).map(([file, metadata]) => ({
+        file: relative(buildDir, resolve(packageRoot, file)).split(sep).join('/'),
+        bytes: metadata.bytes,
+        entryPoint: publicEntryPoint(metadata.entryPoint),
+    })).sort((a, b) => a.file.localeCompare(b.file));
+    writeFileSync(resolve(buildDir, BUILD_MANIFEST), `${JSON.stringify({
+        schemaVersion: 1,
+        packageVersion: JSON.parse(readFileSync(resolve(packageRoot, 'package.json'), 'utf8')).version,
+        ...versions,
+        contentOverlay: [...overlays.keys()],
+        outputs,
+        runtimeAssets: packageBuild.runtimeAssets || [],
+    }, null, 2)}\n`);
+}
+await replaceDirectory(outdir, writeDistribution);
 
 console.error(`[station3d-build] ${outputs.length} JS outputs with ${overlays.size} explicit content overlays`);
 console.error(`[station3d-build] wrote ${outdir}`);

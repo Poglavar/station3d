@@ -1,18 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { STATION3D_ENTRY_POINTS } from '../../../bin/lib/build-contract.mjs';
 
 test('inspection helpers have a separately bundled public entry', async () => {
-    const [entry, build, packageJson, verifier] = await Promise.all([
-        readFile(new URL('../inspection.js', import.meta.url), 'utf8'),
-        readFile(new URL('../../../tools/build-station3d.mjs', import.meta.url), 'utf8'),
+    // The entry itself, imported: a name in a comment must not satisfy this.
+    const [entry, packageJson, verifier] = await Promise.all([
+        import('../inspection.js'),
         readFile(new URL('../../../package.json', import.meta.url), 'utf8'),
         readFile(new URL('../../../tools/verify-package.mjs', import.meta.url), 'utf8'),
     ]);
-    assert.match(entry, /entityKeyForFeature/);
-    assert.match(entry, /createEntitySelectionStore/);
-    assert.match(entry, /normalizeTrackCollection/);
-    assert.match(build, /inspection:\s*'website\/station-3d\/inspection\.js'/);
+    for (const name of ['entityKeyForFeature', 'createEntitySelectionStore', 'normalizeTrackCollection']) {
+        assert.equal(typeof entry[name], 'function', `inspection.js must export function ${name}`);
+    }
+    // tools/build-station3d.mjs bundles exactly these entries (entryPointsUnder).
+    assert.equal(STATION3D_ENTRY_POINTS.inspection, 'inspection.js');
     assert.equal(JSON.parse(packageJson).exports['./inspection'], './website/station-3d/dist/inspection.js');
     assert.match(verifier, /dist\/inspection\.js/);
 });
