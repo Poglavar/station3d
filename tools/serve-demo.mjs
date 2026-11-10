@@ -8,6 +8,7 @@ import { demoApiPayload } from './lib/demo-provider.mjs';
 import { createCityTileBaker } from './lib/city-tile-baker.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SERVED_ROOTS = [resolve(repoRoot, 'demo'), resolve(repoRoot, 'website/station-3d/dist')];
 const args = process.argv.slice(2);
 const arg = (name, fallback = null) => {
     const idx = args.indexOf(name);
@@ -201,7 +202,10 @@ const server = createServer(async (request, response) => {
             ? '/demo/index.html'
             : (url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
         const path = resolve(repoRoot, `.${requested}`);
-        if (!path.startsWith(`${repoRoot}/`) || !existsSync(path) || !statSync(path).isFile()) {
+        // Only the demo pages and the built engine are served, never the rest of the
+        // checkout (its .git directory, sources or local files).
+        const served = SERVED_ROOTS.some(root => path.startsWith(`${root}/`));
+        if (!served || !existsSync(path) || !statSync(path).isFile()) {
             response.writeHead(404, { 'Cache-Control': 'no-store' });
             response.end('Not found');
             return;
