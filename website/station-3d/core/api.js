@@ -26,7 +26,10 @@ function normalizeApiBaseUrl(value = '/api') {
         throw new TypeError('World provider apiBaseUrl must be a non-empty string');
     }
     const normalized = value.trim().replace(/\/+$/, '') || '/';
-    if (!normalized.startsWith('/') && !/^https?:\/\//i.test(normalized)) {
+    // "//host/path" starts with a slash but names another origin, on whatever
+    // scheme the page uses. A cross-origin base must be spelled out as HTTP(S).
+    if (normalized.startsWith('//')
+        || (!normalized.startsWith('/') && !/^https?:\/\//i.test(normalized))) {
         throw new TypeError('World provider apiBaseUrl must be root-relative or HTTP(S)');
     }
     return normalized;
@@ -79,16 +82,25 @@ function normalizeAttributions(entries = []) {
     }));
 }
 
+// A bound must be a real number, or a string that spells one. Number(null) and
+// Number('') are 0, so a box with a side left out was accepted as one touching
+// the equator or the prime meridian instead of being refused.
+function boundCoordinate(value) {
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string' && value.trim() !== '') return Number(value);
+    return NaN;
+}
+
 function normalizeBounds(value = null) {
     if (value == null) return null;
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new TypeError('World provider bounds must be an object');
     }
     const bounds = {
-        west: Number(value.west),
-        south: Number(value.south),
-        east: Number(value.east),
-        north: Number(value.north),
+        west: boundCoordinate(value.west),
+        south: boundCoordinate(value.south),
+        east: boundCoordinate(value.east),
+        north: boundCoordinate(value.north),
     };
     if (!Object.values(bounds).every(Number.isFinite)
         || bounds.west < -180 || bounds.east > 180
