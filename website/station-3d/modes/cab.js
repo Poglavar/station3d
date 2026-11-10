@@ -8500,7 +8500,16 @@ export function closeCab() {
 
     // Uniform teardown of every layer — matching order of beginSession.
     for (const entry of cabState.activeLayers || []) {
-        if (entry.layer && entry.layer.endSession) entry.layer.endSession();
+        if (!entry.layer || !entry.layer.endSession) continue;
+        // One layer failing to shut down must not stop the teardown: the layers
+        // after it would keep running and the session state below would stay
+        // set, so the key handler went on claiming keys on the host page and
+        // the next open started from a half-closed session.
+        try {
+            entry.layer.endSession();
+        } catch (error) {
+            console.error(`[cab] layer '${entry.name || 'unnamed'}' failed to end its session`, error);
+        }
     }
     // Person geometry is shared by boarding, pedestrians, campaign actors and
     // the player avatar; release it only after every owning layer is down.
