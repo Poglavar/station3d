@@ -1105,6 +1105,65 @@ test('an item failure rejects its job, reports context, and does not stall later
     }
 });
 
+test('an item failure releases an owner that supplied only cancellation cleanup', { timeout: 5000 }, async () => {
+    const originalRequestIdleCallback = globalThis.requestIdleCallback;
+    const originalCancelIdleCallback = globalThis.cancelIdleCallback;
+    const originalConsoleError = console.error;
+    const callbacks = [];
+    globalThis.requestIdleCallback = callback => {
+        callbacks.push(callback);
+        return callbacks.length;
+    };
+    globalThis.cancelIdleCallback = () => {};
+    console.error = () => {};
+    let queue;
+
+    try {
+        queue = createFrameChunkQueue({ pauseDuringMovement: false });
+        // The owner pattern used by the world builders: one job in flight,
+        // cleared by whichever of completion or cancellation ends it.
+        let inFlight = null;
+        let completions = 0;
+        let cancellations = 0;
+        inFlight = queue.enqueue(['bad'], () => {
+            throw new Error('ground re-check failed');
+        }, {
+            onComplete() { completions += 1; inFlight = null; },
+            onCancel() { cancellations += 1; inFlight = null; },
+        });
+        const failedJob = inFlight;
+
+        callbacks.shift()({ timeRemaining: () => 10 });
+        await assert.rejects(failedJob.promise, /ground re-check failed/);
+        assert.equal(inFlight, null, 'a failed job must not leave its owner waiting on it');
+        assert.equal(cancellations, 1);
+        assert.equal(completions, 0);
+
+        // A later cancel of the already-failed job is a no-op, not a second cleanup.
+        queue.cancel(failedJob);
+        assert.equal(cancellations, 1);
+
+        // An owner with its own failure handler keeps deciding for itself.
+        let handled = null;
+        let handledCancellations = 0;
+        const handledJob = queue.enqueue(['bad'], () => {
+            throw new Error('paint failed');
+        }, {
+            onError: error => { handled = error; },
+            onCancel() { handledCancellations += 1; },
+        });
+        callbacks.shift()({ timeRemaining: () => 10 });
+        await assert.rejects(handledJob.promise, /paint failed/);
+        assert.match(handled.message, /paint failed/);
+        assert.equal(handledCancellations, 0);
+    } finally {
+        queue?.dispose();
+        globalThis.requestIdleCallback = originalRequestIdleCallback;
+        globalThis.cancelIdleCallback = originalCancelIdleCallback;
+        console.error = originalConsoleError;
+    }
+});
+
 test('a completion callback failure rejects the acknowledged job', { timeout: 5000 }, async () => {
     const originalPerformance = globalThis.performance;
     globalThis.performance = { now: () => 0 };

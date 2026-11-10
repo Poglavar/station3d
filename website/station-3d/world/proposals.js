@@ -3394,6 +3394,10 @@ function emitAll(anchorLat, anchorLon) {
                             true,
                         );
                     },
+                    // Also the failure path: a throw outside item.run() (a
+                    // readiness probe) ends the job without completing it, and
+                    // a job left in emitJob would block every later road refresh.
+                    onCancel: () => { emitJob = null; },
                 },
             );
         });
@@ -3496,6 +3500,8 @@ function scheduleProposalRoadRefresh() {
             onComplete: () => {
                 proposalRoadRefreshJob = null;
             },
+            // A failed refresh must release the slot too, or no later one runs.
+            onCancel: () => { proposalRoadRefreshJob = null; },
         },
     );
 }

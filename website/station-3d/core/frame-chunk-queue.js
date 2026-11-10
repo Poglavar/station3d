@@ -1106,6 +1106,16 @@ export function createFrameChunkQueue({
             } catch (callbackError) {
                 console.error(`[FrameChunkQueue:${label}] error callback failed:`, callbackError);
             }
+        } else if (typeof job.onCancel === 'function') {
+            // A failed job will never complete. An owner that supplied no
+            // failure handler still has to be released, so its cancellation
+            // cleanup runs: otherwise the "job in flight" state it holds
+            // stays set for good and every later request waits behind it.
+            try {
+                job.onCancel();
+            } catch (callbackError) {
+                console.error(`[FrameChunkQueue:${label}] cancel callback failed:`, callbackError);
+            }
         }
         console.error(`[FrameChunkQueue:${label}] item failed:`, error);
         job.reject(error);
