@@ -280,12 +280,18 @@ import {
 // Load detected real-window data (object_id → world-space windows) once, so
 // buildings that have it render their actual openings instead of the
 // procedural grid. Lazy fetch; buildings built before it lands just use the grid.
-ensureFacadeWindowData();
-ensureFacadeSpecData();
-ensureMassingOverrideData();
-// Measured wall colours. Unlike the tower data this does NOT gate the build: a building
-// that renders before it lands just gets the palette, which is the pre-existing look.
-ensureFacadeColorData();
+function requestBuildingDetailData() {
+    ensureFacadeWindowData();
+    ensureFacadeSpecData();
+    ensureMassingOverrideData();
+    // Measured wall colours. Unlike the tower data this does NOT gate the build: a building
+    // that renders before it lands just gets the palette, which is the pre-existing look.
+    ensureFacadeColorData();
+}
+// Requested as soon as this module loads, for the head start, and again when
+// each session begins: the provider may only be configured after the module
+// has loaded, and a load that failed is tried again rather than staying empty.
+requestBuildingDetailData();
 
 const BUILDING_MATERIAL_CLAIM = compileSurfaceClaim({
     surfaceClass: SURFACE_CLASS.BUILDING,
@@ -10386,7 +10392,11 @@ export function loadBuildingsRadius(lat, lon, onProgress, onCount) {
     // proposalsReady() joins the same wait: a building must not be built before we know whether a
     // proposal razed it, cut it, or tunnelled under it. It resolves immediately without proposals.
     Promise.all([
-        fetch(url, { signal: staticFetchController.signal }).then((r) => r.json()),
+        fetch(url, { signal: staticFetchController.signal }).then((r) => {
+            // An error body is not an empty city: fail the load so it is reported.
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+        }),
         fetchStreetFacing(radiusBbox(lat, lon, BUILDING_RADIUS_M), staticFetchController.signal),
         ensureFacadeWindowData(),
         ensureFacadeSpecData(),
@@ -10709,6 +10719,7 @@ export const buildingsLayer = {
     }) {
         anchorLat = lat;
         anchorLon = lon;
+        requestBuildingDetailData();
         terrainReference = terrain || null;
         initialBuildingGroundCoordinator = groundCoordinator || null;
         surfacePublications = publicationRegistry || null;

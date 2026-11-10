@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { geoToLocal } from '../core/math.js';
+import { createOptionalDataset } from '../core/optional-dataset.js';
 import { buildFacade } from './facade-builder.js';
 import {
     buildFacadeWallSupport,
@@ -17,15 +18,19 @@ import {
 
 // Static demo data: { version, buildings: { [object_id]: <facade spec> } }.
 // Served from the website root next to transit.html.
-const DATA_URL = 'json/facade-specs.json';
+const specsDataset = createOptionalDataset({
+    label: 'facade-spec',
+    url: () => 'json/facade-specs.json',
+    parse: payload => payload?.buildings || {},
+});
 // Wall clearance: the LOD2 plaster wall sits ~0.1 m street-ward of the cadastral
 // line, and the spec recesses glass up to 0.15 m BEHIND its own front face (plus
 // a 0.12 m wall body). The whole assembly must clear the plaster or the recessed
 // glass z-fights/buries: 0.1 + 0.15 + 0.12 + margin.
 const PROUD_M = 0.55;
 
-let specMap = null;       // object_id(string) → facade spec
-let loadPromise = null;
+// object_id(string) → facade spec; null until loaded or when not served.
+const specsById = () => specsDataset.value();
 
 function getOpeningAssemblyBounds(opening, floorBase, sill) {
     const x = Number(opening.x);
@@ -66,17 +71,11 @@ function getOpeningAssemblyBounds(opening, floorBase, sill) {
 }
 
 export function ensureFacadeSpecData() {
-    if (specMap) return Promise.resolve(specMap);
-    if (loadPromise) return loadPromise;
-    loadPromise = fetch(DATA_URL)
-        .then((r) => (r.ok ? r.json() : { buildings: {} }))
-        .then((j) => { specMap = j.buildings || {}; return specMap; })
-        .catch((err) => { console.warn('[facade-spec] load failed:', err); specMap = {}; return specMap; });
-    return loadPromise;
+    return specsDataset.ensure();
 }
 
 export function hasFacadeSpec(objectId) {
-    return !!(specMap && objectId != null && specMap[String(objectId)]);
+    return !!(specsById() && objectId != null && specsById()[String(objectId)]);
 }
 
 // Builds the anchored facade group for this building, or null. Anchoring reuses
@@ -121,7 +120,7 @@ function buildFacadeSpecGroupInner(
     simWallHeight,
     wallTriangles,
 ) {
-    const spec = specMap && specMap[String(objectId)];
+    const spec = specsById() && specsById()[String(objectId)];
     const entry = getFacadeEntry(objectId);
     if (!spec || !entry) return null;
 

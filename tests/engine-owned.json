@@ -312,6 +312,7 @@
     "__tests__/indexed-building-mesh.test.mjs",
     "__tests__/mesh-depth.test.mjs",
     "__tests__/missing-height-evidence.test.mjs",
+    "__tests__/optional-dataset.test.mjs",
     "__tests__/output-directory.test.mjs",
     "__tests__/precision-depth.test.mjs",
     "__tests__/indexed-position-weld.test.mjs",
