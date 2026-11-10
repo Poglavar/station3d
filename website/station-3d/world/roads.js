@@ -116,7 +116,7 @@ import {
 } from '../core/surface-hierarchy.js';
 import { roadEntityMetadata } from '../core/entity-metadata.js';
 import { createRoadFeatureIdentityIndex } from '../core/road-feature-identity.js';
-import { createRoadFeatureSourceIndex } from '../core/road-feature-sources.js';
+import { createRoadFeatureSourceIndex, createRoadTileSourceIntake } from '../core/road-feature-sources.js';
 import { retireRoadFeatureIfUnused, releaseRoadTileReferences, holdRoadFeatureForBuild, releaseRoadFeatureBuildHold } from '../core/road-feature-lifetime.js';
 import { registerAggregateEntityRanges } from '../core/entity-interaction.js';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
@@ -5800,38 +5800,43 @@ function enqueueRoadTileRegistration(tileKey, features) {
     cancelTileRegistrationJob(tileKey);
     if (groundManaged) roadSurfaceTiles?.markPending(tileKey);
     const safeFeatures = Array.isArray(features) ? features : [];
-    const task = createRoadTileRegistrationTask(safeFeatures, {
-        anchorLat,
-        anchorLon,
-        pedestrianMinAreaM2: PEDESTRIAN_EDGING_MIN_AREA_M2,
-    });
+    const intake = createRoadTileSourceIntake(roadFeatureSources, tileKey, safeFeatures);
+    // Created once the intake has finished: a malformed feature is dropped
+    // there, and everything downstream must see the list without it.
+    let task = null;
     const [tileTx, tileTz] = String(tileKey).split('_').map(Number);
     const registration = {
         job: null,
         alignmentBuild: Promise.resolve(),
-        sourceRecords: [],
-        sourceIndex: 0,
     };
     const settle = () => {
         if (tileRegistrationJobs.get(tileKey) === registration) {
             tileRegistrationJobs.delete(tileKey);
         }
     };
-    registration.job = buildQueue.enqueue([task], (item) => {
+    registration.job = buildQueue.enqueue([registration], () => {
         // Canonicalization is charged to one existing queue item per feature,
         // not hidden in the final all-features registration commit.
-        if (registration.sourceIndex < safeFeatures.length) {
-            const featureIndex = registration.sourceIndex++;
-            registration.sourceRecords.push(roadFeatureSources.prepare(safeFeatures[featureIndex], { tileKey, featureIndex }));
-            return FRAME_CHUNK_REPEAT_ITEM;
+        if (intake.step()) return FRAME_CHUNK_REPEAT_ITEM;
+        if (!task) {
+            if (intake.rejected.length > 0) {
+                const first = intake.rejected[0];
+                console.warn(`[${new Date().toISOString()}] [roads] tile ${tileKey}: skipped ${intake.rejected.length} malformed road `
+                    + `feature(s); first: osm_id ${first.osmId} (${first.reason})`);
+            }
+            task = createRoadTileRegistrationTask(intake.features(), {
+                anchorLat,
+                anchorLon,
+                pedestrianMinAreaM2: PEDESTRIAN_EDGING_MIN_AREA_M2,
+            });
         }
-        if (item.step() === 'more') return FRAME_CHUNK_REPEAT_ITEM;
-        const result = item.result();
+        if (task.step() === 'more') return FRAME_CHUNK_REPEAT_ITEM;
+        const result = task.result();
         // Publish all derived registries in one turn. Readers therefore see
         // either the previous complete tile or this complete replacement,
         // never a half-indexed pedestrian/formation surface.
-        tileFeatures.set(tileKey, safeFeatures);
-        const sourceChanges = roadFeatureSources.setTile(tileKey, registration.sourceRecords);
+        tileFeatures.set(tileKey, intake.features());
+        const sourceChanges = roadFeatureSources.setTile(tileKey, intake.records);
         surfaceAlignmentInputs.setTileEntries(tileKey, result.alignmentEntries);
         roadFormationSurfaceTiles.setTileOsmIds(tileKey, result.engineeredOsmIds);
         publishPedestrianRings(tileKey, result.pedestrianEntries);
@@ -5842,7 +5847,7 @@ function enqueueRoadTileRegistration(tileKey, features) {
         onCancel: settle,
         onError: settle,
         maxItemsPerFrame: 20,
-        describeItem: item => item.phaseLabel(),
+        describeItem: () => (task ? task.phaseLabel() : 'source-identity'),
         priority: () => roadTileBuildPriority(tileTx, tileTz),
     });
     if (!registration.job.cancelled) tileRegistrationJobs.set(tileKey, registration);
