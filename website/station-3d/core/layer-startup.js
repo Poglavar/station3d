@@ -4,6 +4,13 @@
 const DEFAULT_RETRY_BASE_MS = 1000;
 const DEFAULT_RETRY_MAX_MS = 20000;
 
+// A layer is one object shared by every session, while a coordinator belongs to
+// a single session. A start still in flight when its session closes finishes
+// with a late cleanup that ends the layer. The next session's start of the
+// same layer waits for that to settle first; otherwise the old session's
+// cleanup would end the layer the new session had already begun.
+const startsInFlight = new WeakMap();
+
 function retryDelayMs(attempts, baseMs, maxMs) {
     return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
 }
@@ -51,8 +58,18 @@ export function createLayerStartupCoordinator({
         state.attempts += 1;
         state.error = null;
         state.nextTryAt = Infinity;
-        state.promise = (async () => {
+        const previousFlight = startsInFlight.get(entry);
+        const flight = { promise: null };
+        startsInFlight.set(entry, flight);
+        state.promise = flight.promise = (async () => {
             try {
+                if (previousFlight) {
+                    // Never rejects: a start reports failure by resolving false.
+                    await previousFlight.promise;
+                    // Closed while waiting: this session never began the
+                    // layer, so there is nothing of its own to clean up.
+                    if (disposed || !isCurrent()) return false;
+                }
                 await begin(entry);
                 if (disposed || !isCurrent()) {
                     if (typeof cleanup === 'function') {
@@ -98,6 +115,7 @@ export function createLayerStartupCoordinator({
                 return false;
             } finally {
                 state.promise = null;
+                if (startsInFlight.get(entry) === flight) startsInFlight.delete(entry);
             }
         })();
         return state.promise;
