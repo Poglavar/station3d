@@ -130,6 +130,8 @@ let cabMode = null;
 let cabModePromise = null;
 let cabModeInitialized = false;
 let pendingOpenMode = null;
+// Whether the open still loading its mode is a campaign scene (see close()).
+let pendingOpenIsCampaignScene = false;
 const campaignFeatureEnabled = getSessionHost().campaigns !== false
     && isCampaignFeatureEnabled();
 setCampaignButtonAvailable(campaignFeatureEnabled);
@@ -358,6 +360,7 @@ function queueCabOpen(method, args, { gta = false, weapons = false } = {}) {
     if (!ensureInitialized()) return false;
     const generation = ++openGeneration;
     pendingOpenMode = method === 'openWalk' ? 'walk' : method === 'openGta' ? 'gta' : 'cab';
+    pendingOpenIsCampaignScene = !!args.at(-1)?.campaignScene;
     activateRendererLifecycle();
     closeStatic();
     // The one loading screen covers the modal from here until the world is built
@@ -430,12 +433,22 @@ function openGta(lat, lon, options) {
 }
 
 function close() {
+    // A campaign scene's loading curtain belongs to the campaign, which holds
+    // it across the switch to its next scene. Any other session's curtain was
+    // raised by queueCabOpen and is this module's to take down.
+    const campaignHoldsCurtain = pendingOpenMode
+        ? pendingOpenIsCampaignScene
+        : !!state.cabState?.campaignScene;
     openGeneration += 1;
     pendingOpenMode = null;
     const closingMode = state.mode;
     hideModal();
     closeCab();
     closeStatic();
+    // Closing before the world was revealed (while the mode was still loading,
+    // or in a photo world, which reveals itself) left the opaque curtain over
+    // the host page, and over the next session's view.
+    if (!campaignHoldsCurtain) dropLoadingCurtain();
     setTitleText(getSessionHost().name);
     stopLoop();
     unbindSceneResize();
