@@ -6209,7 +6209,10 @@ function ensurePillarClearanceForFormation(features) {
         pillarClearanceReady = true;
         pillarClearanceLoading = false;
         rebuildVisibleRails(lastRenderCenterX, lastRenderCenterZ);
-    }).catch(() => {
+    }).catch((error) => {
+        // The road index itself never rejects, so anything arriving here is a
+        // defect in the clearance evaluator or the rebuild. Report it.
+        console.error(`[${new Date().toISOString()}] [rails] viaduct pillar clearance failed`, error);
         if (mySessionToken === railSessionToken) pillarClearanceLoading = false;
     });
 }

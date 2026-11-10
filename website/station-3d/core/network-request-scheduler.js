@@ -100,7 +100,12 @@ export function createNetworkRequestScheduler({
             priority = normalizePriority(
                 typeof job.priority === 'function' ? job.priority() : job.priority,
             );
-        } catch (_error) {
+        } catch (error) {
+            // The request drops to the lowest tier, so say so, once per request.
+            if (!job.priorityFailureReported) {
+                job.priorityFailureReported = true;
+                console.error('[network-request-scheduler] a request priority callback threw; using the lowest priority', error);
+            }
             priority = normalizePriority(null);
         }
         const ageMs = Math.max(0, timestamp - job.queuedAtMs);
