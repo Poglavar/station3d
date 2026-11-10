@@ -55,6 +55,11 @@ Any other status means the photo world is unavailable for that session.
 
 ## World profile
 
+A configured profile overrides the neutral profile field by field. A field you
+leave out keeps its neutral default; set a field to `false` or `null` to switch
+that capability off. The grouped settings (`terrain`, `naturalGround`,
+`urbanGround`) merge the same way one level down.
+
 The neutral profile currently recognizes these common capability fields:
 
 | Field | Typical value | Effect |

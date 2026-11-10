@@ -379,11 +379,36 @@ export const DEFAULT_WORLD_PROFILE = Object.freeze({
     }),
 });
 
+// A configured profile overrides the neutral one field by field: a field the
+// product does not name keeps its default, and a field it sets (false and null
+// included) is taken as given. The grouped settings merge the same way one
+// level down. Used whole, a profile naming only `buildings` left far
+// buildings, decor, water and every ground setting undefined, which switched
+// them off without anyone asking.
+const NESTED_PROFILE_FIELDS = Object.freeze(['terrain', 'naturalGround', 'urbanGround']);
+const resolvedWorldProfiles = new WeakMap();
+export function resolveWorldProfile(configured) {
+    if (!configured || typeof configured !== 'object') return DEFAULT_WORLD_PROFILE;
+    let resolved = resolvedWorldProfiles.get(configured);
+    if (!resolved) {
+        resolved = { ...DEFAULT_WORLD_PROFILE, ...configured };
+        for (const field of NESTED_PROFILE_FIELDS) {
+            const value = configured[field];
+            if (value && typeof value === 'object') {
+                resolved[field] = Object.freeze({ ...DEFAULT_WORLD_PROFILE[field], ...value });
+            }
+        }
+        Object.freeze(resolved);
+        resolvedWorldProfiles.set(configured, resolved);
+    }
+    return resolved;
+}
+
 function configuredWorldProfile() {
     const provider = getWorldProvider();
     return {
         provider,
-        profile: provider.worldProfile || DEFAULT_WORLD_PROFILE,
+        profile: resolveWorldProfile(provider.worldProfile),
     };
 }
 
