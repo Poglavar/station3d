@@ -2829,8 +2829,8 @@ export const bakedCityLayer = {
             ? rawLoc
             : (rawLoc ? resolveRegionalLocation(rawLoc, ctx.anchorLat, ctx.anchorLon) : null);
         const styleLocationId = loc?.styleCityId || loc?.regionalLocationId || loc?.id;
-        const roofStyle = getPitchedRoofStyle(styleLocationId);
-        const lowRiseStone = getLowRiseFacadeStyle(styleLocationId, 2);
+        const roofStyle = getPitchedRoofStyle(styleLocationId, loc?.architecture);
+        const lowRiseStone = getLowRiseFacadeStyle(styleLocationId, 2, loc?.architecture);
         const useStoneFacade = Boolean(lowRiseStone || roofStyle?.profile === 'kanalica');
         const facadeTheme = useStoneFacade
             ? {

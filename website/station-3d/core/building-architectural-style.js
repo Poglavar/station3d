@@ -80,10 +80,6 @@ function fract(value) {
 // the karst surface but its centre is Habsburg, so it stays continental until someone decides.
 const DALMATIAN_LOCATION_IDS = new Set(['split', 'sjeverna-dalmacija']);
 
-function isDalmatianLocation(locationId) {
-    return DALMATIAN_LOCATION_IDS.has(locationId);
-}
-
 // Rijeka's tall stock is post-war modernist — Zamet, Krnjevo, Turnić — and those blocks are flat
 // topped, while the Habsburg core below them keeps its pitches. The procedural roof gate upstream
 // only looks at footprint AREA, so a slim tower on a small footprint gets a gable however tall it
@@ -91,8 +87,65 @@ function isDalmatianLocation(locationId) {
 // core and at the foot of the tower range, so the boundary falls in a sparse band.
 const FLAT_ROOF_MIN_FLOORS_BY_LOCATION = Object.freeze({ rijeka: 7 });
 
-export function hasFlatRoof(locationId, floors) {
-    const minFloors = FLAT_ROOF_MIN_FLOORS_BY_LOCATION[locationId];
+const ARCHITECTURE_STYLES = Object.freeze(['continental', 'dalmatian']);
+
+// A product can state its architecture outright through
+// configureWorld({ worldProfile: { architecture: { style, flatRoofMinFloors } } }) instead of
+// naming its world after a location in the lists above. `architecture` is that setting as
+// configured: undefined (or any part of it left undefined) keeps the location-id rule for that
+// part. A malformed setting throws rather than quietly falling back to the id.
+export function resolveArchitecture(locationId, architecture) {
+    // Asked several times for every building while a tile builds, always with the
+    // session's one id and one setting: resolve and validate once, then reuse.
+    if (resolvedArchitecture && resolvedForLocationId === locationId
+        && resolvedForSetting === architecture) return resolvedArchitecture;
+    resolvedArchitecture = Object.freeze(resolveArchitectureSetting(locationId, architecture));
+    resolvedForLocationId = locationId;
+    resolvedForSetting = architecture;
+    return resolvedArchitecture;
+}
+
+let resolvedArchitecture = null;
+let resolvedForLocationId;
+let resolvedForSetting;
+
+function resolveArchitectureSetting(locationId, architecture) {
+    if (architecture === undefined) {
+        return {
+            dalmatian: DALMATIAN_LOCATION_IDS.has(locationId),
+            flatRoofMinFloors: FLAT_ROOF_MIN_FLOORS_BY_LOCATION[locationId] || null,
+        };
+    }
+    if (architecture === null || typeof architecture !== 'object' || Array.isArray(architecture)) {
+        throw new TypeError('worldProfile.architecture must be an object with optional `style` '
+            + `and \`flatRoofMinFloors\`; got ${JSON.stringify(architecture)}`);
+    }
+    const { style, flatRoofMinFloors } = architecture;
+    if (style !== undefined && !ARCHITECTURE_STYLES.includes(style)) {
+        throw new TypeError(`worldProfile.architecture.style must be one of `
+            + `${ARCHITECTURE_STYLES.map(value => `'${value}'`).join(', ')}; got ${JSON.stringify(style)}`);
+    }
+    if (flatRoofMinFloors !== undefined && flatRoofMinFloors !== null
+        && !(Number.isInteger(flatRoofMinFloors) && flatRoofMinFloors > 0)) {
+        throw new TypeError('worldProfile.architecture.flatRoofMinFloors must be a positive integer '
+            + `or null; got ${JSON.stringify(flatRoofMinFloors)}`);
+    }
+    return {
+        dalmatian: style === undefined
+            ? DALMATIAN_LOCATION_IDS.has(locationId)
+            : style === 'dalmatian',
+        flatRoofMinFloors: flatRoofMinFloors === undefined
+            ? FLAT_ROOF_MIN_FLOORS_BY_LOCATION[locationId] || null
+            : flatRoofMinFloors,
+    };
+}
+
+function isDalmatianLocation(locationId, architecture) {
+    return resolveArchitecture(locationId, architecture).dalmatian;
+}
+
+export function hasFlatRoof(locationId, floors, architecture) {
+    const minFloors = resolveArchitecture(locationId, architecture).flatRoofMinFloors;
     if (!minFloors) return false;
     const floorCount = Number(floors);
     // An unknown floor count must not read as a tower; leave the roof as it was.
@@ -190,25 +243,25 @@ const NEW_BUILD_WINDOW_STYLES_DEFAULT = Object.freeze([
     { frame: '#d9d7d0', glass: '#3c4c58', mullion: '#d9d7d0', wScale: 0.95, hScale: 1.1, panes: 'vertical', sill: 'flush', head: 'none', shutter: null, shutterColor: null },
 ]);
 
-export function newBuildWindowStyles(locationId) {
-    return isDalmatianLocation(locationId)
+export function newBuildWindowStyles(locationId, architecture) {
+    return isDalmatianLocation(locationId, architecture)
         ? NEW_BUILD_WINDOW_STYLES_DALMATIAN
         : NEW_BUILD_WINDOW_STYLES_DEFAULT;
 }
 
-export function getPitchedRoofStyle(locationId) {
-    return isDalmatianLocation(locationId) ? SPLIT_PITCHED_ROOF_STYLE : ZAGREB_PITCHED_ROOF_STYLE;
+export function getPitchedRoofStyle(locationId, architecture) {
+    return isDalmatianLocation(locationId, architecture) ? SPLIT_PITCHED_ROOF_STYLE : ZAGREB_PITCHED_ROOF_STYLE;
 }
 
-export function resolveFacadeWindowStyle(locationId, baseStyle, styleIndex) {
-    if (!isDalmatianLocation(locationId)) return baseStyle;
+export function resolveFacadeWindowStyle(locationId, baseStyle, styleIndex, architecture) {
+    if (!isDalmatianLocation(locationId, architecture)) return baseStyle;
     const frame = SPLIT_WINDOW_FRAME_COLORS[wrappedIndex(styleIndex, SPLIT_WINDOW_FRAME_COLORS.length)];
     return { ...baseStyle, frame, mullion: frame };
 }
 
-export function getLowRiseFacadeStyle(locationId, floors) {
+export function getLowRiseFacadeStyle(locationId, floors, architecture) {
     const floorCount = Math.max(1, Math.round(Number(floors) || 1));
-    if (!isDalmatianLocation(locationId) || floorCount > SPLIT_LOW_RISE_FACADE_STYLE.maxFloors) return null;
+    if (!isDalmatianLocation(locationId, architecture) || floorCount > SPLIT_LOW_RISE_FACADE_STYLE.maxFloors) return null;
     return SPLIT_LOW_RISE_FACADE_STYLE;
 }
 

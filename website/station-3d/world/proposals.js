@@ -1084,7 +1084,7 @@ async function loadLegacyCarves(ids, cityId, sessionToken) {
     // Overture buildings, so submitting a Split proposal as city:'zagreb'
     // performed expensive, irrelevant geometry work and could never match a
     // rendered Split building.
-    if (!shouldLoadLegacyGdiCarves(cityId)) return;
+    if (!shouldLoadLegacyGdiCarves(cityId, getLocation().legacyBuildingCarves)) return;
     const base = consensusApiBase();
     if (base === '__fixture__') return;   // offline fixtures carry no carve
     try {

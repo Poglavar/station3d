@@ -7,12 +7,13 @@
 import * as THREE from 'three';
 import { registerShared } from '../core/dispose.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from '../core/math.js';
+import { getLocation } from '../core/locations.js';
+import { resolveCityCentre } from '../core/world-profile-regional-options.js';
 
-// Approximate centre of Zagreb (Trg bana Jelačića). Distance from here grades
+// The city centre comes from the world profile's `cityCentre` (built-in when
+// unset; see resolveCityCentre). Distance from here grades
 // floor-height and window-pitch from "centre" (tall ceilings, wide spacing)
 // to "periphery" (standard residential proportions).
-const CITY_CENTRE_LAT = 45.8131;
-const CITY_CENTRE_LON = 15.9772;
 const CENTRE_FALLOFF_M = 1500;
 
 const FLOOR_H_CENTRE = 3.6;
@@ -418,13 +419,26 @@ function lerp01(a, b, t) {
     return a + (b - a) * t;
 }
 
-function distFromCentre(localX, localZ, anchorLat, anchorLon) {
+function distFromCentre(localX, localZ, anchorLat, anchorLon, centre) {
     const SCALE_LON = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(anchorLat * DEG_TO_RAD);
     const SCALE_LAT = DEG_TO_RAD * EARTH_RADIUS_M;
-    const cx = (CITY_CENTRE_LON - anchorLon) * SCALE_LON;
-    const cz = -(CITY_CENTRE_LAT - anchorLat) * SCALE_LAT;
+    const cx = (centre.lon - anchorLon) * SCALE_LON;
+    const cz = -(centre.lat - anchorLat) * SCALE_LAT;
     const dx = localX - cx, dz = localZ - cz;
     return Math.sqrt(dx*dx + dz*dz);
+}
+
+// Floor height and window pitch for a building whose reference point sits at
+// local (x, z). Without a centre (`cityCentre: null`) every building takes the
+// periphery proportions, exactly what one beyond CENTRE_FALLOFF_M gets.
+export function facadeProportions({ x, z, anchorLat, anchorLon, centre }) {
+    const t = centre
+        ? distFromCentre(x, z, anchorLat, anchorLon, centre) / CENTRE_FALLOFF_M
+        : Infinity;
+    return {
+        floorH: lerp01(FLOOR_H_CENTRE, FLOOR_H_PERI, t),
+        pitch: lerp01(PITCH_CENTRE, PITCH_PERI, t),
+    };
 }
 
 function emitWindow(face, centerU, floorBaseV, framePos, glassPos) {
@@ -534,10 +548,13 @@ export function emitFacadeDetail({
     // Use the first face's centroid as a stand-in for the building's
     // centroid — close enough for grading floor-height by distance.
     const c0 = faces[0].centroid;
-    const dCentre = distFromCentre(c0[0], c0[2], anchorLat, anchorLon);
-    const t = dCentre / CENTRE_FALLOFF_M;
-    const floorH = lerp01(FLOOR_H_CENTRE, FLOOR_H_PERI, t);
-    const pitch  = lerp01(PITCH_CENTRE,   PITCH_PERI,   t);
+    const { floorH, pitch } = facadeProportions({
+        x: c0[0],
+        z: c0[2],
+        anchorLat,
+        anchorLon,
+        centre: resolveCityCentre(getLocation()),
+    });
 
     const idHash = hashStr(objectId != null ? objectId : `${c0[0].toFixed(1)}|${c0[2].toFixed(1)}`);
 

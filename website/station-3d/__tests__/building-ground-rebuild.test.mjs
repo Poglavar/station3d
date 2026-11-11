@@ -424,7 +424,7 @@ test('a mixed tile replays the actual lifts and skirts of both parts of an extru
         recordTileBuilding() {}, tagNewChildren() {}, isGreenhouseBuilding: () => false,
         getOvertureWallMaterial: () => material, getFoundationSkirtMaterial: () => material,
         setPassageAwareMaterial() {}, floorsForHeight: () => 2, getLowRiseFacadeMaterial: () => null,
-        isMassiveVolumeOverture: () => false, VG_XL_CURTAIN_IDS: new Set(), architecturalLocationId: () => '',
+        isMassiveVolumeOverture: () => false, isXlCurtainBuilding: () => false, configuredArchitecture: () => undefined, architecturalLocationId: () => '',
         activePitchedRoofStyle: () => ({}), hasFlatRoof: () => true, isProposalBuildingObjectId: () => false,
         addOvertureFlatRoofCap: (...args) => roofs.push(args[5]),
         addOvertureFacadeMeshes: (...args) => facades.push(args[6]), captureBuildingMeshesForBatching() {},

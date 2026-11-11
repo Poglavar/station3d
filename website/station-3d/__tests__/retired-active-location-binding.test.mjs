@@ -53,7 +53,7 @@ test('the live architecture resolver is what feeds new-build window styles', () 
         resolveFacadeWindowStyle: (id, base) => id + ':' + base,
         isProposalBuildingObjectId: () => true, hashObjectId: () => 5, JITTER_BUCKETS: 64,
     });
-    for (const name of ['architecturalLocationId', 'getFacadeWindowStyle', 'getFacadeStyleIndex', 'facadeOverlayDescriptor']) {
+    for (const name of ['architecturalLocationId', 'configuredArchitecture', 'getFacadeWindowStyle', 'getFacadeStyleIndex', 'facadeOverlayDescriptor']) {
         const start = source.indexOf(`function ${name}(`);
         assert.ok(start >= 0, `Missing production function ${name}`);
         vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);

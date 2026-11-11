@@ -35,11 +35,18 @@ import {
     minimapPointToScreen,
     minimapViewportNeedsRecenter,
     minimapViewportTransform,
-    ZAGREB_CITY_CENTRE,
     minimapFollowSpan,
     navigationWaypointsFor,
     skipRecedingWaypoint,
 } from '../core/navigation-guidance.js';
+import { getLocation } from '../core/locations.js';
+import { resolveCityCentre } from '../core/world-profile-regional-options.js';
+
+// The free-roam guide target: the profile's `cityCentre`, the built-in centre
+// when the profile does not set one, or null when the profile switches it off.
+function freeRoamCentre() {
+    return resolveCityCentre(getLocation(), { fallbackName: t('hud.cityCentre') });
+}
 
 let wrapEl = null;
 let toggleBtn = null;
@@ -284,8 +291,11 @@ function ensureMinimap() {
     // are not written again.
     centreGuideEl = document.createElement('div');
     centreGuideEl.className = 'station-3d-city-centre-guide';
-    centreGuideEl.title = ZAGREB_CITY_CENTRE.title;
-    centreGuideEl.setAttribute('aria-label', t('hud.directionTo', { name: ZAGREB_CITY_CENTRE.title }));
+    const initialCentre = freeRoamCentre();
+    if (initialCentre) {
+        centreGuideEl.title = initialCentre.title;
+        centreGuideEl.setAttribute('aria-label', t('hud.directionTo', { name: initialCentre.title }));
+    }
 
     centreArrowEl = document.createElement('span');
     centreArrowEl.style.cssText = [
@@ -588,7 +598,7 @@ export function beginMinimapSession(opts) {
         collapsed = campaignActive;
         applyCollapsedState();
     }
-    const guideDefinition = navigationDefinition || (campaignActive ? null : ZAGREB_CITY_CENTRE);
+    const guideDefinition = navigationDefinition || (campaignActive ? null : freeRoamCentre());
     const centreTarget = guideDefinition ? project(guideDefinition.lon, guideDefinition.lat) : null;
     // The simulator can run in other Croatian cities. A far-away Zagreb target
     // would be misleading there, so only enable this local guide for sessions

@@ -84,6 +84,11 @@ The neutral profile currently recognizes these common capability fields:
 | `naturalGround` | sizing/style object | Controls the natural-ground ring. |
 | `urbanGround` | sizing object | Controls the near urban composite. |
 | `solar` | `{ latitude, longitude, timeZone }` | The site the sky's clock, sunrise and sunset are computed for: degrees and an IANA time zone, all three required. Without it a built-in site in central Europe is used, whatever the world's location. |
+| `cityCentre` | `{ lat, lon, label?, title? }` or `null` | The point the free-roam minimap guide leads to, and that facade proportions are graded from. `null` switches both off. Without it a built-in centre is used, and the guide only shows within 50 km of it. |
+| `architecture` | `{ style?, flatRoofMinFloors? }` | `style` is `'continental'` or `'dalmatian'` and selects the roof, low-rise wall and window recipe. `flatRoofMinFloors` gives procedural buildings of at least that many floors a flat roof; `null` switches that off. A part left out follows a built-in rule keyed on the profile `id`. |
+| `tramOverhead` | `'street-spans'` or `'poles'` | How road-running tram wire is carried: `'street-spans'` keeps a continuous wire with a mast every third bay (wires hung from facades), `'poles'` puts a mast at every bay. Without it a built-in rule keyed on the profile `id` decides. |
+| `massiveCurtainBuildingIds` | array of building ids, or `null` | Buildings that are always treated as large flat-roofed halls with terminal-scale glazing. `[]` or `null` means none. Without it three built-in ids are used. |
+| `legacyBuildingCarves` | `true`, `false` or `null` | Whether proposal sessions ask the proposal backend's legacy carve service which existing buildings a plan removes. Without it a built-in rule keyed on the city id decides. |
 
 Do not advertise a capability that the data service cannot answer. Optional
 visual systems should be disabled explicitly rather than returning invented
