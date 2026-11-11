@@ -4,7 +4,7 @@
 // event fires when setLang() runs so already-mounted DOM (Gas/Brake labels,
 // title fallback, share button title) can re-render in place.
 
-import { getSessionHost } from './session-host.js';
+import { SESSION_HOST_CONFIGURED_EVENT, getSessionHost } from './session-host.js';
 
 const STORAGE_KEY = 'voznjaLang';
 const SUPPORTED = ['en', 'hr'];
@@ -1066,10 +1066,23 @@ export function onLangChange(handler) {
         // this module. Both must read the language selected by either UI.
         if (!SUPPORTED.includes(e.detail)) return;
         cachedLang = e.detail;
-        chosenLang = e.detail;
         cachedForHost = getSessionHost();
         handler(e.detail);
     };
     window.addEventListener('voznja:lang-changed', wrapper);
     return () => window.removeEventListener('voznja:lang-changed', wrapper);
+}
+
+// A host configured after the interface was first translated: adopt the language
+// that now applies and tell mounted DOM, exactly as a visitor's toggle would.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(SESSION_HOST_CONFIGURED_EVENT, () => {
+        // Nothing translated yet: the first lookup will detect under this host.
+        if (!cachedLang) return;
+        const previous = cachedLang;
+        cachedLang = null;
+        const next = getLang();
+        if (next === previous) return;
+        window.dispatchEvent(new CustomEvent('voznja:lang-changed', { detail: next }));
+    });
 }

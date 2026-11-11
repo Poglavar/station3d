@@ -99,8 +99,16 @@ test('a host configured after the first lookup still gets its language', async (
     configureSessionHost();
     const late = await freshLanguageModule('host-configured-late');
     assert.equal(late.getLang(), 'hr');
+    // Text is already on screen in the first language; it must be told to redraw.
+    const redraws = [];
+    const off = late.onLangChange(code => redraws.push(`${code}: ${late.t('explorer.campaign')}`));
     configureSessionHost({ language: 'en' });
     assert.equal(late.getLang(), 'en');
+    assert.deepEqual(redraws, ['en: Campaign']);
+    // Configuring again without a change announces nothing.
+    configureSessionHost({ language: 'en' });
+    assert.deepEqual(redraws, ['en: Campaign']);
+    off();
 });
 
 test('a host language the engine does not carry is reported and ignored', async (t) => {
