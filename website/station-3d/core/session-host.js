@@ -51,6 +51,9 @@ export function configureSessionHost(options = {}) {
         // a player-facing host such as Sloboda starts clean and opts in with
         // F, ?stats or the stored preference.
         devOverlays: options.devOverlays !== false,
+        // The language a visitor sees before choosing one. Their own choice
+        // (the header toggle, a ?lang= link) always wins over it.
+        language: optionalString(options.language)?.toLowerCase() || null,
         // Campaign support is an engine capability, not an obligation for
         // every embedding product. Story hosts keep the default; planners and
         // inspectors can omit the entry point without forking the runtime.

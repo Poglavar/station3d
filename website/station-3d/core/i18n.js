@@ -4,6 +4,8 @@
 // event fires when setLang() runs so already-mounted DOM (Gas/Brake labels,
 // title fallback, share button title) can re-render in place.
 
+import { getSessionHost } from './session-host.js';
+
 const STORAGE_KEY = 'voznjaLang';
 const SUPPORTED = ['en', 'hr'];
 
@@ -253,6 +255,7 @@ const dict = {
         'hud.showMap': 'Show map',
         'hud.hideMap': 'Hide map',
         'hud.directionTo': 'Direction to {name}',
+        'hud.cityCentre': 'City centre',
         'doors.stopFirst': 'Stop the tram to open the doors',
         'doors.closeFirst': 'Close the doors before departing',
         'brake.releaseFirst': 'Release the parking brake before departing (H)',
@@ -728,6 +731,7 @@ const dict = {
         'hud.showMap': 'Prikaži kartu',
         'hud.hideMap': 'Sakrij kartu',
         'hud.directionTo': 'Smjer prema {name}',
+        'hud.cityCentre': 'Centar grada',
         'doors.stopFirst': 'Zaustavi tramvaj za otvaranje vrata',
         'doors.closeFirst': 'Zatvori vrata prije polaska',
         'brake.releaseFirst': 'Otpusti ručnu kočnicu prije polaska (H)',
@@ -964,6 +968,13 @@ const dict = {
 export const translationTables = dict;
 
 let cachedLang = null;
+// The host configuration the cached language was detected under. A host that
+// is configured after the first lookup still gets its default language.
+let cachedForHost = null;
+// The visitor's own choice during this page view; it outranks the host default
+// even where localStorage is unavailable to remember it.
+let chosenLang = null;
+let reportedUnavailableLanguage = null;
 
 // The campaign script editor uses the same wording as the runtime, including
 // notices reached through messageKey and the shared menu/failure controls.
@@ -990,11 +1001,20 @@ function detectLang() {
         ? parseLanguageOverride(window.location?.search)
         : null;
     if (linked) return linked;
+    if (chosenLang) return chosenLang;
     try {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (SUPPORTED.includes(saved)) return saved;
     } catch (_) { /* localStorage may be unavailable in private mode */ }
-    // Croatian, always, until the visitor says otherwise. This is a Croatian
+    // The embedding product names the language its visitors start in through
+    // configureHost({ language }).
+    const hostLanguage = getSessionHost().language;
+    if (SUPPORTED.includes(hostLanguage)) return hostLanguage;
+    if (hostLanguage && reportedUnavailableLanguage !== hostLanguage) {
+        reportedUnavailableLanguage = hostLanguage;
+        console.warn(`[i18n] host language "${hostLanguage}" is not available (${SUPPORTED.join(', ')})`);
+    }
+    // Without a host language: Croatian, until the visitor says otherwise. This is a Croatian
     // site about Croatian cities and the campaign's Croatian is the written
     // original, so the browser's own language does not get a vote: an
     // English-locale Chrome in Zagreb is the common case, and it used to hide
@@ -1004,14 +1024,20 @@ function detectLang() {
 }
 
 export function getLang() {
-    if (cachedLang) return cachedLang;
+    const host = getSessionHost();
+    if (cachedLang && cachedForHost === host) return cachedLang;
     cachedLang = detectLang();
+    cachedForHost = host;
     try { document.documentElement.lang = cachedLang; } catch (_) {}
     return cachedLang;
 }
 
 export function setLang(code) {
     if (!SUPPORTED.includes(code)) return;
+    // Asked for the language already shown: remember it as the visitor's
+    // choice, but nothing changes and nothing is announced.
+    chosenLang = code;
+    cachedForHost = getSessionHost();
     if (cachedLang === code) return;
     cachedLang = code;
     try { localStorage.setItem(STORAGE_KEY, code); } catch (_) {}
@@ -1040,6 +1066,8 @@ export function onLangChange(handler) {
         // this module. Both must read the language selected by either UI.
         if (!SUPPORTED.includes(e.detail)) return;
         cachedLang = e.detail;
+        chosenLang = e.detail;
+        cachedForHost = getSessionHost();
         handler(e.detail);
     };
     window.addEventListener('voznja:lang-changed', wrapper);

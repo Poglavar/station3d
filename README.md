@@ -219,7 +219,7 @@ The common entry points are:
 | Method | Purpose |
 | --- | --- |
 | `configureWorld(options)` | Select the data service, bounds, attribution and world profile. |
-| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability development-overlay policy and optional `explorerControls` for free roam. |
+| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability, development-overlay policy, optional `explorerControls` for free roam and the starting `language` (`'en'` or `'hr'`; a visitor's own choice or a `?lang=` link still wins, and without it the interface starts in Croatian). |
 | `ready()` / `preload()` | Load the full runtime without opening a session. |
 | `open(lat, lon, name?, options?)` | Open a static 3D inspection view. |
 | `openWalk(lat, lon, options?)` | Start a first-person walking session. `{ plannedBuildings: true }` also shows the world's planned buildings around the start (see `worldProfile.plannedBuildings` in the provider contract); N cycles them solid, glass, hidden. At a building's street door, E enters it: its floor plans when the world offers them (`worldProfile.buildingInteriors`), else an empty shell. A planned building with plans is entered the same way at its street door or from a balcony, on the storey the walker stands at. Inside, E at a lift door rides it to another storey. `{ radio: true }` starts the world's radio station (`worldProfile.radio`), which the header button also turns on and off. |

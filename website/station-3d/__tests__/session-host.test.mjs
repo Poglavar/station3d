@@ -58,12 +58,14 @@ test('host configuration is immutable and preserves only supported callbacks', (
             foreground: '#f8fafc',
             accent: '#38bdf8',
         },
+        language: null,
         devOverlays: false,
         campaigns: false,
     });
     assert.equal(Object.isFrozen(host), true);
     assert.equal(Object.isFrozen(host.loadingScreen), true);
     assert.equal(getSessionHost(), host);
+    assert.equal(configureSessionHost({ language: ' EN ' }).language, 'en');
 });
 
 test('loading-screen branding is optional and empty values collapse to null', () => {

@@ -47,3 +47,74 @@ test('a fresh profile falls back to Croatian, and an English browser still gets 
     assert.match(fallback, /parseLanguageOverride/, 'but a ?lang= link still wins');
     assert.match(fallback, /localStorage\.getItem\(STORAGE_KEY\)/, 'and so does a saved choice');
 });
+
+// Each test gets its own instance of the language module (its cache is module state) on a
+// minimal page; the session host module is shared, as it is inside one engine build.
+async function freshLanguageModule(tag, search = '') {
+    globalThis.window = new EventTarget();
+    window.location = { search };
+    const source = new URL('../core/i18n.js', import.meta.url);
+    source.search = tag;
+    return import(source.href);
+}
+
+test('a host names the language its visitors start in', async (t) => {
+    const previousWindow = globalThis.window;
+    const { configureSessionHost } = await import('../core/session-host.js');
+    t.after(() => { globalThis.window = previousWindow; configureSessionHost(); });
+
+    configureSessionHost({ name: 'English product', language: 'EN' });
+    const english = await freshLanguageModule('host-default-en');
+    assert.equal(english.getLang(), 'en');
+    assert.equal(english.t('explorer.campaign'), 'Campaign');
+
+    configureSessionHost({ name: 'No preference' });
+    const unset = await freshLanguageModule('host-default-unset');
+    assert.equal(unset.getLang(), 'hr', 'without a host language the built-in default applies');
+});
+
+test('a link and the visitor\'s own choice outrank the host language', async (t) => {
+    const previousWindow = globalThis.window;
+    const { configureSessionHost } = await import('../core/session-host.js');
+    t.after(() => { globalThis.window = previousWindow; configureSessionHost(); });
+
+    configureSessionHost({ language: 'en' });
+    const linked = await freshLanguageModule('host-vs-link', '?lang=hr');
+    assert.equal(linked.getLang(), 'hr', 'a ?lang= link wins');
+
+    const toggled = await freshLanguageModule('host-vs-toggle');
+    assert.equal(toggled.getLang(), 'en');
+    toggled.setLang('hr');
+    assert.equal(toggled.getLang(), 'hr');
+    // The host is configured again (a second product view on the same page).
+    configureSessionHost({ language: 'en' });
+    assert.equal(toggled.getLang(), 'hr', 'the visitor\'s choice survives a host reconfiguration');
+});
+
+test('a host configured after the first lookup still gets its language', async (t) => {
+    const previousWindow = globalThis.window;
+    const { configureSessionHost } = await import('../core/session-host.js');
+    t.after(() => { globalThis.window = previousWindow; configureSessionHost(); });
+
+    configureSessionHost();
+    const late = await freshLanguageModule('host-configured-late');
+    assert.equal(late.getLang(), 'hr');
+    configureSessionHost({ language: 'en' });
+    assert.equal(late.getLang(), 'en');
+});
+
+test('a host language the engine does not carry is reported and ignored', async (t) => {
+    const previousWindow = globalThis.window;
+    const originalWarn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.join(' '));
+    const { configureSessionHost } = await import('../core/session-host.js');
+    t.after(() => { globalThis.window = previousWindow; console.warn = originalWarn; configureSessionHost(); });
+
+    configureSessionHost({ language: 'de' });
+    const unavailable = await freshLanguageModule('host-unavailable');
+    assert.equal(unavailable.getLang(), 'hr');
+    assert.equal(unavailable.getLang(), 'hr');
+    assert.equal(warnings.length, 1, 'reported once, not on every lookup');
+    assert.match(warnings[0], /"de" is not available \(en, hr\)/);
+});
