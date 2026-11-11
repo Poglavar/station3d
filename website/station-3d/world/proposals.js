@@ -316,6 +316,11 @@ function consensusApiBase() {
             return override.replace(/\/+$/, '');
         }
     }
+    // A product names its own proposal backend through
+    // configureWorld({ proposals: { apiBaseUrl } }). The built-in addresses
+    // below remain for hosts that have not.
+    const configured = getWorldProvider().proposals?.apiBaseUrl;
+    if (configured) return configured;
     const h = (typeof window !== 'undefined' && window.location && window.location.hostname || '').toLowerCase();
     if (h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h.endsWith('.local')) {
         return 'http://localhost:3000';

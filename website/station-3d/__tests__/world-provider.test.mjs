@@ -19,6 +19,10 @@ test('default world provider is neutral, immutable, and same-origin', () => {
         bounds: null,
         realityMeshEndpoint: null,
         worldProfile: null,
+        photoreal: null,
+        proposals: null,
+        liveWeather: true,
+        telemetry: true,
     });
     assert.equal(Object.isFrozen(provider), true);
     assert.equal(Object.isFrozen(provider.attributions), true);

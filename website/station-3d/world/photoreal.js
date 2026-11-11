@@ -110,6 +110,10 @@ function loadTilesLib() {
 // block that 403s a raw Google key over Croatia).
 const DEFAULT_ION_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IjByd19iYkpMaW1yWU1aVWciLCJqdGkiOiJiNGU3YWZiMy02YjQ4LTQ3MjQtOWY2YS0yZmM2YTMyZjI5YjEiLCJpZCI6NDI0MDY3LCJzdWIiOiJwb2dsYXZhciIsImlzcyI6Imh0dHBzOi8vYXBpLmNlc2l1bS5jb20iLCJhdWQiOiJ6YWdyZWItbG9sIHBob3RvcmVhbCByZXN0cmljdGVkIDIwMjYtMTAiLCJpYXQiOjE3OTIwNjE2ODF9.ZTMHuX13FJ-HojChWk1Ip7V9gDBkRGHcACC8J_Hwopc';
 function ionToken() {
+    // A product configures its own token through configureWorld({ photoreal }).
+    // The page globals and the built-in token remain for hosts that have not.
+    const configured = getWorldProvider().photoreal?.ionToken;
+    if (configured) return configured;
     if (typeof window === 'undefined') return DEFAULT_ION_TOKEN;
     const cfg = window.__ZAGREB_RUNTIME_CONFIG__ || {};
     return window.__ION_TOKEN__ || cfg.ionToken || DEFAULT_ION_TOKEN;
@@ -121,7 +125,8 @@ function photorealSource() {
     const endpoint = getWorldProvider().realityMeshEndpoint;
     if (endpoint) return { url: new URL(endpoint, window.location.href).href, auth: { apiToken: '' } };
     const token = ionToken();
-    return token ? { auth: { apiToken: token, assetId: GOOGLE_PHOTOREALISTIC_ION_ASSET } } : null;
+    const assetId = getWorldProvider().photoreal?.assetId ?? GOOGLE_PHOTOREALISTIC_ION_ASSET;
+    return token ? { auth: { apiToken: token, assetId } } : null;
 }
 const DRACO_DECODER = window.__station3DAssetConfig?.dracoDecoderUrl
     || '/__station3d_vendor__/three/examples/jsm/libs/draco/gltf/';
@@ -3430,7 +3435,7 @@ export const photorealLayer = {
         if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLon)) return;
         const source = photorealSource();
         if (!source) {
-            console.warn('[photoreal] no tile source — configure the world\'s realityMeshEndpoint or set window.__ION_TOKEN__ to enable Google 3D Tiles');
+            console.warn('[photoreal] no tile source — configure the world\'s realityMeshEndpoint or photoreal.ionToken to enable Google 3D Tiles');
             return;
         }
 

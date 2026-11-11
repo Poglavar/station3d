@@ -1,4 +1,4 @@
-import { getWorldAttributions } from '../core/api.js';
+import { getWorldAttributions, getWorldProvider } from '../core/api.js';
 import { getSessionHost } from '../core/session-host.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { clockLabel } from '../core/time-of-day.js';
@@ -93,7 +93,9 @@ export function mountExplorerControls(close, actions, view) {
         const sources = get('[data-credits]');
         sources.replaceChildren();
         creditList(sources, [...getWorldAttributions(),
-            { name: 'Open-Meteo · ' + t('about.weather'), url: 'https://open-meteo.com/' }]);
+            // Credited only where it is used: a product can switch live weather off.
+            ...(getWorldProvider().liveWeather === false ? []
+                : [{ name: 'Open-Meteo · ' + t('about.weather'), url: 'https://open-meteo.com/' }])]);
         dismiss.setAttribute('aria-label', t('more.close'));
         get('b').textContent = view.plannedBuildingsLabel || t('more.plans');
         reflectPlan();

@@ -142,6 +142,21 @@ private service.
 An empty provider is useful for integration work but is not an OSM importer.
 Station3D does not download or preprocess a planet extract in the browser.
 
+## Services outside the provider
+
+Four things reach beyond the data API. Each has a `configureWorld` option;
+set the ones that apply to your product.
+
+| Option | Without it | With it |
+| --- | --- | --- |
+| `photoreal: { ionToken, assetId? }` | Unless `realityMeshEndpoint` is set, the photorealistic base world (`?rw`) uses a built-in Cesium ion token that is restricted to the reference product's origins, so it fails elsewhere. | Streams with your token, and your ion asset when `assetId` is given. |
+| `proposals: { apiBaseUrl }` | Proposal documents named in a link (`?proposals=`, `?plan=`) are fetched from the reference product's backend. | They are fetched from your backend. |
+| `liveWeather: false` | While a session is open, its position (five decimal places) is sent to Open-Meteo at most once every ten minutes to read the current rain. | No request is made; weather stays at its preset. |
+| `telemetry: false` or `{ url }` | Session, mode and campaign events are posted to `<apiBaseUrl>/telemetry`. | `false` sends nothing; `{ url }` posts to the sink you name. |
+
+The defaults suit the reference product. A product that embeds Station3D
+should decide each of these deliberately and say so in its privacy notice.
+
 ## Attribution and data licences
 
 Every provider/world pack owns its data attribution. Include at least the

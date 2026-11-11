@@ -21,6 +21,9 @@ try {
             terrain: { surfaceStyle: 'grass' },
         },
         attributions: [{ name: 'Synthetic Station3D demonstration data' }],
+        // The demo is self-contained: nothing about the session leaves the page.
+        liveWeather: false,
+        telemetry: false,
     });
     station3d.configureHost({
         name: 'Station3D demo',

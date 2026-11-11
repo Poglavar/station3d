@@ -751,6 +751,7 @@
     "__tests__/weighted-choice.test.mjs",
     "__tests__/world-coverage.test.mjs",
     "__tests__/world-profile-defaults.test.mjs",
+    "__tests__/world-provider-options.test.mjs",
     "__tests__/world-provider-validation.test.mjs",
     "__tests__/world-provider.test.mjs",
     "__tests__/world-ready.test.mjs",

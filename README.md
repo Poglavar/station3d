@@ -278,6 +278,10 @@ The browser dispatches these integration events:
 | `attributions` | Array of `{name, url?, license?, licenseUrl?}` records. |
 | `realityMeshEndpoint` | Optional address that names the photo world's 3D tileset; see [Provider contract](docs/provider-contract.md#photo-world-tileset). |
 | `worldProfile` | Rendering/data capabilities for this world. |
+| `photoreal` | Optional `{ ionToken, assetId? }`: Cesium ion credentials for the photorealistic base world, used when no `realityMeshEndpoint` is set. |
+| `proposals` | Optional `{ apiBaseUrl }`: the backend that serves proposal documents. |
+| `liveWeather` | `false` switches live weather off, so no position is sent to the weather service. |
+| `telemetry` | `false` sends no diagnostics; `{ url }` names your own sink. |
 
 The neutral profile uses Overture-style buildings, a grass surface, water,
 far buildings and API-backed decor. Override only capabilities your provider
