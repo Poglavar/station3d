@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import * as Three from 'three';
+import { createSolarClock, resolveSolarSite } from '../core/solar-site.js';
 
 function skyHarness(){
  const gradients=[];
@@ -13,7 +14,7 @@ function skyHarness(){
  const scene={fog:new Three.Fog(0,0,1200)};
  const THREE={...Three,PMREMGenerator:class{compileEquirectangularShader(){}fromEquirectangular(){return{texture:{},dispose(){}};}}};
  const source=readFileSync(new URL('../scene/sky.js',import.meta.url),'utf8').replace(/^import[\s\S]*?;\s*$/gm,'').replace(/\bexport /g,'');
- const context=vm.createContext({THREE,scene,renderer:{},sun:{intensity:1},fill:{intensity:1},ambient:{intensity:1},window:{location:{search:''}},document:{createElement:()=>({width:512,height:256,getContext:()=>ctx})},parseTimeOfDayOverride:()=>null,getRainIntensity:()=>0,setBuildingNightMode(){},setCarNightMode(){},setTramNightMode(){},setStreetLampNightMode(){}});
+ const context=vm.createContext({THREE,scene,renderer:{},sun:{intensity:1},fill:{intensity:1},ambient:{intensity:1},window:{location:{search:''}},document:{createElement:()=>({width:512,height:256,getContext:()=>ctx})},parseTimeOfDayOverride:()=>null,getLocation:()=>({}),createSolarClock,resolveSolarSite,getRainIntensity:()=>0,setBuildingNightMode(){},setCarNightMode(){},setTramNightMode(){},setStreetLampNightMode(){}});
  vm.runInContext(source+'\nglobalThis.api={setSceneTimeOfDayOverride,getSkyColorForHour};',context);
  return{scene,gradients,api:context.api};
 }

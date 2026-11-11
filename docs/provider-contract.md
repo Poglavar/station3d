@@ -83,6 +83,7 @@ The neutral profile currently recognizes these common capability fields:
 | `terrain.source` | provider-defined key | Selects a terrain source passed to `/terrain/grid`. |
 | `naturalGround` | sizing/style object | Controls the natural-ground ring. |
 | `urbanGround` | sizing object | Controls the near urban composite. |
+| `solar` | `{ latitude, longitude, timeZone }` | The site the sky's clock, sunrise and sunset are computed for: degrees and an IANA time zone, all three required. Without it a built-in site in central Europe is used, whatever the world's location. |
 
 Do not advertise a capability that the data service cannot answer. Optional
 visual systems should be disabled explicitly rather than returning invented

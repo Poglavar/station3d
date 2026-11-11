@@ -612,6 +612,7 @@
     "__tests__/sky-fog-colour.test.mjs",
     "__tests__/sky-real-clock.test.mjs",
     "__tests__/sliding-door-motion.test.mjs",
+    "__tests__/solar-site.test.mjs",
     "__tests__/source-entity-data.test.mjs",
     "__tests__/special-vehicle-audio-mix.test.mjs",
     "__tests__/special-vehicle-publication.test.mjs",
