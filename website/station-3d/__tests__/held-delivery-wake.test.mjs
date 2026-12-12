@@ -86,6 +86,33 @@ test('without a wake a stationary session never delivers held tiles; with it the
     }
 });
 
+test('a refilled corridor advances even when new deliveries outnumber the drained batch', async () => {
+    const { session, source, delivered, close } = createFixture();
+    const keys = ['roads:curbs'];
+    let published = 0, wakes = 0;
+    const wake = createHeldDeliveryWake({
+        countHeld: () => session.heldSourceDeliveries(keys),
+        countFinished: () => session.finishedSourceCallbacks(keys),
+        isIdle: () => true, publishedCount: () => published, wake: () => wakes++,
+    });
+    try {
+        await runGeneration(session, keys[0]);
+        source.fetchTile(1, 0); source.pumpFetchQueue();
+        await waitFor(() => source.pendingCallbacks.size === 1);
+        assert.equal(wake.onFrame(), true);
+        await runGeneration(session, keys[0]);
+        published++;
+        assert.deepEqual(delivered, ['1_0']);
+        source.fetchTile(2, 0); source.fetchTile(3, 0); source.pumpFetchQueue();
+        await waitFor(() => source.pendingCallbacks.size === 2);
+        assert.equal(session.finishedSourceCallbacks(keys), 1);
+        assert.equal(wake.onFrame(), true, 'a larger queue can be real progress');
+        published++;
+        assert.equal(wake.onFrame(), false, 'a publication that finishes nothing still latches');
+        assert.equal(wakes, 2);
+    } finally { close(); }
+});
+
 test('the wake only fires when idle and stops on a publication that makes no progress', () => {
     let idle = false, held = 3, published = 5, wakes = 0;
     const wake = createHeldDeliveryWake({ countHeld: () => held, isIdle: () => idle,

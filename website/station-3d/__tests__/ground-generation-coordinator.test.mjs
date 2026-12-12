@@ -13,6 +13,7 @@ function harness(t, behavior = {}) {
         ...(behavior.admit ? { admit: behavior.admit } : {}),
         ...(behavior.windowMoveM === undefined ? {} : { windowMoveM: behavior.windowMoveM }),
         ...(behavior.priorityFamilies === undefined ? {} : { priorityFamilies: behavior.priorityFamilies }),
+        priorityCompanions: behavior.priorityCompanions,
         ...(behavior.preemptForPriority === undefined ? {} : { preemptForPriority: behavior.preemptForPriority }),
         ...(behavior.deferNonPriority === undefined ? {} : { deferNonPriority: behavior.deferNonPriority }),
         ...(behavior.onPublished === undefined ? {} : { onPublished: behavior.onPublished }),
@@ -139,6 +140,40 @@ test('a priority terrain revision is coalesced with its residency window', async
     assert.deepEqual(captured, [['bootstrap'], ['terrain-window', 'terrain']]);
     assert.equal(h.coordinator.snapshot().pending, 1, 'unrelated road work remains a successor');
     assert.deepEqual(h.coordinator.snapshot().lastPublication.families, ['terrain-window', 'terrain']);
+});
+
+test('only a physical admission absorbs dirty curb keys through its seal', async t => {
+    const captured = [];
+    const h = harness(t, {
+        priorityFamilies: ['terrain-window', 'roads'],
+        priorityCompanions: { roads: ['curbs'] },
+        admit({ changes }) {
+            if (changes.some(change => change.family === 'roads')) {
+                h.coordinator.invalidate('curbs', { keys: ['2_0'] });
+            }
+            return {};
+        },
+        prepareSteps: function* ({ changes, generation }) {
+            captured.push(changes.map(({ family, keys }) => [family, ...keys]));
+            const ticket = h.registry.begin({ key: `coalesced:${generation}`, generation });
+            return { entries: [{ ticket, clear: true, commit() {}, rollback() {}, discard() {} }],
+                isCurrent: () => true, finalize: () => true, discard() {} };
+        },
+    });
+    const publish = async () => { h.pump(); h.boundary.publishReady(); await Promise.resolve(); };
+    h.coordinator.invalidate('bootstrap'); h.coordinator.onFrame({}); await publish();
+    h.coordinator.invalidate('curbs', { keys: ['1_0'] });
+    h.coordinator.invalidate('terrain-window'); h.coordinator.onFrame({}); await publish();
+    h.coordinator.invalidate('roads', { keys: ['0_0'] }); h.coordinator.onFrame({});
+    h.coordinator.invalidate('curbs', { keys: ['3_0'] });
+    await publish();
+    assert.equal(h.coordinator.snapshot().pending, 1);
+    h.coordinator.onFrame({}); await publish();
+    assert.deepEqual(captured, [
+        [['bootstrap']], [['terrain-window']],
+        [['curbs', '1_0', '2_0'], ['roads', '0_0']], [['curbs', '3_0']],
+    ]);
+    assert.equal(h.coordinator.isSettled(), true);
 });
 
 test('high-speed policy defers physical source work but still admits priority residency', async t => {

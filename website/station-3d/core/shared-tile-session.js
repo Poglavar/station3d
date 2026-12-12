@@ -1162,7 +1162,7 @@ class SharedTileSource {
             });
     }
 
-    evictOutsideRing(cx, cz) {
+    evictOutsideRing(cx, cz, expiryLeadMs = 0) {
         // Removing a tile tells every subscriber to tear down its meshes and
         // GPU resources synchronously. Long country-scale drives cannot wait
         // for a stationary frame that may never arrive, so eviction runs while
@@ -1189,7 +1189,7 @@ class SharedTileSource {
             // discarded instead of consuming build/publication time.
             if (entry && entry.status !== 'loaded') return true;
             const leftAtMs = this.aheadLeftAtMs.get(tileKey);
-            if (withinAheadGrace(leftAtMs, graceNowMs, {
+            if (withinAheadGrace(leftAtMs, graceNowMs + expiryLeadMs, {
                 graceMs: this.aheadGraceMs,
                 heldCount: this.aheadLeftAtMs.size,
                 maxHeld: this.aheadGraceMaxTiles,
@@ -1762,16 +1762,17 @@ export function createSharedTileSession({
             }
             return source;
         },
-        reconcileSourceWindows(keys) {
+        reconcileSourceWindows(keys, expiryLeadMs = 0) {
             if (!Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length) {
                 throw new TypeError('Source reconciliation requires unique source keys');
             }
+            if (!Number.isFinite(expiryLeadMs) || expiryLeadMs < 0) throw new RangeError('Invalid source expiry lead');
             const selected = keys.map(key => sources.get(key));
             if (selected.some(source => !source)) throw new TypeError('Source reconciliation requires existing sources');
             let ready = true;
             for (const source of selected) {
                 if (source.lastTx === null || source.lastTz === null) continue;
-                if (!source.evictOutsideRing(source.lastTx, source.lastTz)) ready = false;
+                if (!source.evictOutsideRing(source.lastTx, source.lastTz, expiryLeadMs)) ready = false;
             }
             return ready;
         },
@@ -1803,6 +1804,16 @@ export function createSharedTileSession({
             let held = 0;
             for (const key of keys) held += sources.get(key)?.heldDeliveryCount() || 0;
             return held;
+        },
+        finishedSourceCallbacks(keys) {
+            let finished = 0;
+            for (const key of keys) {
+                const source = sources.get(key);
+                // Every issued sequence is pending until its one-shot
+                // finish, including callbacks retired by eviction.
+                if (source) finished += source.nextCallbackSequence - source.pendingCallbacks.size;
+            }
+            return finished;
         },
         capturePrioritySourceTileKeys(sourceKey, options) {
             const source = sources.get(sourceKey);

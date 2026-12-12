@@ -4,6 +4,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    attachBuildingPreview, dropBuildingPreview, offerBuildingPreview,
     publishDetailedTile,
     setDetailed, isDetailed, onDetailedChange, resetDetailed, _resetForTest,
     setDetailedTile, isDetailedTile, isDetailedTileAtLocal, onDetailedTileChange,
@@ -11,6 +12,33 @@ import {
 import { DETAILED_BUILDING_TILE_M } from '../core/tile-stream.js';
 
 beforeEach(() => _resetForTest());
+
+test('one preview stays visual-only through publication, cancellation and reset', () => {
+    const retired = [], offers = [];
+    const off = attachBuildingPreview(key => {
+        offers.push(key);
+        return () => retired.push([key, isDetailedTile(key), isDetailed(42)]);
+    });
+    offerBuildingPreview('0_0', []);
+    assert.equal(isDetailed(42), false);
+    assert.equal(isDetailedTile('0_0'), false);
+    offerBuildingPreview('1_0', []);
+    dropBuildingPreview('1_0');
+    assert.deepEqual(retired, []);
+    publishDetailedTile('0_0', [42]);
+    offerBuildingPreview('0_0', []);
+    offerBuildingPreview('1_0', []);
+    setDetailedTile('1_0', false); // eviction before ever reaching the gate
+    offerBuildingPreview('2_0', []);
+    resetDetailed();
+    offerBuildingPreview('3_0', []);
+    off();
+    offerBuildingPreview('4_0', []);
+    assert.deepEqual(offers, ['0_0', '1_0', '2_0', '3_0']);
+    assert.deepEqual(retired, [
+        ['0_0', true, true], ['1_0', false, true], ['2_0', false, true], ['3_0', false, false],
+    ]);
+});
 
 test('setDetailed flips membership and fires listeners with the transition', () => {
     const events = [];

@@ -159,6 +159,35 @@ test('flight construction shares ground frames without taking the surface reserv
     });
 });
 
+test('a flight approach retains the split briefly on foot and never carries into another mode', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 300, 6, 'surface', 12, true);
+        env.queue('buildings', 'near', 0.25, 300, 6, 'default', 1, false, true);
+        const next = (ms, options = {}) => {
+            noteFrameChunkSceneWork(3);
+            return env.next(ms, reverse, { walkMode: true, ...options }).queues.map(q => q.processedItems);
+        };
+        const approach = { airborneWalk: true, flightApproach: true };
+        assert.deepEqual(next(0, approach), [24, 8]);
+        assert.deepEqual(next(10), [48, 16]);
+        env.spend(12001);
+        assert.deepEqual(next(0), [72, 24], 'a slow ground pass still shares while both queues need it');
+        env.spend(12001);
+        assert.deepEqual(next(0), [96, 24]);
+        assert.deepEqual(next(0, approach), [120, 32]);
+        assert.deepEqual(next(0, { walkMode: false }), [144, 32]);
+        assert.deepEqual(next(0), [168, 32]);
+    });
+});
+
+test('a landing without competing construction immediately uses the ordinary budget', () => frames(env => {
+    env.queue('ground', 'near', 0.25, 100, 6, 'surface', 12, true);
+    env.next(0, false, { airborneWalk: true, flightApproach: true, walkMode: true });
+    const snapshot = env.next(0, false, { walkMode: true });
+    assert.equal(snapshot.totalBudgetMs, 10);
+    assert.equal(snapshot.spentByClass.near, 6);
+}));
+
 test('ordinary near work borrows the whole allowance when surface construction is idle', () => frames(env => {
     env.queue('buildings', 'near', 1, 20, 6);
     const snapshot = env.next(0);

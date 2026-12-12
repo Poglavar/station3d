@@ -13,6 +13,38 @@ import { tileIndex } from '../core/tile-stream.js';
 const detailedIds = new Set();
 const listeners = new Set();   // (objectId: number, isDetailed: boolean) => void
 
+// One optional visual bridge for the session. It never writes either
+// detailed membership set and never participates in readiness.
+let previewBuilder = null, preview = null;
+
+export function attachBuildingPreview(build) {
+    dropBuildingPreview();
+    previewBuilder = build;
+    return () => {
+        if (previewBuilder !== build) return;
+        previewBuilder = null;
+        dropBuildingPreview();
+    };
+}
+
+export function offerBuildingPreview(tileKey, features) {
+    if (!previewBuilder || preview || isDetailedTile(tileKey)) return;
+    try {
+        const release = previewBuilder(tileKey, features);
+        if (release) preview = { tileKey, release };
+    } catch (error) {
+        console.warn('[building-lod-registry] preview unavailable', error);
+    }
+}
+
+export function dropBuildingPreview(tileKey = null) {
+    if (!preview || (tileKey !== null && preview.tileKey !== tileKey)) return;
+    const { release } = preview;
+    preview = null;
+    try { release(); }
+    catch (error) { console.warn('[building-lod-registry] preview retirement failed', error); }
+}
+
 function notify(objectId, isDetailed) {
     for (const fn of listeners) {
         try {
@@ -67,6 +99,7 @@ function notifyTile(tileKey, isBuilt) {
 
 export function setDetailedTile(tileKey, isBuilt) {
     if (tileKey == null) return;
+    dropBuildingPreview(tileKey);
     const had = detailedTiles.has(tileKey);
     if (isBuilt === had) return;
     if (isBuilt) detailedTiles.add(tileKey);
@@ -112,6 +145,7 @@ export function publishDetailedTile(
     // last cannot re-show anything inside the now-detailed tile.
     for (const objectId of added) notify(objectId, true);
     if (tileChanged) notifyTile(key, true);
+    dropBuildingPreview(key);
     for (const objectId of removed) notify(objectId, false);
 }
 
@@ -137,6 +171,7 @@ export function onDetailedTileChange(fn) {
 // The detailed layer cleared everything (session teardown / clearBuildings):
 // every building is no longer detailed, so re-show them all in the far layer.
 export function resetDetailed() {
+    dropBuildingPreview();
     if (detailedIds.size > 0) {
         const cleared = [...detailedIds];
         detailedIds.clear();
@@ -151,6 +186,8 @@ export function resetDetailed() {
 
 // Test-only: drop all listeners and state so cases start from a clean slate.
 export function _resetForTest() {
+    previewBuilder = null;
+    dropBuildingPreview();
     detailedIds.clear();
     listeners.clear();
     detailedTiles.clear();

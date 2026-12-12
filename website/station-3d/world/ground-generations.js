@@ -10,7 +10,7 @@ import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
 import { groundGenerationScope, reusesPublishedRailConstruction } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
 import { prepareGroundConsumerSteps } from '../core/ground-consumer-preparation.js';
-import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
+import { createFrameChunkQueue, frameChunkFlightArrivalActive, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
     FRAME_CHUNK_WAIT_ITEM } from '../core/frame-chunk-queue.js';
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
 import { prepareTerrainCutoutTilesSteps } from '../core/terrain-cutout-tiles.js';
@@ -577,6 +577,13 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
                 }) ?? null
                 : [...initialWorldSupportTileKeys()];
             drainingSources = createGroundSourceAdmission({ session: ctx.sharedTileSession,
+                // A sealed pass retains every admitted source until it
+                // publishes. Fold imminent expiry behind the flight into this
+                // pass instead of starting another just to retire the old
+                // corridor. Keep at least 9 s of look-back grace. In-ring,
+                // predicted, pinned and dependency tiles remain protected.
+                expiryLeadMs: managed && frameChunkFlightArrivalActive()
+                    ? Math.min(6000, (coordinator.snapshot().lastPublication?.preparationMs || 0) / 2) : 0,
                 sourceKeys, firstSources: ['roads:curbs'], maxDependencyTiles: limits.curbs.maxTiles,
                 // Seal the finite requested corridor even for the bootstrap
                 // generation. A network request can already be queued/fetching
@@ -669,6 +676,9 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
         defer: FRAME_CHUNK_DEFER_ITEM, wait: FRAME_CHUNK_WAIT_ITEM,
         registry: ctx.surfacePublications, boundary: ctx.groundPublications, admit: admitSources, prepareSteps: prepare,
         windowMoveM: 400, priorityFamilies: [...windowFamilies, 'terrain', 'rails', 'roads'],
+        // Physical passes already seal curb inputs and drape the affected
+        // receivers. Include pending curb keys in that same dependency union.
+        priorityCompanions: { terrain: ['curbs'], rails: ['curbs'], roads: ['curbs'] },
         onPublished: () => {
             // Track and road geometry become visible at this same atomic
             // publication boundary. Their source queues can drain much
@@ -694,6 +704,7 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
     // and the corridor is deliberately a successor of the revealed world.
     const heldDeliveryWake = createHeldDeliveryWake({
         countHeld: () => ctx.sharedTileSession.heldSourceDeliveries?.(GROUND_ROAD_SOURCE_KEYS) || 0,
+        countFinished: () => ctx.sharedTileSession.finishedSourceCallbacks(GROUND_ROAD_SOURCE_KEYS),
         isIdle: () => managed && !drainingSources && !isWorldBuilding() && coordinator.isSettled(),
         publishedCount: () => coordinator.snapshot().published,
         wake: () => coordinator.invalidate('roads', { reason: 'held-source-deliveries' }),

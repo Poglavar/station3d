@@ -5277,6 +5277,8 @@ function cabStep() {
     noteFrameChunkObserver(local.x, local.z, {
         routeRide: !!cabState.isTrainSession && !cabState.walkMode,
         airborneWalk: !!status.walkMode && !!pose.airborne,
+        walkMode: !!status.walkMode,
+        flightApproach: !!pose.airborneFocus,
         pauseWhileMoving: !!cabState.walkMode && !sessionCapabilityEnabled(
             cabState.sessionCapabilities,
             SESSION_CAPABILITY.CONTINUOUS_STREAMING,

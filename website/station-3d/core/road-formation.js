@@ -3491,9 +3491,14 @@ export class RoadFormationModel {
         // resolves through the per-road index; the closest of the per-road
         // winners is exact because every per-id answer is that road's nearest.
         if (Array.isArray(osmIds)) {
-            const requestedIds = Array.from(
-                new Set(osmIds.map(numericId).filter(value => value != null)),
-            );
+            // Only retained, immutable curb lists may share normalization.
+            // Callers can edit and resubmit an ordinary array.
+            const cache = this._ownerQueryCache;
+            let requestedIds = cache?.ids.get(osmIds);
+            if (!requestedIds) {
+                requestedIds = Array.from(new Set(osmIds.map(numericId).filter(value => value != null)));
+                if (cache && Object.isFrozen(osmIds)) cache.ids.set(osmIds, requestedIds);
+            }
             if (requestedIds.length > 0) {
                 // A curb union can name dozens of roads. Searching each road
                 // separately makes the distant ones scan their entire length
@@ -3520,15 +3525,23 @@ export class RoadFormationModel {
     }
 
     _nearestOnOwnerSet(x, z, requestedIds) {
-        const requested = new Set(requestedIds), nearbyIds = new Set();
         // Even an absent/distant member must invalidate this answer if it
         // arrives or moves closer in a later generation.
         for (const id of requestedIds) recordGroundReadId(id);
         const cellX = Math.floor(x / INDEX_CELL_M), cellZ = Math.floor(z / INDEX_CELL_M);
-        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-            for (const segment of this._segmentIndex.get(`${cellX + dx}_${cellZ + dz}`) || []) {
-                if (requested.has(segment.osmId)) nearbyIds.add(segment.osmId);
+        // Adjacent curb vertices often occupy the same cell. Membership
+        // depends only on the captured segment grid. Keep just its last
+        // neighbourhood and still project and rank at every exact point.
+        const cache = this._ownerQueryCache;
+        let nearbyIds = cache?.nearby;
+        if (!nearbyIds || cache.x !== cellX || cache.z !== cellZ) {
+            nearbyIds = new Set();
+            for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+                for (const segment of this._segmentIndex.get(`${cellX + dx}_${cellZ + dz}`) || []) {
+                    nearbyIds.add(segment.osmId);
+                }
             }
+            if (cache) { cache.x = cellX; cache.z = cellZ; cache.nearby = nearbyIds; }
         }
         let best = null;
         // Keep caller order for equal-distance owners and use the existing
@@ -5136,6 +5149,7 @@ export class RoadFormationModel {
                 replacementTerrainCutoutRegions: () => replacementRegions,
                 _segmentsByOsmId: compiled.segmentsByOsmId,
                 _segmentIndex: compiled.segmentIndex,
+                _ownerQueryCache: { ids: new WeakMap() },
                 _ownSegmentIndex: compiled.ownSegmentIndex,
                 _surfaceIndex: new Map(),
                 _civilGroundProfileIndex: new Map(),

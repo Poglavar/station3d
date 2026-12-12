@@ -103,7 +103,13 @@ function schedulerMode() {
 let schedulerThroughputOverride = false;
 // Set per frame by noteFrameChunkObserver.
 let observerRouteRide = false;
-let observerAirborneWalk = false;
+let shareFlightBudget = false;
+let approachActive = false;
+let arrivalUntil = -Infinity;
+// Admit visual previews for the first 12 s. A physical pass can take
+// longer on slower frames. Let the queues share for up to another 12 s,
+// only while both producers are runnable, within the scene ceiling.
+const ARRIVAL_WINDOW_MS = 12000;
 
 export function setFrameChunkSchedulerThroughput(enabled) {
     schedulerThroughputOverride = enabled === true;
@@ -120,7 +126,7 @@ function currentAdaptiveBudget() {
         loading: isWorldBuilding(),
         offlineCompile: schedulerThroughputOverride,
         routeRide: observerRouteRide,
-        airborneWalk: observerAirborneWalk,
+        airborneWalk: shareFlightBudget,
     });
 }
 
@@ -165,7 +171,9 @@ export function setFrameChunkSchedulerMode(mode = null) {
 
 export function resetFrameChunkObserver() {
     observerRouteRide = false;
-    observerAirborneWalk = false;
+    shareFlightBudget = false;
+    approachActive = false;
+    arrivalUntil = -Infinity;
     observerX = Number.NaN;
     observerZ = Number.NaN;
     observerViewHeadingDeg = Number.NaN;
@@ -269,11 +277,25 @@ export function noteFrameChunkObserver(x, z, {
     viewHeadingDeg = Number.NaN,
     routeRide = false,
     airborneWalk = false,
+    walkMode = false,
+    flightApproach = false,
 } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     observerMovementGateEnabled = !!pauseWhileMoving;
     observerRouteRide = routeRide === true;
-    observerAirborneWalk = airborneWalk === true;
+    if (!walkMode || routeRide) {
+        approachActive = false;
+        arrivalUntil = -Infinity;
+    } else if (airborneWalk) {
+        approachActive ||= flightApproach;
+    } else if (approachActive) {
+        approachActive = false;
+        arrivalUntil = nowMs() + ARRIVAL_WINDOW_MS;
+    }
+    shareFlightBudget = airborneWalk === true || (
+        nowMs() < arrivalUntil + ARRIVAL_WINDOW_MS
+        && hasRunnableNearCriticalPath() && hasRunnableFlightBuild()
+    );
     // Record motion whatever the gate says. Zeroing this when the gate was off
     // made the legacy path's answer to "is the observer moving" wrong rather than
     // merely unenforced, which is the same conflation the two exported predicates
@@ -303,6 +325,10 @@ export function noteFrameChunkObserver(x, z, {
     observerMotion.note(x, z);
     lastObserverNoteMs = nowMs();
     resetAdaptiveFrame();
+}
+
+export function frameChunkFlightArrivalActive() {
+    return approachActive || nowMs() < arrivalUntil;
 }
 
 // Is the observer actually moving? A FACT about motion, with no policy in it.
@@ -448,6 +474,13 @@ function hasRunnableNearSurfaceTier() {
             && queue.workTier === 'surface'
             && queue.pendingJobs() > 0
             && queue.hasRunnableJobs()) return true;
+    }
+    return false;
+}
+
+function hasRunnableFlightBuild() {
+    for (const queue of registeredQueues) {
+        if (queue.buildDuringFlight && queue.hasRunnableJobs()) return true;
     }
     return false;
 }
@@ -720,9 +753,10 @@ export function createFrameChunkQueue({
         workClass: safeWorkClass,
         workTier: workTier === 'surface' ? 'surface' : 'default',
         criticalPath: criticalPath === true,
+        buildDuringFlight,
         // A consumer may share the existing surface/ordinary split without
         // becoming a critical producer that blocks other queues on its own.
-        admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && observerAirborneWalk),
+        admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && shareFlightBudget),
         interactiveWeight: resolveWorkWeight,
         lastProgressFrame: -Infinity,
         budgetBlocked: false,

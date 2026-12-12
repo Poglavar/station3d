@@ -4,7 +4,7 @@
 // Only a finite captured tile set is retained while those dependencies arrive.
 export function createGroundSourceAdmission({ session, sourceKeys, firstSources,
     captureDependencies, layersReady, maxDependencyTiles, drainRequested = false,
-    requestedTileKeys = null }) {
+    requestedTileKeys = null, expiryLeadMs = 0 }) {
     if (!session?.holdSources || !session?.retainSourceTiles || !session?.reconcileSourceWindows
         || !Array.isArray(sourceKeys) || !sourceKeys.length
         || new Set(sourceKeys).size !== sourceKeys.length || !Array.isArray(firstSources)
@@ -42,7 +42,7 @@ export function createGroundSourceAdmission({ session, sourceKeys, firstSources,
                     // frames. Drain already-expired membership before sealing
                     // the next one, or each bounded teardown slice gets pinned
                     // again and causes another whole ground generation.
-                    if (!session.reconcileSourceWindows([...firstSources, ...remaining])) return null;
+                    if (!session.reconcileSourceWindows([...firstSources, ...remaining], expiryLeadMs)) return null;
                     holds.push(session.holdSources(firstSources, holdOptions));
                 }
                 for (const hold of holds) hold.request?.();

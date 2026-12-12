@@ -43,6 +43,28 @@ test('large curb owner unions inspect local road segments, with the exact exhaus
     assert.ok(after < before / 8, `${before} → ${after} segment projections`);
 });
 
+test('one captured cell scan serves different curb unions without caching the winning road', () => {
+    const value = model([...union(16), line(99, [[30, 50], [60, 50]])]);
+    const read = snapshot(value);
+    const ids = Object.freeze(Array.from({ length: 16 }, (_, i) => i + 1));
+    const more = Object.freeze([...ids, 99]);
+    const index = value._segmentIndex;
+    const lookup = index.get;
+    let lookups = 0;
+    index.get = function (key) { lookups++; return lookup.call(this, key); };
+    try {
+        assert.deepEqual(read.formationAtLocal(40, 41, { osmIds: ids }), exhaustive(value, 40, 41, ids));
+        const evidence = createGroundReadEvidence();
+        const second = withGroundReadEvidence(evidence, () => read.formationAtLocal(41, 49, { osmIds: more }));
+        assert.equal(second.osmId, '99');
+        assert.deepEqual(new Set(evidence.ids), new Set(more.map(String)));
+        assert.equal(read.formationAtLocal(41, 41, { osmIds: more }).osmId, '1');
+        assert.equal(lookups, 9);
+        assert.deepEqual(read.formationAtLocal(260, 41, { osmIds: ids }), exhaustive(value, 260, 41, ids));
+        assert.equal(lookups, 18);
+    } finally { index.get = lookup; read.release(); }
+});
+
 test('multi-owner queries match exhaustive queries at cell edges, negative coordinates and distant points', () => {
     const value = model([...union(32), line(50, [[-200, -80], [200, 80]]),
         line(51, [[-160, -40], [-80, -40], [-80, 80]])]);

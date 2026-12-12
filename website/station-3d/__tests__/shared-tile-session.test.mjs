@@ -1649,6 +1649,32 @@ test('consecutive fetch failures report an outage and valid data clears it', asy
 });
 
 // --- corridor-departure grace -----------------------------------------------
+
+test('a ground seal can fold in imminent expiry only for unprotected former corridor tiles', () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 1, anchorLon: 2, fetchController: controller });
+    const source = session.getSource({ key: 'roads', ring: 0, keepRing: 1, loadPayload: async () => ({ features: [] }) });
+    try {
+        source.lastTx = 0;
+        source.lastTz = 0;
+        const now = performance.now();
+        for (const key of ['0_0', '2_0', '3_0', '4_0', '5_0', '6_0']) {
+            source.tiles.set(key, { status: 'loaded' });
+            source.aheadLeftAtMs.set(key, now - 12000);
+        }
+        source.aheadTileKeys.add('2_0');
+        source.pinnedTileKeys.add('3_0');
+        source.dependencyTileKeys.set('4_0', 1);
+        source.aheadLeftAtMs.set('5_0', now - 1000);
+        assert.throws(() => session.reconcileSourceWindows(['roads'], NaN), RangeError);
+        session.reconcileSourceWindows(['roads']);
+        assert.equal(source.tiles.size, 6);
+        session.reconcileSourceWindows(['roads'], 5000);
+        assert.deepEqual([...source.tiles.keys()], ['0_0', '2_0', '3_0', '4_0', '5_0']);
+        assert.equal(source.aheadGraceMs, 15000);
+    } finally { controller.abort(); session.abort(); }
+});
+
 //
 // Retention beyond keepRing is corridor-shaped, so turning on the spot sweeps
 // tiles out of it. Before this, they were torn down the instant they left and

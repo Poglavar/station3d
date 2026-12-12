@@ -7,10 +7,10 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
-**Flight now brings more of the next block into view by landing.** The
-[flight and landing check](#flight-and-landing) still shows a long tail
-of ground publication and distant construction. There is no general
-time-to-settle guarantee.
+**The world settled sooner after a short flight.** In the
+[full-world arrival check](#full-world-arrival) the last ground update
+arrived 9–12 seconds after touchdown and building work finished in 14–16
+seconds. The first second still needs attention. One run hit a 165 ms frame.
 
 **The [latest walking check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
@@ -240,7 +240,8 @@ player. Advancing its road requests during flight added work in the first
 trial. Sharing the existing near allowance also delayed ground preparation.
 Flight now allows up to two additional milliseconds under the existing
 scene ceiling and leaves three quarters of the shared slice for surfaces.
-Landing restores ordinary scheduling. Each queue sort samples a job's
+The [arrival follow-up](#full-world-arrival) extends this split beyond
+touchdown when both queues need it. Each queue sort samples a job's
 priority once, and buildings reuse that view score until the next view.
 
 Of 116 local indexed tile manifests, 38 had only survey meshes and stated
@@ -255,6 +256,54 @@ synchronous preparation took 4.32–20.82 ms in the same harness. Positions,
 colours, normals and lifted walk indexes matched exactly. Total CPU cost
 overlaps. Publication, batching and WebGL remain outside that measurement,
 so it cannot establish a replacement time for the reported 209 ms item.
+
+### Full-world arrival
+
+The [settling receipt](../../performance/station3d/flight-settling-2026-12-12.summary.json)
+compares three flights on `8bdf16a` with two on the final build. Each flew
+180 m east in the full-world walk and landed on the same roof. Timings
+start at touchdown unless stated otherwise. The host load varied and the
+local recording had live fallback. Treat the ranges as route diagnostics.
+
+| Measure | Previous | Final |
+|---|---:|---:|
+| Ground publications since takeoff | 4 | 2 |
+| CPU spent fitting curbs to terrain across those passes | 1.76–1.85 s | 0.95–0.97 s |
+| Last ground publication | 14.4–17.8 s | 9.0–12.1 s |
+| Last building mesh response | 17.1–20.3 s | 9.4–11.6 s |
+| Building sources, construction and terrain checks quiet | 19.5–23.4 s | 13.7–16.1 s |
+| Frame interval p95 over the first 12 s | 22.7–23.2 ms | 21.9–25.7 ms |
+
+Road, rail and terrain passes now include pending curb changes at the point
+they seal their inputs. Later changes stay queued. Counting completed
+callbacks lets a refilling delivery queue keep moving. During approach
+and for 12 seconds after landing, the next pass can retire tiles behind
+the player up to six seconds early if their grace would expire during
+preparation. Current, predicted and pinned tiles stay protected. This may
+cost extra downloads on a quick return.
+
+Adjacent curb vertices reuse the road IDs in the last grid neighbourhood
+of an immutable road snapshot. Each point still gets an exact projection,
+including ties and dependency reads. In a separate Node check, 10,000
+queries over a 128-road union returned identical results. Median time
+across eight samples per version fell from 98.7 to 16.9 ms.
+
+After horizontal flight the scheduler can share time between ground and
+buildings for up to 24 seconds while both have work. The existing scene
+ceiling still applies. For missing horizon coverage, the engine can draw
+one block of up to 16 temporary silhouettes from surveyed footprints and
+heights already on hand. It skips uncertain ground, masked buildings,
+courtyards and multipart shapes. These visuals confer no support or
+collision readiness. Both flights sampled previews on six blocks in turn.
+Visible flags alone cannot establish how much of the screen they filled.
+
+Both final runs ended with 1,659 resident building IDs, 6,218 tree crowns,
+49 terrain tiles and no pending work or previews. No measured request
+failed. The worst frame in each landing window was 165.3 and 93.2 ms.
+The first run had six frames at or above 50 ms within 1.1 seconds of
+touchdown. The second had none in that interval. Investigate this burst
+before increasing the preview or work allowance. Longer flights,
+reversals and other movement modes still need separate comparisons.
 
 ### Startup and nearby building publication
 

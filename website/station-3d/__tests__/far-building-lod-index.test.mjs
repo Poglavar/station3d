@@ -15,6 +15,29 @@ function fixture() {
     return { index, detailed, tiles, ref, refs };
 }
 
+test('a late horizon supersedes the preview in either upload order until its last copy retires', () => {
+    for (const first of [true, false]) {
+        const f = fixture(), preview = f.ref(), a = f.ref(), b = f.ref();
+        preview.preview = true;
+        if (first) f.index.register(preview);
+        assert.equal(f.index.hasObject(a.objectId), false);
+        f.index.register(a);
+        if (!first) f.index.register(preview);
+        f.index.register(b);
+        assert.equal(f.index.hasObject(a.objectId), true);
+        assert.equal(preview.state.visible, false);
+        f.index.unregister(a);
+        assert.equal(preview.state.visible, false);
+        f.index.unregister(b);
+        assert.equal(preview.state.visible, true);
+        f.detailed.add(a.objectId); f.index.syncObject(a.objectId);
+        assert.equal(preview.state.visible, false);
+        f.index.unregister(preview);
+        f.detailed.clear(); f.index.syncObject(a.objectId);
+        assert.equal(preview.state.visible, false);
+    }
+});
+
 test('detail publication hides and restores every neighboring far copy', () => {
     const f = fixture(), a = f.ref(), b = f.ref();
     f.index.register(a); f.index.register(b);

@@ -75,7 +75,7 @@ function preparationTiming(item) {
 export function createGroundGenerationCoordinator({ queue, repeat, defer, wait = defer, registry, boundary,
     prepareSteps, admit = () => ({}), isCurrent = () => true, now = () => performance.now(), retryMs = 500,
     maxChanges = 4096, windowMoveM = 0, priorityFamilies = [], preemptForPriority = false,
-    deferNonPriority = () => false,
+    priorityCompanions = {}, deferNonPriority = () => false,
     onPublished = () => {},
     onError = error => console.error(logStamp(), '[ground:generation]', error) }) {
     if (!queue?.enqueue || !queue?.cancel || !registry?.prepareBatch || !boundary?.enqueue
@@ -88,6 +88,7 @@ export function createGroundGenerationCoordinator({ queue, repeat, defer, wait =
     }
     const ledger = createSurfaceRebuildLedger(), changes = new Map();
     const priority = new Set(priorityFamilies);
+    const companions = new Map(Object.entries(priorityCompanions));
     let revision = 0, generation = 0, active = null, closed = false, retryAt = 0;
     let published = 0, rejected = 0, preempted = 0, failed = 0, lastError = null, failedRevision = null;
     let blockedKind = null, lastPublication = null, lastFailure = null, lastRejection = null;
@@ -328,12 +329,18 @@ export function createGroundGenerationCoordinator({ queue, repeat, defer, wait =
                 changes: selectedChanges.map(([family, change]) => ({ family, ...change })) }); }
             catch (error) { admissionError = error; }
             if (!admission && !admissionError) return;
-            const capturedEntries = selectedFamilies.length ? selectedChanges : [...changes];
+            // Read the sealed ledger, including any last synchronous delivery.
+            // Companions share a physical pass, but cannot trigger one or
+            // upgrade an independent window-only admission.
+            const selected = new Set(selectedFamilies);
+            for (const family of selectedFamilies) {
+                for (const companion of companions.get(family) || []) selected.add(companion);
+            }
+            const capturedEntries = selected.size ? [...changes].filter(([family]) => selected.has(family)) : [...changes];
             const captured = Object.freeze(capturedEntries.map(([family, change]) => Object.freeze({ family,
                 revision: ledger.requested(family), full: change.full, reason: change.reason,
                 bounds: Object.freeze([...change.bounds.values()]), keys: Object.freeze([...change.keys]) })));
-            if (selectedFamilies.length) for (const family of selectedFamilies) changes.delete(family);
-            else changes.clear();
+            for (const [family] of capturedEntries) changes.delete(family);
             const item = { changes: captured, generation: ++generation, settled: false, phase: 'admission',
                 admission,
                 startedAt: now(), preparedAt: null,

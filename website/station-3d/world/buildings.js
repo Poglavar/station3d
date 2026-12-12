@@ -48,6 +48,8 @@ import {
     PIPELINE_MESH,
 } from '../core/building-pipeline.js';
 import {
+    dropBuildingPreview,
+    offerBuildingPreview,
     publishDetailedTile,
     resetDetailed,
     setDetailed,
@@ -4077,6 +4079,12 @@ function getRoofMaterial(objectId) {
         buildingMaterials[cacheKey] = mat;
     }
     return buildingMaterials[cacheKey];
+}
+
+// A neighbouring tile may have claimed this mesh but still be waiting
+// for its aggregate gate. Don't introduce a new prism in that interval.
+export function hasBuildingDetailClaim(objectId) {
+    return loadedBuildingIds.has(objectId) || reservedBuildingIds.has(objectId);
 }
 
 function recordTileBuilding(tileKey, objectId) {
@@ -9933,6 +9941,7 @@ function enqueueTileFeatures(
                 tileBuildJobs.delete(tileKey);
             },
             onCancel: () => {
+                dropBuildingPreview(tileKey);
                 groundDependencies?.discard();
                 cancelBuildingFeatureWorkItems(workItems, 'tile-build-cancelled');
                 tileBuildJobs.delete(tileKey);
@@ -10218,6 +10227,7 @@ function attachBuildingsTileSource(buildingSource, sharedTileSession) {
                 if (!await prepareStreamedBuildingTile(tile, tileKey, request) || !current()) return;
                 tile.architectureId = architecturalPresentationKey();
                 streamedBuildingTiles.set(tileKey, tile);
+                offerBuildingPreview(tileKey, tile.preparedBuildingInput.safeFeatures);
                 return enqueueTileFeatures(features, tileKey, streetFacingFeatures, () => {
                     onCountChanged(buildingsGroup ? buildingsGroup.children.length : 0);
                 }, null, tile);

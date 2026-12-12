@@ -1933,20 +1933,27 @@ function terrainYForBuild(state, x, z, osmIds, verticalOsmIds, drapeVertex = nul
     // These arrays belong to this build's retained input. A union can contain
     // many road ids; joining the same array for every vertex copied hundreds
     // of megabytes during a single streamed curb replacement.
-    let ownerIdsKey = '';
+    let owner = null;
     if (Array.isArray(osmIds) && osmIds.length > 0) {
         const keys = state.terrainOwnerKeys ??= new WeakMap();
-        ownerIdsKey = keys.get(osmIds);
-        if (ownerIdsKey === undefined) {
-            ownerIdsKey = osmIds.join(',');
-            keys.set(osmIds, ownerIdsKey);
+        owner = keys.get(osmIds);
+        if (!owner) {
+            owner = { key: osmIds.join(','), ids: Object.freeze([...osmIds]) };
+            keys.set(osmIds, owner);
         }
+        osmIds = owner.ids;
     }
-    const ownerKey = `${heightSource}|${ownerIdsKey}`;
-    let byX = state.terrainYByOwner.get(ownerKey);
+    // Keep the map itself with the retained list. Rebuilding and hashing
+    // the long compound key at every duplicate vertex defeats the cache.
+    let byX = owner?.[heightSource];
     if (!byX) {
-        byX = new Map();
-        state.terrainYByOwner.set(ownerKey, byX);
+        const ownerKey = `${heightSource}|${owner?.key ?? ''}`;
+        byX = state.terrainYByOwner.get(ownerKey);
+        if (!byX) {
+            byX = new Map();
+            state.terrainYByOwner.set(ownerKey, byX);
+        }
+        if (owner) owner[heightSource] = byX;
     }
     let byZ = byX.get(x);
     if (!byZ) {

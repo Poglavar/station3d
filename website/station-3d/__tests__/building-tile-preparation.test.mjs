@@ -15,7 +15,7 @@ function declaration(source, name) {
 
 function fixture() {
     const repeat = Symbol('repeat');
-    const builds = [], jobs = [], indexed = [];
+    const builds = [], jobs = [], indexed = [], previews = [];
     const source = {
         subscribe(callbacks) { Object.assign(this, callbacks); },
         ensureAround() {},
@@ -34,6 +34,7 @@ function fixture() {
         FRAME_CHUNK_REPEAT_ITEM: repeat, DETAILED_BUILDING_STREAM_OPTIONS: {},
         startupTrace: { enabled: false }, architecturalPresentationKey: () => 'style',
         streamedBuildingTiles: new Map(), removeTile() {}, proposalsReady: () => Promise.resolve(),
+        offerBuildingPreview: (key, rows) => previews.push([key, rows]),
         streetFacingFetchController: new AbortController(), createTileFacadeReads: f => f,
         fetchTileStreetFacing: () => ['street'], enqueueTileFeatures: (...args) => builds.push(args[5]),
         buildQueue: {
@@ -60,7 +61,7 @@ function fixture() {
         'async function prepareStreamedBuildingTile(', 'function attachBuildingsTileSource(',
     ].map(name => declaration(near, name)).join('\n'), context);
     context.attachBuildingsTileSource({}, { getSource: () => source });
-    return { source, builds, jobs, indexed, context };
+    return { source, builds, jobs, indexed, context, previews };
 }
 
 test('one large mesh yields inside its face list and preserves the synchronous template', async () => {
@@ -91,7 +92,7 @@ test('one large mesh yields inside its face list and preserves the synchronous t
 });
 
 test('eviction during dependency wait or preparation cannot publish into a later visit', async () => {
-    const { source, jobs, builds, indexed } = fixture();
+    const { source, jobs, builds, indexed, previews } = fixture();
     const first = source.onFetch([], '0_0');
     source.onEvict('0_0');
     await first;
@@ -107,6 +108,7 @@ test('eviction during dependency wait or preparation cannot publish into a later
     await third;
     assert.equal(indexed.length, 1);
     assert.deepEqual(builds.map(tile => tile.features[0].id), ['current']);
+    assert.deepEqual(previews, [['0_0', builds[0].preparedBuildingInput.safeFeatures]]);
 });
 
 test('a budget boundary after queueing cannot lose the first aggregate completion', () => {

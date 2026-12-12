@@ -181,12 +181,17 @@ Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.
 Their tile windows are unchanged. Test this on curves and reversals.
 
-The [flight diagnostic](audit.md#flight-and-landing) shows why we need two
+The [full-world arrival diagnostic](audit.md#full-world-arrival) shows why we need two
 clocks. Measure the first credible street independently of the last ground
 publication and last detail swap. On matched full-world flights, measure
 uncovered screen area at touchdown, one second and three seconds. Compare
 the current split with a smaller flight allowance on slower hardware.
 Include a stop above the street, a reversal and an 800 m horizon crossing.
+Inspect the first second after touchdown separately. Correlate long tasks
+with road admission, frame submission, collection pauses and shader waits.
+Test a turn back 9–15 seconds after leaving the old corridor. The new
+ground pass can retire that corridor early if its grace period will expire
+during compilation. Compare return latency and repeat downloads.
 Report discarded requests, stale work and residency on the way back. Trace
 ground changes through foundation checks and count unchanged, rebuilt and
 interrupted tiles. Keep support, selection, passages and close detail as gates.
@@ -201,15 +206,14 @@ Rank known track and road continuations, maintain
 a small reserve at junctions, age deferred work and cancel stale speculation
 on reversal. Measure late pixels, extra bytes and churn on the same route.
 
-For near buildings with no coarse match, try a cheap shape from the **same**
-footprint, roof height and ground evidence. Start with one pilot block.
-Reuse the existing visibility registry, proposal carving, passages, holes
-and ownership. A preview must never establish collision readiness. Verify
-identity, picking, demolition ghosts and single coverage at each handoff.
-Show a coarse shape only when its visual error is acceptable and the
-refinement delay pays for an extra build and upload. Compare against simply
-getting the detailed object on screen sooner. Stop if swaps become more
-noticeable or if peak memory grows beyond budget.
+Keep the flight silhouette pilot at one block until a depth-tested comparison
+shows how many missing pixels it fills. Compare the same flight with the
+pilot disabled. Record time to first useful draw, upload bytes and peak
+memory. Check late horizon arrivals, mid-build evictions, close passes,
+picking, demolition ghosts, passages and border duplicates. Check that the
+first visible detailed surfaces and the complete tile gate agree on coverage.
+Require real foundation and collision readiness independently of the preview.
+Keep courtyards and multipart shapes out until the compiler preserves holes.
 
 ### 6. Qualify shared building geometry
 

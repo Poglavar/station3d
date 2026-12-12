@@ -15,7 +15,8 @@ import * as THREE from 'three';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getApiBase } from '../core/api.js';
 import { farBuildingTileSourceForLocation, getLocation } from '../core/locations.js';
-import { isFeatureDemolishedByProposalTrack, proposalsReady } from './proposals.js';
+import { getLegacyBuildingCarve, isFeatureDemolishedByProposalTrack,
+    isFeatureMaskedByProposalBuildings, proposalsReady } from './proposals.js';
 import { finiteOrNull, localToGeo } from '../core/math.js';
 import {
     createFrameChunkQueue,
@@ -23,6 +24,7 @@ import {
     FRAME_CHUNK_REPEAT_ITEM,
     FRAME_CHUNK_WAIT_ITEM,
     frameChunkObserverIsMoving,
+    frameChunkFlightArrivalActive,
 } from '../core/frame-chunk-queue.js';
 import { createFarBuildingPacketUploadTask } from '../core/far-building-packet-three.js';
 import { createFeatureCollectionJsonParseTask } from '../core/cooperative-feature-collection-json.js';
@@ -42,12 +44,15 @@ import {
     registerAuthoritativeBuildingFootprints,
     unregisterAuthoritativeBuildingFootprints,
     clearAuthoritativeBuildingFootprints,
+    hasBuildingDetailClaim,
     isBlockedBuildingObjectId,
 } from './buildings.js';
 import {
     pickFarHeightForFeature, outerRings, farFrameBudgetMs,
 } from './lod1-geometry.js';
-import { isDetailed, isDetailedTile, onDetailedChange, onDetailedTileChange } from './building-lod-registry.js';
+import { attachBuildingPreview, dropBuildingPreview, isDetailed, isDetailedTile,
+    onDetailedChange, onDetailedTileChange } from './building-lod-registry.js';
+import { flightBuildingPreview } from '../core/flight-building-preview.js';
 import { approachingHorizonTile, DETAILED_BUILDING_TILE_M, tileIndex } from '../core/tile-stream.js';
 import { classifyViewPriority, tileLocalBounds } from '../core/view-priority.js';
 import { applyFarBuildingTint } from './far-building-color.js';
@@ -85,6 +90,7 @@ let bakeShadow = null; // explicit loopback-only shadow or baked source adapter
 let subscription = null;
 let detailedUnsub = null;
 let detailedTileUnsub = null;
+let previewUnsub = null;
 let terrainChangeSubscription = null;
 let terrainReference = null;
 let renderCompiler = null;
@@ -340,8 +346,44 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
     // terrain revision. Keep the old generation until every retained prism is
     // seatable from source evidence.
     if (farFeatures.some(feature => feature.baseY === null)) return undefined;
+    return compileFarTile(features, tileKey, farFeatures, replaceExisting);
+}
+
+function previewFlightTile(nearKey, features) {
+    if (!frameChunkFlightArrivalActive() || !terrainReference?.absoluteToSceneY || !farGroup) return;
+    const [tx, tz] = nearKey.split('_').map(Number);
+    const view = classifyViewPriority(tileLocalBounds(tx, tz, DETAILED_BUILDING_TILE_M), {
+        observerX: farBuildFocusX, observerZ: farBuildFocusZ, headingDeg: farBuildHeadingDeg, fovDeg: farBuildFovDeg,
+    });
+    // Keep prisms out of close views. Limit this extra upload to one
+    // visible block between the player and the edge of the detail ring.
+    if (view.tier !== 'visible' || view.distanceSq < 100 ** 2 || view.distanceSq > 650 ** 2) return;
+    const rows = flightBuildingPreview(features, {
+        unavailable: (id, feature) => isDetailed(id) || hasBuildingDetailClaim(id) || farLodIndex.hasObject(id)
+            || isBlockedBuildingObjectId(id) || getLegacyBuildingCarve(id)
+            || isFeatureMaskedByProposalBuildings(feature),
+        owns: geometry => nearTileKeyOf(geometry) === nearKey,
+        absoluteY: z => terrainReference.absoluteToSceneY(z),
+        foundationY: farBaseY,
+    });
+    if (!rows.length) return;
+    const key = `preview:${nearKey}`;
+    const result = compileFarTile(null, key, rows, false, nearKey);
+    result.catch(() => {
+        // Compilation reports errors itself. A cancelled old job must
+        // never release a newer preview, even for the same key.
+        if (!tileJobs.has(key) && !tileRoots.has(key)) dropBuildingPreview(nearKey);
+    });
+    return () => {
+        cancelTileJob(key);
+        removeFarTileVisuals(key);
+    };
+}
+
+function compileFarTile(features, tileKey, farFeatures, replaceExisting, previewKey = null) {
     cancelTileJob(tileKey);
-    const [tileTx, tileTz] = String(tileKey).split('_').map(Number);
+    const [tileTx, tileTz] = String(previewKey ?? tileKey).split('_').map(Number);
+    const tileM = previewKey ? DETAILED_BUILDING_TILE_M : FAR_TILE_M;
     const terrainGeneration = terrainReference
         ? { reference: terrainReference, revision: terrainReference.revision }
         : null;
@@ -360,15 +402,15 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
         retire: disposeFarRoot,
         discard: disposeFarRoot,
     });
-    const tileOriginX = tileTx * FAR_TILE_M;
-    const tileOriginZ = tileTz * FAR_TILE_M;
+    const tileOriginX = tileTx * tileM;
+    const tileOriginZ = tileTz * tileM;
     const tileOrigin = localToGeo(tileOriginX, tileOriginZ, anchorLon, anchorLat);
     const requestFeatures = farFeatures.map(({ feature, farHeight, baseY }, index) => {
         const props = feature.properties || {};
         return {
             entityId: props.object_id ?? `far:${tileKey}:${index}`,
             objectId: props.object_id ?? null,
-            nearKey: nearTileKeyOf(feature.geometry),
+            nearKey: previewKey ?? nearTileKeyOf(feature.geometry),
             color: colorForUseClass(props.use_class),
             heightM: farHeight,
             baseY,
@@ -382,7 +424,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
         sourceRevision: `far:${terrainReference?.revision || 0}:${generation}`,
         generation,
         priority: classifyViewPriority(
-            tileLocalBounds(tileTx, tileTz, FAR_TILE_M),
+            tileLocalBounds(tileTx, tileTz, tileM),
             {
                 observerX: farBuildFocusX,
                 observerZ: farBuildFocusZ,
@@ -398,7 +440,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
             y: tileTz,
             originLon: tileOrigin.lon,
             originLat: tileOrigin.lat,
-            sizeM: FAR_TILE_M,
+            sizeM: tileM,
         },
         inputs: {
             anchorLon,
@@ -436,7 +478,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
             && !!farGroup
             && tileJobs.get(tileKey) === job
             && terrainStillCurrent
-            && streamedFarTiles.get(tileKey) === features;
+            && (previewKey ? !isDetailedTile(previewKey) : streamedFarTiles.get(tileKey) === features);
     };
     const discardCandidate = (reason) => {
         job.prewarm?.return?.();
@@ -461,7 +503,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
         if (startupTrace.enabled) startupTrace.tileEvent('packet-ready', 'far-buildings', tileKey);
         if (packet.primitives.length === 0) {
             publicationTicket.clear();
-            if (!replaceExisting) farTilesBuilt += 1;
+            if (!previewKey && !replaceExisting) farTilesBuilt += 1;
             return true;
         }
         job.uploadTask = createFarBuildingPacketUploadTask(packet, {
@@ -472,6 +514,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
             colorForEntity: tintFarEntity,
             visibleForEntity: refVisible,
             configureBatch: (batch, refs) => {
+                if (previewKey) for (const ref of refs) ref.preview = true;
                 if (bakedPacket) {
                     const matrix = new THREE.Matrix4();
                     for (const ref of refs) {
@@ -506,7 +549,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
             {
                 maxItemsPerFrame: 24,
                 priority: () => classifyViewPriority(
-                    tileLocalBounds(tileTx, tileTz, FAR_TILE_M),
+                    tileLocalBounds(tileTx, tileTz, tileM),
                     {
                         observerX: farBuildFocusX,
                         observerZ: farBuildFocusZ,
@@ -531,7 +574,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
                     if (result.status === 'published'
                         || result.status === 'published-with-retirement-error') {
                         job.candidateRoot = null;
-                        if (!replaceExisting) farTilesBuilt += 1;
+                        if (!previewKey && !replaceExisting) farTilesBuilt += 1;
                     }
                 },
                 onCancel: () => discardCandidate('far-building-upload-cancelled'),
@@ -713,6 +756,7 @@ export const farBuildingsLayer = {
                 // Every in-flight job carries the old terrain revision. Even
                 // an interrupted tile outside the changed area needs a retry:
                 // its source can already be loaded with no published root.
+                dropBuildingPreview();
                 const interrupted = new Set(tileJobs.keys());
                 for (const tileKey of interrupted) cancelTileJob(tileKey);
                 queueTerrainFarRebuild(change, interrupted);
@@ -724,6 +768,7 @@ export const farBuildingsLayer = {
         if (!material) material = new THREE.MeshLambertMaterial({ color: 0xffffff });
         detailedUnsub = onDetailedChange(onDetailed);
         detailedTileUnsub = onDetailedTileChange(onDetailedTile);
+        if (!bakeShadow) previewUnsub = attachBuildingPreview(previewFlightTile);
         // Endpoint follows the location, mirroring the detailed layer: a region
         // with resolved heights gets them out here too, so a building does not
         // change size at the hand-off.
@@ -801,6 +846,8 @@ export const farBuildingsLayer = {
     },
     endSession() {
         enabled = false;
+        previewUnsub?.();
+        previewUnsub = null;
         bakeShadow = null;
         terrainChangeSubscription?.();
         terrainChangeSubscription = null;

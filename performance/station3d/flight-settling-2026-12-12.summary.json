@@ -1,0 +1,1867 @@
+{
+  "date": "2026-12-12",
+  "status": "diagnostic, variable host and network load",
+  "baseline": "8bdf16a",
+  "variants": [
+    {
+      "change": "baseline 8bdf16a",
+      "tarballSha256": "7c5d6f6cfc9df5464a24678e4658ff8ced9d132f620e3ce0472c549f294fbaf9"
+    },
+    {
+      "change": "coalesced physical pass",
+      "tarballSha256": "3ba043601b04f41666043fc6cf0e06de5808fee608b0222a402a4be9eb7c0711"
+    },
+    {
+      "change": "plus 12 s arrival allowance",
+      "tarballSha256": "2479fbc84e834b53975cb1edaba03174e0fdd33774c64f503df5401ba44ecd84"
+    },
+    {
+      "change": "plus one preview block, route interrupted",
+      "tarballSha256": "d090f482bf8d7a1113293b4d6f98b5e4ad57d19638e76a71684c502d3c4f2f9f"
+    },
+    {
+      "change": "plus progress watermark",
+      "tarballSha256": "eb3fac8328d19760d6f9cee14135db6d6b32ad2c60230cc1e6513634b3f92812"
+    },
+    {
+      "change": "plus projected grace expiry",
+      "tarballSha256": "32f7e51394c3393d5741fa29a876a8d34f8f8e54af81db79582ddd46102061fa"
+    },
+    {
+      "change": "plus retained curb lookup and detail claims",
+      "tarballSha256": "0945350f37eeb9ae70bd3e712bf34648d1da6250a9c2afe8e06470506a1fa979"
+    },
+    {
+      "change": "final, share while contended up to 24 s",
+      "tarballSha256": "3ae62064a0f5671ba22022085b8f583b52ee5aa991a5f00c39edb0e80c45b546"
+    }
+  ],
+  "method": [
+    "Headed Chrome, walk with indexed mesh data and full-world profile, recorded tiles with live fallback. Local exact tarball installs via station3d-vendor. Ordered trials, warmup until no pending work. Rise 3 s, turn east, fly to 180 m or the 14.5 s cutoff, release controls. Record until 20 consecutive idle samples or 103 s. From groundNew4 onward, reassert held keys at sample time to survive focus changes.",
+    "Sample about every 250 ms. Durations relative to first grounded frame except keyReleaseMs and landMs. Quiet time is first sample after last active tile, waiting aggregate, terrain recheck or open building source tile. Last mesh response includes parts. Ground excludes the publication already present at takeoff. CPU sums use rounded phase measurements. Held counts and preview samples were added during iteration. Absent held counts are null.",
+    "IDs at first landing sample and end are resident, including retained tiles. Draw batches at touchdown, +3 s and end use aggregate bounding sphere edge distances below 100 m, 100 to 300 m, farther, then close facade meshes. Preview counts by block are distinct visible instance flags. Spans are last minus first observation. These are not depth-tested pixels. Landing frame metrics cover 12 s. No isolated GPU timing or host qualification.",
+    "Do not generalize elapsed times to unmeasured devices or session types. groundNew3 lost flight input and landed short. groundNew5 saw a 266 ms frame while the host was busy. Intermediate variants and focus changes are retained.",
+    "Landing spikes give frame end offset from touchdown and duration in ms for every interval at least 50 ms in the first 12 s. Settled frame statistics use the last 3.5 s of the idle tail. These are animation frame intervals. No per-run machine contention ratio was captured."
+  ],
+  "ownerSearch": {
+    "method": "Node, 128 owners in a 16 by 8 grid with 240 m spacing and 24 four-metre segments per road. Compare immutable snapshots at 100 consecutive points per road for the first 100 roads. Warm both, compare every returned field, then time four ABBA rounds. Includes result allocation. The browser route also has smaller unions and other work.",
+    "queries": 10000,
+    "ids": 128,
+    "deepEqual": true,
+    "ms": {
+      "before": [
+        100.39,
+        90.04,
+        110.24,
+        92.42,
+        97.09,
+        118.14,
+        127.73,
+        95.34
+      ],
+      "after": [
+        18.41,
+        16.87,
+        15.23,
+        15.29,
+        15.75,
+        16.86,
+        20.09,
+        17.64
+      ]
+    }
+  },
+  "runs": [
+    {
+      "name": "groundBase",
+      "focusedAtEnd": false,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10215,
+      "landMs": 16849,
+      "sampleLagMs": 219,
+      "ids": [
+        1521,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          35,
+          48,
+          6
+        ],
+        [
+          44,
+          35,
+          48,
+          6
+        ],
+        [
+          47,
+          46,
+          217,
+          6
+        ]
+      ],
+      "groundPublished": [
+        7,
+        10
+      ],
+      "groundFinalMs": 14435,
+      "buildingsQuietMs": 19501,
+      "lastVisibleWorkClearedMs": 19247,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1136,
+        "p50": 14,
+        "p95": 23.5,
+        "p99": 39.9,
+        "max": 74.3,
+        "over50": 4
+      },
+      "landingFrameMs": {
+        "frames": 787,
+        "p50": 14.1,
+        "p95": 23.2,
+        "p99": 36.5,
+        "max": 68.7,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 17074,
+      "httpErrorsDuringMove": 0,
+      "variant": 0,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": null,
+      "heldAtEnd": null,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 7,
+          "publishedFromLandingMs": -1581,
+          "families": [
+            "roads",
+            "rails"
+          ],
+          "elapsedMs": 10194,
+          "cpuMs": 2127,
+          "schedulerMs": 7134,
+          "readinessMs": 892,
+          "curbDrapeMs": 488
+        },
+        {
+          "generation": 8,
+          "publishedFromLandingMs": 6662,
+          "families": [
+            "roads",
+            "rails"
+          ],
+          "elapsedMs": 7043,
+          "cpuMs": 1589,
+          "schedulerMs": 4591,
+          "readinessMs": 839,
+          "curbDrapeMs": 474
+        },
+        {
+          "generation": 9,
+          "publishedFromLandingMs": 11313,
+          "families": [
+            "roads"
+          ],
+          "elapsedMs": 4604,
+          "cpuMs": 789,
+          "schedulerMs": 3179,
+          "readinessMs": 604,
+          "curbDrapeMs": 149
+        },
+        {
+          "generation": 10,
+          "publishedFromLandingMs": 14435,
+          "families": [
+            "curbs"
+          ],
+          "elapsedMs": 3156,
+          "cpuMs": 788,
+          "schedulerMs": 2346,
+          "readinessMs": 0,
+          "curbDrapeMs": 646
+        }
+      ],
+      "groundCpuMs": 5293,
+      "curbDrapeMs": 1757,
+      "previewIdCounts": [],
+      "previewSampleSpanMs": [],
+      "peakPreviewInstances": 0,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2938880,
+        "peakBytes": 2938880,
+        "maxBytes": 10485760,
+        "retainedChecks": 61,
+        "changedChecks": 25
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 218,
+        "p50": 15.9,
+        "p95": 18.3,
+        "p99": 19.6,
+        "max": 20.6
+      },
+      "landingSpikesMs": [
+        [
+          8954,
+          68.7
+        ],
+        [
+          9047,
+          54.6
+        ],
+        [
+          11231,
+          52.4
+        ]
+      ]
+    },
+    {
+      "name": "groundNew1",
+      "focusedAtEnd": false,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10255,
+      "landMs": 16885,
+      "sampleLagMs": 207,
+      "ids": [
+        1605,
+        1659
+      ],
+      "drawBatches": [
+        [
+          45,
+          35,
+          60,
+          6
+        ],
+        [
+          45,
+          35,
+          97,
+          6
+        ],
+        [
+          45,
+          48,
+          217,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        7
+      ],
+      "groundFinalMs": 13742,
+      "buildingsQuietMs": 19250,
+      "lastVisibleWorkClearedMs": 18443,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1135,
+        "p50": 14,
+        "p95": 23.7,
+        "p99": 38.8,
+        "max": 96.9,
+        "over50": 6
+      },
+      "landingFrameMs": {
+        "frames": 772,
+        "p50": 14.1,
+        "p95": 24.5,
+        "p99": 32,
+        "max": 64.6,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 16541,
+      "httpErrorsDuringMove": 0,
+      "variant": 1,
+      "validRoute": true,
+      "detectedStall": true,
+      "peakHeld": null,
+      "heldAtEnd": null,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -2925,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 9051,
+          "cpuMs": 1984,
+          "schedulerMs": 6253,
+          "readinessMs": 784,
+          "curbDrapeMs": 478
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 13742,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 10211,
+          "cpuMs": 3044,
+          "schedulerMs": 6361,
+          "readinessMs": 776,
+          "curbDrapeMs": 648
+        }
+      ],
+      "groundCpuMs": 5028,
+      "curbDrapeMs": 1126,
+      "previewIdCounts": [],
+      "previewSampleSpanMs": [],
+      "peakPreviewInstances": 0,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2928640,
+        "peakBytes": 3000320,
+        "maxBytes": 10485760,
+        "retainedChecks": 66,
+        "changedChecks": 24
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 235,
+        "p50": 14.9,
+        "p95": 16.9,
+        "p99": 17.6,
+        "max": 18.5
+      },
+      "landingSpikesMs": [
+        [
+          2682,
+          58.1
+        ],
+        [
+          3675,
+          64.6
+        ],
+        [
+          4932,
+          57.2
+        ]
+      ]
+    },
+    {
+      "name": "groundNew2",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10203,
+      "landMs": 16831,
+      "sampleLagMs": 218,
+      "ids": [
+        1725,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          35,
+          75,
+          6
+        ],
+        [
+          44,
+          35,
+          128,
+          6
+        ],
+        [
+          47,
+          45,
+          222,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        7
+      ],
+      "groundFinalMs": 14923,
+      "buildingsQuietMs": 17521,
+      "lastVisibleWorkClearedMs": 17261,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1157,
+        "p50": 13.7,
+        "p95": 23.7,
+        "p99": 35.3,
+        "max": 63.1,
+        "over50": 5
+      },
+      "landingFrameMs": {
+        "frames": 731,
+        "p50": 15.9,
+        "p95": 22.8,
+        "p99": 29.7,
+        "max": 89.6,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 3981,
+      "httpErrorsDuringMove": 0,
+      "variant": 2,
+      "validRoute": true,
+      "detectedStall": true,
+      "peakHeld": null,
+      "heldAtEnd": null,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -2183,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 9939,
+          "cpuMs": 1978,
+          "schedulerMs": 7199,
+          "readinessMs": 733,
+          "curbDrapeMs": 461
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 14923,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 10913,
+          "cpuMs": 2994,
+          "schedulerMs": 7138,
+          "readinessMs": 750,
+          "curbDrapeMs": 628
+        }
+      ],
+      "groundCpuMs": 4972,
+      "curbDrapeMs": 1089,
+      "previewIdCounts": [],
+      "previewSampleSpanMs": [],
+      "peakPreviewInstances": 0,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2944000,
+        "peakBytes": 3041280,
+        "maxBytes": 10485760,
+        "retainedChecks": 65,
+        "changedChecks": 28
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 210,
+        "p50": 16.3,
+        "p95": 21.3,
+        "p99": 25.1,
+        "max": 29.2
+      },
+      "landingSpikesMs": [
+        [
+          683,
+          51.1
+        ],
+        [
+          1489,
+          89.6
+        ],
+        [
+          4612,
+          53.8
+        ]
+      ]
+    },
+    {
+      "name": "groundNew3",
+      "focusedAtEnd": false,
+      "distanceEastM": 150,
+      "keyReleaseMs": 14516,
+      "landMs": 16674,
+      "sampleLagMs": 181,
+      "ids": [
+        1509,
+        1659
+      ],
+      "drawBatches": [
+        [
+          41,
+          41,
+          60,
+          6
+        ],
+        [
+          41,
+          41,
+          65,
+          6
+        ],
+        [
+          41,
+          56,
+          222,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        7
+      ],
+      "groundFinalMs": 16668,
+      "buildingsQuietMs": 21675,
+      "lastVisibleWorkClearedMs": 21424,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1070,
+        "p50": 15.1,
+        "p95": 21,
+        "p99": 32.1,
+        "max": 74.1,
+        "over50": 5
+      },
+      "landingFrameMs": {
+        "frames": 659,
+        "p50": 16.7,
+        "p95": 26.7,
+        "p99": 47.5,
+        "max": 78.2,
+        "over50": 5
+      },
+      "lastMeshResponseMs": 19162,
+      "httpErrorsDuringMove": 0,
+      "variant": 3,
+      "validRoute": false,
+      "detectedStall": true,
+      "peakHeld": null,
+      "heldAtEnd": null,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -91,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 11521,
+          "cpuMs": 2269,
+          "schedulerMs": 8257,
+          "readinessMs": 948,
+          "curbDrapeMs": 509
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 16668,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 13731,
+          "cpuMs": 3462,
+          "schedulerMs": 8609,
+          "readinessMs": 1611,
+          "curbDrapeMs": 743
+        }
+      ],
+      "groundCpuMs": 5731,
+      "curbDrapeMs": 1252,
+      "previewIdCounts": [
+        7,
+        10,
+        3,
+        16,
+        7
+      ],
+      "previewSampleSpanMs": [
+        5898,
+        3660,
+        517,
+        5824,
+        9276
+      ],
+      "peakPreviewInstances": 16,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2949120,
+        "peakBytes": 2949120,
+        "maxBytes": 10485760,
+        "retainedChecks": 62,
+        "changedChecks": 25
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 206,
+        "p50": 16.8,
+        "p95": 21.6,
+        "p99": 24.4,
+        "max": 31.9
+      },
+      "landingSpikesMs": [
+        [
+          77,
+          76.7
+        ],
+        [
+          796,
+          78.2
+        ],
+        [
+          1828,
+          65.2
+        ],
+        [
+          2381,
+          76.4
+        ],
+        [
+          7092,
+          64.5
+        ]
+      ]
+    },
+    {
+      "name": "groundNew4",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10215,
+      "landMs": 16841,
+      "sampleLagMs": 208,
+      "ids": [
+        1552,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          36,
+          61,
+          6
+        ],
+        [
+          44,
+          36,
+          61,
+          6
+        ],
+        [
+          45,
+          48,
+          222,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        8
+      ],
+      "groundFinalMs": 14435,
+      "buildingsQuietMs": 18647,
+      "lastVisibleWorkClearedMs": 18124,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1124,
+        "p50": 14.3,
+        "p95": 22.2,
+        "p99": 39.2,
+        "max": 72.1,
+        "over50": 7
+      },
+      "landingFrameMs": {
+        "frames": 693,
+        "p50": 16.8,
+        "p95": 22.9,
+        "p99": 38.2,
+        "max": 68.1,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 13389,
+      "httpErrorsDuringMove": 0,
+      "variant": 4,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 32,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -1851,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 10502,
+          "cpuMs": 2088,
+          "schedulerMs": 7633,
+          "readinessMs": 751,
+          "curbDrapeMs": 481
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 8469,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 9122,
+          "cpuMs": 1844,
+          "schedulerMs": 6276,
+          "readinessMs": 964,
+          "curbDrapeMs": 530
+        },
+        {
+          "generation": 8,
+          "publishedFromLandingMs": 14435,
+          "families": [
+            "roads",
+            "curbs"
+          ],
+          "elapsedMs": 5962,
+          "cpuMs": 919,
+          "schedulerMs": 4200,
+          "readinessMs": 806,
+          "curbDrapeMs": 176
+        }
+      ],
+      "groundCpuMs": 4851,
+      "curbDrapeMs": 1187,
+      "previewIdCounts": [
+        12,
+        10,
+        11,
+        2,
+        5
+      ],
+      "previewSampleSpanMs": [
+        4347,
+        301,
+        4137,
+        6951,
+        3347
+      ],
+      "peakPreviewInstances": 12,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2928640,
+        "peakBytes": 2928640,
+        "maxBytes": 10485760,
+        "retainedChecks": 60,
+        "changedChecks": 24
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 216,
+        "p50": 16.1,
+        "p95": 18.6,
+        "p99": 19.8,
+        "max": 20.8
+      },
+      "landingSpikesMs": [
+        [
+          4910,
+          68.1
+        ],
+        [
+          4997,
+          51.3
+        ],
+        [
+          8305,
+          54
+        ]
+      ]
+    },
+    {
+      "name": "groundBase2",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10211,
+      "landMs": 16842,
+      "sampleLagMs": 155,
+      "ids": [
+        1689,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          36,
+          97,
+          6
+        ],
+        [
+          44,
+          36,
+          98,
+          6
+        ],
+        [
+          45,
+          47,
+          217,
+          6
+        ]
+      ],
+      "groundPublished": [
+        7,
+        10
+      ],
+      "groundFinalMs": 17585,
+      "buildingsQuietMs": 22238,
+      "lastVisibleWorkClearedMs": 21983,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1140,
+        "p50": 14.2,
+        "p95": 21.6,
+        "p99": 36.6,
+        "max": 59.1,
+        "over50": 4
+      },
+      "landingFrameMs": {
+        "frames": 768,
+        "p50": 14.5,
+        "p95": 22.7,
+        "p99": 39.6,
+        "max": 68.9,
+        "over50": 5
+      },
+      "lastMeshResponseMs": 18865,
+      "httpErrorsDuringMove": 0,
+      "variant": 0,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 32,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 7,
+          "publishedFromLandingMs": -879,
+          "families": [
+            "roads",
+            "rails"
+          ],
+          "elapsedMs": 11289,
+          "cpuMs": 2125,
+          "schedulerMs": 8316,
+          "readinessMs": 810,
+          "curbDrapeMs": 476
+        },
+        {
+          "generation": 8,
+          "publishedFromLandingMs": 9747,
+          "families": [
+            "rails",
+            "roads"
+          ],
+          "elapsedMs": 8355,
+          "cpuMs": 1738,
+          "schedulerMs": 5268,
+          "readinessMs": 1315,
+          "curbDrapeMs": 498
+        },
+        {
+          "generation": 9,
+          "publishedFromLandingMs": 14168,
+          "families": [
+            "roads"
+          ],
+          "elapsedMs": 4431,
+          "cpuMs": 804,
+          "schedulerMs": 2616,
+          "readinessMs": 982,
+          "curbDrapeMs": 170
+        },
+        {
+          "generation": 10,
+          "publishedFromLandingMs": 17585,
+          "families": [
+            "curbs"
+          ],
+          "elapsedMs": 3403,
+          "cpuMs": 782,
+          "schedulerMs": 2596,
+          "readinessMs": 0,
+          "curbDrapeMs": 647
+        }
+      ],
+      "groundCpuMs": 5449,
+      "curbDrapeMs": 1791,
+      "previewIdCounts": [],
+      "previewSampleSpanMs": [],
+      "peakPreviewInstances": 0,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2923520,
+        "peakBytes": 3005440,
+        "maxBytes": 10485760,
+        "retainedChecks": 56,
+        "changedChecks": 29
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 221,
+        "p50": 15.7,
+        "p95": 17.8,
+        "p99": 18.6,
+        "max": 23.4
+      },
+      "landingSpikesMs": [
+        [
+          316,
+          64.2
+        ],
+        [
+          390,
+          54
+        ],
+        [
+          6006,
+          68.9
+        ],
+        [
+          6058,
+          51.4
+        ],
+        [
+          9602,
+          53.8
+        ]
+      ]
+    },
+    {
+      "name": "groundNew5",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10234,
+      "landMs": 16884,
+      "sampleLagMs": 225,
+      "ids": [
+        1536,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          36,
+          41,
+          6
+        ],
+        [
+          44,
+          36,
+          48,
+          6
+        ],
+        [
+          47,
+          47,
+          218,
+          6
+        ]
+      ],
+      "groundPublished": [
+        5,
+        7
+      ],
+      "groundFinalMs": 18596,
+      "buildingsQuietMs": 26487,
+      "lastVisibleWorkClearedMs": 26236,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1114,
+        "p50": 14.5,
+        "p95": 22.3,
+        "p99": 28.5,
+        "max": 70.5,
+        "over50": 2
+      },
+      "landingFrameMs": {
+        "frames": 610,
+        "p50": 18,
+        "p95": 29.6,
+        "p99": 68.3,
+        "max": 265.9,
+        "over50": 8
+      },
+      "lastMeshResponseMs": 24797,
+      "httpErrorsDuringMove": 0,
+      "variant": 5,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 36,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": 514,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 12732,
+          "cpuMs": 2269,
+          "schedulerMs": 8402,
+          "readinessMs": 2022,
+          "curbDrapeMs": 555
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 18596,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 14593,
+          "cpuMs": 3555,
+          "schedulerMs": 9372,
+          "readinessMs": 1618,
+          "curbDrapeMs": 692
+        }
+      ],
+      "groundCpuMs": 5824,
+      "curbDrapeMs": 1247,
+      "previewIdCounts": [
+        12,
+        10,
+        1
+      ],
+      "previewSampleSpanMs": [
+        5135,
+        4696,
+        14076
+      ],
+      "peakPreviewInstances": 12,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2933760,
+        "peakBytes": 2933760,
+        "maxBytes": 10485760,
+        "retainedChecks": 65,
+        "changedChecks": 25
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 208,
+        "p50": 16.7,
+        "p95": 20.1,
+        "p99": 22.8,
+        "max": 27.2
+      },
+      "landingSpikesMs": [
+        [
+          424,
+          68.3
+        ],
+        [
+          515,
+          53.6
+        ],
+        [
+          1412,
+          74.8
+        ],
+        [
+          2241,
+          70.8
+        ],
+        [
+          4495,
+          69
+        ],
+        [
+          5887,
+          68.3
+        ],
+        [
+          8699,
+          138.6
+        ],
+        [
+          8965,
+          265.9
+        ]
+      ]
+    },
+    {
+      "name": "groundNew6",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10212,
+      "landMs": 16900,
+      "sampleLagMs": 111,
+      "ids": [
+        1545,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          36,
+          41,
+          6
+        ],
+        [
+          44,
+          36,
+          51,
+          6
+        ],
+        [
+          46,
+          47,
+          218,
+          6
+        ]
+      ],
+      "groundPublished": [
+        5,
+        7
+      ],
+      "groundFinalMs": 18955,
+      "buildingsQuietMs": 25432,
+      "lastVisibleWorkClearedMs": 24926,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1006,
+        "p50": 15.8,
+        "p95": 23.9,
+        "p99": 39.8,
+        "max": 184,
+        "over50": 9
+      },
+      "landingFrameMs": {
+        "frames": 586,
+        "p50": 19.7,
+        "p95": 26.4,
+        "p99": 43.8,
+        "max": 69.3,
+        "over50": 4
+      },
+      "lastMeshResponseMs": 21771,
+      "httpErrorsDuringMove": 0,
+      "variant": 6,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 32,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": 1654,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 12679,
+          "cpuMs": 2185,
+          "schedulerMs": 9564,
+          "readinessMs": 894,
+          "curbDrapeMs": 447
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 18955,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 15750,
+          "cpuMs": 3147,
+          "schedulerMs": 11213,
+          "readinessMs": 1347,
+          "curbDrapeMs": 584
+        }
+      ],
+      "groundCpuMs": 5332,
+      "curbDrapeMs": 1031,
+      "previewIdCounts": [
+        12,
+        10,
+        3,
+        5,
+        4
+      ],
+      "previewSampleSpanMs": [
+        5447,
+        4216,
+        1033,
+        2361,
+        9928
+      ],
+      "peakPreviewInstances": 12,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2954240,
+        "peakBytes": 2954240,
+        "maxBytes": 10485760,
+        "retainedChecks": 64,
+        "changedChecks": 30
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 179,
+        "p50": 19.4,
+        "p95": 23.4,
+        "p99": 29.3,
+        "max": 30.1
+      },
+      "landingSpikesMs": [
+        [
+          1455,
+          57
+        ],
+        [
+          2070,
+          50.4
+        ],
+        [
+          8467,
+          69.3
+        ],
+        [
+          8611,
+          62.6
+        ]
+      ]
+    },
+    {
+      "name": "groundBase3",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10219,
+      "landMs": 16972,
+      "sampleLagMs": 116,
+      "ids": [
+        1601,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          35,
+          70,
+          6
+        ],
+        [
+          44,
+          35,
+          70,
+          6
+        ],
+        [
+          44,
+          48,
+          219,
+          6
+        ]
+      ],
+      "groundPublished": [
+        7,
+        10
+      ],
+      "groundFinalMs": 17751,
+      "buildingsQuietMs": 23435,
+      "lastVisibleWorkClearedMs": 23435,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1075,
+        "p50": 14.6,
+        "p95": 23.9,
+        "p99": 48.7,
+        "max": 211.2,
+        "over50": 10
+      },
+      "landingFrameMs": {
+        "frames": 724,
+        "p50": 15.9,
+        "p95": 22.7,
+        "p99": 32.7,
+        "max": 55.3,
+        "over50": 1
+      },
+      "lastMeshResponseMs": 20335,
+      "httpErrorsDuringMove": 0,
+      "variant": 0,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 32,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 7,
+          "publishedFromLandingMs": -1215,
+          "families": [
+            "roads",
+            "rails"
+          ],
+          "elapsedMs": 10927,
+          "cpuMs": 2051,
+          "schedulerMs": 8184,
+          "readinessMs": 665,
+          "curbDrapeMs": 479
+        },
+        {
+          "generation": 8,
+          "publishedFromLandingMs": 8635,
+          "families": [
+            "rails",
+            "roads"
+          ],
+          "elapsedMs": 8590,
+          "cpuMs": 1860,
+          "schedulerMs": 5792,
+          "readinessMs": 901,
+          "curbDrapeMs": 529
+        },
+        {
+          "generation": 9,
+          "publishedFromLandingMs": 14106,
+          "families": [
+            "roads"
+          ],
+          "elapsedMs": 5337,
+          "cpuMs": 803,
+          "schedulerMs": 3832,
+          "readinessMs": 666,
+          "curbDrapeMs": 172
+        },
+        {
+          "generation": 10,
+          "publishedFromLandingMs": 17751,
+          "families": [
+            "curbs"
+          ],
+          "elapsedMs": 3536,
+          "cpuMs": 817,
+          "schedulerMs": 2695,
+          "readinessMs": 0,
+          "curbDrapeMs": 665
+        }
+      ],
+      "groundCpuMs": 5531,
+      "curbDrapeMs": 1845,
+      "previewIdCounts": [],
+      "previewSampleSpanMs": [],
+      "peakPreviewInstances": 0,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2933760,
+        "peakBytes": 2933760,
+        "maxBytes": 10485760,
+        "retainedChecks": 64,
+        "changedChecks": 25
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 206,
+        "p50": 16.8,
+        "p95": 20.6,
+        "p99": 23.8,
+        "max": 26.7
+      },
+      "landingSpikesMs": [
+        [
+          8635,
+          55.3
+        ]
+      ]
+    },
+    {
+      "name": "groundNew7",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10223,
+      "landMs": 16851,
+      "sampleLagMs": 183,
+      "ids": [
+        1660,
+        1659
+      ],
+      "drawBatches": [
+        [
+          45,
+          34,
+          100,
+          6
+        ],
+        [
+          45,
+          34,
+          100,
+          6
+        ],
+        [
+          45,
+          47,
+          218,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        7
+      ],
+      "groundFinalMs": 12149,
+      "buildingsQuietMs": 16061,
+      "lastVisibleWorkClearedMs": 15810,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1141,
+        "p50": 14.1,
+        "p95": 20.4,
+        "p99": 35.8,
+        "max": 61.5,
+        "over50": 5
+      },
+      "landingFrameMs": {
+        "frames": 729,
+        "p50": 15.6,
+        "p95": 21.9,
+        "p99": 40.8,
+        "max": 165.3,
+        "over50": 7
+      },
+      "lastMeshResponseMs": 11583,
+      "httpErrorsDuringMove": 0,
+      "variant": 7,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 36,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -856,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 10130,
+          "cpuMs": 1933,
+          "schedulerMs": 7516,
+          "readinessMs": 646,
+          "curbDrapeMs": 401
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 12149,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 11032,
+          "cpuMs": 2982,
+          "schedulerMs": 7228,
+          "readinessMs": 781,
+          "curbDrapeMs": 565
+        }
+      ],
+      "groundCpuMs": 4915,
+      "curbDrapeMs": 966,
+      "previewIdCounts": [
+        12,
+        10,
+        16,
+        1,
+        2,
+        5
+      ],
+      "previewSampleSpanMs": [
+        0,
+        3056,
+        2319,
+        1553,
+        6326,
+        3561
+      ],
+      "peakPreviewInstances": 16,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2984960,
+        "peakBytes": 3082240,
+        "maxBytes": 10485760,
+        "retainedChecks": 60,
+        "changedChecks": 28
+      },
+      "meshResources": 32,
+      "httpBytes": 9202600,
+      "settledFrameMs": {
+        "frames": 231,
+        "p50": 15.1,
+        "p95": 17,
+        "p99": 17.9,
+        "max": 19.6
+      },
+      "landingSpikesMs": [
+        [
+          267,
+          69.4
+        ],
+        [
+          357,
+          78.3
+        ],
+        [
+          546,
+          118.7
+        ],
+        [
+          682,
+          135.9
+        ],
+        [
+          848,
+          165.3
+        ],
+        [
+          1025,
+          74.7
+        ],
+        [
+          9609,
+          52.6
+        ]
+      ]
+    },
+    {
+      "name": "groundNew7b",
+      "focusedAtEnd": true,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10216,
+      "landMs": 16839,
+      "sampleLagMs": 153,
+      "ids": [
+        1562,
+        1659
+      ],
+      "drawBatches": [
+        [
+          44,
+          36,
+          61,
+          6
+        ],
+        [
+          44,
+          36,
+          108,
+          6
+        ],
+        [
+          45,
+          48,
+          222,
+          6
+        ]
+      ],
+      "groundPublished": [
+        6,
+        7
+      ],
+      "groundFinalMs": 8960,
+      "buildingsQuietMs": 13671,
+      "lastVisibleWorkClearedMs": 12907,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1183,
+        "p50": 13.8,
+        "p95": 19.8,
+        "p99": 36,
+        "max": 76.9,
+        "over50": 7
+      },
+      "landingFrameMs": {
+        "frames": 731,
+        "p50": 15.1,
+        "p95": 25.7,
+        "p99": 36.5,
+        "max": 93.2,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 9428,
+      "httpErrorsDuringMove": 0,
+      "variant": 7,
+      "validRoute": true,
+      "detectedStall": false,
+      "peakHeld": 32,
+      "heldAtEnd": 0,
+      "groundFailures": 0,
+      "groundRejections": 0,
+      "ground": [
+        {
+          "generation": 6,
+          "publishedFromLandingMs": -2435,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 9843,
+          "cpuMs": 1917,
+          "schedulerMs": 7217,
+          "readinessMs": 672,
+          "curbDrapeMs": 394
+        },
+        {
+          "generation": 7,
+          "publishedFromLandingMs": 8960,
+          "families": [
+            "roads",
+            "curbs",
+            "rails"
+          ],
+          "elapsedMs": 10472,
+          "cpuMs": 2720,
+          "schedulerMs": 6841,
+          "readinessMs": 871,
+          "curbDrapeMs": 559
+        }
+      ],
+      "groundCpuMs": 4637,
+      "curbDrapeMs": 953,
+      "previewIdCounts": [
+        12,
+        10,
+        16,
+        1,
+        5,
+        6
+      ],
+      "previewSampleSpanMs": [
+        4654,
+        0,
+        3866,
+        6200,
+        251,
+        2085
+      ],
+      "peakPreviewInstances": 16,
+      "visiblePreviewsAtEnd": 0,
+      "finalChecks": {
+        "tiles": 47,
+        "bytes": 2944000,
+        "peakBytes": 2944000,
+        "maxBytes": 10485760,
+        "retainedChecks": 60,
+        "changedChecks": 23
+      },
+      "meshResources": 32,
+      "httpBytes": 9201195,
+      "settledFrameMs": {
+        "frames": 241,
+        "p50": 14.5,
+        "p95": 16.2,
+        "p99": 17.4,
+        "max": 18.4
+      },
+      "landingSpikesMs": [
+        [
+          3367,
+          93.2
+        ],
+        [
+          8143,
+          56
+        ],
+        [
+          8835,
+          55.4
+        ]
+      ]
+    }
+  ],
+  "finalSceneCheck": {
+    "checkTrials": [
+      "groundNew7",
+      "groundNew7b"
+    ],
+    "counts": {
+      "BroadleafTreeCrowns": 6218,
+      "CloseFacadeDetail": 8,
+      "DecorBenchSeats": 561,
+      "DecorHedgeBodies": 4545,
+      "MappedWaterWorld": 1,
+      "TerrainTileMesh": 49
+    },
+    "background": [],
+    "reserved": 0,
+    "visualReplacements": 0,
+    "browserNote": "Outside the timed flights a synthetic pointer event failed to capture an inactive pointer. Repeated the camera check with real mouse input."
+  },
+  "validation": {
+    "type": "targeted headless unit tests",
+    "directory": "website/station-3d/__tests__",
+    "stopped": 0,
+    "runs": [
+      {
+        "files": 2,
+        "specs": [
+          "ground-generation-coordinator.test.mjs",
+          "ground-terrain-window.test.mjs"
+        ],
+        "result": "pass"
+      },
+      {
+        "files": 1,
+        "specs": [
+          "interactive-work-budget.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 18
+      },
+      {
+        "files": 3,
+        "specs": [
+          "held-delivery-wake.test.mjs",
+          "interactive-work-budget.test.mjs",
+          "ground-generation-coordinator.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 52
+      },
+      {
+        "files": 3,
+        "specs": [
+          "flight-building-preview.test.mjs",
+          "building-lod-registry.test.mjs",
+          "far-building-lod-index.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 20
+      },
+      {
+        "files": 116,
+        "result": "fail",
+        "passed": 821,
+        "failed": 2,
+        "description": "The building-tile-preparation.test.mjs VM fixture omitted offerBuildingPreview. Added the hook and checked stale delivery before rerunning."
+      },
+      {
+        "files": 1,
+        "specs": [
+          "building-tile-preparation.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 4
+      },
+      {
+        "files": 2,
+        "specs": [
+          "road-formation-owner-query.test.mjs",
+          "curb-build-input-snapshot.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 8
+      },
+      {
+        "files": 1,
+        "specs": [
+          "road-formation-owner-query.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 6
+      },
+      {
+        "files": 1,
+        "specs": [
+          "interactive-work-budget.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 18
+      },
+      {
+        "files": 1,
+        "specs": [
+          "interactive-work-budget.test.mjs"
+        ],
+        "result": "pass",
+        "passed": 19
+      },
+      {
+        "files": 126,
+        "result": "pass",
+        "passed": 952,
+        "failed": 0,
+        "skipped": 0,
+        "filter": "__tests__/{*building*,*landmark*,interactive-work-budget,frame-*,*tile*,*walk*,vehicle-surface-streaming,view-priority,ground-generation-*,ground-source-*,ground-requested-*,ground-terrain-window,held-delivery-wake,*curb*,*road-formation*,*proposal*,*passage*,*selection*,*support*,cooperative-build-task,aggregate-gate}*.test.mjs"
+      }
+    ],
+    "changedSpecs": [
+      "building-lod-registry.test.mjs",
+      "building-tile-preparation.test.mjs",
+      "far-building-lod-index.test.mjs",
+      "flight-building-preview.test.mjs",
+      "ground-generation-coordinator.test.mjs",
+      "held-delivery-wake.test.mjs",
+      "interactive-work-budget.test.mjs",
+      "road-formation-owner-query.test.mjs",
+      "shared-tile-session.test.mjs"
+    ],
+    "packedBuild": {
+      "jsFiles": 61,
+      "bytes": 7141354,
+      "runtimeAssets": 59,
+      "reviewRequiredInputs": 0
+    },
+    "headedChrome": {
+      "flights": 11,
+      "routeMatched": 10,
+      "stopped": 0,
+      "entry": "loader.js, configureWorld, configureHost, openWalk"
+    }
+  }
+}

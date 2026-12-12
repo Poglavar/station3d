@@ -5,10 +5,10 @@
 
 // countHeld(): callbacks waiting behind barriers; isIdle(): the coordinator has
 // no active or pending generation; publishedCount(): its publication counter;
-// wake(): request the next admission. A wake that publishes without reducing
-// the held count is a stall: it is reported, and retried only after some other
-// generation has published, so an undeliverable callback cannot loop forever.
-export function createHeldDeliveryWake({ countHeld, isIdle, publishedCount, wake }) {
+// wake(): request the next admission. New downloads can refill the holding
+// queue faster than one bounded admission drains it. Only stall when neither
+// the count nor the completion watermark shows progress.
+export function createHeldDeliveryWake({ countHeld, countFinished = () => 0, isIdle, publishedCount, wake }) {
     if (![countHeld, isIdle, publishedCount, wake].every(value => typeof value === 'function')) {
         throw new TypeError('Held delivery wake requires count, idle, publication and wake callbacks');
     }
@@ -19,16 +19,19 @@ export function createHeldDeliveryWake({ countHeld, isIdle, publishedCount, wake
             const held = countHeld();
             if (!(held > 0)) { lastWake = null; stalled = false; return false; }
             const published = publishedCount();
+            const finished = countFinished();
             if (lastWake) {
                 // Idle again without a publication: the woken generation failed
                 // or was rejected. The coordinator reports that cause; do not
                 // hammer it, retry after a publication from anything else.
                 if (published === lastWake.published) { stalled = true; return false; }
                 const onlyOurs = published === lastWake.published + 1;
-                if (onlyOurs && held >= lastWake.held) { stalled = true; return false; }
+                if (onlyOurs && held >= lastWake.held && finished === lastWake.finished) {
+                    stalled = true; return false;
+                }
             }
             stalled = false;
-            lastWake = { held, published };
+            lastWake = { held, published, finished };
             wakes += 1;
             wake();
             return true;
