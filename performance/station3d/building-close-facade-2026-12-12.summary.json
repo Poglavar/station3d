@@ -1,0 +1,170 @@
+{
+  "schema": "station3d-close-facade-v1",
+  "baseline": "50e259c",
+  "performanceAccepted": false,
+  "consumer": {
+    "method": "Full packed walk, local indexed provider with recorded inputs and live reads enabled. Two fresh installs with the complete vendor output. Same standing pose and heading. Daylight captures at 2400 x 1636. Night check on candidate.",
+    "packSha256": "014a8ff171ed6449e9a2c82b7fbb4803444f88c79a51e308d6a424821a6721cb",
+    "rayDistanceM": 4.0884,
+    "baseHadCloseLayer": false,
+    "candidateHadCloseLayer": true,
+    "edgeMeasurement": "On each row, use the median green value of the first and last eight pixels of a horizontal span. Count pixels between the first 10% and 90% crossings. Ranges exclude their upper endpoint. Frame x 1216..1310 and pane x 1370..1440 for y 675..835 and 960..1140. Storefront x 540..690 for y 960..1140.",
+    "baseline": {
+      "frameToPane": {
+        "rows": 340,
+        "medianPixels": 36,
+        "p95Pixels": 36
+      },
+      "paneToMullion": {
+        "rows": 340,
+        "medianPixels": 20,
+        "p95Pixels": 20
+      },
+      "storefront": {
+        "rows": 180,
+        "medianPixels": 54,
+        "p95Pixels": 55
+      },
+      "runtime": {
+        "indexedRecords": 1667,
+        "nearbyCandidates": 18,
+        "activeCloseOwners": 7,
+        "cachedTexels": 2246914,
+        "totalDraws": 1066
+      }
+    },
+    "candidate": {
+      "frameToPane": {
+        "rows": 340,
+        "medianPixels": 1,
+        "p95Pixels": 1
+      },
+      "paneToMullion": {
+        "rows": 340,
+        "medianPixels": 2,
+        "p95Pixels": 2
+      },
+      "storefront": {
+        "rows": 180,
+        "medianPixels": 2,
+        "p95Pixels": 2
+      },
+      "runtime": {
+        "indexedRecords": 4149,
+        "nearbyCandidates": 61,
+        "activeCloseOwners": 8,
+        "cachedTexels": 2142680,
+        "totalDraws": 1085
+      }
+    },
+    "night": {
+      "activeCloseOwners": 8,
+      "distinctLightingMasksBound": 8
+    },
+    "notes": "Full scene draws and cache occupancy are single samples and vary with live demand. Same-pose day and night plus a night turn drained without HTTP errors or policy violations. One exploratory step back placed the camera on a roof and was excluded from edge comparison. The turn used the original standing position."
+  },
+  "replay": {
+    "method": "Same isolated route, renderer and demand groups as building-indexed-2026-12-12.summary.json. Four fresh headed Chrome processes with indexed transport, ABBA order. Host fields are one-minute load at start and end. Tile timing ends at detail ownership. No sustained frame guarantee.",
+    "bundles": {
+      "baseline": "00a8eb4debb909f48642c49abf87fbbceae4a6cf174487cb7b0f3b31ab6406eb",
+      "candidate": "408c311f7a970b11f442c251d74adbd339db3fb32291b099eef41effd1453524"
+    },
+    "allRuns": {
+      "loadedTiles": 87,
+      "buildingCount": 3148,
+      "uniqueParts": 832,
+      "partDownloads": 832,
+      "statedMaterialsDrawn": 832,
+      "failedResources": 0,
+      "errors": 0,
+      "drainedFrames": 90
+    },
+    "runs": [
+      {
+        "variant": "baseline",
+        "host": [
+          8.7,
+          8.1
+        ],
+        "probeP95Ms": 4.5,
+        "initialGateMs": 1800.9,
+        "maxLongTaskBeforeGateMs": 67,
+        "p50DetailMs": 1458.6,
+        "p95DetailMs": 3535.3,
+        "allAfterGateMs": 20625.3,
+        "motionP99Ms": 13.4,
+        "longTasksAfterGate": 0,
+        "peakHeapSampleBytes": 1246975653,
+        "buildingQueueMs": 5056.8,
+        "slowestItemMs": 21.5,
+        "finalCalls": 789,
+        "triangles": 2250527,
+        "atlasPages": 103
+      },
+      {
+        "variant": "candidate",
+        "host": [
+          7.15,
+          6.89
+        ],
+        "probeP95Ms": 4.1,
+        "initialGateMs": 2533.3,
+        "maxLongTaskBeforeGateMs": 420,
+        "p50DetailMs": 1656.9,
+        "p95DetailMs": 3593.9,
+        "allAfterGateMs": 20560.9,
+        "motionP99Ms": 13.3,
+        "longTasksAfterGate": 0,
+        "peakHeapSampleBytes": 1257785612,
+        "buildingQueueMs": 5085,
+        "slowestItemMs": 20.7,
+        "finalCalls": 794,
+        "triangles": 2251213,
+        "atlasPages": 104
+      },
+      {
+        "variant": "candidate",
+        "host": [
+          8.19,
+          8.12
+        ],
+        "probeP95Ms": 4.7,
+        "initialGateMs": 1813.8,
+        "maxLongTaskBeforeGateMs": 65,
+        "p50DetailMs": 1444.3,
+        "p95DetailMs": 3468.6,
+        "allAfterGateMs": 20510.9,
+        "motionP99Ms": 13.3,
+        "longTasksAfterGate": 0,
+        "peakHeapSampleBytes": 1263791048,
+        "buildingQueueMs": 5063.4,
+        "slowestItemMs": 20.8,
+        "finalCalls": 790,
+        "triangles": 2244770,
+        "atlasPages": 103
+      },
+      {
+        "variant": "baseline",
+        "host": [
+          8.12,
+          8.1
+        ],
+        "probeP95Ms": 4,
+        "initialGateMs": 1940.8,
+        "maxLongTaskBeforeGateMs": 63,
+        "p50DetailMs": 1610.1,
+        "p95DetailMs": 3510.9,
+        "allAfterGateMs": 20483.1,
+        "motionP99Ms": 14.1,
+        "longTasksAfterGate": 0,
+        "peakHeapSampleBytes": 1232525984,
+        "buildingQueueMs": 5106.8,
+        "slowestItemMs": 21.6,
+        "finalCalls": 786,
+        "triangles": 2245030,
+        "atlasPages": 103
+      }
+    ]
+  },
+  "limits": "Single facade comparison. Lighting, GPU compilation, host load, asynchronous publication and sample order affect these readings. The result does not qualify full-world performance or cross-mode appearance, support or picking."
+}

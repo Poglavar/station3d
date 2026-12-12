@@ -200,6 +200,7 @@ import {
     closeFacadeTextureScale,
     createCloseFacadeRecordIndex,
 } from '../core/facade-close-lod.js';
+import { facadeRectPainter, sampleCloseFacade, trimNearbyFacadeFringe } from './facade-sampling.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
 import { createDalmatianStoneRaster } from '../core/dalmatian-stone-texture.js';
 import { createFoundationWeatheringRaster } from '../core/foundation-weathering-texture.js';
@@ -2514,13 +2515,14 @@ export function isGlassTowerHeight(heightM) {
 // gradient (sky reflection up top, darker interior at the bottom) plus a
 // diagonal sheen, so the street level reads as lit display windows rather than
 // the dark punched windows of the residential floors above.
-function paintShopGlass(ctx, x, y, w, hh) {
+function paintShopGlass(ctx, x, y, w, hh, fill = null) {
     const g = ctx.createLinearGradient(x, y, x, y + hh);
     g.addColorStop(0.0, '#b6c6d1');
     g.addColorStop(0.5, '#90a6b4');
     g.addColorStop(1.0, '#6f8492');
     ctx.fillStyle = g;
-    ctx.fillRect(x, y, w, hh);
+    if (fill) fill(x, y, w, hh);
+    else ctx.fillRect(x, y, w, hh);
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, w, hh);
@@ -2557,14 +2559,19 @@ export function getGroundFloorBayTypes(variantIdx, bays, storefronts = true) {
     });
 }
 
+function facadeDimensions(floors, bays) {
+    return {
+        widthPx: Math.max(1, bays * FACADE_PX_PER_BAY),
+        heightPx: Math.max(1, Math.round(facadeTotalM(floors) * FACADE_PX_PER_M_V)),
+    };
+}
+
 // Returns the complete painted envelope of every desired opening in texture
 // coordinates. The mask and the painter consume the same ordering: upper
 // storeys bottom-to-top, then the ground-floor bays left-to-right.
 function getFacadeOpeningLayout(floors, bays) {
-    const totalM = facadeTotalM(floors);
     const bayPx = FACADE_PX_PER_BAY;
-    const widthPx = Math.max(1, bays * bayPx);
-    const heightPx = Math.max(1, Math.round(totalM * FACADE_PX_PER_M_V));
+    const { widthPx, heightPx } = facadeDimensions(floors, bays);
     const groundPx = Math.round(FACADE_GROUND_M * FACADE_PX_PER_M_V);
     const upperPx = FACADE_FLOOR_M * FACADE_PX_PER_M_V;
     const winW = (WINDOW_W_M / FACADE_BAY_M) * bayPx;
@@ -2962,7 +2969,7 @@ function publishPendingOverlayReplacements(bucketKey) {
         const closeKey = `${record.ownerKey}#${record.bucketKey}`;
         const current = session === buildingsSessionToken && buildingsGroup
             && overlayOwnersByKey.get(closeKey) === record
-            && overtureScopeOwners.get(record.scope)?.has(record.ownerKey);
+            && overtureScopeOwners.get(record.scope)?.get(bucketKey)?.has(record.ownerKey);
         if (!current) { disposeOverlayStagedRoot(staged); continue; }
         removeCloseFacadeDetail(closeKey);
         overlayOwnersByKey.delete(closeKey);
@@ -3093,8 +3100,8 @@ export function paintFacade(
     const upperPx = layout.upperPx;
     const rand = createSeededRandom(((variantIdx + 1) * 2654435761) ^ (floors * 40503) ^ (bays * 2246822519));
 
-    const outputW = Math.max(1, Math.round(w * Math.max(1, resolutionScale)));
-    const outputH = Math.max(1, Math.round(h * Math.max(1, resolutionScale)));
+    const outputW = Math.max(1, Math.floor(w * resolutionScale));
+    const outputH = Math.max(1, Math.floor(h * resolutionScale));
     const dCanvas = document.createElement('canvas'); dCanvas.width = outputW; dCanvas.height = outputH;
     const eCanvas = document.createElement('canvas'); eCanvas.width = outputW; eCanvas.height = outputH;
     const d = dCanvas.getContext('2d', { willReadFrequently: true });
@@ -3102,6 +3109,9 @@ export function paintFacade(
     d.scale(outputW / w, outputH / h);
     e.scale(outputW / w, outputH / h);
 
+    const fill = facadeRectPainter(d, outputW / w, outputH / h);
+    const frame = facadeRectPainter(d, outputW / w, outputH / h, true);
+    const light = facadeRectPainter(e, outputW / w, outputH / h);
     d.clearRect(0, 0, w, h);
     e.fillStyle = '#000000'; e.fillRect(0, 0, w, h);
 
@@ -3117,23 +3127,23 @@ export function paintFacade(
         const left = cx - ww / 2;
 
         d.fillStyle = style.frame;
-        d.fillRect(left - 2, top - 2, ww + 4, wh + 4);
+        frame(left - 2, top - 2, ww + 4, wh + 4);
         d.fillStyle = style.glass;
-        d.fillRect(left, top, ww, wh);
+        fill(left, top, ww, wh);
 
         // Pane division — the strongest cue that two buildings are not the same.
         d.fillStyle = style.mullion || 'rgba(232,226,214,0.45)';
         if (style.panes === 'cross') {
-            d.fillRect(cx - 1, top, 2, wh);
-            d.fillRect(left, top + wh / 2 - 1, ww, 2);
+            fill(cx - 1, top, 2, wh);
+            fill(left, top + wh / 2 - 1, ww, 2);
         } else if (style.panes === 'french') {
-            d.fillRect(cx - 1, top, 2, wh);
-            d.fillRect(left, top + wh * 0.26 - 1, ww, 2);
+            fill(cx - 1, top, 2, wh);
+            fill(left, top + wh * 0.26 - 1, ww, 2);
         } else if (style.panes === 'triple') {
-            d.fillRect(left + ww / 3 - 1, top, 2, wh);
-            d.fillRect(left + (ww * 2) / 3 - 1, top, 2, wh);
+            fill(left + ww / 3 - 1, top, 2, wh);
+            fill(left + (ww * 2) / 3 - 1, top, 2, wh);
         } else if (style.panes === 'vertical') {
-            d.fillRect(cx - 1, top, 2, wh);
+            fill(cx - 1, top, 2, wh);
         }
 
         // Aluminium sliding shutters (new-build styles): a green louvred panel
@@ -3150,12 +3160,12 @@ export function paintFacade(
             const fromLeft = style.shutter === 'closed' || rand() < 0.5;
             const panelX = fromLeft ? left : left + ww - coverW;
             d.fillStyle = style.shutterColor;
-            d.fillRect(panelX, top, coverW, wh);
+            fill(panelX, top, coverW, wh);
             // Louvre slats: subtle darker horizontals with a light alu edge.
             d.fillStyle = 'rgba(0,0,0,0.18)';
-            for (let ly = top + 2; ly < top + wh - 1; ly += 3) d.fillRect(panelX, ly, coverW, 1);
+            for (let ly = top + 2; ly < top + wh - 1; ly += 3) fill(panelX, ly, coverW, 1);
             d.fillStyle = 'rgba(255,255,255,0.28)';
-            d.fillRect(fromLeft ? panelX + coverW - 1 : panelX, top, 1, wh);
+            fill(fromLeft ? panelX + coverW - 1 : panelX, top, 1, wh);
             glassW = Math.max(0, ww - coverW);
             glassLeft = fromLeft ? left + coverW : left;
         }
@@ -3171,20 +3181,20 @@ export function paintFacade(
             d.restore();
         } else if (style.head === 'cornice') {
             d.fillStyle = 'rgba(238,232,220,0.75)';
-            d.fillRect(left - 4, top - 5, ww + 8, 3);
+            fill(left - 4, top - 5, ww + 8, 3);
         }
 
         if (style.sill === 'stone') {
             d.fillStyle = 'rgba(206,198,182,0.85)';
-            d.fillRect(left - 4, top + wh, ww + 8, 4);
+            fill(left - 4, top + wh, ww + 8, 4);
             d.fillStyle = 'rgba(120,112,98,0.45)';
-            d.fillRect(left - 4, top + wh + 4, ww + 8, 2);
+            fill(left - 4, top + wh + 4, ww + 8, 2);
         } else {
             d.fillStyle = 'rgba(120,112,98,0.5)';
-            d.fillRect(left - 2, top + wh, ww + 4, 2);
+            fill(left - 2, top + wh, ww + 4, 2);
         }
 
-        if (lit && glassW > 1) { e.fillStyle = '#ffd9a0'; e.fillRect(glassLeft, top, glassW, wh); }
+        if (lit && glassW > 1) { e.fillStyle = '#ffd9a0'; light(glassLeft, top, glassW, wh); }
     };
 
     // Upper floors stacked above the ground band — one window centred per bay.
@@ -3217,12 +3227,12 @@ export function paintFacade(
             if (bayType === 'entrance') {
                 const dw = bayPx * 0.46, dh = groundPx * 0.82, dTop = bandTop + groundPx * 0.11;
                 d.fillStyle = FACADE_ENTRANCE_FRAME;
-                d.fillRect(cx - dw / 2 - 3, dTop - 3, dw + 6, dh + 6);
-                paintShopGlass(d, cx - dw / 2, dTop, dw, dh);
+                frame(cx - dw / 2 - 3, dTop - 3, dw + 6, dh + 6);
+                paintShopGlass(d, cx - dw / 2, dTop, dw, dh, fill);
                 d.fillStyle = FACADE_ENTRANCE_FRAME;
-                d.fillRect(cx - dw / 2 - 1, dTop + dh * 0.16, dw + 2, 2);
-                d.fillStyle = 'rgba(40,40,44,0.7)'; d.fillRect(cx + dw * 0.26, dTop + dh * 0.42, 3, dh * 0.22);
-                e.fillStyle = '#ffe6b0'; e.fillRect(cx - dw / 2, dTop, dw, dh);
+                fill(cx - dw / 2 - 1, dTop + dh * 0.16, dw + 2, 2);
+                d.fillStyle = 'rgba(40,40,44,0.7)'; fill(cx + dw * 0.26, dTop + dh * 0.42, 3, dh * 0.22);
+                e.fillStyle = '#ffe6b0'; light(cx - dw / 2, dTop, dw, dh);
                 continue;
             }
             if (bayType === 'window') {
@@ -3231,12 +3241,12 @@ export function paintFacade(
             }
             const margin = bayPx * 0.14;
             const gx = b * bayPx + margin, gw = bayPx - margin * 2;
-            d.fillStyle = style.frame; d.fillRect(gx - 3, openTop - 3, gw + 6, openH + 6);
-            paintShopGlass(d, gx, openTop, gw, openH);
-            d.fillStyle = style.mullion || 'rgba(232,226,214,0.55)'; d.fillRect(gx + gw / 2 - 1, openTop, 2, openH);  // centre mullion
-            d.fillStyle = 'rgba(118,108,94,0.5)'; d.fillRect(gx - 3, openTop + openH * 0.16, gw + 6, 2);
-            d.fillStyle = 'rgba(95,88,78,0.55)'; d.fillRect(gx - 3, openTop + openH, gw + 6, sillH);
-            e.fillStyle = '#ffe6b0'; e.fillRect(gx, openTop, gw, openH);
+            d.fillStyle = style.frame; frame(gx - 3, openTop - 3, gw + 6, openH + 6);
+            paintShopGlass(d, gx, openTop, gw, openH, fill);
+            d.fillStyle = style.mullion || 'rgba(232,226,214,0.55)'; fill(gx + gw / 2 - 1, openTop, 2, openH);  // centre mullion
+            d.fillStyle = 'rgba(118,108,94,0.5)'; fill(gx - 3, openTop + openH * 0.16, gw + 6, 2);
+            d.fillStyle = 'rgba(95,88,78,0.55)'; fill(gx - 3, openTop + openH, gw + 6, sillH);
+            e.fillStyle = '#ffe6b0'; light(gx, openTop, gw, openH);
         }
     }
 
@@ -3260,8 +3270,8 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
     const pxPerMU = bayPx / FACADE_BAY_M;
     const rand = createSeededRandom(((variantIdx + 1) * 40503) ^ (floors * 2654435761) ^ (bays * 2246822519));
 
-    const outputW = Math.max(1, Math.round(w * Math.max(1, resolutionScale)));
-    const outputH = Math.max(1, Math.round(h * Math.max(1, resolutionScale)));
+    const outputW = Math.max(1, Math.floor(w * Math.max(1, resolutionScale)));
+    const outputH = Math.max(1, Math.floor(h * Math.max(1, resolutionScale)));
     const dCanvas = document.createElement('canvas'); dCanvas.width = outputW; dCanvas.height = outputH;
     const eCanvas = document.createElement('canvas'); eCanvas.width = outputW; eCanvas.height = outputH;
     const d = dCanvas.getContext('2d', { willReadFrequently: true });
@@ -3906,6 +3916,10 @@ function getFacadeOverlayMaterial(objectId, floors, bays, openingMask = null, st
             polygonOffsetFactor: -2,
             polygonOffsetUnits: -2,
         });
+        if (!glass) {
+            mat.onBeforeCompile = trimNearbyFacadeFringe;
+            mat.customProgramCacheKey = () => 'facade-openings';
+        }
         // Atlas slots belong to immutable pixels, not this evictable texture
         // instance. Recreating a source must reuse an already painted slot.
         mat.userData.facadeSourceKey = cacheKey;
@@ -6282,7 +6296,7 @@ const overtureBucketDescriptors = new Map(); // bucketKey → material + flags
 const overtureAggregates = new Map();        // bucketKey → {mesh, unregisterEntities}
 const overtureAggregateEntityUnregister = new WeakMap();
 const overtureTileBuckets = new Map();       // region → Set<bucketKey>
-const overtureScopeOwners = new Map();       // tileScope → Set<ownerKey>
+const overtureScopeOwners = new Map();       // tileScope → Map<bucketKey, Set<ownerKey>>
 let overtureMaterialIds = new WeakMap();
 let nextOvertureMaterialId = 0;
 const overtureDirtyTiles = new Set();
@@ -6897,21 +6911,25 @@ const closeFacadeStats = {
 function closeFacadeMaterialArgs(record) {
     const segment = record?.segments?.[0];
     if (!segment) return null;
+    const layout = facadeDimensions(segment.floors, segment.bays);
+    const scale = closeFacadeTextureScale(layout.widthPx, layout.heightPx, {
+        allowDownscale: !segment.glassTower,
+    });
+    // Reject oversized walls before doing any geometric mask work. Below
+    // half resolution a two-pixel mullion can disappear entirely.
+    if (segment.glassTower ? scale <= 1.05 : scale < 0.5) return null;
     const openingMask = Object.prototype.hasOwnProperty.call(segment, 'openingMask')
         ? segment.openingMask
         : segment.glassTower
             ? null
             : getFacadeOpeningMask(
-            segment.surface,
-            segment.floors,
-            segment.bays,
-            segment.coveredHeightM,
-            segment.headM,
+                segment.surface,
+                segment.floors,
+                segment.bays,
+                segment.coveredHeightM,
+                segment.headM,
             );
     const styleIdx = record.facadeSource?.styleIdx ?? getFacadeStyleIndex(record.objectId, segment.glassTower);
-    const layout = getFacadeOpeningLayout(segment.floors, segment.bays);
-    const scale = closeFacadeTextureScale(layout.widthPx, layout.heightPx);
-    if (scale <= 1.05) return null;
     return {
         styleIdx,
         architectureId: record.facadeSource?.architectureId ?? architecturalLocationId(),
@@ -6921,13 +6939,14 @@ function closeFacadeMaterialArgs(record) {
         storefronts: segment.storefronts,
         glass: segment.glassTower,
         scale,
-        outputWidth: Math.round(layout.widthPx * scale),
-        outputHeight: Math.round(layout.heightPx * scale),
+        outputWidth: Math.floor(layout.widthPx * scale),
+        outputHeight: Math.floor(layout.heightPx * scale),
     };
 }
 
 function disposeCloseFacadeCacheEntry(cacheKey, entry) {
     if (!entry || entry.refCount > 0) return false;
+    windowEmissiveMapByMaterial.delete(entry.material);
     unregisterShared(entry.material);
     entry.material.dispose();
     unregisterShared(entry.diffuseTexture);
@@ -6991,7 +7010,12 @@ function acquireCloseFacadeMaterial(record) {
         const material = descriptor.material.clone();
         material.name = `CloseFacade:${lowKey}`;
         material.map = diffuseTexture;
-        material.emissiveMap = emissiveTexture;
+        windowEmissiveMapByMaterial.set(material, emissiveTexture);
+        if (!args.glass) {
+            material.alphaTest = 0.38;
+            material.onBeforeCompile = sampleCloseFacade;
+            material.customProgramCacheKey = () => 'facade-close-openings';
+        }
         material.polygonOffset = true;
         material.polygonOffsetFactor = -3;
         material.polygonOffsetUnits = -3;
@@ -7306,10 +7330,15 @@ function publishBuildingAggregatePart(record) {
     try {
         let scopeOwners = overtureScopeOwners.get(scope);
         if (!scopeOwners) {
-            scopeOwners = new Set();
+            scopeOwners = new Map();
             overtureScopeOwners.set(scope, scopeOwners);
         }
-        scopeOwners.add(ownerKey);
+        let owners = scopeOwners.get(bucketKey);
+        if (!owners) {
+            owners = new Set();
+            scopeOwners.set(bucketKey, owners);
+        }
+        owners.add(ownerKey);
         overtureBatcher.addPart(bucketKey, ownerKey, part);
         if (overlayRecord) {
             overlayOwnersByKey.set(`${ownerKey}#${bucketKey}`, overlayRecord);
@@ -7338,7 +7367,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     // tile, and every owner it must pull out of the region's buckets is
     // recoverable from this set.
     const metadata = buildingEntityMetadata(feature, source);
-    const ownerKey = `${scope}|${metadata?.key || `i${startIndex}`}`;
+    const buildingOwner = `${scope}|${metadata?.key || `i${startIndex}`}`;
     const replacement = tileVisualReplacements.get(scope);
     const children = buildingsGroup.children;
     const kept = [];
@@ -7443,6 +7472,11 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
         // while the mesh still exists.
         const repaintInfo = mesh.userData?.overlayRepaint;
         const closeSegments = repaintInfo?.segments || mesh.userData?.facadeCloseSegments;
+        // Several wall layouts on one building can occupy the same atlas page.
+        // Give each its own removable part or the last wall overwrites all its
+        // siblings in the close-detail and passage index. Picking still uses
+        // the shared building entity, and the page still draws as one batch.
+        const ownerKey = closeSegments ? `${buildingOwner}|facade${i - startIndex}` : buildingOwner;
         let overlayRecord = null;
         if (closeSegments) {
             // Bounds from the BAKED array, which is already world-space.
@@ -7931,8 +7965,10 @@ function dropOvertureTileState(tileKey, { deferAssembly = false } = {}) {
     const bucketKeys = overtureTileBuckets.get(region);
     if (!bucketKeys) return;
     let changed = false;
-    for (const bucketKey of bucketKeys) {
-        for (const ownerKey of owners) {
+    // Visit the actual memberships. Testing every wall against every atlas
+    // page in the region makes eviction quadratic on dense streets.
+    for (const [bucketKey, memberships] of owners) {
+        for (const ownerKey of memberships) {
             // Drop the overlay repaint record with the owner it describes, or it
             // outlives the geometry and a later passage sweep works from bounds
             // for a building that is no longer loaded.

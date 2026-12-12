@@ -8,6 +8,9 @@ import * as THREE from 'three';
 import { createOwnedResourceCache, createMeshResourceBindings } from '../core/owned-resource-cache.js';
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
 import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
+import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { createCloseFacadeRecordIndex } from '../core/facade-close-lod.js';
+import { trimNearbyFacadeFringe } from '../world/facade-sampling.js';
 import { disposeGroup, registerShared, unregisterShared } from '../core/dispose.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
@@ -24,7 +27,7 @@ function world() {
     const pages = createOwnedResourceCache({ maxIdleBytes: 0 });
     const allocations = [];
     const context = vm.createContext({
-        THREE, facadeResources: sources, facadeAtlasResources: pages,
+        THREE, facadeResources: sources, facadeAtlasResources: pages, trimNearbyFacadeFringe,
         facadeOverlayBindings: new WeakMap(), facadeAtlasGroups: new Map(),
         facadeAtlasStats: { sourceReuses: 0 },
         overtureTileScope: key => String(key ?? 'radius'), overtureRegionForScope: () => 'region',
@@ -148,6 +151,38 @@ test('capture transfers a warm page directly while preserving source UVs and met
     assert.deepEqual(w.pages.snapshot().owners, { 'staged-part': 1 });
     record.releaseFacadeMaterial();
     assert.equal(w.pages.trim(), 1, 'cancelling a staged replacement releases its warm page');
+});
+
+test('sibling wall layouts share a draw and remain individually selectable, repairable and evictable', () => {
+    const w = world(), c = w.context;
+    const front = w.descriptor(1, 3, 2), side = w.descriptor(1, 3, 4);
+    w.atlas(front);
+    c.facadeAtlasGroups.get('region|punched').layout.allocate(side.key, 32, 48);
+    Object.assign(c, {
+        overtureScopeOwners: new Map(), overlayOwnersByKey: createCloseFacadeRecordIndex(),
+        overtureBatcher: createGeometryBatcher(), overtureBucketDescriptors: new Map(),
+        overtureTileBuckets: new Map(), overtureDirtyTiles: new Set(),
+        pendingOverlayReplacements: new Map(), removeCloseFacadeDetail() {},
+    });
+    load(c, ['boundsOfPositions', 'publishBuildingAggregatePart', 'dropOvertureTileState']);
+    const first = w.mesh(front), second = w.mesh(side);
+    second.value.position.x = 50;
+    c.buildingsGroup.add(first.value, second.value);
+    c.captureBuildingMeshesForBatching({}, 'tile', 0);
+    assert.equal(c.overtureBucketDescriptors.size, 1);
+    const nearest = x => c.overlayOwnersByKey.select(new Set(), x, 0)[0].record;
+    const a = nearest(0), b = nearest(50);
+    assert.equal(a.facadeSource, front);
+    assert.equal(b.facadeSource, side);
+    assert.equal(a.bucketKey, b.bucketKey);
+    assert.notEqual(a.ownerKey, b.ownerKey);
+    assert.ok(c.overtureBatcher.removeOwner(a.bucketKey, a.ownerKey));
+    assert.ok(c.overtureBatcher.hasOwner(b.bucketKey, b.ownerKey));
+    c.dropOvertureTileState('tile', { deferAssembly: true });
+    assert.equal(c.overlayOwnersByKey.stats().records, 0);
+    assert.equal(c.overtureBatcher.hasOwner(b.bucketKey, b.ownerKey), false);
+    c.overtureBucketDescriptors.get(a.bucketKey).releaseFacadeMaterial();
+    assert.equal(w.pages.trim(), 1);
 });
 
 test('a page failing between detached binding and capture cannot acquire another aggregate borrower', () => {
@@ -301,7 +336,7 @@ function passageReplacementWorld({ merged = false, mask = '101' } = {}) {
         w.context.overtureAggregates.set(record.bucketKey, { mesh: old });
         w.context.overtureBucketDescriptors.set(record.bucketKey, part.descriptor);
         w.context.overlayOwnersByKey.set(`${record.ownerKey}#${record.bucketKey}`, record);
-        w.context.overtureScopeOwners.set(record.scope, new Set([record.ownerKey]));
+        w.context.overtureScopeOwners.set(record.scope, new Map([[record.bucketKey, new Set([record.ownerKey])]]));
     }
     const run = { session: 1, group: w.context.buildingsGroup, revision: 1 };
     const task = w.context.prepareOverlayPassageReplacement(merged ? { record } : { mesh: old }, run);

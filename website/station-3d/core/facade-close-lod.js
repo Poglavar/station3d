@@ -132,7 +132,10 @@ export function closeFacadeTextureScale(widthPx, heightPx, options = {}) {
         || CLOSE_FACADE_MAX_TEXTURE_DIMENSION_PX);
     const maxPixels = Math.max(1, Number(options.maxPixels)
         || CLOSE_FACADE_MAX_TEXTURE_PIXELS);
-    return Math.max(1, Math.min(
+    // A close painting can still improve a downsampled atlas when the
+    // original wall at 1x would exceed the per-map limit.
+    const minScale = options.allowDownscale ? 0 : 1;
+    return Math.max(minScale, Math.min(
         target,
         maxDimension / width,
         maxDimension / height,

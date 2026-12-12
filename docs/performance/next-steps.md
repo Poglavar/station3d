@@ -140,6 +140,13 @@ aggregates. The comparison measures these together. Isolate their costs next.
 
 ### 4. Control resident facade cost
 
+The [close window check](audit.md#close-window-detail) now includes two
+different wall layouts on the same building and atlas page. Keep them
+independently selectable during eviction and late passage repair. Repeat at
+oblique angles, while crossing the detail boundary, on very large walls and
+on all three quality profiles. Include a cold shader cache and separate the
+first visible frame from steady motion. One startup outlier remains unexplained.
+
 The [live pages](audit.md#nearby-detail-has-its-own-critical-path) deserve
 a separate peak-memory budget. The 32 MiB idle allowance cannot evict pinned
 pages. Trace canvas bytes, mip chains, staging, retained source images and

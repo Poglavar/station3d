@@ -157,6 +157,35 @@ open before enabling this on a production provider. Earlier attempts,
 including the wrong drain count and reused-browser memory sample, remain
 in the receipt.
 
+### Close window detail
+
+The [close facade check](../../performance/station3d/building-close-facade-2026-12-12.summary.json)
+found a wall 4.09 m away drawing only its distant atlas. Multiple wall
+layouts on one building shared a page and overwrote one another in the
+close-detail index. The engine now keeps a separate owner per layout within
+that draw batch. Eviction visits only the buckets each tile contributed to.
+The additional records retain wall metadata and references to existing arrays.
+
+Close procedural frames align to texel boundaries. The shader narrows the
+blend when magnified and uses the original gradients for mip selection.
+The existing high, medium and low caps remain eight, three and zero owners.
+Larger walls can use a scaled painting within 256,000 pixels per map.
+Walls too large to keep a two-pixel mullion at least one pixel wide still
+use the base overlay.
+
+At the same standing view, the median 10–90% colour transition measured
+36 → 1 screen pixels at the frame, 20 → 2 at the centre bar and 54 → 2 at
+the storefront. These measurements cover a single daylight view. The
+separate night check exercises aligned lighting masks.
+
+Repeating the indexed turn twice per build kept the last tile within
+20.48–20.63 s after the initial gate. Moving p99 frame intervals were
+13.4–14.1 ms before and 13.3 ms after. Sampled heap peaks rose from
+1.23–1.25 GB to 1.26 GB. The first changed run had a 420 ms long task
+before the gate, reaching it in 2.53 s. The repeat reached it in 1.81 s.
+The cause of that startup outlier remains open. All four runs recorded
+zero post-gate long tasks. The broader acceptance checks still apply.
+
 ### Implementation
 
 The shared parser can advance four steps per turn, checking time after each

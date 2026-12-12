@@ -7,6 +7,8 @@ import vm from 'node:vm';
 import * as THREE from 'three';
 import { createOwnedResourceCache, createMeshResourceBindings } from '../core/owned-resource-cache.js';
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
+import { sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
+import { closeFacadeTextureScale } from '../core/facade-close-lod.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
 function load(names, collaborators) {
@@ -216,6 +218,51 @@ test('capturing a replacement retires only its individual geometry, after acquir
     assert.equal(cache.trim(), 1);
 });
 
+test('close material shares the day/night mask, observes its allocation budget and retires both maps', () => {
+    const base = new THREE.MeshStandardMaterial({ alphaTest: 0.04 });
+    const context = load([
+        'facadeDimensions', 'facadeTotalM', 'closeFacadeMaterialArgs', 'facadeTextureKey',
+        'makeRoomInCloseFacadeCache', 'makeFacadeTexture', 'applyNightModeToMaterial',
+        'acquireCloseFacadeMaterial', 'releaseCloseFacadeMaterial', 'disposeCloseFacadeCacheEntry',
+    ], {
+        THREE, sampleCloseFacade, closeFacadeTextureScale, buildingNowMs: () => 0,
+        FACADE_PX_PER_BAY: 52, FACADE_PX_PER_M_V: 18, FACADE_GROUND_M: 5, FACADE_FLOOR_M: 4.2,
+        CLOSE_FACADE_MAX_MATERIALS: 12, CLOSE_FACADE_MAX_CACHED_TEXELS: 6_500_000,
+        windowEmissiveMapByMaterial: new WeakMap(), isNightMode: false,
+        NIGHT_WINDOW_EMISSIVE_HEX: 0xffeeee, NIGHT_WINDOW_EMISSIVE_INTENSITY: 1,
+        closeFacadeCachedTexels: 0, closeFacadeMaterialCache: new Map(),
+        closeFacadeStats: { maxCreateMs: 0, maxTextureWidth: 0, maxTextureHeight: 0 },
+        overtureBucketDescriptors: new Map([['wall', { material: base }]]),
+        registerShared() {}, unregisterShared() {},
+        paintFacade(style, floors, bays, mask, shops, glass, scale) {
+            assert.equal(mask, '110');
+            assert.ok(scale < 1, 'this wall would be skipped at the original 1x minimum');
+            const size = context.facadeDimensions(floors, bays);
+            const canvas = () => ({ width: Math.floor(size.widthPx * scale), height: Math.floor(size.heightPx * scale) });
+            return { diffuse: canvas(), emissive: canvas() };
+        },
+    });
+    const record = {
+        bucketKey: 'wall', facadeSource: { styleIdx: 0, architectureId: 'default' },
+        segments: [{ floors: 8, bays: 12, openingMask: '110', storefronts: true, glassTower: false }],
+    };
+    const { cacheKey, material } = context.acquireCloseFacadeMaterial(record);
+    const entry = context.closeFacadeMaterialCache.get(cacheKey);
+    assert.equal(material.onBeforeCompile, sampleCloseFacade);
+    assert.equal(material.emissiveMap, null);
+    assert.equal(context.closeFacadeCachedTexels, material.map.image.width * material.map.image.height * 2);
+    assert.ok(context.closeFacadeCachedTexels <= 512_000);
+    context.isNightMode = true;
+    context.applyNightModeToMaterial(material, true);
+    assert.equal(material.emissiveMap, entry.emissiveTexture);
+    assert.notEqual(material.emissiveMap, material.map);
+    assert.equal(context.disposeCloseFacadeCacheEntry(cacheKey, entry), false);
+    context.releaseCloseFacadeMaterial(cacheKey);
+    assert.equal(context.disposeCloseFacadeCacheEntry(cacheKey, entry), true);
+    assert.equal(context.closeFacadeCachedTexels, 0);
+    assert.equal(context.windowEmissiveMapByMaterial.has(material), false);
+});
+
 test('ordinary facade eviction disposes both maps even when daytime has unbound the emissive map', () => {
     const cache = createOwnedResourceCache({ maxIdleBytes: 0 });
     const textures = [new THREE.Texture({ width: 8, height: 8 }), new THREE.Texture({ width: 8, height: 8 })];
@@ -224,13 +271,14 @@ test('ordinary facade eviction disposes both maps even when daytime has unbound 
     const context = load(['facadeOverlayDescriptor', 'getFacadeOverlayMaterial'], {
         THREE, facadeResources: cache, getFacadeStyleIndex: () => 0, architecturalLocationId: () => 'zagreb',
         getFacadeTexture: () => textures[0], getFacadeEmissiveTexture: () => textures[1], WALL_ENV_MAP_INTENSITY: 0.3,
-        registerShared() {}, unregisterShared() {}, windowEmissiveMapByMaterial: new WeakMap(),
+        registerShared() {}, unregisterShared() {}, windowEmissiveMapByMaterial: new WeakMap(), trimNearbyFacadeFringe,
         applyNightModeToMaterial(mat) { mat.emissiveMap = null; },
         buildingMaterials: {}, facadeTextureKey: () => 'pixels',
         _facadeTextures: new Map([['pixels', textures[0]]]), _facadeEmissiveTextures: new Map([['pixels', textures[1]]]),
         disposePassageMaterialVariant() { disposedVariants++; },
     });
     const material = context.getFacadeOverlayMaterial(1, 2, 3);
+    assert.equal(material.onBeforeCompile, trimNearbyFacadeFringe);
     material.addEventListener('dispose', () => disposedMaterials++);
     assert.equal(material.emissiveMap, null);
     assert.match(material.userData.facadeSourceKey, /zagreb_2f_3b/);

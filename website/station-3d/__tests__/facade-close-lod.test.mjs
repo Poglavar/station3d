@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ShaderLib } from 'three';
+import { facadeRectPainter, sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
 
 import {
     CLOSE_FACADE_MAX_OWNERS,
@@ -100,4 +102,43 @@ test('close facade texture scaling is bounded to a frame-sized canvas', () => {
     assert.equal(closeFacadeTextureScale(100, 100), 2);
     assert.equal(closeFacadeTextureScale(416, 3032), 1);
     assert.equal(closeFacadeTextureScale(0, 392), 1);
+});
+
+test('a large window wall can improve on the atlas within the same upload budget', () => {
+    const scale = closeFacadeTextureScale(624, 620, { allowDownscale: true });
+    assert.ok(scale > 0.5 && scale < 1);
+    assert.ok(Math.floor(624 * scale) * Math.floor(620 * scale) <= 256_000);
+    assert.ok(Math.floor(624 * scale) > 192);
+});
+
+test('adjacent frame, glass and lighting rectangles meet on a texel boundary at fractional scales', () => {
+    const calls = [];
+    const ctx = { fillRect(...rect) { calls.push(rect); } };
+    const paint = facadeRectPainter(ctx, 1.33, 1.34);
+    paint(6.7, 7.8, 2, 32.5);
+    paint(8.7, 7.8, 17.3, 32.5);
+    const [frame, glass] = calls;
+    for (const [x, y, w, h] of calls) {
+        for (const edge of [x * 1.33, (x + w) * 1.33, y * 1.34, (y + h) * 1.34]) {
+            assert.ok(Math.abs(edge - Math.round(edge)) < 1e-8);
+        }
+    }
+    assert.ok(Math.abs(frame[0] + frame[2] - glass[0]) < 1e-8);
+    facadeRectPainter(ctx, 1, 1)(6.7, 7.8, 2, 32.5);
+    assert.deepEqual(calls.at(-1), [6.7, 7.8, 2, 32.5], 'ordinary atlas painting is unchanged');
+    facadeRectPainter(ctx, 2, 2, true)(6.7, 7.8, 2, 32.5);
+    assert.deepEqual(calls.at(-1), [6.5, 7.5, 2.5, 33], 'outer frame covers the base night texture');
+});
+
+test('the installed standard shader samples aligned close colour and night masks while retaining alpha tests', () => {
+    const close = { fragmentShader: ShaderLib.standard.fragmentShader };
+    sampleCloseFacade(close);
+    assert.match(close.fragmentShader, /textureGrad\(map, facadeUv, facadeDx, facadeDy\)/);
+    assert.match(close.fragmentShader, /textureGrad\(emissiveMap, facadeUv, facadeDx, facadeDy\)/);
+    assert.match(close.fragmentShader, /#include <alphatest_fragment>/);
+    const base = { fragmentShader: ShaderLib.standard.fragmentShader };
+    trimNearbyFacadeFringe(base);
+    assert.match(base.fragmentShader, /facadeNear/);
+    assert.match(base.fragmentShader, /#include <map_fragment>/);
+    assert.match(base.fragmentShader, /#include <alphatest_fragment>/);
 });
