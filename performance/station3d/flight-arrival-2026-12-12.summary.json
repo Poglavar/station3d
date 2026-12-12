@@ -1,0 +1,519 @@
+{
+  "date": "2026-12-12",
+  "baseline": "def9052",
+  "status": "diagnostic only",
+  "profiles": {
+    "before": "prior indexed preview",
+    "first": "discarded road and building prediction",
+    "after": "discarded 75/25 split within prior near allowance",
+    "adjusted": "flight headroom with previous tile rebuild policy",
+    "final": "flight headroom plus absolute landmark tile validation",
+    "full": "final engine with vegetation, street furniture and water enabled"
+  },
+  "trialTarballSha256": {
+    "first": "dc07116328147bd18b30fe98ee01d747759c1dcf91d85769642eea71b5987ab3",
+    "after": "b80995fda9e4ec23123e95de5dcd7b24f975ed83f59ba4666a4c5c3798a91ec9",
+    "adjusted": "34569202aa8b620dcc3642d987080fb4bda60f6de73c84060fd21234a1df818d",
+    "final": "7c5d6f6cfc9df5464a24678e4658ff8ced9d132f620e3ce0472c549f294fbaf9"
+  },
+  "method": [
+    "Headed Chrome, walk from a drained indexed preview. Hold Space, turn east after 3 s, hold forward to 180 m, release both keys and wait for the first grounded frame. Sample about every 500 ms. End at 10 idle samples or 79 s.",
+    "Profiles share the same route. Results use the building preview except full. Local archive with live fallback. Host and network load vary. One after run ended without focus. The arithmetic probe changed after before1, varies with JIT and adds frame cost. These are exploratory runs without a clean paired timing gate.",
+    "ids counts loaded building IDs at first ground sample and end. drawBatches counts frustum-tested detailed aggregate meshes by bounding sphere edge distance under 100 m, 100 to 300 m, farther, then close facade meshes. Samples at landing, after 3 s, at end. Batches can change with scheduling and occlusion is unknown. Neither measure establishes visible area.",
+    "Durations relative to landing except keyReleaseMs and landMs. Quiet times use the first sample after the last observed work. Buildings include active tiles, waiting aggregates, terrain rechecks and open source tiles. Ground final uses last published generation count. Frame intervals cover takeoff through landing and the next 12 s.",
+    "The 180 m run does not exercise the 800 m edge prefetch. The headless shared session test covers ring bounds, deduplication and handoff."
+  ],
+  "landmark": {
+    "triangles": 16376,
+    "bytes": 425272,
+    "validation": "deepStrictEqual for position, color, normal and lifted walk index",
+    "rounds": [
+      {
+        "baselineMs": 20.821,
+        "steps": 286,
+        "computeMs": 20.461,
+        "maxStepMs": 1.509
+      },
+      {
+        "baselineMs": 9.202,
+        "steps": 286,
+        "computeMs": 11.024,
+        "maxStepMs": 0.347
+      },
+      {
+        "baselineMs": 6.571,
+        "steps": 286,
+        "computeMs": 6.494,
+        "maxStepMs": 0.189
+      },
+      {
+        "baselineMs": 4.317,
+        "steps": 286,
+        "computeMs": 5.374,
+        "maxStepMs": 0.49
+      },
+      {
+        "baselineMs": 6.853,
+        "steps": 286,
+        "computeMs": 4.571,
+        "maxStepMs": 0.239
+      },
+      {
+        "baselineMs": 4.637,
+        "steps": 286,
+        "computeMs": 5.052,
+        "maxStepMs": 0.159
+      }
+    ],
+    "method": "Node 24.10, local indexed solid part matching the reported face count. Six rounds in process, baseline then staged. Excludes decoding, material lookup, publication, renderer, GPU, queue waits and browser overhead. The 209 ms reported in the browser covers a different scope."
+  },
+  "runs": [
+    {
+      "name": "first",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": null,
+      "distanceEastM": 180,
+      "keyReleaseMs": 10252,
+      "landMs": 16880,
+      "sampleLagMs": 367,
+      "ids": [1534,1658],
+      "drawBatches": [
+        [45,35,48,6],
+        [45,35,53,6],
+        [47,45,218,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 11567,
+      "buildingsQuietMs": 17161,
+      "lastVisibleWorkClearedMs": 16652,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1304,
+        "p50": 12.1,
+        "p95": 18.9,
+        "p99": 32.3,
+        "max": 145.7,
+        "over50": 7
+      },
+      "landingFrameMs": {
+        "frames": 807,
+        "p50": 14,
+        "p95": 20.3,
+        "p99": 25.7,
+        "max": 61.1,
+        "over50": 2
+      },
+      "lastMeshResponseMs": 14887,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "before1",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.2,15.6,17.1],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10223,
+      "landMs": 16861,
+      "sampleLagMs": 352,
+      "ids": [1338,1659],
+      "drawBatches": [
+        [43,16,0,6],
+        [44,33,0,6],
+        [46,45,220,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 7972,
+      "buildingsQuietMs": 14606,
+      "lastVisibleWorkClearedMs": 13583,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1430,
+        "p50": 11.4,
+        "p95": 15.8,
+        "p99": 26.7,
+        "max": 60.1,
+        "over50": 1
+      },
+      "landingFrameMs": {
+        "frames": 802,
+        "p50": 13.9,
+        "p95": 22.9,
+        "p99": 38.7,
+        "max": 89.7,
+        "over50": 7
+      },
+      "lastMeshResponseMs": 12613,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "after1",
+      "focusedAtEnd": false,
+      "probeMsBestMedianP95": [3.4,16.1,17.1],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10222,
+      "landMs": 16862,
+      "sampleLagMs": 385,
+      "ids": [1553,1659],
+      "drawBatches": [
+        [45,35,41,6],
+        [45,35,50,6],
+        [45,48,217,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 17195,
+      "buildingsQuietMs": 25974,
+      "lastVisibleWorkClearedMs": 25974,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1220,
+        "p50": 13.3,
+        "p95": 19.9,
+        "p99": 30.2,
+        "max": 74.8,
+        "over50": 3
+      },
+      "landingFrameMs": {
+        "frames": 674,
+        "p50": 17.5,
+        "p95": 25.2,
+        "p99": 43.4,
+        "max": 73,
+        "over50": 4
+      },
+      "lastMeshResponseMs": 21380,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "before2",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.2,16,16.6],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10228,
+      "landMs": 16860,
+      "sampleLagMs": 423,
+      "ids": [1266,1659],
+      "drawBatches": [
+        [43,13,0,6],
+        [43,17,0,6],
+        [45,49,213,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 13192,
+      "buildingsQuietMs": 22922,
+      "lastVisibleWorkClearedMs": 20866,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1133,
+        "p50": 14,
+        "p95": 21,
+        "p99": 30.7,
+        "max": 65.5,
+        "over50": 2
+      },
+      "landingFrameMs": {
+        "frames": 661,
+        "p50": 18,
+        "p95": 24.1,
+        "p99": 34.9,
+        "max": 72.9,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 19730,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "after2",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.1,3.6,16.7],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10234,
+      "landMs": 16887,
+      "sampleLagMs": 474,
+      "ids": [1508,1659],
+      "drawBatches": [
+        [44,35,42,6],
+        [44,35,42,6],
+        [44,48,219,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 16793,
+      "buildingsQuietMs": 25067,
+      "lastVisibleWorkClearedMs": 21950,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1057,
+        "p50": 14.9,
+        "p95": 23.4,
+        "p99": 40.6,
+        "max": 89.3,
+        "over50": 7
+      },
+      "landingFrameMs": {
+        "frames": 646,
+        "p50": 18.5,
+        "p95": 24.6,
+        "p99": 31.5,
+        "max": 79.8,
+        "over50": 4
+      },
+      "lastMeshResponseMs": 20150,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "adjusted1",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.3,15.5,16.2],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10209,
+      "landMs": 16829,
+      "sampleLagMs": 457,
+      "ids": [1623,1659],
+      "drawBatches": [
+        [43,35,70,5],
+        [43,35,70,5],
+        [46,45,220,5]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 17281,
+      "buildingsQuietMs": 27002,
+      "lastVisibleWorkClearedMs": 26496,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1008,
+        "p50": 15.9,
+        "p95": 24,
+        "p99": 38.7,
+        "max": 68.4,
+        "over50": 8
+      },
+      "landingFrameMs": {
+        "frames": 693,
+        "p50": 16.9,
+        "p95": 24.2,
+        "p99": 36.5,
+        "max": 96.7,
+        "over50": 2
+      },
+      "lastMeshResponseMs": 19860,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "before3",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.3,16.9,18.8],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10235,
+      "landMs": 16889,
+      "sampleLagMs": 434,
+      "ids": [1230,1659],
+      "drawBatches": [
+        [43,3,0,6],
+        [43,3,0,6],
+        [44,49,213,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 13156,
+      "buildingsQuietMs": 21842,
+      "lastVisibleWorkClearedMs": 20820,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1094,
+        "p50": 14.1,
+        "p95": 23.9,
+        "p99": 36.2,
+        "max": 63.8,
+        "over50": 3
+      },
+      "landingFrameMs": {
+        "frames": 758,
+        "p50": 14.7,
+        "p95": 24.8,
+        "p99": 29.9,
+        "max": 59.1,
+        "over50": 3
+      },
+      "lastMeshResponseMs": 19742,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "final1",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.3,16,17.1],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10211,
+      "landMs": 16841,
+      "sampleLagMs": 398,
+      "ids": [1553,1659],
+      "drawBatches": [
+        [45,34,42,6],
+        [45,34,45,6],
+        [45,47,218,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 11054,
+      "buildingsQuietMs": 16170,
+      "lastVisibleWorkClearedMs": 15158,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1189,
+        "p50": 13.8,
+        "p95": 19.1,
+        "p99": 31.2,
+        "max": 69.7,
+        "over50": 4
+      },
+      "landingFrameMs": {
+        "frames": 801,
+        "p50": 14,
+        "p95": 19.5,
+        "p99": 31.4,
+        "max": 79.3,
+        "over50": 4
+      },
+      "lastMeshResponseMs": 14276,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "final2",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.3,16,17.5],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10217,
+      "landMs": 16844,
+      "sampleLagMs": 477,
+      "ids": [1558,1659],
+      "drawBatches": [
+        [44,36,41,6],
+        [44,36,44,6],
+        [47,46,216,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 11179,
+      "buildingsQuietMs": 16271,
+      "lastVisibleWorkClearedMs": 15765,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1192,
+        "p50": 13.8,
+        "p95": 18.6,
+        "p99": 31.6,
+        "max": 61.7,
+        "over50": 4
+      },
+      "landingFrameMs": {
+        "frames": 808,
+        "p50": 13.7,
+        "p95": 19.5,
+        "p99": 33.8,
+        "max": 91.6,
+        "over50": 6
+      },
+      "lastMeshResponseMs": 14426,
+      "httpErrorsDuringMove": 0
+    },
+    {
+      "name": "full",
+      "focusedAtEnd": true,
+      "probeMsBestMedianP95": [3.3,16,16.5],
+      "distanceEastM": 180,
+      "keyReleaseMs": 10219,
+      "landMs": 16881,
+      "sampleLagMs": 378,
+      "ids": [1614,1659],
+      "drawBatches": [
+        [45,35,71,6],
+        [45,35,71,6],
+        [46,47,218,6]
+      ],
+      "groundPublished": [7,10],
+      "groundFinalMs": 16132,
+      "buildingsQuietMs": 20206,
+      "lastVisibleWorkClearedMs": 20206,
+      "pendingAtEnd": 0,
+      "flightFrameMs": {
+        "frames": 1130,
+        "p50": 14.3,
+        "p95": 22.8,
+        "p99": 40.1,
+        "max": 64.2,
+        "over50": 6
+      },
+      "landingFrameMs": {
+        "frames": 817,
+        "p50": 14.2,
+        "p95": 19.6,
+        "p99": 31.2,
+        "max": 93,
+        "over50": 2
+      },
+      "lastMeshResponseMs": 17621,
+      "httpErrorsDuringMove": 0
+    }
+  ],
+  "fullWorldAfterFlight": {
+    "counts": {
+      "TerrainTileMesh": 49,
+      "CloseFacadeDetail": 8,
+      "MappedWaterWorld": 1,
+      "DecorHedgeBodies": 4545,
+      "BroadleafTreeCrowns": 6218,
+      "DecorBenchSeats": 561
+    },
+    "ground": 10,
+    "dependencies": {
+      "tiles": 47,
+      "bytes": 2969600,
+      "peakBytes": 2969600,
+      "maxBytes": 10485760,
+      "retainedChecks": 59,
+      "changedChecks": 27
+    },
+    "reserved": 0,
+    "visualReplacements": 0,
+    "landmarkPhases": [
+      [
+        "publish",
+        3989,
+        4,
+        0
+      ],
+      [
+        "landmark-walk-faces",
+        4994,
+        4,
+        0
+      ],
+      [
+        "landmark-attributes",
+        4994,
+        3.2,
+        0
+      ],
+      [
+        "landmark-project",
+        1179,
+        0.3,
+        0
+      ]
+    ],
+    "background": [],
+    "notes": [
+      "Scene traversal counts instances, including those outside the camera. The walker landed on a rooftop. A separate visual check looked back at the tree-lined road from above.",
+      "Phase rows contain phase, calls, longest milliseconds and calls above 16 ms. Publish includes other cooperative building tasks. The whole session is covered.",
+      "No passenger simulation. Host serves an empty optional voice manifest. Earlier trials had one missing optional manifest outside the measured move."
+    ]
+  },
+  "localManifestInventory": {
+    "total": 116,
+    "surveyAndStatedOnly": 38,
+    "surveyOnly": 61,
+    "includingFootprints": 16,
+    "empty": 1
+  },
+  "postRunTurn": {
+    "failures": 1,
+    "scope": "Local preview after the timed full-world flight. Server reported a missing or oversized part while adjacent fresh tiles shared parts. All 32 files later matched their hashes. Replaced in-place writes with atomic publication in the local host.",
+    "partCount": 32,
+    "verifiedBatchBytes": 2124578,
+    "replaysWithByteEquality": 3
+  }
+}

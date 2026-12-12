@@ -7,6 +7,11 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
+**Flight now brings more of the next block into view by landing.** The
+[flight and landing check](#flight-and-landing) still shows a long tail
+of ground publication and distant construction. There is no general
+time-to-settle guarantee.
+
 **The [latest walking check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
 roads removed that wait. In a separate building-only replay, sharing a
@@ -191,6 +196,65 @@ Repeating the indexed turn twice per build kept the last tile within
 before the gate, reaching it in 2.53 s. The repeat reached it in 1.81 s.
 The cause of that startup outlier remains open. All four runs recorded
 zero post-gate long tasks. The broader acceptance checks still apply.
+
+### Flight and landing
+
+The [flight receipt](../../performance/station3d/flight-arrival-2026-12-12.summary.json)
+follows a 180 m eastbound jetpack flight from a settled start in headed
+Chrome. The first grounded sample and eventual idle state answer different
+questions. Loaded IDs include retained buildings outside the view. Mesh
+counts use the camera frustum and bounding spheres, so occluded geometry
+can count too. Changes to grouping can also affect the counts.
+
+| Building preview | Previous, three flights | Current, two flights |
+| --- | ---: | ---: |
+| Loaded building IDs at touchdown | 1,230–1,338 | 1,553–1,558 |
+| Loaded IDs after settling | 1,659 | 1,659 |
+| Detail batches within 100 m at touchdown | 43 | 44–45 |
+| Detail batches 100–300 m away at touchdown | 3–16 | 34–36 |
+| Detail batches beyond 300 m at touchdown | 0 | 41–42 |
+| Close facade meshes at touchdown | 6 | 6 |
+| Time to final ground publication after landing | 8.0–13.2 s | 11.1–11.2 s |
+| Time to quiet building queues after landing | 14.6–22.9 s | 16.2–16.3 s |
+| In-flight p95 frame interval | 15.8–23.9 ms | 18.6–19.1 ms |
+
+Most of the gain is farther down the street. The timing ranges overlap.
+During the first 12 seconds after landing, the two current runs still had
+four and six frames of at least 50 ms. Host contention varied and some
+requests used a live fallback. These runs cannot establish a frame rate
+gain, pixel coverage, or faster completion of the whole world.
+
+One separate full-world run enabled mapped greenery, trees, street furniture
+and water. It landed on a rooftop with 1,614 IDs loaded. Ground finished
+16.1 s later and the building queues settled after 20.2 s. Foundation
+checks kept existing tiles 59 times and detected changes 27 times.
+No measured request failed. Turning back after the run exposed a failed
+part read in the local preview. The host now publishes fresh parts atomically.
+The same batch returned all 32 parts on three direct retries.
+
+The walker predicts up to six seconds or 150 m along resolved horizontal
+motion. Support and nearby visible walls keep priority. Crossing a projected
+800 m boundary warms one horizon tile inside the existing retention ring.
+The short flight does not cross that edge. Ground stays centred on the
+player. Advancing its road requests during flight added work in the first
+trial. Sharing the existing near allowance also delayed ground preparation.
+Flight now allows up to two additional milliseconds under the existing
+scene ceiling and leaves three quarters of the shared slice for surfaces.
+Landing restores ordinary scheduling. Each queue sort samples a job's
+priority once, and buildings reuse that view score until the next view.
+
+Of 116 local indexed tile manifests, 38 had only survey meshes and stated
+models together. Those tiles can keep their existing meshes if the survey
+foundation queries still agree. Models use absolute elevation and add no
+terrain samples. Relative buildings, demolition changes and failed checks
+retain the complete replacement path.
+
+The 16,376-triangle solid part from the stall report took 286 resumable
+steps. Across six Node runs the longest step was 1.51 ms. The previous
+synchronous preparation took 4.32–20.82 ms in the same harness. Positions,
+colours, normals and lifted walk indexes matched exactly. Total CPU cost
+overlaps. Publication, batching and WebGL remain outside that measurement,
+so it cannot establish a replacement time for the reported 209 ms item.
 
 ### Startup and nearby building publication
 

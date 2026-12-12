@@ -3,9 +3,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    belongsInBuildingLayer, buildingPipelineForFeature, isMeshModeLocation,
+    belongsInBuildingLayer, buildingPipelineForFeature, canValidateBuildingGround, isMeshModeLocation,
     PIPELINE_MESH, PIPELINE_FOOTPRINT, PIPELINE_STATED,
 } from '../core/building-pipeline.js';
+
+test('a stated model can share survey foundation checks while relative geometry forces a rebuild', () => {
+    const survey = { properties: { geometry_kind: 'mesh' } };
+    const model = { properties: { source: 'landmark', material: { kind: 'solid' } } };
+    assert.ok(canValidateBuildingGround([survey, model]));
+    assert.ok(canValidateBuildingGround([model]));
+    assert.ok(canValidateBuildingGround([{ properties: {} }], 'gdi'));
+    for (const properties of [
+        { geometry_kind: 'footprint' },
+        { source: 'overture' },
+        { geometry_kind: 'mesh', __proposalTrackDemolished: true },
+        { ...model.properties, __proposalTrackDemolished: true },
+    ]) assert.equal(canValidateBuildingGround([survey, model, { properties }]), false);
+});
 
 test('road survey solids yield to the transport layer', () => {
     assert.equal(belongsInBuildingLayer({

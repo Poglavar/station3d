@@ -101,6 +101,7 @@ import { isSolvedRailFeature } from '../core/rail-profile-source.js';
 import { encodeCampaignPackArchiveBlob } from '../core/campaign-pack-archive.js';
 import { shouldHandleVehicleResetKeyDown } from '../core/gta-config.js';
 import {
+    airborneWalkFocus,
     routedVehicleSurfaceStreamingFocus,
     vehicleSurfaceGenerationCenter,
     vehicleSurfaceStreamingFocus,
@@ -4396,6 +4397,13 @@ function cabStep() {
         || (cabState.photoTrackFrame
             ? cabState.photoTrackFrame.toScene(pose.lon, pose.lat, 0)
             : geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat));
+    // Keep the ground corridor attached to actual support. Moving its origin
+    // with an airborne prediction can add a second, short-lived road window.
+    pose.airborneFocus = status.walkMode && pose.airborne ? airborneWalkFocus({
+        previous: cabState.lastLocal, local, dt,
+        horizontalDistM: pose.horizontalDistM,
+        heightM: pose.y - (finiteOrNull(cabState.walkMode.lastDetectedGroundY) ?? cabState.walkMode.spawnY),
+    }) : null;
     cabState.lastLocal = { x: local.x, y: finiteOrNull(pose.y) ?? 0, z: local.z };
     // Surface streaming keeps the player's exact position as its hard support
     // anchor, then ranks a second point down the measured vehicle velocity.
@@ -5268,6 +5276,7 @@ function cabStep() {
     resetEnemyMusicFrame();
     noteFrameChunkObserver(local.x, local.z, {
         routeRide: !!cabState.isTrainSession && !cabState.walkMode,
+        airborneWalk: !!status.walkMode && !!pose.airborne,
         pauseWhileMoving: !!cabState.walkMode && !sessionCapabilityEnabled(
             cabState.sessionCapabilities,
             SESSION_CAPABILITY.CONTINUOUS_STREAMING,

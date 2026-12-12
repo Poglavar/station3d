@@ -17,7 +17,8 @@
 
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
-import { indexedMesh, meshPositions } from '../core/indexed-building-mesh.js';
+import { statedBuildingSteps } from '../core/stated-building.js';
+import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import {
@@ -29,7 +30,7 @@ import {
 import { offsetPolygonOutward } from '../core/ring-offset.js';
 import { groundCoverNoteBuildingRect } from './ground-cover.js';
 import { disposeGroup, registerShared, unregisterShared, isShared } from '../core/dispose.js';
-import { brickTextureData, boxProjectedUvs } from '../core/brick-texture.js';
+import { brickTextureData } from '../core/brick-texture.js';
 import { getApiBase } from '../core/api.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -43,6 +44,7 @@ import {
 import {
     belongsInBuildingLayer,
     buildingPipelineForFeature,
+    canValidateBuildingGround,
     PIPELINE_MESH,
 } from '../core/building-pipeline.js';
 import {
@@ -206,7 +208,6 @@ import { createDalmatianStoneRaster } from '../core/dalmatian-stone-texture.js';
 import { createFoundationWeatheringRaster } from '../core/foundation-weathering-texture.js';
 import { footprintMatchesRenderedBounds } from '../core/pedestrian-routing.js';
 import {
-    buildLandmarkWalkIndex,
     farOutlineIsWalkerWall,
     landmarkSupportY,
     landmarkWallFootprint,
@@ -488,6 +489,7 @@ let currentBuildLocalZ = 0;
 let currentBuildViewHeadingDeg = Number.NaN;
 let currentBuildViewFovDeg = 90;
 let currentBuildTravelFocus = null;
+let buildViewRevision = 0;
 let staticBuildToken = 0;
 let staticBuildJob = null;
 // Advanced by the late proposal-mask sweep. A contact-AO task owns the revision
@@ -501,14 +503,14 @@ let reservedBuildingIds = new Map();
 const buildingBuildPhaseStats = new Map();
 let streetFacingBuildStats = null;
 let initialNearTileKeys = new Set();
-// Nearby detailed meshes are visible replacements for LOD1, not optional
-// background decoration. Spend a bounded slice every stationary frame so a
-// busy WebGL render cannot starve them for minutes; movement still pauses work.
+// During flight, let the ground compiler keep the surface share while
+// buildings make progress within the existing ordinary share on descent.
 const buildQueue = createFrameChunkQueue({
     label: 'buildings',
     frameBudgetMs: 5,
     preferAnimationFrame: true,
     workClass: 'near',
+    buildDuringFlight: true,
     activityDetails: buildingActivityDetails,
     // Roads retain their four-millisecond support/surface reservation, but
     // visible unfinished buildings outrank cosmetic curb work for the rest of
@@ -4394,6 +4396,7 @@ function registerBuildingEntityTree(root, feature, fallbackSource = null) {
 }
 
 function setBuildFocus(localX, localZ, viewHeadingDeg = Number.NaN, viewFovDeg = 90, travelFocus = null) {
+    buildViewRevision++;
     currentBuildTravelFocus = travelFocus;
     currentBuildLocalX = Number.isFinite(localX) ? localX : 0;
     currentBuildLocalZ = Number.isFinite(localZ) ? localZ : 0;
@@ -4583,10 +4586,13 @@ function buildingVisibilityBounds(feature) {
 }
 
 function classifyBuildingWorkItem(item) {
-    return classifyViewPriority(
-        item?.visibilityBounds,
-        currentBuildingView(),
-    );
+    // Bounds are immutable. Reuse the same projection across the queue,
+    // item selector and diagnostics until the next view.
+    if (item.scoredView !== buildViewRevision) {
+        item.priority = classifyViewPriority(item.visibilityBounds, currentBuildingView());
+        item.scoredView = buildViewRevision;
+    }
+    return item.priority;
 }
 
 function beginInitialNearFieldGate() {
@@ -8587,70 +8593,70 @@ function statedMaterialFamily(stated) {
     return { material, color };
 }
 
-function statedPositions(geometry, zMin, aLat, aLon) {
-    const projected = meshPositions(geometry, zMin, aLat, aLon);
-    if (projected) return projected;
-    const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(aLat * DEG_TO_RAD);
-    const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
-    const positions = [];
-    for (const polygon of geometry.coordinates) {
-        const face = localizeGdiFace(polygon, zMin, aLat, aLon, scaleLon, scaleLat);
-        // Fan-triangulate the face. These are modelled faces, already convex
-        // and usually triangles to begin with.
-        for (let i = 1; i + 1 < face.length; i++) {
-            positions.push(...face[0], ...face[i], ...face[i + 1]);
+function createStatedBuildingTask(feature, tileKey) {
+    const { properties, geometry } = feature;
+    const id = properties.object_id ?? properties.id;
+    const key = id == null ? null : `${properties.source || 'stated'}:${id}`;
+    const reservation = {};
+    function release() {
+        if (reservedBuildingIds.get(key) === reservation) reservedBuildingIds.delete(key);
+    }
+    function* build() {
+        if (geometry?.type !== 'MultiPolygon' || isBlockedBuildingObjectId(properties.object_id)) return null;
+        // A part can span several tiles. Only the owner may build it. A
+        // cancelled owner lets the next tile resume without a hole.
+        if (key != null) {
+            while (reservedBuildingIds.has(key)) yield 'reservation-wait';
+            if (loadedBuildingIds.has(key)) return null;
+            reservedBuildingIds.set(key, reservation);
         }
+        const { material, color } = statedMaterialFamily(properties.material);
+        const zMin = Number(properties.z_min) || 0;
+        const liftY = terrainReference && Number.isFinite(zMin)
+            ? terrainReference.absoluteToSceneY(zMin) : 0;
+        const part = yield* statedBuildingSteps(geometry, {
+            anchorLat, anchorLon, zMin, liftY, color,
+            texture: statedTextureConfig(properties.material),
+            walkable: key != null,
+        });
+        return part && { ...part, material, liftY };
     }
-    return positions;
+    function publish(part) {
+        release();
+        if (!part || !buildingsGroup || loadedBuildingIds.has(key)
+            || isBlockedBuildingObjectId(properties.object_id)) return 0;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
+        if (part.uv) geo.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
+        const mesh = new THREE.Mesh(geo, part.material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        if (properties.object_id != null) mesh.userData.objectId = properties.object_id;
+        mesh.position.y = part.liftY;
+        setPassageAwareMaterial(mesh, part.material);
+        const before = buildingsGroup.children.length;
+        buildingsGroup.add(mesh);
+        if (key != null) {
+            registerLandmarkWalkSurfaces(key, part.index, tileKey);
+            loadedBuildingIds.add(key);
+            recordTileBuilding(tileKey, key);
+        }
+        statedMaterialsDrawn++;
+        tagNewChildren(buildingsGroup, before, tileKey);
+        captureBuildingMeshesForBatching(feature, tileKey, before, properties.source || 'stated');
+        for (let i = before; i < buildingsGroup.children.length; i++) {
+            registerBuildingEntityTree(buildingsGroup.children[i], feature, 'stated');
+        }
+        return 1;
+    }
+    return createCooperativeBuildTask({
+        iterator: build, publish, discard: release, onPhase: noteBuildingBuildPhase,
+    });
 }
 
-function addBuildingFeatureStatedMaterial(feature, aLat, aLon, tileKey, statedKey = null) {
-    const geometry = feature?.geometry;
-    if (!geometry || geometry.type !== 'MultiPolygon' || !buildingsGroup) return 0;
-    const stated = feature.properties.material;
-    const { material, color } = statedMaterialFamily(stated);
-    const zMin = Number(feature.properties.z_min) || 0;
-    const positions = statedPositions(geometry, zMin, aLat, aLon);
-    if (positions.length === 0) return 0;
-
-    const colors = new Float32Array(positions.length);
-    for (let i = 0; i < colors.length; i += 3) {
-        colors[i] = color.r; colors[i + 1] = color.g; colors[i + 2] = color.b;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const texture = statedTextureConfig(stated);
-    if (texture) {
-        // Box-projected in local metres so the bond runs continuously across
-        // the facade; the batching capture carries `uv` into merged buckets.
-        geo.setAttribute('uv', new THREE.BufferAttribute(
-            boxProjectedUvs(positions, Number(texture.scale) || 1.8), 2,
-        ));
-    }
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    if (tileKey != null) mesh.userData.tileKey = tileKey;
-    if (feature.properties.object_id != null) mesh.userData.objectId = feature.properties.object_id;
-    // Authored base-at-0 like a GDI mesh, so it takes the same terrain lift.
-    mesh.position.y = terrainReference && Number.isFinite(zMin)
-        ? terrainReference.absoluteToSceneY(zMin) : 0;
-    setPassageAwareMaterial(mesh, material);
-    buildingsGroup.add(mesh);
-    registerLandmarkWalkSurfaces(statedKey, positions, mesh.position.y, tileKey);
-    return 1;
-}
-
-// The part's own faces, lifted like the mesh, become its walker walls and
-// floors. Keyed like the part in the tile's building records, so tile release
-// drops them with it.
-function registerLandmarkWalkSurfaces(statedKey, positions, liftY, tileKey) {
-    if (statedKey == null) return;
-    const lifted = Float32Array.from(positions);
-    for (let i = 1; i < lifted.length; i += 3) lifted[i] += liftY;
-    const index = buildLandmarkWalkIndex(lifted);
+function registerLandmarkWalkSurfaces(statedKey, index, tileKey) {
     if (index.walls.count + index.floors.count === 0) return;
     const footprint = {
         objectId: statedKey,
@@ -8684,38 +8690,6 @@ function addBuildingFeature(feature, tileKey, buildContext = null) {
     if (!belongsInBuildingLayer(feature?.properties)) return 0;
     if (isBlockedBuildingObjectId(feature?.properties?.object_id)) return 0;
     const demolishedByTrack = !!feature?.properties?.__proposalTrackDemolished;
-    // Checked before the survey paths: a stated material means the source has
-    // already decided how this looks, and running it through the facade/roof
-    // machinery would paint windows onto a modelled landmark.
-    if (!demolishedByTrack && feature?.properties?.material) {
-        // Stated-material parts dedupe globally by id like every other building:
-        // a landmark part whose outline spans two streamed tiles otherwise
-        // builds once per tile, and the exact coincident copies z-fight along
-        // the facade edges. The key is source-namespaced because landmark part
-        // ids are small row ids that would collide with raw GDI object ids in
-        // the shared set.
-        const statedId = feature.properties.object_id ?? feature.properties.id;
-        const statedKey = statedId == null
-            ? null
-            : `${feature.properties.source || 'stated'}:${statedId}`;
-        if (statedKey != null && loadedBuildingIds.has(statedKey)) return 0;
-        const before = buildingsGroup ? buildingsGroup.children.length : 0;
-        const added = addBuildingFeatureStatedMaterial(feature, anchorLat, anchorLon, tileKey, statedKey);
-        if (added > 0) {
-            if (statedKey != null) {
-                loadedBuildingIds.add(statedKey);
-                recordTileBuilding(tileKey, statedKey);
-            }
-            statedMaterialsDrawn += added;
-            tagNewChildren(buildingsGroup, before, tileKey);
-            captureBuildingMeshesForBatching(
-                feature, tileKey, before, feature.properties.source || 'stated');
-            for (let i = before; i < buildingsGroup.children.length; i++) {
-                registerBuildingEntityTree(buildingsGroup.children[i], feature, 'stated');
-            }
-        }
-        return added;
-    }
     if (!demolishedByTrack && BUILDING_SOURCE === 'gdi') {
         return runBuildingBuildTaskToCompletion(
             createGdiBuildingBuildTask(feature, tileKey, buildContext),
@@ -8889,10 +8863,11 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                 }
                 dependencyPending = false;
             }
-            const stagedGdi = BUILDING_SOURCE === 'gdi'
-                && !feature?.properties?.__proposalTrackDemolished;
-            if (stagedGdi) {
-                if (!task) task = createGdiBuildingBuildTask(feature, tileKey, buildContext);
+            const stated = !!feature?.properties?.material;
+            if ((stated || BUILDING_SOURCE === 'gdi') && !feature?.properties?.__proposalTrackDemolished) {
+                if (!task) task = stated
+                    ? createStatedBuildingTask(feature, tileKey)
+                    : createGdiBuildingBuildTask(feature, tileKey, buildContext);
                 // The formation can become dirty AFTER the generator's first
                 // foundation readiness check: road tiles keep streaming while
                 // this detached building advances one skirt sample per frame.
@@ -8984,7 +8959,7 @@ function describeBuildingFeatureWorkItem(item) {
     const source = properties.source || 'unknown-source';
     const pipeline = item?.pipeline || 'unknown-pipeline';
     const geometry = item?.feature?.geometry;
-    const part = indexedMesh(geometry);
+    const part = geometry?.type === 'MultiPolygon' && indexedMesh(geometry);
     const partCount = geometry?.type === 'MultiPolygon'
         ? (part ? part.indices.length / 3 : geometry.coordinates?.length || 0)
         : geometry ? 1 : 0;
@@ -9919,12 +9894,8 @@ function enqueueTileFeatures(
         [],
         contextTemplate,
     );
-    // Survey meshes use an immutable absolute datum for their walls/roofs;
-    // only the recorded foundation queries depend on streamed ground. Mixed
-    // or terrain-relative tiles still require their normal complete rebuild.
-    const canTrackGround = preparationCache && terrainReference && safeFeatures.every(feature =>
-        buildingPipelineForFeature(feature?.properties, tileSourceKind) === PIPELINE_MESH
-        && !feature?.properties?.__proposalTrackDemolished);
+    const canTrackGround = preparationCache && terrainReference
+        && canValidateBuildingGround(safeFeatures, tileSourceKind);
     buildingGroundDependencies.delete(String(tileKey));
     const groundDependencies = canTrackGround ? buildingGroundDependencies.begin(String(tileKey)) : null;
     buildContext.groundDependencies = groundDependencies;
@@ -10073,7 +10044,7 @@ export const buildingsLayer = {
         const viewFovDeg = Number.isFinite(Number(pose?.viewFovDeg))
             ? Number(pose.viewFovDeg)
             : 90;
-        const travelFocus = pose?.surfaceStreamingFocus ?? null;
+        const travelFocus = pose?.airborneFocus ?? pose?.surfaceStreamingFocus ?? null;
         setBuildFocus(local && local.x, local && local.z, viewHeadingDeg, viewFovDeg, travelFocus);
         recordLayerFrameMs('buildings:focus', performance.now() - phaseStartedMs);
         phaseStartedMs = performance.now();

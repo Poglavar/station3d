@@ -14,10 +14,15 @@ const source = readFileSync(new URL('../world/buildings.js', import.meta.url), '
 function world() {
     const memory = createGeometryMemoryBudget({ nearBytes: 100, farBytes: 100 });
     const batcher = createGeometryBatcher();
+    // Both the drain and its assembly task must see the same clock. A real
+    // two-millisecond deadline makes this byte-budget test load dependent.
+    const now = () => 0;
+    const begin = batcher.beginAssembly.bind(batcher);
+    batcher.beginAssembly = (key, options) => begin(key, { ...options, now });
     const material = new THREE.MeshBasicMaterial();
     const descriptor = { material, renderOrder: 0, castShadow: false, receiveShadow: false };
     const c = vm.createContext({
-        THREE, performance: { now: () => 0 }, buildingGeometryMemory: memory,
+        THREE, performance: { now }, buildingGeometryMemory: memory,
         createOwnerRangeRaycast, promoteReadyBuildingBucket,
         bindGeometryMemory, publishGeometryMemory, overtureBatcher: batcher,
         buildingsGroup: new THREE.Group(), overtureBucketDescriptors: new Map([['a', descriptor]]),

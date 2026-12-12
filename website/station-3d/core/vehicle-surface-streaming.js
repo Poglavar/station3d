@@ -118,6 +118,26 @@ export function vehicleSurfaceGenerationCenter(local, focus) {
     return { x: (x + focusX) * 0.5, z: (z + focusZ) * 0.5 };
 }
 
+// A walker can stop horizontally in mid-air. Measure the actual resolved
+// step (including slides and reverse flight), never an extrapolated camera
+// heading or a delta across a teleport. A high approach buys more lead time.
+export function airborneWalkFocus({ previous, local, dt, heightM, horizontalDistM }) {
+    if (!(dt > 0) || !(horizontalDistM > 0) || !(heightM > 2)) return null;
+    const dx = local.x - previous?.x;
+    const dz = local.z - previous?.z;
+    const distance = Math.hypot(dx, dz);
+    if (!Number.isFinite(distance) || distance < 1e-6 || distance > horizontalDistM * 1.1) return null;
+    const speedMps = distance / dt;
+    if (speedMps < VEHICLE_SURFACE_STREAMING.minimumMotionMps) return null;
+    const leadM = Math.min(150, speedMps * Math.min(6, 2 + heightM / 12));
+    return {
+        x: local.x + dx / distance * leadM,
+        z: local.z + dz / distance * leadM,
+        headingDeg: normalizeHeadingDeg(Math.atan2(dx, -dz) / DEG_TO_RAD),
+        speedMps, leadM, airborne: true,
+    };
+}
+
 // Network-backed surface sources use geographic bounds, while the shared
 // predictive focus is expressed in local world metres. Convert the exact
 // route-ahead point when one exists and otherwise retain the current pose.

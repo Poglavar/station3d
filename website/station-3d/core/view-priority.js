@@ -189,11 +189,20 @@ export function classifyViewPriority(bounds, {
     const distanceScore = DISTANCE_WEIGHT / (1 + distance);
     const centerScore = Math.max(0, 180 - angleDeltaDeg) * CENTER_WEIGHT;
     const prominenceScore = Math.min(180, angularRadiusDeg) * PROMINENCE_WEIGHT;
-    // Inside an offscreen tier, prefer work getting closer along a known
-    // trajectory. Limit the bonus to one block of progress. Never turn a
-    // prediction into support, change visible ordering or request more tiles.
+    // On foot in the air the destination can be behind the camera. Rank
+    // the predicted block after immediate visible surroundings, before the
+    // rest of the corridor. It never acquires support or visibility status.
+    // Ground vehicles keep their within-tier offscreen preference.
     let approachScore = 0;
-    if ((tier === 'peripheral' || tier === 'hidden')
+    if (travelFocus?.airborne && tier !== 'support'
+        && Number.isFinite(travelFocus.x) && Number.isFinite(travelFocus.z)) {
+        const remaining = Math.sqrt(distanceSqToBounds(bounds, travelFocus.x, travelFocus.z));
+        if (tier === 'visible' && distance <= 40) approachScore = TIER_STRIDE * 0.5;
+        else if (remaining <= 50) {
+            approachScore = (VIEW_PRIORITY_TIERS.visible - tierRank + 0.25) * TIER_STRIDE
+                + DISTANCE_WEIGHT / (1 + remaining);
+        }
+    } else if ((tier === 'peripheral' || tier === 'hidden')
         && Number.isFinite(travelFocus?.x) && Number.isFinite(travelFocus?.z)) {
         const remaining = Math.sqrt(distanceSqToBounds(bounds, travelFocus.x, travelFocus.z));
         approachScore = Math.min(100, Math.max(0, distance - remaining)) * 500_000;

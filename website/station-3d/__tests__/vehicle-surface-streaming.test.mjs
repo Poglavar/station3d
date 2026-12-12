@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import {
     ROUTED_VEHICLE_SURFACE_STREAMING,
     VEHICLE_SURFACE_STREAMING,
+    airborneWalkFocus,
     routedVehicleSurfaceStreamingFocus,
     vehicleSurfaceGenerationCenter,
     vehicleSurfaceLeadM,
@@ -12,6 +13,22 @@ import {
     vehicleSurfaceStreamingFocus,
 } from '../core/vehicle-surface-streaming.js';
 import { createSharedTileSession } from '../core/shared-tile-session.js';
+
+test('flight lead follows actual travel and collapses immediately on braking, landing or a warp', () => {
+    const step = {
+        local: { x: 10, z: 20 }, previous: { x: 12.5, z: 20 },
+        dt: 0.1, heightM: 60, horizontalDistM: 2.5,
+    };
+    const focus = airborneWalkFocus(step);
+    assert.deepEqual([focus.x, focus.z, focus.headingDeg, focus.leadM], [-140, 20, 270, 150]);
+    assert.equal(focus.airborne, true);
+    assert.equal(airborneWalkFocus({ ...step, previous: { x: 7.5, z: 20 } }).headingDeg, 90);
+    assert.equal(airborneWalkFocus({ ...step, heightM: 12 }).leadM, 75);
+    for (const change of [{ horizontalDistM: 0 }, { dt: 0 }, { heightM: 1 },
+        { previous: null }, { previous: { x: 200, z: -100 } }]) {
+        assert.equal(airborneWalkFocus({ ...step, ...change }), null);
+    }
+});
 
 function close(actual, expected, tolerance = 1e-6) {
     assert.ok(

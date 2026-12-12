@@ -95,11 +95,15 @@ function addToBucket(bucket, values, lo, hi, cellM) {
 // alive) and packs every cell's triangle list into one array: cell key ->
 // start in `entries`, with `ends` closing each run. Thousands of small arrays
 // cost more than the triangles themselves.
-function finishBucket(bucket) {
+function* finishBucket(bucket) {
     const cells = new Map();
     const ends = new Uint32Array(bucket.cells.size);
     let total = 0;
-    for (const list of bucket.cells.values()) total += list.length;
+    let visited = 0;
+    for (const list of bucket.cells.values()) {
+        total += list.length;
+        if (++visited % 512 === 0) yield 'landmark-count-cells';
+    }
     const entries = new Uint32Array(total);
     let offset = 0, cell = 0;
     for (const [key, list] of bucket.cells) {
@@ -107,6 +111,7 @@ function finishBucket(bucket) {
         entries.set(list, offset);
         offset += list.length;
         ends[cell++] = offset;
+        if (cell % 512 === 0) yield 'landmark-pack-cells';
     }
     return {
         tris: bucket.tris.slice(0, bucket.count * 9),
@@ -121,14 +126,19 @@ function finishBucket(bucket) {
 }
 
 // positions: flat [x, y, z, ...] triangle soup in scene metres (Y up).
-export function buildLandmarkWalkIndex(positions, { cellM = LANDMARK_WALK_CELL_M } = {}) {
+export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_M, liftY = 0 } = {}) {
     const count = Math.floor((positions?.length || 0) / 9);
     const walls = createBucket(count);
     const floors = createBucket(count);
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     const values = new Array(9);
     for (let t = 0; t < count; t++) {
+        if (t && t % 128 === 0) yield 'landmark-walk-faces';
         for (let v = 0; v < 9; v++) values[v] = positions[t * 9 + v];
+        // Match the Float32 render positions after the batcher's translation.
+        if (liftY) {
+            for (let v = 1; v < 9; v += 3) values[v] = Math.fround(values[v] + liftY);
+        }
         if (!values.every(Number.isFinite)) continue;
         const [ax, ay, az, bx, by, bz, cx, cy, cz] = values;
         const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -149,10 +159,17 @@ export function buildLandmarkWalkIndex(positions, { cellM = LANDMARK_WALK_CELL_M
     }
     return {
         cellM,
-        walls: finishBucket(walls),
-        floors: finishBucket(floors),
+        walls: yield* finishBucket(walls),
+        floors: yield* finishBucket(floors),
         minX, maxX, minZ, maxZ,
     };
+}
+
+export function buildLandmarkWalkIndex(positions, options) {
+    const steps = landmarkWalkIndexSteps(positions, options);
+    let step;
+    do { step = steps.next(); } while (!step.done);
+    return step.value;
 }
 
 // Distinct triangle ids of a bucket whose cells meet the square around (x, z).

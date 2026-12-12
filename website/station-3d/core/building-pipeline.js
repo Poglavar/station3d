@@ -69,6 +69,17 @@ export function buildingPipelineForFeature(properties, tileSourceKind = null) {
     return properties?.source || tileSourceKind || null;
 }
 
+// A modelled part has a fixed elevation and no terrain skirt. Survey meshes
+// have the same fixed datum but record their foundation samples. Those
+// samples can therefore validate the whole tile, even with both kinds present.
+export function canValidateBuildingGround(features, tileSourceKind) {
+    return features.every(feature => {
+        const properties = feature?.properties;
+        if (properties?.__proposalTrackDemolished) return false;
+        return !!properties?.material || buildingPipelineForFeature(properties, tileSourceKind) === PIPELINE_MESH;
+    });
+}
+
 // Endpoint suffix for a location whose buildings come from the resolved,
 // source-agnostic mesh endpoint. Split is the first; Zagreb can migrate by
 // changing its location entry alone.

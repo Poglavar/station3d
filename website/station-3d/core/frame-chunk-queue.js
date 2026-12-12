@@ -103,6 +103,7 @@ function schedulerMode() {
 let schedulerThroughputOverride = false;
 // Set per frame by noteFrameChunkObserver.
 let observerRouteRide = false;
+let observerAirborneWalk = false;
 
 export function setFrameChunkSchedulerThroughput(enabled) {
     schedulerThroughputOverride = enabled === true;
@@ -119,6 +120,7 @@ function currentAdaptiveBudget() {
         loading: isWorldBuilding(),
         offlineCompile: schedulerThroughputOverride,
         routeRide: observerRouteRide,
+        airborneWalk: observerAirborneWalk,
     });
 }
 
@@ -163,6 +165,7 @@ export function setFrameChunkSchedulerMode(mode = null) {
 
 export function resetFrameChunkObserver() {
     observerRouteRide = false;
+    observerAirborneWalk = false;
     observerX = Number.NaN;
     observerZ = Number.NaN;
     observerViewHeadingDeg = Number.NaN;
@@ -265,10 +268,12 @@ export function noteFrameChunkObserver(x, z, {
     pauseWhileMoving = true,
     viewHeadingDeg = Number.NaN,
     routeRide = false,
+    airborneWalk = false,
 } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     observerMovementGateEnabled = !!pauseWhileMoving;
     observerRouteRide = routeRide === true;
+    observerAirborneWalk = airborneWalk === true;
     // Record motion whatever the gate says. Zeroing this when the gate was off
     // made the legacy path's answer to "is the observer moving" wrong rather than
     // merely unenforced, which is the same conflation the two exported predicates
@@ -361,7 +366,7 @@ export function frameChunkWorkShouldPauseForMovement() {
 
 function interactiveQueueBudget(queue, classRemainingMs) {
     const restrictToCriticalPath = queue.workClass === 'near' && hasRunnableNearCriticalPath();
-    if (restrictToCriticalPath && !queue.criticalPath) return 0;
+    if (restrictToCriticalPath && !queue.admittedWithCriticalPath()) return 0;
     const nearSurfaceTier = queue.workClass === 'near' && queue.workTier === 'surface';
     let hasRunnableSurface = false;
     let hasRunnableOrdinary = false;
@@ -370,13 +375,13 @@ function interactiveQueueBudget(queue, classRemainingMs) {
             if (candidate.workClass !== 'near'
                 || candidate.pendingJobs() <= 0
                 || !candidate.hasRunnableJobs()) continue;
-            if (restrictToCriticalPath && !candidate.criticalPath) continue;
+            if (restrictToCriticalPath && !candidate.admittedWithCriticalPath()) continue;
             if (candidate.workTier === 'surface') hasRunnableSurface = true;
             else hasRunnableOrdinary = true;
         }
     }
     const splitNearBudget = hasRunnableSurface && hasRunnableOrdinary;
-    const sameTier = candidate => (!restrictToCriticalPath || candidate.criticalPath)
+    const sameTier = candidate => (!restrictToCriticalPath || candidate.admittedWithCriticalPath())
         && (!splitNearBudget || (candidate.workTier === 'surface') === nearSurfaceTier);
     let runnable = 0, runnableWeight = 0, deferred = 0;
     for (const candidate of registeredQueues) {
@@ -504,7 +509,7 @@ function firstProgressQueue(atMs) {
         if (candidate.pendingJobs() <= 0) continue;
         if (criticalPathRunnable
             && candidate.workClass === 'near'
-            && !candidate.criticalPath) continue;
+            && !candidate.admittedWithCriticalPath()) continue;
         if (surfaceTierRunnable
             && candidate.workClass === 'near'
             && candidate.workTier !== 'surface') continue;
@@ -688,6 +693,7 @@ export function createFrameChunkQueue({
     workTier = 'default',
     workWeight = 1,
     criticalPath = false,
+    buildDuringFlight = false,
     activityDetails = null,
     stationaryReservationMs = null,
 } = {}) {
@@ -714,6 +720,9 @@ export function createFrameChunkQueue({
         workClass: safeWorkClass,
         workTier: workTier === 'surface' ? 'surface' : 'default',
         criticalPath: criticalPath === true,
+        // A consumer may share the existing surface/ordinary split without
+        // becoming a critical producer that blocks other queues on its own.
+        admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && observerAirborneWalk),
         interactiveWeight: resolveWorkWeight,
         lastProgressFrame: -Infinity,
         budgetBlocked: false,
@@ -817,13 +826,17 @@ export function createFrameChunkQueue({
     });
 
     function sortJobs(deferredJobs = null) {
+        // A dynamic priority can scan an entire tile. Take one consistent
+        // reading for this sort, then refresh it at the next item boundary.
+        if (jobs.length < 2) return;
+        for (const job of jobs) {
+            job.sortPriority = typeof job.priority === 'function' ? job.priority() : job.priority;
+        }
         jobs.sort((a, b) => {
             const aDeferred = deferredJobs?.has(a) ? 1 : 0;
             const bDeferred = deferredJobs?.has(b) ? 1 : 0;
             if (aDeferred !== bDeferred) return aDeferred - bDeferred;
-            const aPriority = typeof a.priority === 'function' ? a.priority() : a.priority;
-            const bPriority = typeof b.priority === 'function' ? b.priority() : b.priority;
-            if (bPriority !== aPriority) return bPriority - aPriority;
+            if (b.sortPriority !== a.sortPriority) return b.sortPriority - a.sortPriority;
             return a.sequence - b.sequence;
         });
     }

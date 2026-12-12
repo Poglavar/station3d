@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import * as THREE from 'three';
+import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
+import { statedBuildingSteps } from '../core/stated-building.js';
 import { indexBuildingTile, readBuildingBatch } from '../../../tools/lib/indexed-building-provider.mjs';
 import { buildingTileSourceForLocation } from '../core/locations.js';
 import { createSharedTileSession } from '../core/shared-tile-session.js';
@@ -94,6 +99,73 @@ test('one indexed packet preserves selection metadata, bounds, absolute heights,
         assert.deepEqual([...meshPositions(actual.geometry, base, anchorLat, anchorLon)], faces);
     }
     assert.equal(tile.features[0].geometry.type, 'IndexedMesh');
+});
+
+test('large inline and indexed landmarks yield throughout and preserve render and walk buffers', async () => {
+    const feature = model();
+    const faces = feature.geometry.coordinates;
+    feature.geometry.coordinates = Array.from({ length: 1025 }, (_, i) => faces[i % 2]);
+    const { packets, tile } = await bake(feature);
+    const data = await source(packets).request(tile);
+    const indexed = data.features[0].geometry;
+    const raw = meshPositions(indexed, 2, anchorLat, anchorLon);
+    const expected = new THREE.BufferGeometry();
+    expected.setAttribute('position', new THREE.Float32BufferAttribute(raw, 3));
+    expected.computeVertexNormals();
+    const lifted = Float32Array.from(raw);
+    for (let i = 1; i < lifted.length; i += 3) lifted[i] += 3.125;
+    for (const geometry of [feature.geometry, indexed]) {
+        const steps = statedBuildingSteps(geometry, {
+            zMin: 2, anchorLat, anchorLon, liftY: 3.125, color: { r: 1, g: 0.5, b: 0 },
+            texture: { scale: 2 }, walkable: true,
+        });
+        const phases = new Set();
+        let step;
+        while (!(step = steps.next()).done) phases.add(step.value);
+        for (const phase of ['landmark-project', 'landmark-attributes', 'landmark-walk-faces']) {
+            assert.ok(phases.has(phase), phase);
+        }
+        const result = step.value;
+        assert.deepEqual(result.position, expected.attributes.position.array);
+        assert.deepEqual(result.normal, expected.attributes.normal.array);
+        assert.deepEqual(result.uv, Float32Array.from(boxProjectedUvs(raw, 2)));
+        assert.deepEqual(result.index, buildLandmarkWalkIndex(lifted));
+        assert.equal(result.colors.length, raw.length);
+        assert.ok(result.colors.every((v, i) => v === [1, 0.5, 0][i % 3]));
+    }
+});
+
+test('cancelling a staged part releases its ID for a neighbour without publishing partial collision', () => {
+    const world = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
+    const start = world.indexOf('function createStatedBuildingTask(');
+    const reservedBuildingIds = new Map(), loadedBuildingIds = new Set();
+    const buildingsGroup = new THREE.Group(), publications = [];
+    const context = vm.createContext({
+        THREE, reservedBuildingIds, loadedBuildingIds, buildingsGroup, anchorLat, anchorLon,
+        createCooperativeBuildTask, statedBuildingSteps, terrainReference: null, statedMaterialsDrawn: 0,
+        noteBuildingBuildPhase() {}, isBlockedBuildingObjectId: () => false,
+        statedMaterialFamily: () => ({ color: new THREE.Color(), material: new THREE.MeshBasicMaterial() }),
+        statedTextureConfig: () => null, setPassageAwareMaterial() {}, recordTileBuilding() {},
+        registerLandmarkWalkSurfaces(key, index, tile) { publications.push([key, index.walls.count, tile]); },
+        captureBuildingMeshesForBatching() {}, tagNewChildren() {}, registerBuildingEntityTree() {},
+    });
+    vm.runInContext(world.slice(start, world.indexOf('\n}\n', start) + 2), context);
+    const owner = context.createStatedBuildingTask(model(), '0_0');
+    const neighbour = context.createStatedBuildingTask(model(), '1_0');
+    assert.ok(owner.step().readyToPublish);
+    assert.equal(neighbour.step().phase, 'reservation-wait');
+    owner.cancel();
+    assert.equal(reservedBuildingIds.size, 0);
+    assert.ok(neighbour.step().readyToPublish);
+    assert.equal(buildingsGroup.children.length, 0);
+    assert.equal(publications.length, 0);
+    assert.equal(neighbour.step().result, 1);
+    const duplicate = context.createStatedBuildingTask(model(), '2_0');
+    assert.ok(duplicate.step().readyToPublish);
+    assert.equal(duplicate.step().result, 0);
+    assert.equal(buildingsGroup.children.length, 1);
+    assert.deepEqual(publications, [['stated:14', 2, '1_0']]);
+    assert.equal(reservedBuildingIds.size, 0);
 });
 
 test('unusual faces, survey meshes and holes stay inline', async () => {

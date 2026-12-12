@@ -787,13 +787,18 @@ class SharedTileSource {
             : this.notePriorityView(localX, localZ, view);
         const cx = tileIndex(localX, this.tileM);
         const cz = tileIndex(localZ, this.tileM);
+        const preview = view?.prefetchTile;
+        const prefetch = preview && Number.isInteger(preview.tx) && Number.isInteger(preview.tz)
+            && Math.max(Math.abs(preview.tx - cx), Math.abs(preview.tz - cz)) <= this.keepRing
+            && !this.tiles.has(`${preview.tx}_${preview.tz}`);
+        if (prefetch) this.fetchTile(preview.tx, preview.tz);
         if (this.pendingEvictionCenter
             || (this.nextEvictionAtMs !== Infinity && evictNowMs() >= this.nextEvictionAtMs)) {
             this.evictOutsideRing(cx, cz);
         }
         const moved = this.lastTx !== cx || this.lastTz !== cz;
         if (!moved && !this.retriesDue()) {
-            if (priorityChanged) this.pumpFetchQueue();
+            if (priorityChanged || prefetch) this.pumpFetchQueue();
             return;
         }
         this.lastTx = cx;

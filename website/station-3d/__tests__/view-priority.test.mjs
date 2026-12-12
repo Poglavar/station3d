@@ -13,6 +13,16 @@ import {
     viewPriorityScore,
 } from '../core/view-priority.js';
 
+test('a flight destination beats the skyline, behind current support and nearby visible walls', () => {
+    const view = { headingDeg: 0, travelFocus: { x: 0, z: 140, airborne: true } };
+    const destination = classifyViewPriority(square(0, 140), view);
+    assert.equal(destination.tier, 'hidden');
+    assert.ok(viewPriorityScore(square(0, 0), view) > viewPriorityScore(square(0, -20), view));
+    assert.ok(viewPriorityScore(square(0, -20), view) > destination.score);
+    assert.ok(destination.score > viewPriorityScore(square(0, -400), view));
+    assert.ok(viewPriorityScore(square(0, 240), view) < viewPriorityScore(square(0, -400), view));
+});
+
 function square(centerX, centerZ, halfSize = 5) {
     return {
         minX: centerX - halfSize,

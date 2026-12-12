@@ -177,11 +177,19 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-The first change passes the existing vehicle or routed rail focus into
-detailed building requests and construction. Only peripheral or hidden work
-can gain priority within its own tier, by at most 100 m of approach. No new
-tiles are requested. Test this on curves and reversals. The straight walking
-diagnostic has no travel focus and cannot establish a predictive benefit.
+Ground vehicles and rail use the existing travel focus to prefer approaching
+peripheral or hidden work within its own tier, by at most 100 m of approach.
+Their tile windows are unchanged. Test this on curves and reversals.
+
+The [flight diagnostic](audit.md#flight-and-landing) shows why we need two
+clocks. Measure the first credible street independently of the last ground
+publication and last detail swap. On matched full-world flights, measure
+uncovered screen area at touchdown, one second and three seconds. Compare
+the current split with a smaller flight allowance on slower hardware.
+Include a stop above the street, a reversal and an 800 m horizon crossing.
+Report discarded requests, stale work and residency on the way back. Trace
+ground changes through foundation checks and count unchanged, rebuilt and
+interrupted tiles. Keep support, selection, passages and close detail as gates.
 
 Use the [historical techniques](audit.md#lessons-from-games-and-large-worlds)
 to extend the existing view corridor. For each visible or predicted block,

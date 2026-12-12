@@ -107,16 +107,24 @@ export function meshGeometry(part) {
     return geometry;
 }
 
-export function meshPositions(geometry, zMin, anchorLat, anchorLon) {
+export function* meshPositionSteps(geometry, zMin, anchorLat, anchorLon) {
     const part = indexedMesh(geometry);
     if (!part || part.anchorLat !== anchorLat || part.anchorLon !== anchorLon) return null;
     const { indices, local } = part;
     const result = new Float64Array(indices.length * 3);
     for (let i = 0; i < indices.length; i++) {
+        if (i && i % (3 * 512) === 0) yield 'landmark-project';
         const j = indices[i] * 3;
         result[i * 3] = local[j];
         result[i * 3 + 1] = local[j + 1] - zMin;
         result[i * 3 + 2] = local[j + 2];
     }
     return result;
+}
+
+export function meshPositions(...args) {
+    const steps = meshPositionSteps(...args);
+    let step;
+    do { step = steps.next(); } while (!step.done);
+    return step.value;
 }

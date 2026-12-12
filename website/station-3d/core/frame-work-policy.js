@@ -148,6 +148,7 @@ export function adaptiveFrameWorkBudget({
     loading = false,
     offlineCompile = false,
     routeRide = false,
+    airborneWalk = false,
 } = {}) {
     const throughput = offlineCompile === true;
     const translationState = MOTION_STATES.includes(motionState) ? motionState : 'stationary';
@@ -165,6 +166,13 @@ export function adaptiveFrameWorkBudget({
         const value = Math.max(0, finite(configured[workClass]));
         classBudgets[workClass] = value;
         configuredTotalMs += value;
+    }
+    // Sharing the critical ground compiler's existing slice with buildings
+    // delayed terrain on descent. Keep its 4–6 ms available under the 75/25
+    // split when there is headroom. The same scene ceiling still wins below.
+    if (airborneWalk && !loading && !throughput && !routeRide) {
+        classBudgets.near += 2;
+        configuredTotalMs += 2;
     }
     // A frame interval includes display/GPU waiting, not just occupied main
     // thread time. Subtract measured scene work when available: a 30/40 Hz

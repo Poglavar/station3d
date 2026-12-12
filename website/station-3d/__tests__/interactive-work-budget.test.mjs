@@ -36,9 +36,9 @@ function frames(run) {
     const env = {
         spend(ms) { clock += ms; },
         queue(label, workClass = 'near', costMs = 1, count = 30, frameBudgetMs = 4,
-            workTier = 'default', workWeight = 1, criticalPath = false) {
+            workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false) {
             const queue = createFrameChunkQueue({
-                label, workClass, workTier, workWeight, criticalPath,
+                label, workClass, workTier, workWeight, criticalPath, buildDuringFlight,
                 preferAnimationFrame: true, frameBudgetMs,
             });
             queues.push(queue);
@@ -46,9 +46,9 @@ function frames(run) {
             return queue;
         },
         repeat: flushCallbacks,
-        next(ms = 40, reverse = false) {
+        next(ms = 40, reverse = false, options = {}) {
             clock += ms;
-            noteFrameChunkObserver(0, 0);
+            noteFrameChunkObserver(0, 0, options);
             return flushCallbacks(reverse);
         },
     };
@@ -145,6 +145,17 @@ test('runnable critical ground owns near work, then releases it while dependency
         assert.ok(snapshot.queues.find(queue => queue.label === 'ground-generation').processedItems
             <= waitingProcessed + 1, 'an explicit dependency wait retains only its bounded readiness probe');
         assert.ok(snapshot.queues.find(queue => queue.label === 'road-sources').processedItems > 0);
+    });
+});
+
+test('flight construction shares ground frames without taking the surface reservation', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 100, 6, 'surface', 12, true);
+        env.queue('buildings', 'near', 0.25, 100, 6, 'default', 1, false, true);
+        env.queue('ordinary', 'near', 0.25, 100);
+        const totals = airborneWalk => env.next(0, reverse, { airborneWalk }).queues.map(q => q.processedItems);
+        assert.deepEqual(totals(true), [24, 8, 0]);
+        assert.deepEqual(totals(false), [48, 8, 0]);
     });
 });
 

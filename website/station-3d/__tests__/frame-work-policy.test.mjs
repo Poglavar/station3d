@@ -20,6 +20,20 @@ function sampleSpeed(speedMps, fps, seconds = 1) {
     return { tracker, clock };
 }
 
+test('flight keeps room for the ground compiler and respects the scene ceiling', () => {
+    for (const motionState of ['stationary', 'slow', 'transit', 'fast']) {
+        const base = adaptiveFrameWorkBudget({ motionState });
+        const air = adaptiveFrameWorkBudget({ motionState, airborneWalk: true });
+        assert.equal(air.classBudgets.near, base.classBudgets.near + 2);
+        assert.equal(air.frameCeilingMs, base.frameCeilingMs);
+        const busy = adaptiveFrameWorkBudget({ motionState, airborneWalk: true, sceneWorkMs: 22 });
+        assert.equal(busy.totalBudgetMs, 3);
+    }
+    for (const opts of [{ routeRide: true }, { loading: true }, { offlineCompile: true }]) {
+        assert.deepEqual(adaptiveFrameWorkBudget({ ...opts, airborneWalk: true }), adaptiveFrameWorkBudget(opts));
+    }
+});
+
 test('classifies the same speeds independently of render frequency', () => {
     for (const fps of [15, 30, 60, 120]) {
         assert.equal(sampleSpeed(1.8, fps).tracker.snapshot().state, 'slow', `${fps} fps walk`);

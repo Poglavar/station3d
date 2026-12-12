@@ -109,6 +109,18 @@ export function tileIndex(localM, tileM = TILE_M) {
     return Math.floor(localM / tileM);
 }
 
+// Warm just the centre of the next horizon edge as flight approaches a
+// boundary. The adjacent 3x3 remains the support window. Even at a diagonal
+// this extra tile stays inside the existing two-ring retention limit.
+export function approachingHorizonTile(x, z, focus, tileM) {
+    if (!focus?.airborne || !Number.isFinite(focus.x) || !Number.isFinite(focus.z)) return null;
+    const tx = tileIndex(x, tileM), tz = tileIndex(z, tileM);
+    const dx = Math.sign(tileIndex(focus.x, tileM) - tx);
+    const dz = Math.sign(tileIndex(focus.z, tileM) - tz);
+    if (!dx && !dz) return null;
+    return { tx: tx + 2 * dx, tz: tz + 2 * dz };
+}
+
 // Squared distance from a local point to a tile's nearest edge. Unlike
 // centre-to-centre or tile-index distance, this correctly gives all four tiles
 // that meet at the observer's position the same highest priority.

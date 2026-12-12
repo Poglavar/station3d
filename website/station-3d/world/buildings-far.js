@@ -48,7 +48,7 @@ import {
     pickFarHeightForFeature, outerRings, farFrameBudgetMs,
 } from './lod1-geometry.js';
 import { isDetailed, isDetailedTile, onDetailedChange, onDetailedTileChange } from './building-lod-registry.js';
-import { DETAILED_BUILDING_TILE_M, tileIndex } from '../core/tile-stream.js';
+import { approachingHorizonTile, DETAILED_BUILDING_TILE_M, tileIndex } from '../core/tile-stream.js';
 import { classifyViewPriority, tileLocalBounds } from '../core/view-priority.js';
 import { applyFarBuildingTint } from './far-building-color.js';
 import { belongsInBuildingLayer } from '../core/building-pipeline.js';
@@ -93,6 +93,7 @@ let farBuildFocusX = 0;
 let farBuildFocusZ = 0;
 let farBuildHeadingDeg = Number.NaN;
 let farBuildFovDeg = 90;
+let farTravelFocus = null;
 let terrainFarRebuildQueue = [];
 
 function isExpectedFarBuildCancellation(error) {
@@ -387,6 +388,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
                 observerZ: farBuildFocusZ,
                 headingDeg: farBuildHeadingDeg,
                 fovDeg: farBuildFovDeg,
+                travelFocus: farTravelFocus,
             },
         ).score,
         tile: {
@@ -510,6 +512,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
                         observerZ: farBuildFocusZ,
                         headingDeg: farBuildHeadingDeg,
                         fovDeg: farBuildFovDeg,
+                        travelFocus: farTravelFocus,
                     },
                 ).score,
                 describeItem: (item) => item === FAR_PACKET_PREWARM_ITEM
@@ -700,6 +703,7 @@ export const farBuildingsLayer = {
         farBuildFocusZ = 0;
         farBuildHeadingDeg = Number.NaN;
         farBuildFovDeg = 90;
+        farTravelFocus = null;
         terrainReference = terrain || null;
         terrainChangeSubscription = terrainReference?.onChange?.(
             (_revision, change) => {
@@ -785,9 +789,12 @@ export const farBuildingsLayer = {
                 ?? finiteOrNull(pose?.headingDeg);
             if (headingDeg != null) farBuildHeadingDeg = headingDeg;
             farBuildFovDeg = finiteOrNull(pose?.viewFovDeg) ?? 90;
+            farTravelFocus = pose?.airborneFocus ?? null;
             source.ensureAround(local.x, local.z, {
                 headingDeg: farBuildHeadingDeg,
                 fovDeg: farBuildFovDeg,
+                travelFocus: farTravelFocus,
+                prefetchTile: approachingHorizonTile(local.x, local.z, farTravelFocus, FAR_TILE_M),
             });
         }
         drainTerrainFarRebuild();

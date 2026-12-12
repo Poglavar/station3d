@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
+import { approachingHorizonTile } from '../core/tile-stream.js';
 import {
     createSharedTileSession,
     onTileStreamHealth,
@@ -26,6 +27,35 @@ async function waitFor(predicate, message = 'condition did not become true') {
     }
     assert.fail(message);
 }
+
+test('flight warms one approaching horizon tile without shifting the support ring', async () => {
+    const fetchController = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 0, anchorLon: 0, fetchController });
+    const source = session.getSource({
+        key: 'horizon', tileM: 800, ring: 1, keepRing: 2,
+        loadPayload: async () => ({ features: [] }),
+    });
+    const focus = { airborne: true, x: 840, z: 400 };
+    try {
+        assert.equal(approachingHorizonTile(730, 400, { ...focus, airborne: false }, 800), null);
+        assert.equal(approachingHorizonTile(730, 400, { ...focus, x: 799 }, 800), null);
+        assert.deepEqual(approachingHorizonTile(-790, 12, { ...focus, x: -805, z: -50 }, 800),
+            { tx: -3, tz: -2 });
+        source.ensureAround(730, 400);
+        assert.equal(source.tiles.size, 9);
+        const prefetchTile = approachingHorizonTile(730, 400, focus, 800);
+        for (let i = 0; i < 10; i++) source.ensureAround(730 + i, 400, { prefetchTile });
+        source.ensureAround(740, 400, { prefetchTile: { tx: 3, tz: 0 } });
+        assert.equal(source.tiles.size, 10);
+        assert.ok(source.tiles.has('-1_0'));
+        await waitFor(() => source.tiles.get('2_0')?.status === 'loaded');
+        const warmed = source.tiles.get('2_0');
+        source.ensureAround(801, 400);
+        assert.equal(source.tiles.get('2_0'), warmed);
+    } finally {
+        fetchController.abort();
+    }
+});
 
 test('street lamps receive observer tiles before the road graph seals even on a slow first frame', async () => {
     // The cab starts immediate layers together. On slow machines cached road
