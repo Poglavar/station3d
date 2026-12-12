@@ -5,7 +5,8 @@
 The [implementation results](audit.md#verdict) follow the 1.1.1 baseline.
 The first objective is a street that looks complete before the player reaches
 it. The engine now implements the first scheduling changes in 1–3, partial
-instrumentation in 0 and an offscreen ordering experiment in 5. The table
+instrumentation in 0, an offscreen ordering experiment in 5 and an opt-in
+shared geometry prototype in 6. The table
 lists the scope and decision criteria for each track. Full-session acceptance
 remains open.
 
@@ -17,7 +18,7 @@ remains open.
 | 3 | Prepare and publish the most visible nearby work first, engine buildings | M–L | Medium | Reduce time from response to displayed detail, especially at corners |
 | 4 | Reduce facade work and live texture residency, engine materials | L | High | Reduce measured peak bytes and page rewrites with equivalent appearance |
 | 5 | Test predictive streaming and an earlier complete silhouette, engine with provider cooperation where needed | L–XL | High | Fewer late appearances during high speed movement and large turns |
-| 6 | Pilot shared geometry and binary delivery, provider and engine | XL | High | Proceed only if decode, memory or transport still dominates after steps 1–4 |
+| 6 | Qualify shared geometry and binary delivery, provider and engine | XL | High | Keep opt-in pending network, appearance, support, selection and memory checks across modes |
 
 Effort estimates cover one maintainer. S is up to one day, M is 2–4 days,
 L is 5–10 days and XL needs separate scoping. The
@@ -182,25 +183,30 @@ refinement delay pays for an extra build and upload. Compare against simply
 getting the detailed object on screen sooner. Stop if swaps become more
 noticeable or if peak memory grows beyond budget.
 
-### 6. Change the data path only with a measured case
+### 6. Qualify shared building geometry
 
-Include a dense turn in the first memory investigation. The
-[turn diagnostic](audit.md#what-a-turn-exposed) found 488 MB of repeated
-feature data and a single feature over 10 MB. Capture the full turn and
-return with fixed responses. Measure peak and post-collection memory for
-source text, decoded coordinates, collision indexes and render buffers.
-Check the largest single-feature parse against the frame budget. Compare
-sharing immutable parts before decoding with the current draw-time
-deduplication. Retain every tile membership and remove one neighbour at a
-time while verifying visible surfaces, walking support and picking.
+The [dense turn](audit.md#what-a-turn-exposed) justified bringing forward
+the [shared geometry pilot](audit.md#shared-geometry-pilot). Repeat the
+transport comparison with `node tools/benchmark-building-mesh.mjs route.json`.
+The input is an ordered JSON array of `{ "path": "...", "sha256": "..." }`
+records, relative to the list. Use raw or `.gz` files, SHA-256 over expanded
+JSON and a record for each request including repeats. Keep recordings outside
+the package. An optional second argument names a directory for the provider's
+binary parts and manifests. The last column assumes no part eviction.
 
-Benchmark compressed current responses first. Repeated features account for
-about 30% of compact detail JSON in the stationary sample. This is an upper
-bound on raw duplicate feature bytes, with no equivalent wire saving implied.
-Test an indexed asset per immutable geometry revision with per-tile membership,
-source and part identity. A lone object ID can conflate parts. Preserve
-neighbour access after eviction and independent revisions of style, facade
-and proposal data.
+1. Measure the extra HTTP round trips on a cold, latency-limited connection.
+   Pre-bake immutable packets at the provider. Compare early delivery of small
+   inline features with waiting for the slowest part of a mixed tile. Track
+   first visible pixels, near-camera coverage and startup separately.
+2. Record peak and post-collection memory for source text, decoded coordinates,
+   collision indexes, atlas pages and render buffers. Exercise more than the
+   96 MiB warm cache, turn back and measure repeated bytes. Keep independent
+   material, facade, geometry and proposal revisions.
+3. Check matched views and identity on the complete walk, road and rail
+   simulations and the static control. Evict adjacent tiles in both orders
+   while verifying visible surfaces, walking support, vehicle collision,
+   selection and proposal cuts. Resolve differences in settled draw counts
+   before expanding the rollout.
 
 For one dense corridor compare today's path, the existing
 [far bake](../../tools/bake-station3d-far.mjs) where applicable, and a

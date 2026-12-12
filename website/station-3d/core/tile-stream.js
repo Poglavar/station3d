@@ -9,6 +9,7 @@
 // the fetch/retry rules.)
 
 import { DEG_TO_RAD } from './math.js';
+import { createBuildingMeshLoader } from './building-mesh-stream.js';
 import { createFeatureCollectionJsonParseTask } from './cooperative-feature-collection-json.js';
 
 export const TILE_M = 200;
@@ -64,6 +65,7 @@ export const DETAILED_BUILDING_STREAM_OPTIONS = Object.freeze({
     // bounded feature batch at a time instead of freezing the driving frame in
     // one atomic JSON.parse (160 ms on the Zagreb chase corridor).
     createTextDecodeTask: createFeatureCollectionJsonParseTask,
+    createPayloadLoader: createBuildingMeshLoader,
 });
 
 // The ring alone puts the LOD1 hand-off 200–300 m out in EVERY direction, which

@@ -23,6 +23,9 @@ window.__station3DAssetConfig = Object.freeze({
         : new URL('./', entryBaseUrl).href,
     productionBundle,
     baseUrl: entryBaseUrl.href,
+    buildingMeshWorkerUrl: configuredAssetConfig.buildingMeshWorkerUrl || new URL(
+        productionBundle ? 'building-mesh-worker.js' : 'workers/building-mesh-worker.js', entryBaseUrl,
+    ).href,
     renderCompilerWorkerUrl: configuredAssetConfig.renderCompilerWorkerUrl || new URL(
         productionBundle
             ? 'render-compiler-worker.js'

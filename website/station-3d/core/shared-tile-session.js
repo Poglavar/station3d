@@ -1395,6 +1395,7 @@ class SharedTileSource {
 
     abort() {
         this.aborted = true;
+        this.loadPayload?.dispose?.();
         this.sourceHolds = 0;
         this.deliveryHolds.clear(); this.admissionBarrier = null; this.pendingCallbacks.clear();
         this.dependencyTileKeys.clear();
@@ -1720,6 +1721,7 @@ export function createSharedTileSession({
             decodeBody = null,
             createTextDecodeTask = null,
             loadPayload = null,
+            createPayloadLoader = null,
         }) {
             if (!key) throw new Error('SharedTileSession source key is required');
             let source = sources.get(key);
@@ -1734,7 +1736,9 @@ export function createSharedTileSession({
                     deferWork,
                     decodeBody,
                     createTextDecodeTask,
-                    loadPayload,
+                    loadPayload: loadPayload ?? createPayloadLoader?.({
+                        key, anchorLat, anchorLon, requestTimeoutMs, sourceSignal: fetchController.signal,
+                    }),
                     allowDuringMovement,
                     parseFeatures,
                     validatePayload,

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createBoundsGrid } from '../core/bounds-grid.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from '../core/math.js';
+import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { registerShared, unregisterShared } from '../core/dispose.js';
 import { getApiBase } from '../core/api.js';
 import { buildingTileSourceForLocation } from '../core/locations.js';
@@ -635,19 +636,20 @@ function extractBuildingFootprint(feature) {
     // cut through them produce fragmented outer-perimeter graphs that the
     // loop walker can mis-thread; the hull is correct in all cases.
     const groundWallVerts = [];
-    for (const polygonCoords of geom.coordinates) {
-        const rawRing = polygonCoords[0];
-        const pts = trimmedRing(rawRing);
-        if (pts.length < 3) continue;
-        const verts = pts.map(([lon, lat, z]) => {
-            const y = (z != null ? z : zMin) - zMin;
-            if (y > maxY) maxY = y;
-            return [
-                (lon - anchorLon) * scaleLon,
-                y,
-                -(lat - anchorLat) * scaleLat,
-            ];
-        });
+    const part = indexedMesh(geom);
+    const polygons = part ? null : geom.coordinates;
+    const count = part ? part.indices.length / 3 : polygons.length;
+    const vertex = i => {
+        const offset = part.indices[i] * 3;
+        return [part.local[offset], part.local[offset + 1] - zMin, part.local[offset + 2]];
+    };
+    for (let face = 0; face < count; face++) {
+        const verts = part
+            ? [vertex(face * 3), vertex(face * 3 + 1), vertex(face * 3 + 2)]
+            : trimmedRing(polygons[face][0]).map(([lon, lat, z]) => [
+                (lon - anchorLon) * scaleLon, (z ?? zMin) - zMin, -(lat - anchorLat) * scaleLat,
+            ]);
+        if (verts.length < 3) continue;
         const v0 = verts[0];
         for (let i = 1; i < verts.length - 1; i++) {
             const v1 = verts[i];
@@ -663,6 +665,7 @@ function extractBuildingFootprint(feature) {
             faceAccum.push(v0, v1, v2);
         }
         for (const v of verts) {
+            if (v[1] > maxY) maxY = v[1];
             if (v[1] < 0.5) groundWallVerts.push({ x: v[0], z: v[2] });
         }
     }

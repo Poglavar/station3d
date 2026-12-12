@@ -43,6 +43,7 @@ const result = await build({
         'terrain-tools': 'website/station-3d/terrain-tools.js',
         'voice-tools': 'website/station-3d/voice-tools.js',
         'render-compiler-worker': 'website/station-3d/workers/render-compiler-worker.js',
+        'building-mesh-worker': 'website/station-3d/workers/building-mesh-worker.js',
         'baked-world-shadow-worker': 'website/station-3d/core/baked-world-shadow-worker.js',
     },
     outdir,

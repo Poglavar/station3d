@@ -3,6 +3,7 @@
 // object exists in the scene graph.
 
 import { DEG_TO_RAD, EARTH_RADIUS_M } from './math.js';
+import { indexedMesh } from './indexed-building-mesh.js';
 
 const TIER_STRIDE = 1e12;
 const DISTANCE_WEIGHT = 1e9;
@@ -78,7 +79,7 @@ export function tileLocalBounds(tx, tz, tileM) {
 }
 
 export function featureLocalBounds(feature, anchorLat, anchorLon) {
-    const coordinates = feature?.geometry?.coordinates;
+    const coordinates = indexedMesh(feature?.geometry)?.bounds ?? feature?.geometry?.coordinates;
     if (!Array.isArray(coordinates)) return null;
     const latitude = finite(anchorLat);
     const longitude = finite(anchorLon);

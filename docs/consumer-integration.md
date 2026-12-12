@@ -64,6 +64,12 @@ files and licences. Required assets still surface missing-file errors.
 </script>
 ```
 
+For a provider serving [shared building parts](provider-contract.md#shared-building-parts),
+set `buildings: 'mesh', buildingMeshFormat: 'indexed-v1'` inside `worldProfile`.
+Use HTTPS or loopback, allow same-origin module workers, and vendor the complete
+distribution including `building-mesh-worker.js`. The worker verifies and
+projects the geometry. Leave the option unset for ordinary GeoJSON services.
+
 Configuration must happen before the first `open*()` call. For provider fields,
 endpoint families and data-licence responsibilities, read
 [Provider contract](provider-contract.md).

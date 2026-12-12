@@ -39,6 +39,7 @@
 // Single-session lifecycle — no tile streaming. Cleared on endSession.
 
 import * as THREE from 'three';
+import { indexedMesh, meshPolygon } from '../core/indexed-building-mesh.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
     scene,
@@ -495,10 +496,15 @@ function ringCentroidLatLon(ring) {
     return { lat: sumLat / upper, lon: sumLon / upper };
 }
 
+function firstOuterRing(geometry) {
+    const part = indexedMesh(geometry);
+    return part ? meshPolygon(part, 0)[0] : extractAllOuterRings(geometry)[0];
+}
+
 // Centroid of a GeoJSON feature's outer ring. Used by buildings.js to
 // decide whether a cadastre footprint sits under any proposal polygon.
 export function featureCentroidLatLon(feature) {
-    return ringCentroidLatLon(extractAllOuterRings(feature && feature.geometry)[0] || null);
+    return ringCentroidLatLon(firstOuterRing(feature?.geometry) || null);
 }
 
 // Centroid + 4 AABB corners of a feature, in lat/lon. Used by the
@@ -508,7 +514,7 @@ export function featureCentroidLatLon(feature) {
 // building correctly counts as "replaced" and gets skipped. Returns
 // at most 5 points; empty array if the feature has no usable ring.
 export function featureSamplePointsLatLon(feature) {
-    const ring = extractAllOuterRings(feature && feature.geometry)[0];
+    const ring = firstOuterRing(feature?.geometry);
     if (!ring) return [];
     const c = ringCentroidLatLon(ring);
     const a = ringAabb(ring);

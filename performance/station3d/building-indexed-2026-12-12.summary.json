@@ -1,0 +1,516 @@
+{
+  "schema": "station3d-indexed-mesh-pilot-v1",
+  "performanceAccepted": false,
+  "baseline": "b42d5e9",
+  "scope": "Opt-in building geometry experiment. No production service or default format change. No full-world acceptance.",
+  "transport": {
+    "tool": "tools/benchmark-building-mesh.mjs",
+    "method": "Verify every expanded input SHA and all four points of each replacement triangle. Recompress every JSON response and ordered binary batch independently at gzip level 3. Indexed shares within each tile. Shared counts a packet only once across the sequence, an ideal warm cache. Body bytes exclude headers. Sequence digest is SHA-256 of the compact JSON array of input digests.",
+    "route": {
+      "sequenceSha256": "07018622bf6fd5a617d404775b469e60361cca8c7168fba93aca2600c725540d",
+      "requests": 98,
+      "distinctTileKeys": 87,
+      "distinctBodies": 86,
+      "features": 4790,
+      "references": 1154,
+      "uniqueParts": 832,
+      "verifiedTriangles": 2992151,
+      "json": {
+        "bytes": 570197507,
+        "gzip": 60524352,
+        "requests": 98
+      },
+      "indexed": {
+        "bytes": 160852134,
+        "gzip": 47969341,
+        "requests": 153
+      },
+      "shared": {
+        "bytes": 128397296,
+        "gzip": 33877040,
+        "requests": 138
+      }
+    },
+    "supplement": {
+      "sequenceSha256": "a67ce40e0936a3ddc9f98ce636ef3370efae8a2a1c691256a52e407501cd3a55",
+      "requests": 59,
+      "distinctTileKeys": 59,
+      "distinctBodies": 59,
+      "features": 4323,
+      "references": 2156,
+      "uniqueParts": 1416,
+      "verifiedTriangles": 6418960,
+      "json": {
+        "bytes": 1163365588,
+        "gzip": 131263625,
+        "requests": 59
+      },
+      "indexed": {
+        "bytes": 284346072,
+        "gzip": 104752543,
+        "requests": 149
+      },
+      "shared": {
+        "bytes": 200094742,
+        "gzip": 64121888,
+        "requests": 122
+      }
+    },
+    "overlap": "The 59-tile stress set overlaps the route. Eleven live mesh responses were captured and frozen separately for the route. These sets are not additive."
+  },
+  "renderer": {
+    "method": "Dedicated headed Chrome on Apple M1 Pro Metal, high quality 960 x 540 DPR 1. Fixed loopback path and sealed sources, building layer only, flat terrain, no horizon. Admit recorded demand in five groups, retain all 87 distinct tiles. Reconstructed path from tile requests rather than frame-exact movement. No real network latency. Manifest and raw responses precompressed, parts compressed at request time.",
+    "camera": "Four-tile gate then 3 s stationary. Move north 110 m and east 15 m over 4 s at heading 7.78 degrees, then east 44 m and north 10 m in 3.5 s at 77.26 degrees. At 14 s turn 180 degrees for a 3 s half-return. Turn back, wait for drain and 90 frames. Cumulative requests 45, 52, 69, 88, 98. Movement window includes 1.5 s after final turn.",
+    "metrics": "Elapsed milliseconds to detail ownership, not visible pixels. Queue time excludes worker and network. Post-gate long tasks use PerformanceObserver. Chrome usedJSHeapSize is a sample without forced GC, not total browser memory. Host probe is a periodic fixed CPU workload. No timing acceptance when host or visual controls remain open.",
+    "limitations": "Async tile order differs. The final draw and atlas counts vary. Appearance, picking, terrain support, full simulation, cold network, eviction and cross-mode parity remain open.",
+    "bundles": {
+      "baseline": "47f8403fb9aa539d1ede7a1f17f6609dc8c4fb3a132b5b278ea7388218f93085",
+      "candidate": "00a8eb4debb909f48642c49abf87fbbceae4a6cf174487cb7b0f3b31ab6406eb",
+      "worker": "f257e5720935107ff44eabce6fbb3a8b5da9ab7ec1bb4d0d8378937e8b9e51bf",
+      "mesh-worker": "297d6f7b4b89cac81bd68fa2ad826e33cf6e308d1dcf937d7caec694e85fa865"
+    },
+    "runs": [
+      {
+        "name": "jsonC",
+        "hostOneMinuteStartEnd": [
+          2.69,
+          4.26
+        ],
+        "warmupConsecutivePasses": 10,
+        "hostProbeMs": {
+          "p50": 3.2,
+          "p95": 4.8,
+          "p99": 5.1,
+          "max": 5.1
+        },
+        "hostProbeP95OverBest": 1.6,
+        "visible": true,
+        "steadyFrames": 90,
+        "errors": 0,
+        "failedResources": 0,
+        "meshRequests": 87,
+        "partDownloads": 0,
+        "uniqueParts": 0,
+        "expanded": 563203046,
+        "encoded": 59785440,
+        "loaded": 87,
+        "pending": 0,
+        "details": 87,
+        "observerReadyMs": 1840.2,
+        "allDetailAfterGateMs": 33500.1,
+        "tilesAt14s": 60,
+        "requestToOwnershipMs": {
+          "p50": 1438.7,
+          "p95": 7258,
+          "p99": 15180.1,
+          "max": 15180.1
+        },
+        "heapPeakSample": 2817833487,
+        "heapEnd": 2217283426,
+        "buildings": 3148,
+        "materialsDrawn": 832,
+        "mismatchedBatchColors": 0,
+        "atlasPages": 101,
+        "finalCalls": 786,
+        "finalTriangles": 2245096,
+        "postGateLongTasks": 21,
+        "longestPostGateMs": 242,
+        "movementIntervalMs": {
+          "p50": 8.3,
+          "p95": 11.5,
+          "p99": 22.7,
+          "max": 129.8
+        },
+        "stationaryIntervalMs": {
+          "p50": 8.3,
+          "p95": 13.2,
+          "p99": 38.3,
+          "max": 242.4
+        },
+        "final90IntervalMs": {
+          "p50": 8.3,
+          "p95": 9,
+          "p99": 9.3,
+          "max": 9.3
+        },
+        "queues": {
+          "tile-json-decode": {
+            "totalMs": 4546.2,
+            "worstItemMs": 18.4,
+            "over16ms": 4,
+            "over50ms": 0
+          },
+          "buildings": {
+            "totalMs": 5461,
+            "worstItemMs": 45.7,
+            "over16ms": 7,
+            "over50ms": 0
+          }
+        }
+      },
+      {
+        "name": "partsC",
+        "hostOneMinuteStartEnd": [
+          5.36,
+          5.52
+        ],
+        "warmupConsecutivePasses": 10,
+        "hostProbeMs": {
+          "p50": 3.3,
+          "p95": 4.9,
+          "p99": 5.1,
+          "max": 5.1
+        },
+        "hostProbeP95OverBest": 1.6,
+        "visible": true,
+        "steadyFrames": 90,
+        "errors": 0,
+        "failedResources": 0,
+        "meshRequests": 126,
+        "partDownloads": 832,
+        "uniqueParts": 832,
+        "expanded": 122985347,
+        "encoded": 33299804,
+        "loaded": 87,
+        "pending": 0,
+        "details": 87,
+        "observerReadyMs": 1933,
+        "allDetailAfterGateMs": 20615.8,
+        "tilesAt14s": 66,
+        "requestToOwnershipMs": {
+          "p50": 1449.2,
+          "p95": 3539,
+          "p99": 4539.4,
+          "max": 4539.4
+        },
+        "heapPeakSample": 1290918984,
+        "heapEnd": 1290918984,
+        "buildings": 3148,
+        "materialsDrawn": 832,
+        "mismatchedBatchColors": 0,
+        "atlasPages": 101,
+        "finalCalls": 784,
+        "finalTriangles": 2245809,
+        "postGateLongTasks": 0,
+        "longestPostGateMs": 0,
+        "movementIntervalMs": {
+          "p50": 8.3,
+          "p95": 11.3,
+          "p99": 13.4,
+          "max": 24
+        },
+        "stationaryIntervalMs": {
+          "p50": 8.3,
+          "p95": 10.1,
+          "p99": 13.4,
+          "max": 53.2
+        },
+        "final90IntervalMs": {
+          "p50": 8.3,
+          "p95": 9.3,
+          "p99": 9.4,
+          "max": 9.4
+        },
+        "queues": {
+          "tile-json-decode": {
+            "totalMs": 589.6,
+            "worstItemMs": 4.5,
+            "over16ms": 0,
+            "over50ms": 0
+          },
+          "buildings": {
+            "totalMs": 5082.3,
+            "worstItemMs": 24.1,
+            "over16ms": 3,
+            "over50ms": 0
+          }
+        }
+      },
+      {
+        "name": "partsD",
+        "hostOneMinuteStartEnd": [
+          5.52,
+          6.65
+        ],
+        "warmupConsecutivePasses": 10,
+        "hostProbeMs": {
+          "p50": 3.3,
+          "p95": 3.4,
+          "p99": 3.5,
+          "max": 3.5
+        },
+        "hostProbeP95OverBest": 1.1,
+        "visible": true,
+        "steadyFrames": 90,
+        "errors": 0,
+        "failedResources": 0,
+        "meshRequests": 126,
+        "partDownloads": 832,
+        "uniqueParts": 832,
+        "expanded": 122985347,
+        "encoded": 33299804,
+        "loaded": 87,
+        "pending": 0,
+        "details": 87,
+        "observerReadyMs": 1754.4,
+        "allDetailAfterGateMs": 20494.7,
+        "tilesAt14s": 66,
+        "requestToOwnershipMs": {
+          "p50": 1433.4,
+          "p95": 3476.6,
+          "p99": 4432.7,
+          "max": 4432.7
+        },
+        "heapPeakSample": 1229205075,
+        "heapEnd": 1191723125,
+        "buildings": 3148,
+        "materialsDrawn": 832,
+        "mismatchedBatchColors": 0,
+        "atlasPages": 103,
+        "finalCalls": 787,
+        "finalTriangles": 2250445,
+        "postGateLongTasks": 0,
+        "longestPostGateMs": 0,
+        "movementIntervalMs": {
+          "p50": 8.3,
+          "p95": 11.3,
+          "p99": 13.4,
+          "max": 30.3
+        },
+        "stationaryIntervalMs": {
+          "p50": 8.4,
+          "p95": 10.1,
+          "p99": 12.7,
+          "max": 17.5
+        },
+        "final90IntervalMs": {
+          "p50": 8.3,
+          "p95": 9.2,
+          "p99": 9.4,
+          "max": 9.4
+        },
+        "queues": {
+          "tile-json-decode": {
+            "totalMs": 575.7,
+            "worstItemMs": 4.8,
+            "over16ms": 0,
+            "over50ms": 0
+          },
+          "buildings": {
+            "totalMs": 5104.4,
+            "worstItemMs": 24.6,
+            "over16ms": 4,
+            "over50ms": 0
+          }
+        }
+      },
+      {
+        "name": "jsonD",
+        "hostOneMinuteStartEnd": [
+          6.65,
+          6.84
+        ],
+        "warmupConsecutivePasses": 10,
+        "hostProbeMs": {
+          "p50": 3.3,
+          "p95": 3.8,
+          "p99": 5,
+          "max": 5
+        },
+        "hostProbeP95OverBest": 1.2,
+        "visible": true,
+        "steadyFrames": 90,
+        "errors": 0,
+        "failedResources": 0,
+        "meshRequests": 87,
+        "partDownloads": 0,
+        "uniqueParts": 0,
+        "expanded": 563203046,
+        "encoded": 59785440,
+        "loaded": 87,
+        "pending": 0,
+        "details": 87,
+        "observerReadyMs": 1765.8,
+        "allDetailAfterGateMs": 33675.2,
+        "tilesAt14s": 60,
+        "requestToOwnershipMs": {
+          "p50": 1413.4,
+          "p95": 6936.7,
+          "p99": 16150.8,
+          "max": 16150.8
+        },
+        "heapPeakSample": 2500258704,
+        "heapEnd": 2301033426,
+        "buildings": 3148,
+        "materialsDrawn": 832,
+        "mismatchedBatchColors": 0,
+        "atlasPages": 104,
+        "finalCalls": 785,
+        "finalTriangles": 2242539,
+        "postGateLongTasks": 13,
+        "longestPostGateMs": 692,
+        "movementIntervalMs": {
+          "p50": 8.3,
+          "p95": 11.1,
+          "p99": 20.9,
+          "max": 130.2
+        },
+        "stationaryIntervalMs": {
+          "p50": 8.4,
+          "p95": 13.1,
+          "p99": 24.7,
+          "max": 692.6
+        },
+        "final90IntervalMs": {
+          "p50": 8.3,
+          "p95": 9.3,
+          "p99": 9.4,
+          "max": 9.4
+        },
+        "queues": {
+          "tile-json-decode": {
+            "totalMs": 4525.6,
+            "worstItemMs": 21.1,
+            "over16ms": 3,
+            "over50ms": 0
+          },
+          "buildings": {
+            "totalMs": 5519.2,
+            "worstItemMs": 21.6,
+            "over16ms": 3,
+            "over50ms": 0
+          }
+        }
+      }
+    ],
+    "earlierDiagnostics": [
+      {
+        "name": "base1",
+        "issue": "Timed out. Initially counted 86 distinct bodies instead of 87 tile keys. Busy host, default JSON path on modified sources.",
+        "host": [
+          19.27,
+          39.44
+        ],
+        "details": 87,
+        "steady": 0,
+        "peakHeapSample": 2817705284,
+        "allDetailAfterGateMs": 33807.7,
+        "postGateLongTasks": 17
+      },
+      {
+        "name": "trial",
+        "issue": "First indexed smoke. Busy host, no stable warmup.",
+        "host": [
+          27.97,
+          20.97
+        ],
+        "details": 87,
+        "steady": 90,
+        "peakHeapSample": 2633790445,
+        "allDetailAfterGateMs": 20580.9,
+        "postGateLongTasks": 1
+      },
+      {
+        "name": "jsonA",
+        "issue": "Earlier pair, browser process reused.",
+        "host": [
+          10.89,
+          7.96
+        ],
+        "details": 87,
+        "steady": 90,
+        "peakHeapSample": 2577924142,
+        "allDetailAfterGateMs": 33155.8,
+        "postGateLongTasks": 20
+      },
+      {
+        "name": "partsA",
+        "issue": "Browser reused. Heap incomparable.",
+        "host": [
+          7.96,
+          8.05
+        ],
+        "details": 87,
+        "steady": 90,
+        "peakHeapSample": 4122712901,
+        "allDetailAfterGateMs": 20514.3,
+        "postGateLongTasks": 0
+      },
+      {
+        "name": "partsB",
+        "issue": "Independent process before expanded-length checks.",
+        "host": [
+          7.41,
+          6.01
+        ],
+        "details": 87,
+        "steady": 90,
+        "peakHeapSample": 1200294673,
+        "allDetailAfterGateMs": 20414.3,
+        "postGateLongTasks": 0
+      },
+      {
+        "name": "jsonB",
+        "issue": "Earlier independent baseline.",
+        "host": [
+          6.01,
+          4.61
+        ],
+        "details": 87,
+        "steady": 90,
+        "peakHeapSample": 2779886912,
+        "allDetailAfterGateMs": 33566.3,
+        "postGateLongTasks": 13
+      }
+    ]
+  },
+  "packedConsumer": {
+    "tarballSha256": "221b11ed4202ce2f5070a153460427b53e97d52353641cc9a4cf744fb32c24a2",
+    "scope": "Fresh installed and vendored walk on loopback with the host empty voice manifest, recorded data and live reads allowed. Functional check only.",
+    "earlierAttempt": "Test host omitted its optional voice manifest. Restored the same empty host fixture as the original preview and restarted.",
+    "northM": 93,
+    "eastM": 56,
+    "heading": 86,
+    "violations": 0,
+    "httpErrors": 0,
+    "photos": 10,
+    "worker": true,
+    "partReads": 193,
+    "unique": 193,
+    "manifests": 65,
+    "bytes": 62909360,
+    "heapSample": 1009662332,
+    "drawn": 358,
+    "pending": 0,
+    "failed": 0,
+    "stream": [
+      [
+        "buildings",
+        51
+      ],
+      [
+        "far-buildings",
+        12
+      ]
+    ],
+    "turnedBack": {
+      "northM": 91,
+      "eastM": 34,
+      "heading": 6,
+      "violations": 0,
+      "httpErrors": 0,
+      "pending": 0,
+      "failed": 0,
+      "stream": [
+        [
+          "buildings",
+          52
+        ],
+        [
+          "far-buildings",
+          12
+        ]
+      ]
+    }
+  }
+}

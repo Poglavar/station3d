@@ -290,6 +290,7 @@
     "__tests__/i18n-language-override.test.mjs",
     "__tests__/i18n-loading.test.mjs",
     "__tests__/imported-symbols-bound.test.mjs",
+    "__tests__/indexed-building-mesh.test.mjs",
     "__tests__/indexed-position-weld.test.mjs",
     "__tests__/indexed-surface-geometry.test.mjs",
     "__tests__/inspection-entry.test.mjs",

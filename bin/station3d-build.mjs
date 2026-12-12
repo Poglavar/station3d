@@ -103,6 +103,7 @@ const result = await build({
         inspection: resolve(stationRoot, 'inspection.js'),
         planning: resolve(stationRoot, 'planning.js'),
         'render-compiler-worker': resolve(stationRoot, 'workers/render-compiler-worker.js'),
+        'building-mesh-worker': resolve(stationRoot, 'workers/building-mesh-worker.js'),
         'baked-world-shadow-worker': resolve(stationRoot, 'core/baked-world-shadow-worker.js'),
     },
     outdir,

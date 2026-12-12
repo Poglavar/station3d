@@ -99,6 +99,64 @@ of JavaScript memory in use for the page after the queues drained. This is
 a single sample without forced collection. It cannot establish how much
 the engine retained or predict the saving from sharing geometry.
 
+### Shared geometry pilot
+
+The [indexed mesh receipt](../../performance/station3d/building-indexed-2026-12-12.summary.json)
+separates encoding, reuse and rendering. The provider keeps IDs, materials
+and footprints on the tile, replacing eligible closed triangle meshes with
+content hashes. A session worker checks the hashes and projects each unique
+vertex once. A tile still waits for all its pieces. The
+[provider contract](../provider-contract.md#shared-building-parts) is opt-in.
+
+The last preview supplied 98 ordered requests for 87 tile keys. Two keys
+shared a response body. We froze the remaining live responses and compared
+the same inputs, including the return. The following totals use decimal MB,
+gzip level 3 per response and an ideal cache for the shared column.
+
+| Transport over 98 requests | Original | Indexed per tile | Shared |
+| --- | ---: | ---: | ---: |
+| Expanded MB | 570.2 | 160.9 | 128.4 |
+| Gzip MB | 60.5 | 48.0 | 33.9 |
+| HTTP requests | 98 | 153 | 138 |
+
+All 2,992,151 indexed triangles matched the input point for point, including
+closure and order. The overlapping 59-tile stress sample fell from 1,163.4
+to 200.1 MB expanded and from 131.3 to 64.1 MB gzip. Its 6,418,960 indexed
+triangles also matched.
+
+For rendering, four fresh headed Chrome processes alternated JSON, indexed,
+indexed, JSON against the same frozen inputs. The high quality 960 × 540
+DPR 1 view moved north, turned east, reversed, then turned back. The
+route approximates camera motion from demand. This isolates the detailed
+building layer on flat ground and retains all 87 distinct tiles. Repeated
+tile requests therefore hit resident tiles. Both indexed runs downloaded
+832 parts exactly once each, with 39 batch requests on top of 87 manifests.
+All runs reached 3,148 buildings, 832 stated materials drawn and 90 drained
+frames with no failed resources.
+
+| Isolated diagnostic | JSON | Indexed with sharing |
+| --- | ---: | ---: |
+| Four initial tiles ready | 1.77–1.84 s | 1.75–1.93 s |
+| Median request to detail ownership | 1.41–1.44 s | 1.43–1.45 s |
+| p95 request to detail ownership | 6.94–7.26 s | 3.48–3.54 s |
+| Tiles owning detail 14 s after the initial gate | 60 | 66 |
+| Last tile after gate | 33.50–33.68 s | 20.49–20.62 s |
+| Main-thread JSON queue CPU | 4.53–4.55 s | 0.58–0.59 s |
+| Moving frame interval p99 | 20.9–22.7 ms | 13.4 ms |
+| Long tasks after gate | 13–21 | 0 |
+| Peak sampled JS heap | 2.50–2.82 GB | 1.23–1.29 GB |
+
+**Dense turns improved most.** Startup and the median tile showed no clear
+gain. The slowest building queue item still took 24–25 ms with sharing.
+The host probe varied, especially in the first pair. Heap samples exclude
+GPU memory and do not establish retained bytes. The local server avoids
+wide-area latency, and detail ownership precedes any pixel comparison.
+Settled triangle totals and atlas page counts varied across runs despite
+equal building totals. Keep the [appearance, selection and support checks](next-steps.md#6-qualify-shared-building-geometry)
+open before enabling this on a production provider. Earlier attempts,
+including the wrong drain count and reused-browser memory sample, remain
+in the receipt.
+
 ### Implementation
 
 The shared parser can advance four steps per turn, checking time after each

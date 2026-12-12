@@ -513,8 +513,10 @@ export function buildingTileSourceForLocation(location = getLocation()) {
     const endpoint = buildingEndpointForLocation(location);
     // Both mesh endpoints top up ragged survey coverage with Overture, because
     // coverage is a property of the data and only the server can resolve it.
-    const querySuffix = (endpoint === 'buildings-3d' || endpoint === 'buildings-mesh')
+    let querySuffix = (endpoint === 'buildings-3d' || endpoint === 'buildings-mesh')
         ? '&fill=overture' : '';
+    if (location?.buildings === 'mesh' && endpoint === 'buildings-mesh'
+        && location.buildingMeshFormat === 'indexed-v1') querySuffix += '&format=indexed-v1';
     return {
         endpoint,
         key: `buildings:${endpoint}${querySuffix}`,

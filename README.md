@@ -277,6 +277,10 @@ far buildings and API-backed decor. Override only capabilities your provider
 actually serves. The currently supported profile fields and HTTP expectations
 are described in [Provider contract](docs/provider-contract.md).
 
+For streamed mesh worlds, `worldProfile.buildingMeshFormat: 'indexed-v1'`
+opts into [shared binary building parts](docs/provider-contract.md#shared-building-parts).
+This experimental option requires provider support. The default stays GeoJSON.
+
 The v0.1 provider boundary configures an HTTP base URL; it is not yet a set of
 JavaScript callback methods. A custom application therefore has two choices:
 

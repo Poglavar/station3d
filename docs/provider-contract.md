@@ -46,6 +46,7 @@ The neutral profile currently recognizes these common capability fields:
 | --- | --- | --- |
 | `id` | `'example-world'` | Stable profile/debug identity. |
 | `buildings` | `'overture'`, `'mesh'`, `'gdi'` | Selects the compatible building endpoint/decoder. |
+| `buildingMeshFormat` | `'indexed-v1'` | Experimental [shared building parts](#shared-building-parts) on the streamed mesh endpoint only. |
 | `buildingEndpoint` | `'buildings-overture'` | Optional endpoint override without changing the decoder family. |
 | `farBuildings` | `true` | Enables the horizon building ring. |
 | `farBuildingEndpoint` | `'buildings-render'` | Optional far-building endpoint override. |
@@ -104,3 +105,41 @@ upstream name and, where available, source URL, licence name and licence URL.
 OSM-derived databases and produced works remain subject to ODbL requirements;
 the Station3D MIT licence applies only to the engine and explicitly MIT-licensed
 project assets.
+
+## Shared building parts
+
+Opt in with `worldProfile: { buildings: 'mesh', buildingMeshFormat: 'indexed-v1' }`.
+Only streamed detailed `buildings-mesh` tiles change. Other endpoints, static
+radius requests, plans and the horizon retain their existing formats. Publish
+the parts before the manifests and retain them while those manifests can be
+served. Configure the same CORS policy as for tiles. Use HTTPS or loopback
+for Web Crypto and allow module workers.
+
+* `GET /buildings-mesh?bbox=…&fill=overture&format=indexed-v1` returns the
+  usual FeatureCollection envelope with `meshFormat: "indexed-v1"`. Keep
+  feature order, IDs, properties, materials, footprint and absolute heights.
+  A feature with a stated material may replace its MultiPolygon geometry with
+  `{"type":"IndexedMesh","id":"<sha256>","bytes":1234}`. The lowercase
+  hexadecimal digest and length cover the exact uncompressed packet. Reuse
+  across features is independent of material, object ID and tile. Leave
+  survey meshes, non-triangles, holes and oversized parts inline.
+* `GET /buildings-mesh/parts?ids=<sha256>,<sha256>` returns
+  `application/octet-stream` with packets concatenated in request order.
+  Accept up to 32 distinct IDs and 8 MiB expanded per batch, or one packet
+  up to 16 MiB. HTTP compression is independent. Fail the complete request
+  for a missing ID. The client treats corrupt packets or a missing format
+  marker as tile failures and uses the existing retry policy.
+* Each little-endian packet begins with ASCII `SBM1`, uint32 vertex count,
+  uint32 index count and a reserved uint32 zero. Next come packed float64
+  triples of longitude, latitude and absolute height in metres, then
+  zero-based triangle indices (uint16 through 65,536 vertices, uint32 above).
+  No padding or trailing data. Both counts are positive. Each three indices
+  in order form one polygon with one closed outer ring. Repeat the first
+  point implicitly. Preserve winding and triangle order.
+
+The repository includes a Node reference encoder and batch reader in
+`tools/lib/indexed-building-provider.mjs`. Call `indexBuildingTile(collection,
+putPart)` during baking, store the bytes supplied to `putPart(id, packet)`
+by digest, then serve `readBuildingBatch(ids, getPart)` with a reader returning
+those buffers. The callbacks are storage operations in provider tooling.
+The browser still takes only a data configuration and uses the HTTP base.

@@ -17,6 +17,7 @@
 
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
+import { indexedMesh, meshPositions } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import {
@@ -8420,7 +8421,7 @@ function addProposalTrackDemolitionGhost(feature, aLat, aLon, tileKey) {
 // Every building contributes its lng/lat bbox (→ local metres) to the
 // ground-cover mask: paved catch-all near houses, grassland beyond.
 function noteBuildingGroundCoverage(feature) {
-    const coordinates = feature?.geometry?.coordinates;
+    const coordinates = indexedMesh(feature?.geometry)?.bounds ?? feature?.geometry?.coordinates;
     if (!coordinates) return;
     let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
     const walk = (node) => {
@@ -8539,15 +8540,11 @@ function statedMaterialFamily(stated) {
     return { material, color };
 }
 
-function addBuildingFeatureStatedMaterial(feature, aLat, aLon, tileKey, statedKey = null) {
-    const geometry = feature?.geometry;
-    if (!geometry || geometry.type !== 'MultiPolygon' || !buildingsGroup) return 0;
-    const stated = feature.properties.material;
-    const { material, color } = statedMaterialFamily(stated);
-    const zMin = Number(feature.properties.z_min) || 0;
+function statedPositions(geometry, zMin, aLat, aLon) {
+    const projected = meshPositions(geometry, zMin, aLat, aLon);
+    if (projected) return projected;
     const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(aLat * DEG_TO_RAD);
     const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
-
     const positions = [];
     for (const polygon of geometry.coordinates) {
         const face = localizeGdiFace(polygon, zMin, aLat, aLon, scaleLon, scaleLat);
@@ -8557,6 +8554,16 @@ function addBuildingFeatureStatedMaterial(feature, aLat, aLon, tileKey, statedKe
             positions.push(...face[0], ...face[i], ...face[i + 1]);
         }
     }
+    return positions;
+}
+
+function addBuildingFeatureStatedMaterial(feature, aLat, aLon, tileKey, statedKey = null) {
+    const geometry = feature?.geometry;
+    if (!geometry || geometry.type !== 'MultiPolygon' || !buildingsGroup) return 0;
+    const stated = feature.properties.material;
+    const { material, color } = statedMaterialFamily(stated);
+    const zMin = Number(feature.properties.z_min) || 0;
+    const positions = statedPositions(geometry, zMin, aLat, aLon);
     if (positions.length === 0) return 0;
 
     const colors = new Float32Array(positions.length);
@@ -8930,8 +8937,9 @@ function describeBuildingFeatureWorkItem(item) {
     const source = properties.source || 'unknown-source';
     const pipeline = item?.pipeline || 'unknown-pipeline';
     const geometry = item?.feature?.geometry;
+    const part = indexedMesh(geometry);
     const partCount = geometry?.type === 'MultiPolygon'
-        ? geometry.coordinates?.length || 0
+        ? (part ? part.indices.length / 3 : geometry.coordinates?.length || 0)
         : geometry ? 1 : 0;
     return `${pipeline}/${source} ${objectId} ${geometry?.type || 'no-geometry'} ${partCount} parts`
         + ` [${item?.lastPhase?.() || 'unknown-stage'}]`;

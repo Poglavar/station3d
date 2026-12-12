@@ -15,6 +15,8 @@ test('vendored loader marks production independently of its directory name', asy
     assert.match(facade, /window\.__station3DProductionBundle\s*===\s*true/);
     assert.match(facade, /configuredAssetConfig\.rootUrl/);
     assert.match(facade, /'render-compiler-worker\.js'/);
+    assert.match(facade, /'building-mesh-worker\.js'/);
+    assert.match(build, /'building-mesh-worker': 'website\/station-3d\/workers\/building-mesh-worker\.js'/);
     assert.match(emptyWorld, /groundReady\(\)\s*\{\s*return true/);
     assert.match(emptyWorld, /manageGroundPublications\(\)/);
 });

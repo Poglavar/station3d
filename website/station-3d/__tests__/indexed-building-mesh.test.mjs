@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { indexBuildingTile, readBuildingBatch } from '../../../tools/lib/indexed-building-provider.mjs';
+import { buildingTileSourceForLocation } from '../core/locations.js';
+import { createSharedTileSession } from '../core/shared-tile-session.js';
+import { createBuildingMeshLoader } from '../core/building-mesh-stream.js';
+import {
+    decodeMeshBatch, indexedMesh, meshBatches, meshPositions,
+} from '../core/indexed-building-mesh.js';
+import { localizeGdiFace } from '../core/gdi-face-localization.js';
+import { DEG_TO_RAD, EARTH_RADIUS_M } from '../core/math.js';
+import { featureLocalBounds } from '../core/view-priority.js';
+import { buildLandmarkWalkIndex } from '../core/landmark-walk-surfaces.js';
+import { boxProjectedUvs } from '../core/brick-texture.js';
+
+const anchorLat = 30, anchorLon = -1;
+const profile = { buildings: 'mesh', buildingMeshFormat: 'indexed-v1' };
+const { key } = buildingTileSourceForLocation(profile);
+function model(height = 18) {
+    const a = [-1, 30, 2], b = [-1, 30.0000005, height], c = [-1.000012, 30, 8];
+    const d = [-1.000012, 30.0000005, height];
+    return {
+        type: 'Feature',
+        properties: { object_id: 14, z_min: 2, material: { kind: 'brick' } },
+        geometry: { type: 'MultiPolygon', coordinates: [[[a, b, c, a]], [[c, b, d, c]]] },
+    };
+}
+async function bake(...features) {
+    const packets = new Map();
+    const tile = await indexBuildingTile({ type: 'FeatureCollection', features }, (id, p) => packets.set(id, p));
+    return { packets, tile, refs: tile.features.map(f => f.geometry) };
+}
+const decoder = {
+    decode: (buffer, refs) => decodeMeshBatch(buffer, refs, anchorLat, anchorLon),
+    stop() {},
+};
+function source(packets, options = {}) {
+    const calls = [];
+    async function fetchParts(url, { signal }) {
+        const ids = url.split('?ids=')[1].split(',');
+        calls.push({ ids, signal });
+        return new Response(await readBuildingBatch(ids, id => packets.get(id)));
+    }
+    const load = createBuildingMeshLoader({ key, anchorLat, anchorLon, decoder, fetchParts, ...options });
+    const request = (tile, signal = new AbortController().signal) => load({ signal, loadLive: async () => tile });
+    return { calls, request, load };
+}
+
+test('only streamed mesh opts in, with a distinct key and exactly one loader per source', () => {
+    assert.equal(key, 'buildings:buildings-mesh&fill=overture&format=indexed-v1');
+    assert.equal(buildingTileSourceForLocation({ buildings: 'mesh' }).querySuffix, '&fill=overture');
+    assert.equal(buildingTileSourceForLocation({ ...profile, buildings: 'gdi' }).querySuffix, '&fill=overture');
+    assert.equal(buildingTileSourceForLocation({ ...profile, buildingEndpoint: 'custom' }).querySuffix, '');
+    assert.equal(createBuildingMeshLoader({ key: 'other' }), null);
+    let created = 0, closed = 0;
+    const fetchController = new AbortController();
+    const session = createSharedTileSession({ anchorLat, anchorLon, fetchController, requestTimeoutMs: 200 });
+    const options = { key, label: 'buildings', url: () => '', createPayloadLoader(opts) {
+        assert.deepEqual(opts, { key, anchorLat, anchorLon, sourceSignal: fetchController.signal, requestTimeoutMs: 200 });
+        created++;
+        return Object.assign(() => {}, { dispose: () => closed++ });
+    } };
+    assert.equal(session.getSource(options), session.getSource(options));
+    session.abort();
+    assert.deepEqual([created, closed], [1, 1]);
+});
+
+test('one indexed packet preserves selection metadata, bounds, absolute heights, triangle and walk order', async () => {
+    const feature = model(), twin = model();
+    twin.properties = { object_id: 15, material: { kind: 'metal' }, z_min: 7 };
+    const { packets, tile } = await bake(feature, twin);
+    assert.equal(packets.size, 1);
+    const { request, calls } = source(packets);
+    const data = await request(tile);
+    assert.deepEqual(data.features, [feature, twin]);
+    const [a, b] = data.features;
+    assert.equal(indexedMesh(a.geometry), indexedMesh(b.geometry));
+    assert.equal(indexedMesh(a.geometry).vertices.length, 12);
+    assert.equal(calls[0].ids.length, 1);
+    const scale = DEG_TO_RAD * EARTH_RADIUS_M;
+    for (const [actual, expected] of [[a, feature], [b, twin]]) {
+        const base = actual.properties.z_min;
+        const positions = meshPositions(actual.geometry, base, anchorLat, anchorLon);
+        const faces = expected.geometry.coordinates.flatMap(polygon =>
+            localizeGdiFace(polygon, base, anchorLat, anchorLon, scale * Math.cos(anchorLat * DEG_TO_RAD), scale).flat());
+        assert.deepEqual([...positions], faces);
+        assert.deepEqual(boxProjectedUvs(positions, 1.8), boxProjectedUvs(faces, 1.8));
+        assert.deepEqual(buildLandmarkWalkIndex(Float32Array.from(positions)),
+            buildLandmarkWalkIndex(Float32Array.from(faces)));
+        assert.deepEqual(featureLocalBounds(actual, anchorLat, anchorLon),
+            featureLocalBounds(expected, anchorLat, anchorLon));
+        positions.fill(0);
+        assert.deepEqual([...meshPositions(actual.geometry, base, anchorLat, anchorLon)], faces);
+    }
+    assert.equal(tile.features[0].geometry.type, 'IndexedMesh');
+});
+
+test('unusual faces, survey meshes and holes stay inline', async () => {
+    const features = [model(), model(), model(), model()];
+    delete features[0].properties.material;
+    features[1].geometry.coordinates[0][0].pop();
+    features[2].geometry.coordinates[0].push([]);
+    features[3].geometry.coordinates[0][0][3] = [-1, 30, 3];
+    const { packets, tile } = await bake(...features);
+    assert.equal(packets.size, 0);
+    assert.deepEqual(tile.features, features);
+});
+
+test('concurrent tiles share a read through cancellation and a warm return, new revisions miss', async () => {
+    const { packets, tile } = await bake(model(), model(19));
+    const one = i => ({ ...tile, features: [tile.features[i]] });
+    const { request, calls } = source(packets);
+    const controller = new AbortController();
+    const first = request(one(0), controller.signal);
+    const second = request(one(0));
+    await Promise.resolve();
+    controller.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+    const result = await second;
+    assert.equal(calls.length, 1);
+    assert.equal(indexedMesh((await request(one(0))).features[0].geometry), indexedMesh(result.features[0].geometry));
+    assert.deepEqual((await request(one(1))).features, [model(19)]);
+    assert.equal(calls.length, 2);
+    const cold = source(packets, { maxBytes: 1 });
+    await cold.request(one(0));
+    await cold.request(one(0));
+    assert.equal(cold.calls.length, 2);
+});
+
+test('the last tile leaving aborts its read, and a failed packet can be retried', async () => {
+    const { packets, tile, refs } = await bake(model());
+    const controller = new AbortController();
+    let started;
+    const read = new Promise(resolve => { started = resolve; });
+    const pending = source(packets, { fetchParts: (_, { signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+        started(signal);
+    }) });
+    const request = pending.request(tile, controller.signal);
+    const signal = await read;
+    controller.abort();
+    await assert.rejects(request, { name: 'AbortError' });
+    assert.ok(signal.aborted);
+    const saved = packets.get(refs[0].id);
+    const broken = source(packets);
+    packets.set(refs[0].id, Buffer.alloc(saved.length));
+    await assert.rejects(broken.request(tile), /digest/);
+    packets.set(refs[0].id, saved);
+    assert.deepEqual((await broken.request(tile)).features, [model()]);
+    await assert.rejects(broken.request({ features: [] }), /manifest/);
+    const wrong = structuredClone(tile);
+    wrong.features[0].geometry.bytes++;
+    await assert.rejects(broken.request(wrong), /size/);
+});
+
+test('bounded ordered batches and malformed data fail closed before publication', async () => {
+    const { packets, refs } = await bake(model(), model(19));
+    assert.deepEqual([...meshBatches(Array(33).fill(refs[0]))].map(b => b.length), [32, 1]);
+    assert.equal([...meshBatches(refs.map(r => ({ ...r, bytes: 5000000 })))].length, 2);
+    assert.throws(() => [...meshBatches([{ ...refs[0], bytes: 17000000 }])], /reference/);
+    await assert.rejects(readBuildingBatch(['../'], () => assert.fail()), /IDs/);
+    await assert.rejects(readBuildingBatch([refs[0].id], () => null), /Missing/);
+    const buffer = Buffer.concat([...packets.values()]);
+    await assert.rejects(decoder.decode(new ArrayBuffer(4), refs), /length/);
+    await assert.rejects(decoder.decode(Uint8Array.from(buffer).buffer, [...refs].reverse()), /digest/);
+    for (const [offset, pattern] of [[0, /packet/], [8, /packet/], [16, /vertex/], [-2, /index/]]) {
+        const corrupt = Buffer.from(packets.get(refs[0].id));
+        if (offset === 16) corrupt.writeDoubleLE(NaN, offset);
+        else corrupt.writeUInt16LE(65535, offset < 0 ? corrupt.length + offset : offset);
+        const id = createHash('sha256').update(corrupt).digest('hex');
+        await assert.rejects(decoder.decode(Uint8Array.from(corrupt).buffer, [{ id, bytes: corrupt.length }]), pattern);
+    }
+});
+
+test('large vertex sets use 32-bit indices and preserve the final face', async () => {
+    const feature = model();
+    feature.geometry.coordinates = Array.from({ length: 21846 }, (_, i) => {
+        const a = [-1, 30, i], b = [-2, 30, i], c = [-2, 31, i];
+        return [[a, b, c, a]];
+    });
+    const { packets, tile } = await bake(feature);
+    const { features } = await source(packets).request(tile);
+    const part = indexedMesh(features[0].geometry);
+    assert.ok(part.indices instanceof Uint32Array);
+    assert.equal(part.indices.at(-1), 65537);
+    assert.deepEqual(features[0].geometry.coordinates.at(-1), feature.geometry.coordinates.at(-1));
+});
+
+test('a late tile keeps the second batch alive when the first batch loses its only waiter', async () => {
+    const { packets, tile } = await bake(...Array.from({ length: 33 }, (_, i) => model(i)));
+    const controller = new AbortController();
+    const calls = [];
+    let started;
+    const firstRead = new Promise(resolve => { started = resolve; });
+    const { request } = source(packets, { fetchParts: async (url, { signal }) => {
+        const ids = url.split('?ids=')[1].split(',');
+        calls.push(ids.length);
+        if (calls.length === 1) return new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason));
+            started();
+        });
+        return new Response(await readBuildingBatch(ids, id => packets.get(id)));
+    } });
+    const first = request(tile, controller.signal);
+    await firstRead;
+    const second = request({ ...tile, features: tile.features.slice(-1) });
+    await Promise.resolve();
+    controller.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+    assert.deepEqual((await second).features, [model(32)]);
+    assert.deepEqual(calls, [32, 1]);
+});
+
+test('expanded response length and HTTP failures are checked before worker dispatch', async () => {
+    const { packets, tile, refs } = await bake(model());
+    const sizes = [refs[0].bytes + 1, refs[0].bytes - 1, 0];
+    const { request } = source(packets, {
+        fetchParts: async () => {
+            const size = sizes.shift();
+            return new Response(new Uint8Array(size), { status: size ? 200 : 503 });
+        },
+        decoder: { decode: () => assert.fail('Unexpected decode') },
+    });
+    await assert.rejects(request(tile), /Oversized/);
+    await assert.rejects(request(tile), /Incomplete/);
+    await assert.rejects(request(tile), /503/);
+});
+
+test('one network slot delivers material and inline features to both subscribers without nested grants', async t => {
+    const feature = model(), survey = model();
+    delete survey.properties.material;
+    const { tile, packets } = await bake(feature, survey);
+    const original = globalThis.fetch;
+    const session = createSharedTileSession({
+        anchorLat, anchorLon, fetchController: new AbortController(), maxConcurrentRequests: 1,
+    });
+    t.after(() => { session.abort(); globalThis.fetch = original; });
+    const calls = [];
+    globalThis.fetch = async url => {
+        calls.push(url);
+        if (url === '/tile') return Response.json(tile);
+        return new Response(await readBuildingBatch(url.split('?ids=')[1].split(','), id => packets.get(id)));
+    };
+    const shared = session.getSource({
+        label: 'buildings', key, url: () => '/tile',
+        createPayloadLoader: opts => createBuildingMeshLoader({ ...opts, decoder }),
+        tileM: 100, ring: 0, keepRing: 0,
+    });
+    const results = [];
+    for (let i = 0; i < 2; i++) shared.subscribe({ onFetch: features => results.push(features) });
+    shared.ensureAround(0, 0);
+    for (let i = 0; i < 100 && !shared.getDebugCounts().loaded; i++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(calls.length, 2);
+    assert.deepEqual(results, [[feature, survey], [feature, survey]]);
+    assert.equal(results[0], results[1]);
+    assert.equal(shared.getDebugCounts().pending, 0);
+});
