@@ -1,12 +1,364 @@
 # Station3D performance audit
 
-Updated 9 October 2026. This and [next-steps.md](next-steps.md) are the only
-current performance documents. Update them in place; keep dated measurements in
-machine-readable receipts, not another audit or delivery tracker.
+This audit covers `main` at `5aa5c2e` (package version 1.1.1). See the
+[order of work](next-steps.md#order-of-work) and the
+[building measurements](../../performance/station3d/building-stream-2026-12-12.summary.json).
+The older captures and failed comparisons below retain their original scope.
 
 ## Verdict
 
-The current engine is `v0.1.0-alpha.6` (`3ee0002`). The stationary delivery and
+**Start with decode and the nearest visible street.** The shared decoder can
+spend hundreds of frames yielding between tiny batches. Finished detail waits
+again to enter the scene. The horizon has a separate defect. Newly compiled
+distant buildings can wait indefinitely for motion to stop. Both limits are
+reproducible with the data already on the machine.
+
+The distinction matters. Two experimental changes together let seven far tiles
+publish during the move, up from zero. Hiding those distant buildings in a
+separate replay made no difference to the sampled street views. Measure time
+to the first credible street and to its final detail separately. Use the
+screen area a player is missing to decide who gets the next millisecond.
+
+| What the player sees | What the current engine does | Strength of evidence |
+| --- | --- | --- |
+| The horizon fills in after stopping | Two distant tiles can occupy both pending slots while the graphics step waits for stationary motion | Reproduced twice on the same recorded inputs and camera path |
+| Nearby blocks arrive over many seconds, even locally | Near and far share one frame-limited parser. Street-facing requests start after mesh decode. Finished detail waits again for regional meshes | Queue simulation, recorded payloads and four browser replays |
+| A small building pops in without an earlier silhouette | The resolved horizon feed caps a large cell at 600 rows. Many detailed IDs have no matching coarse row | Source intersection only. Actual missing pixels depend on occlusion and camera |
+| Motion hitches during refinement | Synchronous tile preparation, repeated facade painting, prewarm and upload are candidates | Work counts and one long interval. A trace is still needed for attribution |
+
+### How the building evidence was obtained
+
+The [receipt](../../performance/station3d/building-stream-2026-12-12.summary.json)
+separates three baseline experiments and follow-up diagnostics. The first
+ran the current decoder over a sealed
+archive, checking results against native JSON parsing. The second exercised
+the current shared session with zero simulated cost per operation. The third
+ran the near and far layers together in visible, headed Chrome with the current
+worker, WebGL renderer and publication registry. It alternated two moving and
+two stationary runs. The moving camera travelled 45 m at 5 m/s, then stopped.
+Every measured run drained and held for 90 frames without a pending tile,
+retry, build failure or page exception.
+
+This isolates the building path. The probe used local recorded responses,
+flat ground, no vehicles or competing terrain generations, a 960 × 540 drawing
+buffer, high quality and pixel ratio 1. Both layers started together. It drew
+during loading and switched to interactive budgets on the four detailed tile
+events. A normal session staggers layer starts, can skip loading renders and
+also requires settled ground. Ten optional photo requests per run returned
+404 and used procedural facades. The two earlier near-only setup checks lacked
+auxiliary inputs and are excluded. The archive has no passing full-route
+preflight. Host probes varied by several times within a run. Use the event
+order, work counts and controlled frame model for diagnosis. Wall times,
+including one 155.7 ms post-gate interval, remain unaccepted observations.
+Publication means a scene ownership change. It precedes proof of visible pixels.
+
+### Why the skyline can wait for a stop
+
+[Far buildings](../../website/station-3d/world/buildings-far.js) request a
+3 × 3 ring of 800 m tiles. They register footprints, select heights, check
+terrain evidence and send geometry to the worker. The main thread validates
+the packet, fills detached batches and runs a final graphics preparation step
+before swapping the whole tile. This step returns `FRAME_CHUNK_DEFER_ITEM`
+whenever `frameChunkObserverIsMoving()` is true, even for the first generation
+of a tile with no previous skyline. It protects against uploading large buffers
+during play. The guard is explicit in the
+[prewarm test](../../website/station-3d/__tests__/detached-gpu-prewarm.test.mjs).
+
+Both moving replays delivered two worker packets, recorded 1,309 and 1,136
+motion deferrals respectively, and published **zero** distant tiles during
+motion. All 43 remaining near tiles published while moving in each run. Only
+two of the eventual twelve distant requests had started by the last moving
+frame. Both first publications followed the stop. This explains a specific
+failure to make progress, including on a machine rendering many frames.
+
+The [shared session](../../website/station-3d/core/shared-tile-session.js)
+returns the global scheduler slot after body consumption **and decode**.
+It keeps a separate per-source pending slot through subscriber completion.
+The far subscriber returns its upload promise. Two waiting candidates therefore
+block both pending slots even with no transfers in flight. They also retain
+memory. This is a `delivery` queue. Granting the `far` class more time, adding
+workers or supplying baked primitives cannot bypass the motion guard.
+Terrain changes can also cancel pending jobs. Separately, a single missing
+retained base height postpones the whole coarse tile. Track both causes on
+long routes with real terrain.
+
+### Why a smaller file can take longer
+
+The [decoder](../../website/station-3d/core/cooperative-feature-collection-json.js)
+scans up to 128 Ki characters or eight features per step. A complete feature
+still goes through one atomic parse. In `decodeTextCooperatively` every job
+has `maxItemsPerFrame: 1`. A repeat counts as an attempt, and hitting the cap
+ends the [whole queue flush](../../website/station-3d/core/frame-chunk-queue.js).
+A completing step can share a flush with the next job. A nonfinal step cannot.
+All cooperative building sources share that queue. A tiny step can leave
+most of its time allowance unused while a network slot is still assigned.
+
+| Recorded input | Entity body | Parser visits | Consequence |
+| --- | ---: | ---: | --- |
+| Median of 353 detailed responses | 859,242 B | 11 | Heavy tail reaches 11,550,292 B and 91 visits at the respective maxima |
+| Median of 67 resolved distant responses | 379,113 B | 78 | Every response has 600 features and takes 78 visits |
+| Four initial detailed tiles | 3.19 MB | 42 | Only these four detailed tiles gate the initial building reveal |
+| Entire stationary detail window, 45 tiles | 32.24 MB | 430 | Includes the 25-tile ring and the view corridor |
+| Stationary horizon, nine tiles | 3.63 MB | 702 | 693 nonfinal steps each end a flush |
+
+The stationary runs counted exactly 1,132 decoder attempts each. The two
+moving runs counted 1,388 each. These match the independent payload census.
+The horizon accounted for 62% of stationary steps on 10% of the combined
+mesh and horizon bytes. Street-facing data follows a different path.
+The synthetic nine-tile run took 708 frames to reach all subscribers even
+with instant transport and free CPU work. At 30, 60 and 120 frames/s that
+schedule alone takes 23.6, 11.8 and 5.9 seconds. This is a frame-count
+illustration. Actual session times depend on competing work and the device.
+
+An in-memory sweep varied only the decode job's visit cap. With caps of
+1, 2, 4 and 8 the first deliveries took 157, 79, 41 and 21 frames and the last
+took 708, 357, 186 and 96. Each variant still executed 702 parser steps across
+the nine tiles. All nine cadence and motion combinations agreed for each cap.
+In Chrome individual steps reached 4.5 ms in the original runs. A hard-coded
+eight steps without a deadline would risk moving that work into a hitch.
+
+<details>
+<summary>Reproduce the headless scheduling experiment from the repository root</summary>
+
+The source window stays fixed. The observer determines the budget. Change
+`hz` and `speed` to repeat the receipt's matrix. Only this process uses the
+synthetic clock and transport.
+
+```sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { createSharedTileSession } from './website/station-3d/core/shared-tile-session.js'
+import { createFeatureCollectionJsonParseTask } from './website/station-3d/core/cooperative-feature-collection-json.js'
+import { noteFrameChunkObserver, getFrameChunkSchedulerSnapshot } from './website/station-3d/core/frame-chunk-queue.js'
+const hz = 60, speed = 5, delivered = [], pending = new Map()
+const features = Array.from({ length: 600 }, (_, id) => ({
+  type: 'Feature', properties: { object_id: String(id) }, geometry: null
+}))
+const body = JSON.stringify({ type: 'FeatureCollection', features })
+let frame = 0, id = 0
+globalThis.performance = { now: () => 1000 * frame / hz }
+globalThis.requestAnimationFrame = fn => { pending.set(++id, fn); return id }
+globalThis.cancelAnimationFrame = key => pending.delete(key)
+globalThis.fetch = async () => ({ ok: true, text: async () => body })
+const session = createSharedTileSession({ anchorLat: 0, anchorLon: 0, fetchController: new AbortController() })
+const source = session.getSource({
+  key: 'probe', tileM: 800, ring: 1, keepRing: 2, maxConcurrentRequests: 2,
+  url: bb => '/tiles?bbox=' + bb.west + ',' + bb.north,
+  createTextDecodeTask: createFeatureCollectionJsonParseTask
+})
+source.subscribe({ onFetch(rows) { assert.deepEqual(rows, features); delivered.push(frame) } })
+source.ensureAround(0, 0)
+while (frame < 5000) {
+  await new Promise(resolve => setImmediate(resolve))
+  if (session.getDebugState()[0].loaded === 9) break
+  frame++
+  noteFrameChunkObserver(frame * speed / hz, 0, { viewHeadingDeg: 0 })
+  const callbacks = [...pending.values()]
+  pending.clear()
+  for (const fn of callbacks) fn(performance.now())
+}
+const queue = getFrameChunkSchedulerSnapshot().queues.find(q => q.label === 'tile-json-decode')
+assert.equal(delivered.length, 9)
+console.log(JSON.stringify({ delivered, visits: queue.processedItems }))
+session.abort()
+JS
+```
+
+</details>
+
+### Can the two delays be separated?
+
+Yes. A second Chrome session ran four variants once each in the order shown,
+with the same 45 m move and the same inputs. These were temporary bundle
+edits only. The first switch changed the decode job cap to four while
+retaining its time budget. The second let a new far tile prewarm in motion,
+kept the stop rule for replacements, and yielded to the next flush whenever
+the [prewarm generator](../../website/station-3d/core/detached-gpu-prewarm.js)
+returned `deferFrame`. The current caller turns every unfinished step into
+an immediate repeat, with up to 24 item visits per job under the deadline.
+
+| Policy | First packet → first far ownership (frame numbers) | Far requests started by stop | Far tiles published in motion | Last detail frame | Largest estimated far geometry upload per frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current | 402 → 702 | 2 | 0 | 779 | 513,342 B |
+| Four decoder visits | 76 → 650 | 2 | 0 | 509 | 460,634 B |
+| Moving prewarm with yields | 364 → 435 | 4 | 2 | 840 | 104,214 B |
+| Both | 93 → 168 | 9 | 7 | 647 | 104,214 B |
+
+Motion stopped at frames 653, 641, 659 and 625. All four variants drained
+47 detail tiles and 12 far tiles with identical request keys and body sizes
+for those layers. Each processed 1,388 parser steps and 228 far upload batches
+totalling 4,244,508 estimated bytes. The two switches together let the
+horizon advance. They also made other work compete with the near layer again.
+Detail finished later than with faster decoding alone. Reserve service for
+near work and measure what is actually on screen before tuning that split.
+
+Treat these as checks of mechanism. They have no repeats per switch, no
+randomization and a different frame cadence from the first session. Frame
+interval p95 after the gate ranged from 17.1 to 17.6 ms. One control interval
+reached 154.4 ms. Final triangle counts varied from 325,837 to 327,001 despite
+the same number of buildings. Appearance and performance acceptance remain
+open. Buffer estimates exclude driver overhead and texture traffic.
+
+### What actually changed on screen
+
+Three additional pages used synchronous WebGL readback. They answer a
+different question from the timing probes. In the first, both switches were
+on. At each pose the probe drew the same scene with the far group on, off
+and on again. All 14 repeated on/on pairs were identical. Removing the
+entire group changed **zero pixels** in five moving samples at 5 m height
+and in six settled samples at 1.7 m and 5 m. At 45 m height it changed
+10,226–11,003 pixels of 518,400 in the three settled views. Buildings on
+this narrow street screen much of the horizon. That result could reverse
+on a bridge, an open approach or a fast turn.
+
+On two more pages the probe recorded forward views at six distances and two
+heights, then drew each pose again once the layers settled. The table counts
+pixels where any RGB channel still differed by at least 8 of 255 compared
+with **that run's own** settled view. The centre third in each dimension is
+320 × 180 pixels. At street height almost all changes were concentrated here.
+
+| Sample after initial detail | Distance | Street, 1.7 m, centre, current → both | Elevated, 45 m, full image, current → both |
+| --- | ---: | ---: | ---: |
+| At gate | 0 m | 3,086 → 3,071 | 109,406 → 109,254 |
+| 1 s | 5 m | 1,686 → 1,413 | 100,357 → 61,405 |
+| 2 s | 10 m | 1,482 → 3 | 57,955 → 37,438 |
+| 4 s | 20 m | 619 → 0 | 36,981 → 19,013 |
+| 6 s | 30 m | 0 → 0 | 31,887 → 1,765 |
+| 8 s | 40 m | 0 → 0 | 21,926 → 400 |
+
+This is encouraging for earlier visible detail. At the two-second sample
+the current run had nine detailed tiles and the experiment had fourteen.
+Repeated settled views had zero changes at threshold. These counts include
+material, shading and silhouette changes. They cannot establish equal final
+appearance, identify the responsible switch or distinguish missing geometry
+from refinement. Each policy ran once. Readback interrupts the GPU. These
+level views used a short straight path and the same synthetic terrain.
+The [next comparison](next-steps.md#order-of-work) needs matched depth and
+object identity on real turns and approaches.
+
+### Nearby detail has its own critical path
+
+[Detailed buildings](../../website/station-3d/world/buildings.js) request
+100 m cells, normally with four concurrent and four pending. The startup
+buffer of eight applies only with a delivery hold. The normal view corridor
+extends 800 m, or 900 m with expanded streaming. A heading-only change waits
+300 ms before replacing the corridor. Existing work can be reprioritized earlier.
+
+1. **Request and decode.** On profiles using shared street-facing data, the
+   request for it starts inside the mesh subscriber, after decode. It overlaps
+   the proposal wait. The median mesh-request-to-facade-request gap was 44–55
+   frames across the four runs. Facade request to queued work took a median
+   of zero or one frame locally. A real network adds another round trip.
+2. **Prepare and build.** The promise continuation performs twin detection,
+   proposal carving, wall and facade indexes and feature bounds before entering
+   the construction queue. The largest observed intake was 22.5 ms. The queue's
+   longest-item counter misses this work. During normal startup, feature steps
+   also wait for the first coherent ground publication. Later road waits are
+   spatially scoped and bounded. Terrain-relative buildings still need evidence.
+3. **Publish.** After construction, the tile finalizes contact shading and
+   drainage and queues changed regional meshes. A single active assembly can
+   wait on shader readiness. A pending atlas paint can end the drain early.
+   The [policy](../../website/station-3d/core/building-aggregate-drain-policy.js)
+   allows one commit per frame within 2 ms moving or 3 ms stationary. The
+   median from aggregate enqueue to detail ownership was 21–27 frames, with
+   a 43–57 frame 95th percentile. The far representation waits for this
+   handoff. Some geometry can be visible earlier. Source `build-complete`
+   and group child counts cannot measure coverage. Across the four baseline
+   runs, median mesh request to ownership took 83–89 frames. There were
+   416–461 regional commits for 257–269 distinct bucket keys per run.
+   Some updates are necessary as neighbours arrive. Count the ones replaced
+   before a draw to find avoidable work.
+
+**What can be avoided.** In the stationary sample, 1,506 feature occurrences
+contained 1,211 distinct serialized features. Exact repeats account for
+9.77 MB of 32.23 MB of compact feature JSON. Object reservations already
+avoid much duplicate construction, after transfer, parse and context preparation.
+Geometry alone accounts for 29.97 MB. Compressing each recorded mesh body
+locally with gzip yielded 2.52 MB total. A new format must beat compressed
+transport and reduce parse, copying or allocation costs to justify migration.
+
+There is a smaller local opportunity in
+[featureLocalBounds](../../website/station-3d/core/view-priority.js).
+It tries numeric conversion on coordinate arrays before descending the tree.
+One bounds pass per raw feature in the stationary sample triggered 204,070
+array-to-string conversions including nested calls. Checking that neither
+candidate coordinate was an array first reduced that to zero with identical
+bounds on all 1,506 records. Count this as avoidable work. Its wall cost and
+effect on unusual provider inputs remain open.
+
+**What a player might miss.** Only 396 of 1,176 distinct detailed survey IDs
+in the stationary sample also occurred in the coarse responses. That includes
+28 of 83 from the central four tiles. This is a source-ID comparison before
+filtering. It says nothing about the exact share of missing screen area.
+Speeding up the coarse layer alone will still leave many smaller buildings
+without a matching preview.
+
+**What stays resident.** The four runs retained 55–59 facade atlas pages.
+The engine estimated 513–551 MiB pinned in their canvases and mipmapped
+textures, versus 72–78 MiB for tracked resident building geometry. The
+geometry admission limits cover overlapping candidates. They do not bound
+these textures. Atlas idle bytes were zero, so a tighter idle cache would
+free none of those pages. Only about 59% of texels held content. The runs
+recorded 302–331 logical page updates. Actual driver traffic and physical
+memory remain unmeasured. Facade overlay construction was the largest
+instrumented survey phase in every run. Profile raster work, retained source
+images and actual uploads before choosing a texture format.
+
+### Whole-engine priorities
+
+- **Frame budgeting.** The [interactive policy](../../website/station-3d/core/frame-work-policy.js)
+  allows up to 6 ms for near work and 1 ms for delivery at slow speed.
+  At transit and fast speeds that becomes 4 ms and 0.5 ms, or 8 ms and
+  0.5 ms on a train. The separate far allowance does not govern the distant
+  packet queue. The scheduler accounts for measured scene CPU work against
+  a 25 ms ceiling, with a minimum progress allowance. It cannot guarantee a
+  16.7 ms frame or an 8.3 ms frame. Track deadline misses by refresh rate
+  and distinguish waiting for vsync from an occupied CPU before retuning.
+- **Ground and simulation.** Terrain receiver invalidation narrowed in
+  `00a4ec5`. Dedicated terrain compilers landed in `5789f91`. Rail formation
+  refresh on real terrain changes is intentional (`d5ae74c`). Compare the
+  slowest changed tile and time waiting for coherent publication against
+  building readiness. Smaller critical regions must retain cuts, support and
+  colliders together. The train-specific budget in `3477c8b` traded frame
+  rate for throughput. Its effect does not establish a safe car budget.
+- **Rendering.** The [main loop](../../website/station-3d/scene/animate.js)
+  brackets the main scene draw with GPU timing in automatic quality mode.
+  Detached offscreen uploads in other callbacks fall outside that query.
+  Instrument them separately without overlapping GPU queries. Verify
+  actual drawing-buffer size, upload bursts and shadow redraws
+  after each publication. The older shadow depth restore experiment regressed.
+  Look at eligible opaque proxy casters and the remaining per-tile meshes only
+  if a current census justifies them. See the [earlier renderer study](../prior-art/slop-newyork.md).
+- **Travel and handoff.** The [cab controller](../../website/station-3d/modes/cab.js)
+  already computes velocity and routed rail focus for surface streaming.
+  Building layers accept pinned preload points. Normal detail requests also
+  use the observer and view corridor. Test carrying the existing predicted
+  arrival through to building publication. Distinguish initial missing
+  buildings from retained terrain and regional replacements, which the
+  detail layer deliberately begins only while stationary.
+- **Lifecycle and scope.** Revisit the same blocks, reverse direction and
+  close during shader preparation. Check retained pages, owner ranges, pending
+  jobs and cancellation. Roof queries already skip hidden subtrees and use
+  owner ranges. Static radius loads fetch their dependencies concurrently
+  and parse differently. Photo worlds, baked packs and live provider latency
+  need their own attribution. No full-session result follows from this replay.
+
+### Lessons from games and large worlds
+
+| Technique | Application here | Limit |
+| --- | --- | --- |
+| [Quake cached lit surfaces at a chosen mip level](https://github.com/id-Software/Quake/blob/master/WinQuake/d_surf.c#L247-L275) and checked texture and light state before reuse. | Share repetitive facade work by stable appearance, openings and resolution. Bake common wall and window patterns once. Keep signs and irregular cutouts separate. | Track style, lighting and source revisions. Bound both live and evictable pages. Preserve unique features and alpha cutouts. |
+| [Quake III marked potentially visible areas](https://github.com/id-Software/Quake-III-Arena/blob/master/code/renderer/tr_world.c#L530-L598) and reused that result until the cluster or area state changed. | Exploit street walls that already hide distant work. Use a coarse screen depth grid from **published opaque** buildings to demote hidden refinement. Reuse it for small pose changes. | A city can be viewed from above or edited. Invalidate on a turn, lift, edit or removal. Never withhold support or make visibility a permanent loading veto. |
+| [OpenMW predicts upcoming cells](https://github.com/OpenMW/openmw/blob/master/apps/openmw/mwworld/scene.cpp#L1042-L1071) from player displacement and considers destinations. | Feed known rail curvature, the next junction and short velocity prediction into the existing corridor. Start the next block before it rounds the corner. | Retain flanks for a head turn and cap speculation by bytes. A passenger may be looking sideways. |
+| [Cesium prioritizes coarse coverage](https://cesium.com/learn/cesiumjs/ref-doc/Cesium3DTileset.html#progressiveResolutionHeightFraction) and [central detail](https://cesium.com/learn/cesiumjs/ref-doc/Cesium3DTileset.html#foveatedScreenSpaceError). | Spend a first pass on the most visible missing volume, then refine by projected error. At 600 px focal length a 1 m error at 300 m is about 2 px. | A missing row has no coarse approximation. Keep a minimum service rate outside the centre and test turns. |
+| [Geometry clipmaps](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-2-terrain-rendering-using-gpu-based-geometry) refill newly exposed strips of nested grids. | Station3D already streams cells. Test retaining unchanged buffer ranges across regional rebuilds and updating only the incoming or edited ranges. | Irregular meshes need explicit ownership, fragmentation limits, retirement and a safe compaction path. Start with fixed-size proxy instances. |
+
+These are design precedents. The cost and benefit of each transfer still need
+to be measured on this engine.
+
+## Historical verdict for October
+
+The engine at that checkpoint was `v0.1.0-alpha.6` (`3ee0002`). The stationary delivery and
 car/city-flight startup fixes landed in alpha.3, road read-evidence invalidation
 in alpha.5, and paint reuse plus curb-query pruning in alpha.6. Local
 `perf-next` and `paint-perf` commits are already contained in `main`.

@@ -1,0 +1,1410 @@
+{
+  "scope": "Model-world building diagnostics, including temporary in-memory policy experiments. No shipping runtime changes or accepted hardware or full-session timing comparison.",
+  "revision": "5aa5c2e394dda442d3525900ec8d1660c6319c1f",
+  "packageVersion": "1.1.1",
+  "date": "2026-12-12",
+  "inputMethod": {
+    "archive": "fullworld-20261009/sources-complete-1",
+    "routePreflightPassed": false,
+    "verification": "Sealed source archive verified with openPerfSourceArchive. All mesh and far results from the current cooperative decoder matched native parsing after serialization.",
+    "populations": "Archive counts response keys across the capture, including different origins. Still and move select the distinct bbox keys in each replay. Support selects only the four detailed observer tiles and their street-facing responses.",
+    "units": "Bytes are recorded entity bodies. gzip6 sums separate local gzip encodings, excluding headers. No assertion about production wire sizes. Quantiles use nearest rank.",
+    "repeats": "Hash JSON.stringify(feature) with SHA-256, count all copies after first within the scope. Includes properties. Geometry and topology sizes also use compact JSON. Missing topology contributes the size of null.",
+    "survey": "Distinct raw survey source plus object_id keys before runtime filters. Near uses source and far uses footprint_source. This is an identity intersection only, with no visibility or area weighting.",
+    "visits": "One .step() per parser visit. Nonfinal visits return a repeat token. Each such visit ends the current decode flush in this revision."
+  },
+  "boundsCheck": {
+    "method": "Node, one featureLocalBounds call per raw feature occurrence in the 45 stationary mesh tiles, using the fixed finite anchor. Count calls and lengths from a temporary Array.prototype.toString wrapper, including nested conversions. Repeat with both candidate coordinates required to be non-arrays before numeric coercion. Exact deep equality of all bounds. No claim about runtime call count, heap allocation, malformed-coordinate parity or speedup.",
+    "harnessSha256": "ab1609e16fe3c362039de14651ad7ca712dd40ba78fcf693247195ffc9336182",
+    "features": 1506,
+    "current": { "calls": 204070, "sumLengths": 6449091, "maxLength": 1689 },
+    "trial": { "calls": 0, "sumLengths": 0, "maxLength": 0 }
+  },
+  "input": {
+    "hash": "fa62766e68dda2dfcad1df315d3b76b7d439ebe278cbdb60513902bf815cefb3",
+    "entries": 2012,
+    "archive": {
+      "mesh": {
+        "count": 353,
+        "bytes": {
+          "p50": 859242,
+          "p95": 5927520,
+          "max": 11550292,
+          "sum": 611721266
+        },
+        "features": {
+          "p50": 29,
+          "p95": 66,
+          "max": 99,
+          "sum": 11053
+        },
+        "visits": {
+          "p50": 11,
+          "p95": 48,
+          "max": 91,
+          "sum": 5975
+        },
+        "nonfinal": 5622
+      },
+      "far": {
+        "count": 67,
+        "bytes": {
+          "p50": 379113,
+          "p95": 471323,
+          "max": 489966,
+          "sum": 25741378
+        },
+        "features": {
+          "p50": 600,
+          "p95": 600,
+          "max": 600,
+          "sum": 40200
+        },
+        "visits": {
+          "p50": 78,
+          "p95": 78,
+          "max": 78,
+          "sum": 5226
+        },
+        "nonfinal": 5159
+      },
+      "facade": {
+        "count": 351,
+        "bytes": {
+          "p50": 97568,
+          "p95": 199749,
+          "max": 251761,
+          "sum": 33101180
+        },
+        "features": {
+          "p50": 172,
+          "p95": 352,
+          "max": 448,
+          "sum": 58311
+        }
+      }
+    },
+    "still": {
+      "mesh": {
+        "count": 45,
+        "bytes": {
+          "p50": 668432,
+          "p95": 1703790,
+          "max": 1747178,
+          "sum": 32237145
+        },
+        "features": {
+          "p50": 33,
+          "p95": 68,
+          "max": 69,
+          "sum": 1506
+        },
+        "visits": {
+          "p50": 10,
+          "p95": 16,
+          "max": 16,
+          "sum": 430
+        },
+        "nonfinal": 385,
+        "gzip6": 2515594,
+        "normalizedFeatureBytes": 32233793,
+        "uniqueNormalizedHashes": 1211,
+        "repeatNormalizedBytes": 9774674,
+        "geometryBytes": 29973108,
+        "topologyOrNullBytes": 1221047,
+        "largestFeatureBytes": 885842
+      },
+      "far": {
+        "count": 9,
+        "bytes": {
+          "p50": 401766,
+          "p95": 489966,
+          "max": 489966,
+          "sum": 3625989
+        },
+        "features": {
+          "p50": 600,
+          "p95": 600,
+          "max": 600,
+          "sum": 5400
+        },
+        "visits": {
+          "p50": 78,
+          "p95": 78,
+          "max": 78,
+          "sum": 702
+        },
+        "nonfinal": 693,
+        "gzip6": 480733,
+        "normalizedFeatureBytes": 3619992,
+        "uniqueNormalizedHashes": 5188,
+        "repeatNormalizedBytes": 185278,
+        "geometryBytes": 1556685,
+        "topologyOrNullBytes": 21600,
+        "largestFeatureBytes": 29560
+      },
+      "facade": {
+        "count": 45,
+        "bytes": {
+          "p50": 115818,
+          "p95": 193038,
+          "max": 211192,
+          "sum": 5004883
+        },
+        "features": {
+          "p50": 206,
+          "p95": 343,
+          "max": 367,
+          "sum": 8840
+        },
+        "gzip6": 485784
+      },
+      "survey": {
+        "near": 1176,
+        "alsoFar": 396,
+        "center": 83,
+        "centerAlsoFar": 28
+      }
+    },
+    "move": {
+      "mesh": {
+        "count": 47,
+        "bytes": {
+          "p50": 668432,
+          "p95": 1703790,
+          "max": 1747178,
+          "sum": 33690520
+        },
+        "features": {
+          "p50": 33,
+          "p95": 68,
+          "max": 69,
+          "sum": 1623
+        },
+        "visits": {
+          "p50": 10,
+          "p95": 16,
+          "max": 16,
+          "sum": 452
+        },
+        "nonfinal": 405,
+        "gzip6": 2641517,
+        "normalizedFeatureBytes": 33686969,
+        "uniqueNormalizedHashes": 1309,
+        "repeatNormalizedBytes": 10389144,
+        "geometryBytes": 31261389,
+        "topologyOrNullBytes": 1313904,
+        "largestFeatureBytes": 885842
+      },
+      "far": {
+        "count": 12,
+        "bytes": {
+          "p50": 395083,
+          "p95": 489966,
+          "max": 489966,
+          "sum": 4761068
+        },
+        "features": {
+          "p50": 600,
+          "p95": 600,
+          "max": 600,
+          "sum": 7200
+        },
+        "visits": {
+          "p50": 78,
+          "p95": 78,
+          "max": 78,
+          "sum": 936
+        },
+        "nonfinal": 924,
+        "gzip6": 628365,
+        "normalizedFeatureBytes": 4753073,
+        "uniqueNormalizedHashes": 6949,
+        "repeatNormalizedBytes": 211564,
+        "geometryBytes": 2001456,
+        "topologyOrNullBytes": 28800,
+        "largestFeatureBytes": 29560
+      },
+      "facade": {
+        "count": 47,
+        "bytes": {
+          "p50": 117929,
+          "p95": 195966,
+          "max": 211192,
+          "sum": 5350978
+        },
+        "features": {
+          "p50": 207,
+          "p95": 348,
+          "max": 367,
+          "sum": 9459
+        },
+        "gzip6": 517563
+      },
+      "survey": {
+        "near": 1274,
+        "alsoFar": 435,
+        "center": 83,
+        "centerAlsoFar": 28
+      }
+    },
+    "support": {
+      "mesh": {
+        "count": 4,
+        "bytes": {
+          "p50": 549775,
+          "p95": 1611253,
+          "max": 1611253,
+          "sum": 3185472
+        },
+        "features": {
+          "p50": 24,
+          "p95": 56,
+          "max": 56,
+          "sum": 113
+        },
+        "visits": {
+          "p50": 9,
+          "p95": 15,
+          "max": 15,
+          "sum": 42
+        },
+        "nonfinal": 38,
+        "gzip6": 263569,
+        "normalizedFeatureBytes": 3185195,
+        "uniqueNormalizedHashes": 105,
+        "repeatNormalizedBytes": 131000,
+        "geometryBytes": 3039774,
+        "topologyOrNullBytes": 71287,
+        "largestFeatureBytes": 885842
+      },
+      "facade": {
+        "count": 4,
+        "bytes": {
+          "p50": 47463,
+          "p95": 171930,
+          "max": 171930,
+          "sum": 340495
+        },
+        "features": {
+          "p50": 84,
+          "p95": 309,
+          "max": 309,
+          "sum": 607
+        },
+        "gzip6": 33493
+      }
+    }
+  },
+  "virtualFrames": {
+    "scenario": "Current SharedTileSession, adaptive scheduler, one fixed 3 by 3 source window, two slots, 600 tiny GeoJSON records per tile, null geometry, unique URLs. Instant body, zero time within each virtual frame. No building subscriber work. All 5400 features delivered. The observer speed changes the budget but the requested window stays fixed.",
+    "node": "v24.10.0",
+    "observerMetresPerSecond": [0, 5, 20],
+    "cadencesHz": [30, 60, 120],
+    "combinations": 9,
+    "identicalAcrossCombinations": {
+      "deliveredAtFrames": [157, 157, 314, 314, 471, 471, 628, 628, 708],
+      "parserVisits": 702,
+      "elapsedAt30_60_120Seconds": [23.6, 11.8, 5.9]
+    },
+    "singleTileAt60Hz": [
+      {
+        "features": 1,
+        "parserVisits": 3,
+        "deliveryFrame": 5
+      },
+      {
+        "features": 8,
+        "parserVisits": 4,
+        "deliveryFrame": 6
+      },
+      {
+        "features": 9,
+        "parserVisits": 4,
+        "deliveryFrame": 6
+      },
+      {
+        "features": 65,
+        "parserVisits": 11,
+        "deliveryFrame": 13
+      },
+      {
+        "features": 600,
+        "parserVisits": 78,
+        "deliveryFrame": 80
+      }
+    ],
+    "policySweep": {
+      "method": "Node module load hook replaces only maxItemsPerFrame in decodeTextCooperatively. Same zero-cost fixed ring. Single-tile checks repeated for each cap and excluded from the ring results.",
+      "scriptSha256": "9a971afb0d94f9990cb5815c9643ea0332a275163070f8a21cfd4a0a63e22be1",
+      "harnessSha256": "52f884b7e896b0fd6e24f3ad0dd3c31193529963154c94cd565acf16726ea021",
+      "rows": [
+        {
+          "cap": 1,
+          "combinations": 9,
+          "allDeliveredFrame": 708,
+          "earliestFirstFrame": 157,
+          "latestFirstFrame": 157,
+          "parserVisits": 702
+        },
+        {
+          "cap": 2,
+          "combinations": 9,
+          "allDeliveredFrame": 357,
+          "earliestFirstFrame": 79,
+          "latestFirstFrame": 79,
+          "parserVisits": 702
+        },
+        {
+          "cap": 4,
+          "combinations": 9,
+          "allDeliveredFrame": 186,
+          "earliestFirstFrame": 41,
+          "latestFirstFrame": 41,
+          "parserVisits": 702
+        },
+        {
+          "cap": 8,
+          "combinations": 9,
+          "allDeliveredFrame": 96,
+          "earliestFirstFrame": 21,
+          "latestFirstFrame": 21,
+          "parserVisits": 702
+        }
+      ]
+    }
+  },
+  "browser": {
+    "status": "Diagnostic only. Variable host load and unstable probe samples. No production transport, native controller, full-scene parity, true time-to-ready, pixel coverage, power or GPU timing claim.",
+    "harness": "Locally bundled engine sources with observation hooks only. Both building layers start together, using the shared session, far worker, publication registry, renderer and flat terrain evidence (absolute Y minus 118 m, ground 0). Mesh profile with street-facing metadata and resolved horizon. No terrain generations, road, rail, traffic or proposals. One initial empty render. Every tick renders, including during loading. Switch out of loading on the four detailed ownership events. Normal engine startup differs.",
+    "bundleSha256": "a643d437aad077dc899b95b7c34bdf21558a7bb91e77b85719d9b30f0d3b7707",
+    "probeSourcesSha256": {
+      "server": "7d29f69cafc5825f57b68e83fd67a88daaf462d39cd6a7b031ce2fa840e2b15b",
+      "scene": "7a4f64563a30fec47e28455c4fc1d9dd26dc93693efc86d2d61a292dd23e1918"
+    },
+    "source": "Local HTTP without cache. SHA-256 checked building responses and auxiliary tables, plus archived facade specs. Ten optional photo requests per run returned local 404s. Procedural fallbacks only. No photo parity claim.",
+    "pilots": [
+      {
+        "id": "still-1",
+        "sha256": "62932cc83630e3f57eac74321c04bd1add41d5cd7640249b8e13505e30b604b4",
+        "excluded": "Setup check with near layer only and four missing auxiliary inputs. Excluded from combined results."
+      },
+      {
+        "id": "move-1",
+        "sha256": "f411435c5523aaecc574dddb7b8608acf7fe31629f046a27fe6fa0e95243a29b",
+        "excluded": "Setup check with near layer only and four missing auxiliary inputs. Excluded from combined results."
+      }
+    ],
+    "client": "Dedicated headed Chrome 158, 8 logical cores, macOS arm64, ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+    "scenario": "walk-dense-dpr1 origin from archive scenario. Heading 7.78 degrees, horizontal priority field 91.49 degrees, camera Y 5 m, high, 960 by 540, renderer pixel ratio 1. Move starts after the four-tile gate, 5 m/s for 45 m straight, then stationary. Still remains at origin. One page per run.",
+    "order": [
+      "both-move1",
+      "both-still1",
+      "both-move2",
+      "both-still2"
+    ],
+    "instrumentation": "All events use an animation-frame index. Resource end uses browser timing. Hooks record work item creation, tile finalization at aggregate enqueue, aggregate commit, atlas update, far packet arrival, motion deferral and publish. Detail uses onDetailedTileChange. Per-frame state reads add work and view rankings.",
+    "basis": "Gate and ownership are registry events, before actual screen presentation. Initial visible tier uses classifyViewPriority at the origin. Mesh-to-facade includes body, decode and delivery. Stage quantiles across tiles are not additive. Service times sum callback work only. Host probes sample roughly once per second. System load averages are 1, 5 and 15 minutes. Worst interval is between frame starts after the gate.",
+    "columns": {
+      "source": [
+        "label",
+        "loaded",
+        "pending",
+        "retrying",
+        "fetchFailed",
+        "buildFailed"
+      ],
+      "service": [
+        "label",
+        "attempts",
+        "itemTotalMs",
+        "itemMaxMs",
+        "itemsOver50ms"
+      ],
+      "largestSurveyPhaseTotalsMs": [
+        "phase",
+        "sumMs"
+      ]
+    },
+    "exclusions": "No CPU or wall-time speedup inferred. Resident memory is engine accounting for tracked allocations only. Texture page updates do not measure actual driver bytes. No new failed-run data was removed from the historical archive.",
+    "runs": [
+      {
+        "name": "both-move1",
+        "sha256": "dcb0cb2a9d561076ce4f79751879d9c04472b0a0f8349aad9ee69d3584066295",
+        "loadAverageAtCaptureEnd": [4.06, 6.49, 12.11],
+        "hostProbeMs": [16, 15.7, 15.9, 15.9, 15.6, 3.2, 3.3, 3.3, 3.2, 3.3, 3.2, 3.3, 3.4, 3.1, 3.2, 3.2, 3.3, 3.3, 3.4],
+        "errors": [],
+        "drainedFrames": 90,
+        "timesMs": {
+          "firstMesh": 3.5,
+          "fourOwned": 1525.5,
+          "allDetail": 7575.3,
+          "firstFarPacket": 3902.9,
+          "firstFarOwned": 11245.3,
+          "allFar": 18433.1
+        },
+        "frames": {
+          "fourOwned": 105,
+          "detailLast": 768,
+          "farPacketFirst": 360,
+          "farPublishedFirst": 1208,
+          "farPublishedLast": 2070,
+          "total": 2160
+        },
+        "movement": {
+          "slowFrom": 108,
+          "stationaryAgain": 1153,
+          "nearOwnedDuring": 43,
+          "farReadyPacketsDuring": 2,
+          "farDeferralsDuring": 1309,
+          "farUniqueDeferredTiles": 2,
+          "farPublishedDuring": 0,
+          "farStartedThroughLastMovingFrame": 2
+        },
+        "source": [
+          [
+            "buildings",
+            47,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            "far-buildings",
+            12,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "nearStageFrames": {
+          "meshToFacade": {
+            "p50": 44,
+            "p95": 76,
+            "max": 83
+          },
+          "facadeToQueued": {
+            "p50": 0,
+            "p95": 3,
+            "max": 4
+          },
+          "queuedToFinalization": {
+            "p50": 10,
+            "p95": 46,
+            "max": 57
+          },
+          "finalizationToOwnership": {
+            "p50": 27,
+            "p95": 57,
+            "max": 66
+          },
+          "meshToOwnership": {
+            "p50": 83,
+            "p95": 163,
+            "max": 170
+          }
+        },
+        "meshResponseEndToFacadeRequestMs": {
+          "p50": 376.1,
+          "p95": 742.4,
+          "max": 1304.6
+        },
+        "intakeMs": {
+          "p50": 6.8,
+          "p95": 14.6,
+          "max": 22.5
+        },
+        "aggregate": {
+          "commits": 449,
+          "uniqueBucketKeys": 268,
+          "peakQueued": 38,
+          "peakTilesWaiting": 5,
+          "framesInPrewarmAfterGate": 139,
+          "paintWaitBreaks": 8,
+          "rankCalls": 123009
+        },
+        "atlas": {
+          "pages": 58,
+          "pageUpdates": 331,
+          "entries": 2399,
+          "sourceTexels": 75984532,
+          "contentTexels": 36195848,
+          "capacityTexels": 60817408,
+          "pinnedMiB": 541.33,
+          "idleMiB": 0
+        },
+        "trackedResidentGeometryMiB": 77.4,
+        "unbatchedMeshes": 96,
+        "service": [
+          [
+            "buildings",
+            71899,
+            2331.1,
+            17,
+            0
+          ],
+          [
+            "facade-atlas-upload",
+            331,
+            144.2,
+            3.1,
+            0
+          ],
+          [
+            "tile-delivery",
+            177,
+            4.5,
+            0.4,
+            0
+          ],
+          [
+            "tile-json-decode",
+            1388,
+            365.7,
+            3.4,
+            0
+          ],
+          [
+            "render-packet-validation",
+            535,
+            13.2,
+            0.7,
+            0
+          ],
+          [
+            "far-building-packet-upload",
+            10456,
+            113,
+            2.3,
+            0
+          ]
+        ],
+        "largestSurveyPhaseTotalsMs": [
+          [
+            "facade-overlay-mesh",
+            822.4
+          ],
+          [
+            "geometry-triangles",
+            282.7
+          ],
+          [
+            "publish",
+            219.2
+          ],
+          [
+            "facade-surface",
+            213.4
+          ]
+        ],
+        "afterGate": {
+          "frameIntervalsMs": {
+            "p50": 8.3,
+            "p95": 9.8,
+            "max": 155.7
+          },
+          "worstIntervalEndingFrame": 115,
+          "intervalsOver50ms": 1,
+          "finalRendererCalls": 396,
+          "finalTriangles": 326991
+        },
+        "documentVisibleAllFrames": true
+      },
+      {
+        "name": "both-still1",
+        "sha256": "caa033c48e6d53887f6dd8a4550a9552750e5fb580369622fdf854aca8024f12",
+        "loadAverageAtCaptureEnd": [4.61, 6.49, 12.02],
+        "hostProbeMs": [16.1, 15.4, 19.8, 16.9, 16, 3.3, 3.2, 3.4, 3.3, 3.4, 3.3, 3.3],
+        "errors": [],
+        "drainedFrames": 90,
+        "timesMs": {
+          "firstMesh": 3.4,
+          "fourOwned": 1287.2,
+          "allDetail": 7638.1,
+          "firstFarPacket": 3721.7,
+          "firstFarOwned": 4145,
+          "allFar": 11266.4
+        },
+        "frames": {
+          "fourOwned": 104,
+          "detailLast": 809,
+          "farPacketFirst": 383,
+          "farPublishedFirst": 432,
+          "farPublishedLast": 1244,
+          "total": 1334
+        },
+        "source": [
+          [
+            "buildings",
+            45,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            "far-buildings",
+            9,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "nearStageFrames": {
+          "meshToFacade": {
+            "p50": 54,
+            "p95": 82,
+            "max": 94
+          },
+          "facadeToQueued": {
+            "p50": 1,
+            "p95": 3,
+            "max": 4
+          },
+          "queuedToFinalization": {
+            "p50": 12,
+            "p95": 38,
+            "max": 62
+          },
+          "finalizationToOwnership": {
+            "p50": 21,
+            "p95": 47,
+            "max": 59
+          },
+          "meshToOwnership": {
+            "p50": 89,
+            "p95": 139,
+            "max": 168
+          }
+        },
+        "meshResponseEndToFacadeRequestMs": {
+          "p50": 472.4,
+          "p95": 755.4,
+          "max": 1067.9
+        },
+        "intakeMs": {
+          "p50": 7.1,
+          "p95": 13.9,
+          "max": 19.1
+        },
+        "initialView": {
+          "visibleExcludingSupport": 27,
+          "lastVisibleOwnershipFrame": 577,
+          "peripheralOrHidden": 14,
+          "firstPeripheralOrHiddenRequestFrame": 485,
+          "visibleNotYetOwnedAtFirstFarPublish": 9
+        },
+        "aggregate": {
+          "commits": 416,
+          "uniqueBucketKeys": 258,
+          "peakQueued": 37,
+          "peakTilesWaiting": 4,
+          "framesInPrewarmAfterGate": 137,
+          "paintWaitBreaks": 3,
+          "rankCalls": 99683
+        },
+        "atlas": {
+          "pages": 56,
+          "pageUpdates": 321,
+          "entries": 2243,
+          "sourceTexels": 70996172,
+          "contentTexels": 34014688,
+          "capacityTexels": 58720256,
+          "pinnedMiB": 522.67,
+          "idleMiB": 0
+        },
+        "trackedResidentGeometryMiB": 72.36,
+        "unbatchedMeshes": 88,
+        "service": [
+          [
+            "buildings",
+            67689,
+            2243.3,
+            17.5,
+            0
+          ],
+          [
+            "facade-atlas-upload",
+            321,
+            146.8,
+            3.4,
+            0
+          ],
+          [
+            "tile-delivery",
+            162,
+            3.2,
+            0.2,
+            0
+          ],
+          [
+            "tile-json-decode",
+            1132,
+            337.5,
+            3,
+            0
+          ],
+          [
+            "render-packet-validation",
+            416,
+            10.8,
+            0.2,
+            0
+          ],
+          [
+            "far-building-packet-upload",
+            6022,
+            80.1,
+            1.7,
+            0
+          ]
+        ],
+        "largestSurveyPhaseTotalsMs": [
+          [
+            "facade-overlay-mesh",
+            803.7
+          ],
+          [
+            "geometry-triangles",
+            287.2
+          ],
+          [
+            "facade-surface",
+            211.9
+          ],
+          [
+            "publish",
+            196.8
+          ]
+        ],
+        "afterGate": {
+          "frameIntervalsMs": {
+            "p50": 8.4,
+            "p95": 10.8,
+            "max": 30.4
+          },
+          "worstIntervalEndingFrame": 697,
+          "intervalsOver50ms": 0,
+          "finalRendererCalls": 340,
+          "finalTriangles": 288752
+        },
+        "documentVisibleAllFrames": true
+      },
+      {
+        "name": "both-move2",
+        "sha256": "f69ca89aa27ed14ec14460a237e30cc650fd18a689367c4c04c656ba661384b8",
+        "loadAverageAtCaptureEnd": [7.78, 7.08, 12.07],
+        "hostProbeMs": [15.8, 19.5, 15.9, 15.6, 15.3, 16, 17.2, 15.6, 4.6, 3.3, 3.8, 3.8, 3.7, 3.6, 3.3, 3.4, 3.4, 3.5, 3.3],
+        "errors": [],
+        "drainedFrames": 90,
+        "timesMs": {
+          "firstMesh": 1.3,
+          "fourOwned": 1201,
+          "allDetail": 7346.9,
+          "firstFarPacket": 3643.4,
+          "firstFarOwned": 10525.9,
+          "allFar": 17750.4
+        },
+        "frames": {
+          "fourOwned": 103,
+          "detailLast": 794,
+          "farPacketFirst": 385,
+          "farPublishedFirst": 1175,
+          "farPublishedLast": 2042,
+          "total": 2132
+        },
+        "movement": {
+          "slowFrom": 106,
+          "stationaryAgain": 1167,
+          "nearOwnedDuring": 43,
+          "farReadyPacketsDuring": 2,
+          "farDeferralsDuring": 1136,
+          "farUniqueDeferredTiles": 2,
+          "farPublishedDuring": 0,
+          "farStartedThroughLastMovingFrame": 2
+        },
+        "source": [
+          [
+            "buildings",
+            47,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            "far-buildings",
+            12,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "nearStageFrames": {
+          "meshToFacade": {
+            "p50": 53,
+            "p95": 82,
+            "max": 91
+          },
+          "facadeToQueued": {
+            "p50": 1,
+            "p95": 2,
+            "max": 3
+          },
+          "queuedToFinalization": {
+            "p50": 13,
+            "p95": 23,
+            "max": 50
+          },
+          "finalizationToOwnership": {
+            "p50": 23,
+            "p95": 45,
+            "max": 62
+          },
+          "meshToOwnership": {
+            "p50": 87,
+            "p95": 137,
+            "max": 160
+          }
+        },
+        "meshResponseEndToFacadeRequestMs": {
+          "p50": 457.1,
+          "p95": 720.4,
+          "max": 1011.6
+        },
+        "intakeMs": {
+          "p50": 6.5,
+          "p95": 16.7,
+          "max": 18.6
+        },
+        "aggregate": {
+          "commits": 461,
+          "uniqueBucketKeys": 269,
+          "peakQueued": 38,
+          "peakTilesWaiting": 5,
+          "framesInPrewarmAfterGate": 140,
+          "paintWaitBreaks": 12,
+          "rankCalls": 87199
+        },
+        "atlas": {
+          "pages": 59,
+          "pageUpdates": 315,
+          "entries": 2401,
+          "sourceTexels": 75988484,
+          "contentTexels": 36193928,
+          "capacityTexels": 61865984,
+          "pinnedMiB": 550.67,
+          "idleMiB": 0
+        },
+        "trackedResidentGeometryMiB": 77.39,
+        "unbatchedMeshes": 96,
+        "service": [
+          [
+            "buildings",
+            71899,
+            2183.4,
+            22.3,
+            0
+          ],
+          [
+            "facade-atlas-upload",
+            315,
+            150.2,
+            3.5,
+            0
+          ],
+          [
+            "tile-delivery",
+            177,
+            2.7,
+            0.2,
+            0
+          ],
+          [
+            "tile-json-decode",
+            1388,
+            372.9,
+            3.7,
+            0
+          ],
+          [
+            "render-packet-validation",
+            535,
+            12.3,
+            0.3,
+            0
+          ],
+          [
+            "far-building-packet-upload",
+            9155,
+            105.7,
+            2.1,
+            0
+          ]
+        ],
+        "largestSurveyPhaseTotalsMs": [
+          [
+            "facade-overlay-mesh",
+            749.6
+          ],
+          [
+            "geometry-triangles",
+            305.9
+          ],
+          [
+            "facade-surface",
+            215
+          ],
+          [
+            "publish",
+            194.8
+          ]
+        ],
+        "afterGate": {
+          "frameIntervalsMs": {
+            "p50": 8.3,
+            "p95": 9.6,
+            "max": 27.5
+          },
+          "worstIntervalEndingFrame": 566,
+          "intervalsOver50ms": 0,
+          "finalRendererCalls": 397,
+          "finalTriangles": 326171
+        },
+        "documentVisibleAllFrames": true
+      },
+      {
+        "name": "both-still2",
+        "sha256": "0e6c00eec2d1c57c6f0783c17b2ab4c8eafce10f10d562ee62bd9fde2bb5f7c8",
+        "loadAverageAtCaptureEnd": [7.25, 7, 11.95],
+        "hostProbeMs": [15.8, 18.2, 22.9, 16, 15.5, 16.4, 15.4, 15.2, 16.4, 15.8, 3.4, 3.7],
+        "errors": [],
+        "drainedFrames": 90,
+        "timesMs": {
+          "firstMesh": 1.4,
+          "fourOwned": 1221.9,
+          "allDetail": 7246.8,
+          "firstFarPacket": 3678.9,
+          "firstFarOwned": 4232.9,
+          "allFar": 11175.3
+        },
+        "frames": {
+          "fourOwned": 104,
+          "detailLast": 784,
+          "farPacketFirst": 386,
+          "farPublishedFirst": 448,
+          "farPublishedLast": 1253,
+          "total": 1343
+        },
+        "source": [
+          [
+            "buildings",
+            45,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            "far-buildings",
+            9,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "nearStageFrames": {
+          "meshToFacade": {
+            "p50": 55,
+            "p95": 84,
+            "max": 95
+          },
+          "facadeToQueued": {
+            "p50": 0,
+            "p95": 3,
+            "max": 4
+          },
+          "queuedToFinalization": {
+            "p50": 9,
+            "p95": 28,
+            "max": 56
+          },
+          "finalizationToOwnership": {
+            "p50": 21,
+            "p95": 43,
+            "max": 48
+          },
+          "meshToOwnership": {
+            "p50": 84,
+            "p95": 127,
+            "max": 165
+          }
+        },
+        "meshResponseEndToFacadeRequestMs": {
+          "p50": 480.1,
+          "p95": 760.8,
+          "max": 1013.2
+        },
+        "intakeMs": {
+          "p50": 6.9,
+          "p95": 14.2,
+          "max": 18.6
+        },
+        "initialView": {
+          "visibleExcludingSupport": 27,
+          "lastVisibleOwnershipFrame": 538,
+          "peripheralOrHidden": 14,
+          "firstPeripheralOrHiddenRequestFrame": 474,
+          "visibleNotYetOwnedAtFirstFarPublish": 6
+        },
+        "aggregate": {
+          "commits": 427,
+          "uniqueBucketKeys": 257,
+          "peakQueued": 37,
+          "peakTilesWaiting": 5,
+          "framesInPrewarmAfterGate": 135,
+          "paintWaitBreaks": 9,
+          "rankCalls": 83477
+        },
+        "atlas": {
+          "pages": 55,
+          "pageUpdates": 302,
+          "entries": 2243,
+          "sourceTexels": 70965700,
+          "contentTexels": 33987472,
+          "capacityTexels": 57671680,
+          "pinnedMiB": 513.33,
+          "idleMiB": 0
+        },
+        "trackedResidentGeometryMiB": 72.36,
+        "unbatchedMeshes": 88,
+        "service": [
+          [
+            "buildings",
+            67685,
+            2054.2,
+            20.8,
+            0
+          ],
+          [
+            "facade-atlas-upload",
+            302,
+            140.9,
+            3.3,
+            0
+          ],
+          [
+            "tile-delivery",
+            162,
+            2.7,
+            0.1,
+            0
+          ],
+          [
+            "tile-json-decode",
+            1132,
+            342.9,
+            4.5,
+            0
+          ],
+          [
+            "render-packet-validation",
+            416,
+            9.8,
+            0.2,
+            0
+          ],
+          [
+            "far-building-packet-upload",
+            6022,
+            81.9,
+            4.3,
+            0
+          ]
+        ],
+        "largestSurveyPhaseTotalsMs": [
+          [
+            "facade-overlay-mesh",
+            720.2
+          ],
+          [
+            "geometry-triangles",
+            280.9
+          ],
+          [
+            "facade-surface",
+            196.8
+          ],
+          [
+            "publish",
+            179.3
+          ]
+        ],
+        "afterGate": {
+          "frameIntervalsMs": {
+            "p50": 8.3,
+            "p95": 10.5,
+            "max": 27.7
+          },
+          "worstIntervalEndingFrame": 408,
+          "intervalsOver50ms": 0,
+          "finalRendererCalls": 345,
+          "finalTriangles": 292896
+        },
+        "documentVisibleAllFrames": true
+      }
+    ]
+  },
+  "policyCheck": {
+    "method": "Second independent browser session with the same moving probe, source and client. One run per setting in row order. No timing acceptance. Observation hooks plus two switches applied at bundle time only. Ten optional photo 404s each as above.",
+    "changes": "control uses the existing policies. four sets maxItemsPerFrame from 1 to 4 only for cooperative text decode. warm changes the far motion check to apply only to replaceExisting and returns FRAME_CHUNK_DEFER_ITEM on any unfinished prewarm step with deferFrame. both enables four and warm. No explicit new byte or GPU governor.",
+    "bundleSha256": "76d92f4cd00a52cd9f5ad30e5e1045f741412606814f2eb57168758038fa93a3",
+    "serverSha256": "8e022ca97c28de134c25fb99d85e376edd67d3e6770a04f5460e0f0f03bbf8b5",
+    "limits": "Frame indices count from probe start. start is the first slow motion state, stop the first subsequent stationary state. Peak per frame and sum bytes use uploadBytes reported by prewarmDetachedObject, excluding textures and driver traffic. Key-size hash covers sorted mesh and far tile key, layer and decoded body size triples. Final triangle totals differ. No appearance parity assertion. The CLI wait reached 25 s on warm. That page kept running and drained successfully. Its original capture is included.",
+    "rows": [
+      {
+        "name": "control",
+        "sha256": "dcaa6b3096c94ba9f0f569d769efcce6858a986b8753758de4d826a9e5d20885",
+        "meshFarKeySizeHash": "6357029d0f67e6a5d252e8ca30b20a385489dbeb2db04df64c6929c9f0c10ee1",
+        "documentVisibleAllFrames": true,
+        "drainedFrames": 90,
+        "errors": [],
+        "hostProbeMs": [15.7, 16.1, 16.2, 16, 15.4, 15.7, 3.2, 3.3, 3.3, 3.3, 3.2, 3.3, 3.3, 3.3, 3.2, 3.2, 3.2, 3.4, 3.3, 3.2, 3.2, 3.2, 3.4, 3.3, 3.3, 3.3, 3.3, 3.6, 3.3, 3.2],
+        "start": 107,
+        "stop": 653,
+        "nearTotal": 47,
+        "farTotal": 12,
+        "parserVisits": 1388,
+        "largestVisitMs": 3.4,
+        "medianMeshToFacadeFrames": 43,
+        "gate": 105,
+        "allDetailFrame": 779,
+        "firstFarPacketFrame": 402,
+        "firstFarOwnedFrame": 702,
+        "farRequestedByStop": 2,
+        "farOwnedBeforeMotion": 0,
+        "farOwnedInMotion": 0,
+        "motionDeferrals": 381,
+        "outerFrameP95AfterGateMs": 17.5,
+        "maxAfterGateMs": 154.4,
+        "over50msAfterGate": 1,
+        "uploadBatches": 228,
+        "peakBatchBytes": 104214,
+        "peakPerFrameBytes": 513342,
+        "sumBytes": 4244508,
+        "finalCalls": 397,
+        "finalTriangles": 326808,
+        "finalLoadedBuildingCount": 1286,
+        "lastFarOwnedFrame": 1577
+      },
+      {
+        "name": "four",
+        "sha256": "a5bbcdfe489d12d7fd0789e7f75805da72ee2a54677d600f362b49a95056c44d",
+        "meshFarKeySizeHash": "6357029d0f67e6a5d252e8ca30b20a385489dbeb2db04df64c6929c9f0c10ee1",
+        "documentVisibleAllFrames": true,
+        "drainedFrames": 90,
+        "errors": [],
+        "hostProbeMs": [15.7, 15.7, 16.9, 15.4, 16.3, 15.8, 3.2, 3.3, 3.3, 3.1, 3.3, 3.3, 3.3, 4.2, 3.3, 3.3, 3.3, 3.2, 3.3],
+        "start": 88,
+        "stop": 641,
+        "nearTotal": 47,
+        "farTotal": 12,
+        "parserVisits": 1388,
+        "largestVisitMs": 3,
+        "medianMeshToFacadeFrames": 21,
+        "gate": 86,
+        "allDetailFrame": 509,
+        "firstFarPacketFrame": 76,
+        "firstFarOwnedFrame": 650,
+        "farRequestedByStop": 2,
+        "farOwnedBeforeMotion": 0,
+        "farOwnedInMotion": 0,
+        "motionDeferrals": 901,
+        "outerFrameP95AfterGateMs": 17.1,
+        "maxAfterGateMs": 36.5,
+        "over50msAfterGate": 0,
+        "uploadBatches": 228,
+        "peakBatchBytes": 104214,
+        "peakPerFrameBytes": 460634,
+        "sumBytes": 4244508,
+        "finalCalls": 397,
+        "finalTriangles": 326634,
+        "finalLoadedBuildingCount": 1286,
+        "lastFarOwnedFrame": 1021
+      },
+      {
+        "name": "warm",
+        "sha256": "5dc2b684f73274e8a5d1480e72a2c79212bcea9f4b74455e8d63a4c86675d574",
+        "meshFarKeySizeHash": "6357029d0f67e6a5d252e8ca30b20a385489dbeb2db04df64c6929c9f0c10ee1",
+        "documentVisibleAllFrames": true,
+        "drainedFrames": 90,
+        "errors": [],
+        "hostProbeMs": [16, 16.3, 15.7, 16.1, 15.7, 15.6, 15.7, 15.5, 16.1, 15.5, 15.7, 15.5, 15.7, 16, 15.9, 15.8, 3.3, 3.3, 3.3, 3.1, 3.3, 3.2, 3.4, 3.2, 3.4, 3.3, 3.3, 3.4, 3.2],
+        "start": 106,
+        "stop": 659,
+        "nearTotal": 47,
+        "farTotal": 12,
+        "parserVisits": 1388,
+        "largestVisitMs": 2.9,
+        "medianMeshToFacadeFrames": 52,
+        "gate": 104,
+        "allDetailFrame": 840,
+        "firstFarPacketFrame": 364,
+        "firstFarOwnedFrame": 435,
+        "farRequestedByStop": 4,
+        "farOwnedBeforeMotion": 0,
+        "farOwnedInMotion": 2,
+        "motionDeferrals": 0,
+        "outerFrameP95AfterGateMs": 17.5,
+        "maxAfterGateMs": 49,
+        "over50msAfterGate": 0,
+        "uploadBatches": 228,
+        "peakBatchBytes": 104214,
+        "peakPerFrameBytes": 104214,
+        "sumBytes": 4244508,
+        "finalCalls": 396,
+        "finalTriangles": 325837,
+        "finalLoadedBuildingCount": 1286,
+        "lastFarOwnedFrame": 1615
+      },
+      {
+        "name": "both",
+        "sha256": "45f181e7cd387b4cc21d0281937749ffa4a4259e6eaa91fa6ee9b27b08579202",
+        "meshFarKeySizeHash": "6357029d0f67e6a5d252e8ca30b20a385489dbeb2db04df64c6929c9f0c10ee1",
+        "documentVisibleAllFrames": true,
+        "drainedFrames": 90,
+        "errors": [],
+        "hostProbeMs": [16, 17.8, 15.9, 3.4, 3.4, 3.3, 3.1, 3.2, 3.4, 3.3, 3.1, 3.2, 3.2, 3.3, 3.2, 3.3],
+        "start": 71,
+        "stop": 625,
+        "nearTotal": 47,
+        "farTotal": 12,
+        "parserVisits": 1388,
+        "largestVisitMs": 3.4,
+        "medianMeshToFacadeFrames": 30,
+        "gate": 69,
+        "allDetailFrame": 647,
+        "firstFarPacketFrame": 93,
+        "firstFarOwnedFrame": 168,
+        "farRequestedByStop": 9,
+        "farOwnedBeforeMotion": 0,
+        "farOwnedInMotion": 7,
+        "motionDeferrals": 0,
+        "outerFrameP95AfterGateMs": 17.6,
+        "maxAfterGateMs": 33.7,
+        "over50msAfterGate": 0,
+        "uploadBatches": 228,
+        "peakBatchBytes": 104214,
+        "peakPerFrameBytes": 104214,
+        "sumBytes": 4244508,
+        "finalCalls": 396,
+        "finalTriangles": 327001,
+        "finalLoadedBuildingCount": 1286,
+        "lastFarOwnedFrame": 800
+      }
+    ]
+  },
+  "pixelChecks": {
+    "scope": "Same moving harness. Three additional diagnostic pages. Synchronous WebGL readback disturbs frame pacing. No timing claims. No images, network bodies or personal paths saved in this summary. All views face forwards, level, with the original 7.78 degree heading. Scripted path uses 5 m camera height. Height and distance of sample views are in metres. Each run finished with 47 detail and 12 distant tiles. RGB threshold counts any channel changing by at least 8 of 255.",
+    "farToggle": {
+      "name": "pixels",
+      "sha256": "59420320d762ea5802f8ac1fadc78258a6914fc6620023f95cf8b6d1d28d7057",
+      "documentVisibleAllFrames": true,
+      "errors": [],
+      "drainedFrames": 90,
+      "bundleSha256": "f8a7417f3aa94c15ab3c32237dc1fb41d13a25565e258fb738f62f4efcb3633f",
+      "harnessSha256": "8835a3f95a1342d60264fd665dc39978c6e2e8598f89a7d7d2d44dcf7cb68300",
+      "method": "Both switches. Re-render same pose with far-buildings group visible, hidden and visible. Count all RGB changes and those meeting the threshold in the first pair. Every on/on control was byte-identical in RGB. Settled rows use the end of the drain at three camera heights. The other rows use the path pose.",
+      "columns": [
+        "settled",
+        "distance",
+        "height",
+        "nearOwned",
+        "farRoots",
+        "pixelsAnyChange",
+        "pixelsThreshold"
+      ],
+      "rows": [
+        [false, 5.064, 5, 7, 0, 0, 0],
+        [false, 15.063, 5, 20, 2, 0, 0],
+        [false, 25.063, 5, 30, 3, 0, 0],
+        [false, 35.063, 5, 36, 5, 0, 0],
+        [false, 42.563, 5, 41, 6, 0, 0],
+        [true, 0, 1.7, 47, 12, 0, 0],
+        [true, 0, 5, 47, 12, 0, 0],
+        [true, 0, 45, 47, 12, 10226, 9439],
+        [true, 20, 1.7, 47, 12, 0, 0],
+        [true, 20, 5, 47, 12, 0, 0],
+        [true, 20, 45, 47, 12, 10721, 9921],
+        [true, 45, 1.7, 47, 12, 0, 0],
+        [true, 45, 5, 47, 12, 0, 0],
+        [true, 45, 45, 47, 12, 11003, 10054]
+      ]
+    },
+    "matchedPoses": {
+      "bundleSha256": "dae632962ad9688f8d8139bb2b0f859c1eaafda2782c5fe84f82ebb4888c420f",
+      "harnessSha256": "82d09f334c96c036cbf2489126b37b04fdd83b08f62e82e5f81e17b4975d6d5a",
+      "method": "Separate page for control, then both. At each sample after four detailed tiles, render two heights at the nominal distance. Repeat identical poses twice at the end of that run. Compare each sample with its own settled frame. Count pixels meeting threshold across 960 by 540 and its middle 320 by 180. Final repeated control pairs all zero at threshold. Measures late changes including texture and lighting variation, independent of which layer caused the change. Never subtracts two variants directly.",
+      "columns": [
+        "nominalMs",
+        "actualSampleMs",
+        "frame",
+        "distance",
+        "height",
+        "nearOwned",
+        "farPublishes",
+        "pixelsThreshold",
+        "centrePixelsThreshold"
+      ],
+      "runs": [
+        {
+          "name": "match-control",
+          "sha256": "ea96073cb5a7b1ba1a90dddb20de6e91e0ea3d99c75580be5a7fb48380e98ac6",
+          "documentVisibleAllFrames": true,
+          "errors": [],
+          "drainedFrames": 90,
+          "rows": [
+            [0, 0, 106, 0, 1.7, 4, 0, 3087, 3086],
+            [0, 0, 106, 0, 45, 4, 0, 109406, 27846],
+            [1000, 1015.8, 157, 5, 1.7, 4, 0, 1686, 1686],
+            [1000, 1015.8, 157, 5, 45, 4, 0, 100357, 25524],
+            [2000, 2015.9, 217, 10, 1.7, 9, 0, 1483, 1482],
+            [2000, 2015.9, 217, 10, 45, 9, 0, 57955, 21641],
+            [4000, 4015, 337, 20, 1.7, 14, 0, 620, 619],
+            [4000, 4015, 337, 20, 45, 14, 0, 36981, 13007],
+            [6000, 6015.4, 457, 30, 1.7, 21, 0, 0, 0],
+            [6000, 6015.4, 457, 30, 45, 21, 0, 31887, 7340],
+            [8000, 8006.6, 576, 40, 1.7, 29, 0, 0, 0],
+            [8000, 8006.6, 576, 40, 45, 29, 0, 21926, 938]
+          ]
+        },
+        {
+          "name": "match-combined",
+          "sha256": "6ebc74814aa175f045c45d8792dcac72b8fd28987d20a7d65ff6cf998ef7c659",
+          "documentVisibleAllFrames": true,
+          "errors": [],
+          "drainedFrames": 90,
+          "rows": [
+            [0, 0, 67, 0, 1.7, 4, 0, 3071, 3071],
+            [0, 0, 67, 0, 45, 4, 0, 109254, 27849],
+            [1000, 1012.2, 128, 5, 1.7, 6, 0, 1413, 1413],
+            [1000, 1012.2, 128, 5, 45, 6, 0, 61405, 21267],
+            [2000, 2012.2, 188, 10, 1.7, 14, 1, 3, 3],
+            [2000, 2012.2, 188, 10, 45, 14, 1, 37438, 11157],
+            [4000, 4011.5, 308, 20, 1.7, 28, 2, 1, 0],
+            [4000, 4011.5, 308, 20, 45, 28, 2, 19013, 2114],
+            [6000, 6011.5, 428, 30, 1.7, 33, 5, 0, 0],
+            [6000, 6011.5, 428, 30, 45, 33, 5, 1765, 220],
+            [8000, 8011.9, 548, 40, 1.7, 39, 6, 0, 0],
+            [8000, 8011.9, 548, 40, 45, 39, 6, 400, 0]
+          ]
+        }
+      ]
+    }
+  }
+}

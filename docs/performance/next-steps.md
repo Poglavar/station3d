@@ -1,14 +1,222 @@
 # Station3D performance next steps
 
-Updated 8 October 2026. Read [audit.md](audit.md) for measurements, completed
-work, scope and limitations. This is the single active performance backlog.
+## Order of work
+
+The [current audit](audit.md#verdict) covers `5aa5c2e` (1.1.1). The first
+objective is a street that looks complete before the player reaches it.
+The [pixel checks](audit.md#what-actually-changed-on-screen) and
+[policy experiment](audit.md#can-the-two-delays-be-separated) make two small,
+separately reversible scheduling changes the best first engineering trial.
+Everything in this table is proposed. No runtime policy changed in the audit.
+
+| Order | Experiment and owner | Effort | Risk | Decision |
+| --- | --- | --- | --- | --- |
+| 0 | Measure time to visible coverage and complete the source controls, engine tooling | M for instrumentation, archive work separate | Low | Reject a gain that only advances a callback, hides detail or spends longer behind the loading screen |
+| 1 | Let cheap decoder work use the remaining time slice, engine streaming | S–M | Medium | First choice for near and far latency. Require earlier visible detail without long tasks or starvation |
+| 2 | Allow bounded first uploads in motion, engine rendering | M | High | Necessary for sustained progress in open views. Reject upload spikes and displacement of nearby work |
+| 3 | Prepare and publish the most visible nearby work first, engine buildings | M–L | Medium | Reduce time from response to displayed detail, especially at corners |
+| 4 | Reduce facade work and live texture residency, engine materials | L | High | Reduce measured peak bytes and page rewrites with equivalent appearance |
+| 5 | Test predictive streaming and an earlier complete silhouette, engine with provider cooperation where needed | L–XL | High | Fewer late appearances during high speed movement and large turns |
+| 6 | Pilot shared geometry and binary delivery, provider and engine | XL | High | Proceed only if decode, memory or transport still dominates after steps 1–4 |
+
+Effort estimates cover one maintainer. S is up to one day, M is 2–4 days,
+L is 5–10 days and XL needs separate scoping. The
+[October controls](#october-comparisons-and-open-controls) remain open.
+Finish complete-source walk/rail replay and the preserved alpha.6 comparison
+before the next worker or building batching optimization. Compare current
+changes to current packed sources separately. Keep the same fixtures, browser,
+renderer and host admission for both variants.
+
+### 0. Make a disappearing street measurable
+
+- Carry the tile key, content revision, request ID and generation through
+  demand, fetch start, response end, decode, dependency waits, preparation,
+  construction, graphics preparation, first draw, detail ownership and
+  retirement. Record queue age, wait reason and cancellations separately from
+  CPU time. Include the promise continuations outside the frame queues.
+  Count bytes fetched, retained, uploaded and discarded after a change of mind.
+- Use a reference pass with settled buildings at identical poses. In a separate
+  diagnostic pass, compare object IDs and depth. Exclude sky and occluded
+  objects. Report the fraction of reference building pixels missing or at the
+  wrong depth in the full image and centre third, the worst continuous gap
+  and missing pixel-seconds along the route. Count coarse coverage and final
+  detail separately. Also verify the actual facades and lighting. Keep readback
+  out of the frame timing runs.
+- Sample from initial demand **and** from release of the loading screen.
+  Include stopped starts, cold and warm caches, a turn onto a long street,
+  sudden reversal, a long uninterrupted drive, open rail curves, flight and
+  descent. Test 30/60/120 Hz, network latency and a low-memory GPU. Use the
+  [existing matrix](#acceptance-and-maintenance) and native controls with
+  real ground, buildings, vehicles and lifecycle. Include static radius loads.
+- Suggested trial targets to fix before capture are at least 25% less missing
+  pixel-time in the problem views, clear improvement in p95 time to first
+  detail, and continued far publication without stopping. Guard both movement
+  and stationary drain. Reject new recurring stalls over 50 ms, a sustained
+  regression over 10% in frame p95 or readiness, or any of the stricter
+  existing failures. Report p99, worst interval and support waits by mode.
+  These are proposed thresholds. The isolated probes do not pass this gate.
+
+### 1. Spend the decoder budget where it helps
+
+Start in [decodeTextCooperatively](../../website/station-3d/core/shared-tile-session.js)
+and the [frame queue](../../website/station-3d/core/frame-chunk-queue.js).
+Keep small resumable parse steps. Test a cap of four with the existing time
+deadline as a control. Then rotate between runnable decodes while there is
+headroom. Prefer the initial support cells and newly visible nearby work,
+reserve progress for less urgent layers and stop at the time or count limit.
+Avoid changing repeat semantics for unrelated queues. Raising only
+`maxItemsPerSettledFrame` leaves travel unchanged.
+
+Add deterministic tests with cheap and expensive steps, concurrent support
+and horizon work, interruption, cancellation and a feature crossing the
+character budget. Reuse the [zero-cost reproduction](audit.md#why-a-smaller-file-can-take-longer)
+as a lower-bound check. Assert the same decoded objects, ordering within
+each tile and fairness between tiles. Profile the largest atomic parse. If
+one feature still breaks the slice, consider parsing and indexing immutable
+data together in a worker, with transferable buffers and bounded queues.
+
+If active transfers still sit idle during decode, split network capacity from
+decode capacity at end of body. Reserve raw and decoded **bytes** before
+releasing a slot, cap pending publication memory, and preserve preemption for
+support dependencies. Measure overlapping generations and aborts. Increasing
+global request concurrency alone can stockpile several large responses.
+
+### 2. Make distant publication possible throughout a journey
+
+In [buildings-far.js](../../website/station-3d/world/buildings-far.js) first
+serve a visible tile with no previous representation. Let a replacement keep
+its complete predecessor until a safe swap. Use the existing delivery queue.
+Respect `deferFrame` and await shader readiness without polling repeatedly
+inside a flush. Charge all producers sharing a renderer against one allowance
+for time, bytes and upload count. Protect the near layer. On a constrained
+frame, repay deferred work in small increments when headroom returns.
+
+Measure actual GPU time and worst upload. Thirty-two instances can represent
+very different buffer sizes. A single oversized buffer can exceed a limit even
+when the batch contains one geometry. Split it before allocation if measured
+sizes require it. Preserve height evidence, cancellation, disposal, stale
+generation checks, visibility masks and atomic swaps for live and baked data.
+
+Replace the [source assertion](../../website/station-3d/__tests__/detached-gpu-prewarm.test.mjs)
+that requires a stationary frame with behavioural coverage of its safety goal.
+Test a long move with two ready packets and spare budget. Both pending slots
+must turn over and a third request must start before stopping. Also exercise
+no headroom, a large first geometry, a cancelled shader wait, a replacement,
+a terrain change and a close/reopen. Verify that stationary recovery drains
+and that no obsolete upload resurrects an evicted tile.
+
+### 3. Shorten the path to nearby detail
+
+Work in [buildings.js](../../website/station-3d/world/buildings.js). Separate
+these trials so each result is attributable.
+
+1. **Overlap independent reads.** Where enabled, `fetchTileStreetFacing`
+   needs the tile address. Schedule it alongside the selected mesh request,
+   through the existing priority and cancellation machinery. Compare on a
+   delayed link. Abort unused work per tile, deduplicate identical requests
+   and retain the join with proposal and facade evidence. Stop if support
+   requests slip or wasted bytes dominate. The loopback runs had little
+   network latency to save.
+2. **Bound the work before the queue.** Break `enqueueTileFeatures` intake
+   and `createBuildingBuildContextTemplate` into cancellable units. Keep the
+   existing per-tile preparation cache. Compute immutable bounds once and
+   profile [featureLocalBounds](../../website/station-3d/core/view-priority.js).
+   The [bounds check](audit.md#nearby-detail-has-its-own-critical-path)
+   eliminated numeric conversion of nested arrays on the sample. Time that
+   change alone. Add parity cases for holes, multipolygons, numeric strings
+   and malformed inputs before relying on it.
+3. **Carry priority through to the draw.** Track age, pixels still missing
+   and time until arrival through assembly, atlas paint and graphics work.
+   When a bucket waits for paint or a shader, try one other ready bucket
+   within the same budget. Bound detached candidates. Collapse superseded
+   assemblies before their first use only when every dependent tile will
+   still receive the right completion. Measure bytes rebuilt per changed
+   vertex, first visible draw and the slowest bucket holding a tile. Preserve
+   cross-tile reservations, ownership and masks, support, cuts and selection.
+
+### 4. Control resident facade cost
+
+The [live pages](audit.md#nearby-detail-has-its-own-critical-path) deserve
+a separate peak-memory budget. The 32 MiB idle allowance cannot evict pinned
+pages. Trace canvas bytes, mip chains, staging, retained source images and
+individual texture updates. Separate wasted space from necessary borders.
+Measure how often adding one facade causes an entire live page to upload.
+
+Try deduplication by appearance first. Group similarly sized, similarly lived
+pieces and seal pages after a bounded paint interval. Compare dirty-region
+updates including mip and gutter correctness against rebuilding a page.
+Test a lower initial texel density based on projected size, followed by
+refinement without changing facade identity. A cache entry must account for
+openings, day/night variations, authored materials and edits. Measure peak
+bytes during replacement and after a return journey. Reject visible seams,
+lost details, prolonged duplicate pages or repeated repacking during play.
+
+### 5. Arrive before the camera
+
+Use the [historical techniques](audit.md#lessons-from-games-and-large-worlds)
+to extend the existing view corridor. For each visible or predicted block,
+compare **seconds to exposure** with p95 time through its remaining stages.
+At 20 m/s the next 200 m buys ten seconds, and a side street can appear
+immediately. A corridor based solely on heading can spend those seconds on
+the wrong side of a curve. Reuse the cab's velocity and routed surface focus.
+Rank known track and road continuations, maintain
+a small reserve at junctions, age deferred work and cancel stale speculation
+on reversal. Measure late pixels, extra bytes and churn on the same route.
+
+For near buildings with no coarse match, try a cheap shape from the **same**
+footprint, roof height and ground evidence. Start with one pilot block.
+Reuse the existing visibility registry, proposal carving, passages, holes
+and ownership. A preview must never establish collision readiness. Verify
+identity, picking, demolition ghosts and single coverage at each handoff.
+Show a coarse shape only when its visual error is acceptable and the
+refinement delay pays for an extra build and upload. Compare against simply
+getting the detailed object on screen sooner. Stop if swaps become more
+noticeable or if peak memory grows beyond budget.
+
+### 6. Change the data path only with a measured case
+
+Benchmark compressed current responses first. Repeated features account for
+about 30% of compact detail JSON in the stationary sample. This is an upper
+bound on raw duplicate feature bytes, with no equivalent wire saving implied.
+Test an indexed asset per immutable geometry revision with per-tile membership,
+source and part identity. A lone object ID can conflate parts. Preserve
+neighbour access after eviction and independent revisions of style, facade
+and proposal data.
+
+For one dense corridor compare today's path, the existing
+[far bake](../../tools/bake-station3d-far.mjs) where applicable, and a
+versioned building packet with local coordinates, indices, stable bounds
+and transferable buffers. The [binary road decoder](../../website/station-3d/core/road-tile-binary.js)
+is a local precedent. If quantizing, use a
+[common position grid](https://github.com/zeux/meshoptimizer#cluster-position-quantization)
+across boundaries and verify alignment with exact ground, roofs and queries.
+Keep existing HTTP compatibility, attribution and revision semantics. Test
+malformed packets, cache invalidation, decompression, peak decoded bytes,
+stale requests and cold and warm routes. A faster parser that sends more
+bytes or still waits on graphics may lose the comparison.
+
+### Related engine work
+
+Re-measure the ground generation and graphics paths alongside each trial.
+Identify which support publications actually block a visible building.
+Separate worker queue time, compiles, transfer, publication and stale retries.
+At a settled pose compare CPU draw submission, GPU timer results and the
+interval outside the loop. Repeat with high DPI, shadows and traffic at
+normal quality. If steady-state time still dominates, return to the
+[regional mesh tail](#r1--collapse-the-building-draw-tail) and
+[high-DPI analysis](#r4--high-dpi-fragment-cost) with a fresh draw census.
+Do not revive rejected depth restores or spend the rail-specific work budget
+in every mode. Keep collision, rail formation, draped roads, ground removal,
+roof tests and interaction in the acceptance pass.
+
+## Earlier releases and measurement history
+
 S1/S2, the S3 diagnostic probe, larger facade atlas pages, shadow reuse, opaque
 sorting, lamp packing and road triangulation landed in alpha.3. Road read
 evidence landed in alpha.5; paint and curb-query work landed in alpha.6.
 Remaining portions of R1/R3/R4 and the complete-world performance comparison
 are open. The loaded profile supports comparisons during ordinary host use.
-The current queue is below; the dated diagnostic tables preserve the original
-findings and must not be read as a list of still-unfixed alpha.6 failures.
+The dated diagnostic tables preserve the findings at each release.
 
 The 23 September revision re-measured the 22 September claims against the same
 served bundles (`cdd475cb…` standard, `d6ba6799…` Sloboda) and added frame-anatomy,
@@ -100,7 +308,10 @@ diagnostic, not benchmarks. Proportions and counts are the durable findings.
 | GPU per frame (timer query) | 9.0 ms at DPR 1 (1600 × 946); **21.5 ms at DPR 1.5** (2400 × 1419), the `high` cap on a Retina display. Freezing the shadow map left GPU time unchanged (22.2 ms): the cost is main-pass fragments. |
 | Buffer uploads while walking | Small: 15.4 MB over 30 s. Texture upload calls: 5,381 in 30 s (≈180/s, bytes not counted for image sources). |
 
-## Order of work
+## October comparisons and open controls
+
+Items 1 and 2 preserve the outstanding comparison. Items 3–5 describe the
+then-planned follow-ups. Recheck their priority against the current engine.
 
 1. **Finish source coverage and preflights.** The consolidated tool, actual
    tarball installs, complete vendored directories and native route controls
