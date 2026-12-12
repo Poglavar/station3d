@@ -497,8 +497,7 @@ export const streetLampsLayer = {
             lampsGroup.name = 'StreetLamps';
             scene.add(lampsGroup);
         }
-        // Same source key as the cars layer → the road centrelines are fetched
-        // once and replayed to us, already-loaded tiles included.
+        // Share the formation layer's centreline requests and delivery window.
         tileSource = sharedTileSession.getSource({
             key: 'roads:graph',
             label: 'cars',

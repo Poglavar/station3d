@@ -3,6 +3,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
 import {
     createSharedTileSession,
     onTileStreamHealth,
@@ -24,6 +26,46 @@ async function waitFor(predicate, message = 'condition did not become true') {
     }
     assert.fail(message);
 }
+
+test('street lamps receive observer tiles before the road graph seals even on a slow first frame', async () => {
+    // The cab starts immediate layers together. On slow machines cached road
+    // inputs can seal before the last deferred layer even begins.
+    const cab = readFileSync(new URL('../modes/cab.js', import.meta.url), 'utf8');
+    const lamps = cab.match(/\{ name: 'streetLamps', layer: streetLampsLayer,[^}]*\}/)?.[0];
+    assert.ok(lamps);
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 0, anchorLon: 0, fetchController: controller });
+    const key = 'roads:graph';
+    const graph = session.getSource({ key, loadPayload: async () => ({ features: [] }) });
+    const received = [];
+    const subscribeLamps = () => graph.subscribe({
+        deliveryLabel: 'streetlamps:road-graph',
+        onFetch: (_features, tileKey) => received.push(tileKey),
+    });
+    const support = [...initialWorldSupportTileKeys()];
+    let hold;
+    try {
+        graph.subscribe({ onFetch() {} });
+        const deferred = /deferred:\s*true/.test(lamps);
+        if (!deferred) subscribeLamps();
+        hold = session.holdSources([key], {
+            drainRequested: true, requestedTileKeys: support, maxTiles: support.length, handoffDelivery: true,
+        });
+        hold.request();
+        await waitFor(() => hold.isReady() && session.getInitialLoadState().ready);
+        hold.armHandoff();
+        hold.release();
+        if (deferred) subscribeLamps();
+        assert.equal(session.getInitialLoadState().pending, 0,
+            'replaying observer tiles behind the sealed barrier would require a timeout to reveal');
+        assert.deepEqual(received.toSorted(), support.toSorted());
+        graph.fetchTile(2, 0);
+        graph.pumpFetchQueue();
+        await waitFor(() => session.heldSourceDeliveries([key]) > 0);
+        assert.equal(session.getInitialLoadState().ready, true);
+        assert.equal(received.length, support.length, 'the corridor must wait for its own admission');
+    } finally { hold?.release(); controller.abort(); session.abort(); }
+});
 
 test('held sources defer queued delivery until every overlapping hold releases', async () => {
     const controller = new AbortController();

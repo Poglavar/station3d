@@ -746,8 +746,10 @@ const surfaceLayerEntries = [
     { name: 'campaignActors', layer: campaignActorsLayer, worlds: 'model' },
     { name: 'campaignCrowd', layer: campaignCrowdLayer, worlds: 'model' },
     { name: 'campaignMarkers', layer: campaignMarkersLayer, blocking: true, worlds: 'model' },
-    // Streetlamps ride the same 'roads:graph' source as cars (fetched once).
-    { name: 'streetLamps', layer: streetLampsLayer, deferred: true, worlds: 'model' , outside: true},
+    // Subscribe with roads before the first ground generation seals roads:graph.
+    // A late replay parks all four observer tiles behind a barrier that only
+    // reopens after reveal, while reveal itself waits for those deliveries.
+    { name: 'streetLamps', layer: streetLampsLayer, worlds: 'model', outside: true },
     { name: 'otherTrams', layer: otherTramsLayer },
     // boardingLayer reads otherTrainsFn (provided to all layers in ctx)
     // to detect tram-at-stop transitions, so it must run after the tram
