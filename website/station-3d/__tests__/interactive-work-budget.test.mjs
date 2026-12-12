@@ -160,8 +160,8 @@ test('the real loading gate retains catch-up, then protects the very next intera
     env.queue('loading-road', 'near', 1, 100);
     let snapshot = env.next();
     assert.equal(snapshot.phase, 'loading');
-    assert.equal(snapshot.totalBudgetMs, 59);
-    assert.equal(snapshot.spentByClass.near, 48);
+    assert.equal(snapshot.totalBudgetMs, 20);
+    assert.equal(snapshot.spentByClass.near, 20);
     forceWorldReady();
     snapshot = env.next();
     assert.equal(snapshot.phase, 'interactive');

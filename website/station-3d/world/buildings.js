@@ -7707,10 +7707,13 @@ function cancelOvertureAssembly() {
 // tile's buildings are on screen before the far layer drops its prisms. The
 // onFrame drainer passes a finite budget + upload cap; buckets not reached this
 // frame stay queued for the next.
-function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infinity } = {}) {
+function assembleOvertureBuckets({
+    frameBudgetMs = Infinity, maxUploads = Infinity, maxUploadBytes = Infinity,
+} = {}) {
     if ((!activeOvertureAssembly && pendingOvertureBucketCount() === 0) || !buildingsGroup) return;
     const startedMs = performance.now();
     let uploads = 0;
+    let uploadBytes = 0;
     // Buckets dealt with in THIS drain, whatever the outcome — assembled,
     // emptied and dropped, or descriptor already gone. Reported to the gate
     // after the loop, never inside it, so a tile is announced only once every
@@ -7719,7 +7722,8 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
     try {
         while (activeOvertureAssembly
             || pendingOvertureBucketHead < pendingOvertureBuckets.length) {
-            if (uploads >= maxUploads || performance.now() - startedMs > frameBudgetMs) {
+            if (uploads >= maxUploads || uploadBytes >= maxUploadBytes
+                || performance.now() - startedMs > frameBudgetMs) {
                 break;
             }
             if (!activeOvertureAssembly) {
@@ -7748,12 +7752,14 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                     stepCalls: 0,
                     cpuMs: 0,
                     memoryReservation: null,
+                    uploadBytes: 0,
                     task: overtureBatcher.beginAssembly(bucketKey, {
                         valuesPerStage: OVERTURE_ASSEMBLY_VALUES_PER_STAGE,
                         partsPerStage: OVERTURE_ASSEMBLY_PARTS_PER_STAGE,
                         includeBounds: true,
                         includeOwnerBounds: true,
                         admitBytes: bytes => {
+                            active.uploadBytes = bytes;
                             active.memoryReservation ||= buildingGeometryMemory.request({
                                 lane: 'near', key: `aggregate:${bucketKey}`,
                                 cpuBytes: bytes, gpuBytes: bytes,
@@ -7774,6 +7780,9 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
             }
             if (activeOvertureAssembly.publishReady) {
                 const active = activeOvertureAssembly;
+                // Keep a larger successor detached until it can take the
+                // first slot. Recheck its generation before resuming.
+                if (uploads && uploadBytes + active.uploadBytes > maxUploadBytes) break;
                 const stepStartedMs = performance.now();
                 const outcome = active.prewarm ? active.prewarm.next() : { done: true };
                 recordLayerFrameMs(
@@ -7817,6 +7826,7 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                 publishPendingOverlayReplacements(active.bucketKey);
                 activeOvertureAssembly = null;
                 uploads += 1;
+                uploadBytes += active.uploadBytes;
                 continue;
             }
             const { bucketKey, task } = activeOvertureAssembly;
@@ -7875,6 +7885,7 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                 mesh,
                 publicationKey,
                 memoryReservation,
+                uploadBytes: activeOvertureAssembly.uploadBytes,
                 publishReady: true,
                 prewarm: isWorldBuilding() ? null : prewarmDetachedObject(mesh, {
                     renderer,

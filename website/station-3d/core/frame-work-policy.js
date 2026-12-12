@@ -112,12 +112,14 @@ const LOADING_BUDGET = Object.freeze({
     // here, while returning to the event loop regularly for downloads, Worker
     // replies and progress UI. Offline capture's 400+ ms slices starve those.
     delivery: 4,
-    near: 48,
+    // Leave room for first-use shader work and uploads in the same turn.
+    // A 48 ms construction slice alone regularly crossed 50 ms with render.
+    near: 32,
     simulation: 0.5,
     far: 6,
     orientation: 0.5,
-    frameCeilingMs: 100,
-    minimumProgressMs: 40,
+    frameCeilingMs: 40,
+    minimumProgressMs: 20,
 });
 
 function finite(value, fallback = 0) {

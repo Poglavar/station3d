@@ -31,15 +31,17 @@ test('moving frames keep aggregate work below the motion budget', () => {
     for (const state of ['slow', 'transit', 'fast']) {
         assert.deepEqual(buildingAggregateDrainPolicy(state), {
             frameBudgetMs: 2,
-            maxUploads: 1,
+            maxUploads: 2,
+            maxUploadBytes: 128 * 1024,
         });
     }
 });
 
-test('stationary frames also admit one bounded fresh GPU upload', () => {
+test('stationary frames admit up to three small meshes within the byte budget', () => {
     assert.deepEqual(buildingAggregateDrainPolicy('stationary'), {
         frameBudgetMs: 3,
-        maxUploads: 1,
+        maxUploads: 3,
+        maxUploadBytes: 256 * 1024,
     });
 });
 

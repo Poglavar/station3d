@@ -127,8 +127,8 @@ test('only an explicit opaque loading hold gets the larger catch-up allowance', 
             loading: true, motionState, viewMoving: true, previousFrameMs: 60,
         });
         assert.equal(budget.phase, 'loading');
-        assert.equal(budget.totalBudgetMs, 40);
-        assert.equal(budget.classBudgets.near, 48);
+        assert.equal(budget.totalBudgetMs, 20);
+        assert.equal(budget.classBudgets.near, 32);
     }
     assert.equal(adaptiveFrameWorkBudget({ previousFrameMs: 60 }).phase, 'interactive');
     assert.equal(adaptiveFrameWorkBudget({ motionState: 'slow' }).classBudgets.near, 6,
@@ -145,7 +145,9 @@ test('scene CPU load produces the same allowance across render frequencies', () 
 test('actual scene load preserves minimum progress and loading headroom', () => {
     assert.equal(adaptiveFrameWorkBudget({ motionState: 'stationary', previousFrameMs: 40, sceneWorkMs: 12 }).totalBudgetMs, 10);
     assert.equal(adaptiveFrameWorkBudget({ motionState: 'stationary', previousFrameMs: 40, sceneWorkMs: 40 }).totalBudgetMs, 0.5);
-    assert.ok(adaptiveFrameWorkBudget({ loading: true, sceneWorkMs: 40 }).totalBudgetMs >= 40);
+    for (const [sceneWorkMs, expected] of [[0, 40], [12, 28], [40, 20]]) {
+        assert.equal(adaptiveFrameWorkBudget({ loading: true, sceneWorkMs }).totalBudgetMs, expected);
+    }
     for (const sceneWorkMs of [null, -1, Number.NaN]) {
         const budget = adaptiveFrameWorkBudget({ motionState: 'stationary', previousFrameMs: 40, sceneWorkMs });
         assert.equal(budget.totalBudgetMs, 0.5);

@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { promoteReadyBuildingBucket } from '../core/building-aggregate-drain-policy.js';
 import { createGeometryMemoryBudget, bindGeometryMemory, publishGeometryMemory } from '../core/geometry-memory-budget.js';
 import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
 
@@ -17,7 +18,7 @@ function world() {
     const descriptor = { material, renderOrder: 0, castShadow: false, receiveShadow: false };
     const c = vm.createContext({
         THREE, performance: { now: () => 0 }, buildingGeometryMemory: memory,
-        createOwnerRangeRaycast,
+        createOwnerRangeRaycast, promoteReadyBuildingBucket,
         bindGeometryMemory, publishGeometryMemory, overtureBatcher: batcher,
         buildingsGroup: new THREE.Group(), overtureBucketDescriptors: new Map([['a', descriptor]]),
         overtureAggregates: new Map(), overtureAggregateEntityUnregister: new WeakMap(),
@@ -32,18 +33,75 @@ function world() {
     });
     for (const name of ['buildOvertureAggregateMesh', 'commitOvertureAggregate', 'disposeOvertureAggregateMesh',
         'buildingAggregatePublicationKey', 'queueOvertureBucket', 'pendingOvertureBucketCount',
+        'awaitingFacadePaint', 'aggregatePriority',
         'compactPendingOvertureBuckets', 'cancelOvertureAssembly', 'assembleOvertureBuckets']) {
         const start = source.indexOf(`function ${name}(`);
         assert.ok(start >= 0, name);
         vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 2), c);
     }
-    const add = id => batcher.addPart('a', id, {
-        attributes: { position: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]) },
-    });
+    const add = (id, key = 'a') => {
+        if (!c.overtureBucketDescriptors.has(key)) c.overtureBucketDescriptors.set(key, { ...descriptor });
+        batcher.addPart(key, id, {
+            attributes: { position: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]) },
+        });
+    };
     const drain = () => { c.queueOvertureBucket('a'); c.assembleOvertureBuckets({ frameBudgetMs: Infinity, maxUploads: 1 }); };
     const cleanup = () => { c.cancelOvertureAssembly(); for (const { mesh } of c.overtureAggregates.values()) c.disposeOvertureAggregateMesh(mesh); material.dispose(); };
     return { c, memory, add, drain, cleanup };
 }
+
+test('one drain shares bytes across publications and rechecks a deferred successor', () => {
+    const { c, add, cleanup, memory } = world();
+    const settled = [];
+    c.aggregateGate.noteAssembled = key => settled.push(key);
+    for (const key of ['a', 'b', 'c', 'd']) {
+        add('one', key);
+        c.queueOvertureBucket(key);
+    }
+    const policy = { frameBudgetMs: 2, maxUploads: 3, maxUploadBytes: 72 };
+    c.assembleOvertureBuckets(policy);
+    assert.deepEqual(settled, ['a', 'b']);
+    assert.equal(memory.snapshot().resident.gpuBytes, 72);
+    add('two', 'd');
+    c.assembleOvertureBuckets(policy);
+    assert.deepEqual(settled, ['a', 'b', 'c']);
+    assert.equal(c.activeOvertureAssembly.mesh.parent, null);
+    const stale = c.activeOvertureAssembly.mesh;
+    let disposed = 0;
+    stale.geometry.addEventListener('dispose', () => disposed++);
+    add('three', 'd');
+    c.assembleOvertureBuckets(policy);
+    assert.equal(disposed, 1);
+    assert.deepEqual(settled, ['a', 'b', 'c', 'd']);
+    assert.equal(c.overtureAggregates.get('d').mesh.geometry.attributes.position.count, 9,
+        'an oversized fresh generation still advances alone');
+    cleanup();
+    assert.equal(memory.snapshot().estimatedBytes, 0);
+});
+
+test('count and CPU caps still apply to tiny meshes and paint waits keep the gate closed', () => {
+    const { c, add, cleanup } = world();
+    for (const key of ['a', 'b', 'c', 'd']) {
+        add('one', key);
+        c.queueOvertureBucket(key);
+    }
+    const policy = { frameBudgetMs: 2, maxUploads: 2, maxUploadBytes: 128 * 1024 };
+    c.assembleOvertureBuckets(policy);
+    assert.equal(c.overtureAggregates.size, 2);
+    let clock = 0;
+    c.performance.now = () => clock;
+    c.publishPendingOverlayReplacements = () => { clock += 3; };
+    c.assembleOvertureBuckets(policy);
+    assert.equal(c.overtureAggregates.size, 3);
+    const page = { paintQueued: true };
+    c.facadeAtlasPageByMaterial.set(c.overtureBucketDescriptors.get('d').material, page);
+    c.assembleOvertureBuckets(policy);
+    assert.equal(c.overtureAggregates.size, 3);
+    page.paintQueued = false;
+    c.assembleOvertureBuckets(policy);
+    assert.equal(c.overtureAggregates.size, 4);
+    cleanup();
+});
 
 test('real aggregate drain defers allocation, publishes byte-identical geometry and retains old until swap', () => {
     const w = world();

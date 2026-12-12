@@ -761,12 +761,12 @@ test('loading queues share one aggregate near-world budget', () => {
         }
         callbacks.splice(0, 3).forEach(callback => callback());
         const snapshot = getFrameChunkSchedulerSnapshot();
-        assert.equal(snapshot.classBudgets.near, 48);
-        assert.equal(snapshot.spentByClass.near, 48);
+        assert.equal(snapshot.classBudgets.near, 32);
+        assert.equal(snapshot.spentByClass.near, 32);
         assert.equal(snapshot.spentTotalMs, snapshot.spentByClass.near);
         assert.deepEqual(
             queues.map((_, index) => processed.filter(value => value.startsWith(`${index}:`)).length),
-            [20, 20, 8],
+            [20, 8, 4],
             'opaque loading consumes available construction time within one aggregate allowance',
         );
         queues.forEach(queue => queue.dispose());
@@ -811,11 +811,11 @@ test('a loading near queue borrows reservations from idle siblings', () => {
 
         beginWorldBuild();
         callbacks.shift()();
-        assert.equal(processed.length, 48);
+        assert.equal(processed.length, 32);
         const snapshot = getFrameChunkSchedulerSnapshot();
-        assert.equal(snapshot.classBudgets.near, 48);
-        assert.equal(snapshot.spentByClass.near, 48);
-        assert.equal(snapshot.chargedByClass.near, 48);
+        assert.equal(snapshot.classBudgets.near, 32);
+        assert.equal(snapshot.spentByClass.near, 32);
+        assert.equal(snapshot.chargedByClass.near, 32);
         queue.dispose();
     } finally {
         _resetWorldReady();
@@ -877,10 +877,10 @@ test('visible loading work can claim a larger bounded reservation', () => {
         }
 
         callbacks.splice(0, 3).forEach(callback => callback());
-        assert.equal(processed.filter(label => label === 'building').length, 40);
+        assert.equal(processed.filter(label => label === 'building').length, 24);
         assert.equal(processed.filter(label => label === 'road').length, 4);
         assert.equal(processed.filter(label => label === 'curb').length, 4);
-        assert.equal(getFrameChunkSchedulerSnapshot().spentByClass.near, 48);
+        assert.equal(getFrameChunkSchedulerSnapshot().spentByClass.near, 32);
         buildings.dispose();
         roads.dispose();
         curbs.dispose();

@@ -1,13 +1,18 @@
 // Pure motion-aware limits for merged-building assembly and subsequent GPU uploads.
 
+// A small facade patch need not consume a whole frame. Charge every
+// attribute and index, even for meshes outside the current frustum.
+// The first mesh can always pass on its own to keep large buckets live.
 const STATIONARY_POLICY = Object.freeze({
     frameBudgetMs: 3,
-    maxUploads: 1,
+    maxUploads: 3,
+    maxUploadBytes: 256 * 1024,
 });
 
 const MOVING_POLICY = Object.freeze({
     frameBudgetMs: 2,
-    maxUploads: 1,
+    maxUploads: 2,
+    maxUploadBytes: 128 * 1024,
 });
 
 export function buildingAggregateDrainPolicy(motionState) {
