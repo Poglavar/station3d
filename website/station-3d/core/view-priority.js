@@ -91,11 +91,15 @@ export function featureLocalBounds(feature, anchorLat, anchorLon) {
 
     function visit(value) {
         if (!Array.isArray(value)) return;
+        const xValue = value[0];
+        const yValue = value[1];
         if (value.length >= 2
-            && Number.isFinite(Number(value[0]))
-            && Number.isFinite(Number(value[1]))) {
-            const x = (Number(value[0]) - longitude) * scaleLon;
-            const z = -(Number(value[1]) - latitude) * scaleLat;
+            && !Array.isArray(xValue)
+            && !Array.isArray(yValue)
+            && Number.isFinite(Number(xValue))
+            && Number.isFinite(Number(yValue))) {
+            const x = (Number(xValue) - longitude) * scaleLon;
+            const z = -(Number(yValue) - latitude) * scaleLat;
             minX = Math.min(minX, x);
             maxX = Math.max(maxX, x);
             minZ = Math.min(minZ, z);
@@ -127,6 +131,7 @@ export function classifyViewPriority(bounds, {
     observerZ = 0,
     headingDeg,
     fovDeg = 90,
+    travelFocus = null,
 } = {}) {
     const distanceSq = distanceSqToBounds(bounds, observerX, observerZ);
     if (!Number.isFinite(distanceSq)) {
@@ -179,13 +184,24 @@ export function classifyViewPriority(bounds, {
     else if (nearestAngleDeg <= halfFovDeg + PERIPHERAL_MARGIN_DEG) tier = 'peripheral';
 
     const tierRank = VIEW_PRIORITY_TIERS[tier];
-    const distanceScore = DISTANCE_WEIGHT / (1 + Math.sqrt(distanceSq));
+    const distance = Math.sqrt(distanceSq);
+    const distanceScore = DISTANCE_WEIGHT / (1 + distance);
     const centerScore = Math.max(0, 180 - angleDeltaDeg) * CENTER_WEIGHT;
     const prominenceScore = Math.min(180, angularRadiusDeg) * PROMINENCE_WEIGHT;
+    // Inside an offscreen tier, prefer work getting closer along a known
+    // trajectory. Limit the bonus to one block of progress. Never turn a
+    // prediction into support, change visible ordering or request more tiles.
+    let approachScore = 0;
+    if ((tier === 'peripheral' || tier === 'hidden')
+        && Number.isFinite(travelFocus?.x) && Number.isFinite(travelFocus?.z)) {
+        const remaining = Math.sqrt(distanceSqToBounds(bounds, travelFocus.x, travelFocus.z));
+        approachScore = Math.min(100, Math.max(0, distance - remaining)) * 500_000;
+    }
     const score = tierRank * TIER_STRIDE
         + distanceScore
         + centerScore
-        + prominenceScore;
+        + prominenceScore
+        + approachScore;
     return {
         tier,
         tierRank,

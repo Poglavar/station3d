@@ -3,9 +3,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildingAggregateDrainPolicy } from '../core/building-aggregate-drain-policy.js';
+import { buildingAggregateDrainPolicy, promoteReadyBuildingBucket } from '../core/building-aggregate-drain-policy.js';
 
 const SOURCE = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
+
+test('a paint wait yields to the highest ready priority and ties retain order', () => {
+    const queue = ['done', 'paint', 'far', 'near', 'other'];
+    const rank = key => ({ paint: null, far: 1, near: 8, other: 8 })[key];
+    promoteReadyBuildingBucket(queue, 1, rank);
+    assert.deepEqual(queue, ['done', 'near', 'paint', 'far', 'other']);
+    promoteReadyBuildingBucket(queue, 2, rank);
+    assert.deepEqual(queue, ['done', 'near', 'other', 'paint', 'far']);
+});
+
+test('publication lookahead is bounded and reserves turns for old ready work', () => {
+    const queue = Array.from({ length: 100 }, (_, i) => i);
+    let visits = 0;
+    promoteReadyBuildingBucket(queue, 0, () => { visits++; return null; });
+    assert.equal(visits, 12);
+    assert.equal(queue[0], 0);
+    for (let head = 0; head < 4; head++) promoteReadyBuildingBucket(queue, head, key => key);
+    assert.deepEqual(queue.slice(0, 4), [11, 12, 13, 0]);
+    assert.equal(new Set(queue).size, queue.length);
+});
 
 test('moving frames keep aggregate work below the motion budget', () => {
     for (const state of ['slow', 'transit', 'fast']) {

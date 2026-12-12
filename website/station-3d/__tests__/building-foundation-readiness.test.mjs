@@ -200,6 +200,8 @@ test('replacement aggregates stage off-screen and swap before old direct meshes 
     const tileComplete = finalization.slice(
         finalization.indexOf("label: 'tile-complete'"),
     );
+    assert.match(coverageGate, /queueTileAggregates\(tileKey\)[\s\S]*aggregateGate\.await\(/,
+        'queueing and subscribing to publication must share a single visit');
     assert.match(coverageGate, /publishDetailedTile\([\s\S]*noteInitialNearTileReady\(tileKey\)/,
         'startup reveal must wait until observer-tile detail is actually published');
     assert.doesNotMatch(tileComplete, /noteInitialNearTileReady/,
@@ -208,7 +210,6 @@ test('replacement aggregates stage off-screen and swap before old direct meshes 
         'tile-contact-ao',
         'tile-roof-drainage',
         'tile-replacement-parts',
-        'tile-aggregate-queue',
         'tile-coverage-gate',
         'tile-complete',
     ]) {

@@ -21,12 +21,14 @@ import {
     createFrameChunkQueue,
     FRAME_CHUNK_DEFER_ITEM,
     FRAME_CHUNK_REPEAT_ITEM,
+    FRAME_CHUNK_WAIT_ITEM,
     frameChunkObserverIsMoving,
 } from '../core/frame-chunk-queue.js';
 import { createFarBuildingPacketUploadTask } from '../core/far-building-packet-three.js';
 import { createFeatureCollectionJsonParseTask } from '../core/cooperative-feature-collection-json.js';
 import { buildingGeometryMemory, publishGeometryMemory, releaseGeometryMemory } from '../core/geometry-memory-budget.js';
 import { prewarmDetachedObject } from '../core/detached-gpu-prewarm.js';
+import { startupTrace } from '../core/startup-trace.js';
 import {
     FAR_BUILDING_PACKET_COMPILER_ID,
     FAR_BUILDING_PACKET_COMPILER_VERSION,
@@ -62,14 +64,13 @@ const FAR_KEEP_RING = 2;
 const FAR_DEFAULT_COLOR = 0xe7ab6e;
 // A dense 800 m tile holds ~2000 buildings. Finalising a BatchedMesh only after the
 // whole tile is built means nothing appears for seconds; instead we flush a sub-batch
-// every CHUNK buildings. The real detached BatchedMesh is uploaded before
-// publication, so this cap also bounds the data in one indivisible GPU upload.
+// every CHUNK buildings or sooner at the geometry byte limit. Each real
+// detached BatchedMesh is uploaded before the whole tile is published.
 const FAR_CHUNK = 32;
 // Horizon LOD cap: a dense 800 m tile holds ~2000 footprints, but at 800–1600 m
 // only the tallest read as skyline — the rest are sub-pixel sheds. Enqueuing all
 // of them is what let a Rijeka amphitheatre tile pile ~2000 prisms into the far
-// queue (which gets no frame budget while moving, so the backlog just sat full
-// and then uploaded in a burst on stop). Keep the tallest N per tile; drop the
+// queue when it could only advance at a stop. Keep the tallest N per tile; drop the
 // invisible tail at the source.
 const FAR_MAX_PER_TILE = 600;
 const FAR_PACKET_PREWARM_ITEM = Symbol('far-building-packet-prewarm');
@@ -106,6 +107,7 @@ const streamedFarTiles = new Map();     // tileKey → latest Feature[] payload
 // centroid. A single-ref map silently lost all but the last published copy.
 const farLodIndex = createFarBuildingLodIndex({ isDetailed, isDetailedTile });
 const tileJobs = new Map();             // tileKey → Worker compile + upload job
+const pendingShaderLinks = new Set();
 // rAF-backed delivery, NOT requestIdleCallback: under a busy main thread (dense
 // load, or a loaded machine) idle callbacks never fire even on their timeout.
 // Small budget + low priority lets the detailed layer win the frame.
@@ -187,6 +189,7 @@ function farPublicationKey(tileKey) {
 }
 
 function registerFarRoot(tileKey, root) {
+    if (startupTrace.enabled) startupTrace.tileEvent('coarse-published', 'far-buildings', tileKey);
     const batches = root.children.filter(child => child.isBatchedMesh);
     for (const batch of batches) {
         for (const ref of batch.userData.lodRefs || []) {
@@ -245,7 +248,59 @@ function onFarTileFetch(features, tileKey, options = {}) {
     // proposal, so without the carve below a demolished building kept standing
     // out here as a prism — including right at the rim of an open cut, where it
     // is anything but distant.
-    return proposalsReady().then(() => buildFarTile(features, tileKey, options));
+    return proposalsReady().then(() => {
+        if (streamedFarTiles.get(tileKey) !== features) return;
+        return buildFarTile(features, tileKey, options);
+    });
+}
+
+function advanceFarPrewarm(job, bakedPacket) {
+    const { tileKey } = job;
+    // A replacement can keep a complete predecessor through motion. A missing
+    // tile cannot: two waiting candidates occupy both source slots. Terrain
+    // retries can also be the first generation to obtain base heights.
+    if (job.replaceExisting && tileRoots.has(tileKey) && frameChunkObserverIsMoving()) {
+        return FRAME_CHUNK_DEFER_ITEM;
+    }
+    if (job.shaderReady) return FRAME_CHUNK_WAIT_ITEM;
+    if (!job.candidateRoot) {
+        const root = job.uploadTask.result();
+        job.candidateRoot = root;
+        root.userData.farTileKey = tileKey;
+        if (bakedPacket) root.userData.worldBake = { releaseId: bakedPacket.releaseId,
+            sourceRevision: bakedPacket.sourceRevision };
+        job.prewarm = prewarmDetachedObject(root, {
+            renderer,
+            camera,
+            targetScene: scene,
+            asyncShaders: true,
+            label: 'far-building-gpu-prewarm',
+            scanChunk: 24,
+            uploadBatch: 1,
+            sliceMs: 2,
+            uploadBatchedGeometry: true,
+            backgroundUpload: true,
+        });
+    }
+    const outcome = job.prewarm.next();
+    job.prewarmPhase = String(outcome.value?.phase || 'complete');
+    if (outcome.done) {
+        job.prewarm = null;
+        return undefined;
+    }
+    const ready = outcome.value?.ready;
+    if (ready) {
+        job.shaderReady = ready;
+        pendingShaderLinks.add(ready);
+        const settled = () => {
+            pendingShaderLinks.delete(ready);
+            job.shaderReady = null;
+        };
+        // The generator reports compilation errors on its next visit.
+        ready.then(settled, settled);
+        return FRAME_CHUNK_WAIT_ITEM;
+    }
+    return outcome.value?.deferFrame ? FRAME_CHUNK_DEFER_ITEM : FRAME_CHUNK_REPEAT_ITEM;
 }
 
 function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
@@ -365,6 +420,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
         uploadJob: null,
         candidateRoot: null,
         prewarm: null,
+        shaderReady: null,
         prewarmPhase: '',
         cancelled: false,
         promise: null,
@@ -400,6 +456,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
             publicationTicket.discard('far-building-generation-stale');
             return false;
         }
+        if (startupTrace.enabled) startupTrace.tileEvent('packet-ready', 'far-buildings', tileKey);
         if (packet.primitives.length === 0) {
             publicationTicket.clear();
             if (!replaceExisting) farTilesBuilt += 1;
@@ -442,36 +499,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
                     return job.uploadTask.progress().uploadedPrimitives > before
                         ? undefined : FRAME_CHUNK_REPEAT_ITEM;
                 }
-                // Filling detached BatchedMesh buffers is bounded CPU work, but
-                // prewarming them can ask WebGL to allocate/upload large backing
-                // buffers. If a packet reaches this boundary after departure,
-                // leave the previous complete tile visible and resume at the
-                // next stop instead of turning the first moving frames into GPU
-                // upload/render stalls.
-                if (frameChunkObserverIsMoving()) return FRAME_CHUNK_DEFER_ITEM;
-                if (!job.candidateRoot) {
-                    const root = job.uploadTask.result();
-                    job.candidateRoot = root;
-                    root.userData.farTileKey = tileKey;
-                    if (bakedPacket) root.userData.worldBake = { releaseId: bakedPacket.releaseId,
-                        sourceRevision: bakedPacket.sourceRevision };
-                    job.prewarm = prewarmDetachedObject(root, {
-                        renderer,
-                        camera,
-                        targetScene: scene,
-                        asyncShaders: true,
-                        label: 'far-building-gpu-prewarm',
-                        scanChunk: 24,
-                        uploadBatch: 1,
-                        sliceMs: 2,
-                        uploadBatchedGeometry: true,
-                    });
-                }
-                const outcome = job.prewarm.next();
-                job.prewarmPhase = String(outcome.value?.phase || 'complete');
-                if (!outcome.done) return FRAME_CHUNK_REPEAT_ITEM;
-                job.prewarm = null;
-                return undefined;
+                return advanceFarPrewarm(job, bakedPacket);
             },
             {
                 maxItemsPerFrame: 24,
@@ -568,12 +596,12 @@ function farTileIntersectsTerrainChange(tileKey, bounds) {
     ));
 }
 
-function queueTerrainFarRebuild(change) {
+function queueTerrainFarRebuild(change, interrupted) {
     const bounds = Array.isArray(change?.bounds) ? change.bounds : [];
     const replacements = new Set();
     const tasks = [];
     for (const [tileKey, features] of streamedFarTiles) {
-        if (!farTileIntersectsTerrainChange(tileKey, bounds)) continue;
+        if (!interrupted.has(tileKey) && !farTileIntersectsTerrainChange(tileKey, bounds)) continue;
         replacements.add(tileKey);
         const [tx, tz] = String(tileKey).split('_').map(Number);
         const centerX = (tx + 0.5) * FAR_TILE_M;
@@ -678,8 +706,12 @@ export const farBuildingsLayer = {
                 // Detached batches are revision-bound. Cancel them before the
                 // frame queue can publish an old-height chunk, then rebuild
                 // streamed tiles near-to-far against the new evidence.
-                for (const tileKey of [...tileJobs.keys()]) cancelTileJob(tileKey);
-                queueTerrainFarRebuild(change);
+                // Every in-flight job carries the old terrain revision. Even
+                // an interrupted tile outside the changed area needs a retry:
+                // its source can already be loaded with no published root.
+                const interrupted = new Set(tileJobs.keys());
+                for (const tileKey of interrupted) cancelTileJob(tileKey);
+                queueTerrainFarRebuild(change, interrupted);
             },
         ) || null;
         anchorLat = lat;
@@ -790,7 +822,13 @@ export const farBuildingsLayer = {
             farGroup = null;
         }
         if (material) {
-            material.dispose();
+            // compileAsync can still be polling the shared material after
+            // cancellation. A new session gets its own material immediately.
+            const retiring = material;
+            if (pendingShaderLinks.size) {
+                void Promise.allSettled(pendingShaderLinks).then(() => retiring.dispose());
+                pendingShaderLinks.clear();
+            } else retiring.dispose();
             material = null;
         }
         renderCompiler = null;

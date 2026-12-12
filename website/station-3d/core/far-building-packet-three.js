@@ -36,13 +36,25 @@ function primitiveIdentity(primitive, primitiveIndex) {
     };
 }
 
+// A count limit alone permits a run of complex footprints to produce a
+// very large WebGL buffer. Keep an indivisible oversized entity on its own
+// so its identity, bounds and visibility still belong to one instance.
+const FAR_GEOMETRY_BYTES = 128 * 1024;
+function geometryBytes(vertices, indices) {
+    return vertices * 8 * 4 + indices * (vertices > 65535 ? 4 : 2);
+}
+
 function chunkCapacity(primitives, start, chunkSize) {
-    const end = Math.min(primitives.length, start + chunkSize);
+    const limit = Math.min(primitives.length, start + chunkSize);
+    let end = start;
     let vertices = 0;
     let indices = 0;
-    for (let index = start; index < end; index++) {
-        vertices += primitives[index].positions.length / 3;
-        indices += primitives[index].indices.length;
+    for (; end < limit; end++) {
+        const nextVertices = vertices + primitives[end].positions.length / 3;
+        const nextIndices = indices + primitives[end].indices.length;
+        if (end > start && geometryBytes(nextVertices, nextIndices) > FAR_GEOMETRY_BYTES) break;
+        vertices = nextVertices;
+        indices = nextIndices;
     }
     return { count: end - start, vertices, indices, end };
 }
@@ -61,14 +73,15 @@ function disposeRoot(root) {
 export function estimateFarBuildingUploadBytes(packet, chunkSize = 300) {
     let backingCpuBytes = 0, gpuBytes = 0;
     const size = positiveInteger(chunkSize, 300);
-    for (let start = 0; start < packet.primitives.length; start += size) {
+    for (let start = 0; start < packet.primitives.length;) {
         const c = chunkCapacity(packet.primitives, start, size);
-        const geometryBytes = c.vertices * 8 * 4 + c.indices * (c.vertices > 65535 ? 4 : 2);
+        start = c.end;
+        const bytes = geometryBytes(c.vertices, c.indices);
         const matrixSize = Math.max(4, Math.ceil(Math.sqrt(c.count * 4) / 4) * 4);
         const instanceSize = Math.ceil(Math.sqrt(c.count));
         const textureBytes = matrixSize ** 2 * 16 + instanceSize ** 2 * 20;
-        gpuBytes += geometryBytes + textureBytes;
-        backingCpuBytes += geometryBytes + textureBytes + c.count * 8;
+        gpuBytes += bytes + textureBytes;
+        backingCpuBytes += bytes + textureBytes + c.count * 8;
     }
     const packetBytes = renderPacketTransferables(packet).reduce((sum, buffer) => sum + buffer.byteLength, 0);
     return { packetBytes, backingCpuBytes, gpuBytes };

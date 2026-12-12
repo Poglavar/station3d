@@ -5,7 +5,10 @@ import vm from 'node:vm';
 import * as THREE from 'three';
 import { prewarmDetachedObject } from '../core/detached-gpu-prewarm.js';
 import { beginWorldBuild, forceWorldReady, _resetWorldReady } from '../core/world-ready.js';
-import { getFrameChunkSequence, noteFrameChunkObserver } from '../core/frame-chunk-queue.js';
+import {
+    FRAME_CHUNK_DEFER_ITEM, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_WAIT_ITEM,
+    getFrameChunkSequence, noteFrameChunkObserver,
+} from '../core/frame-chunk-queue.js';
 
 const prewarmPrograms = new WeakMap();
 const prewarmProperties = { get: material => {
@@ -650,23 +653,107 @@ test('cancelling an upload shader wait keeps the shared material alive and retri
     material.dispose();
 });
 
+test('background roots share one interactive upload and yield to prior foreground bytes', () => {
+    _resetWorldReady();
+    const { renderer, calls } = uploadContractRenderer();
+    const material = new THREE.MeshBasicMaterial();
+    const geometries = [];
+    function task(vertices, backgroundUpload) {
+        const geometry = new THREE.BufferGeometry();
+        geometries.push(geometry);
+        geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * vertices), 3));
+        return prewarmDetachedObject(new THREE.Mesh(geometry, material), {
+            renderer, camera: new THREE.PerspectiveCamera(), targetScene: new THREE.Scene(),
+            backgroundUpload, asyncShaders: true,
+        });
+    }
+    const foreground = task(24000, false), a = task(3, true), b = task(3, true);
+    try {
+        noteFrameChunkObserver(0, 0);
+        // The fake renderer compiles synchronously. Finish foreground shader
+        // setup and charge an oversized upload to this renderer's frame.
+        for (const step of foreground) assert.ok(!step.waiting);
+        assert.equal(calls.uploads.length, 1);
+        assert.match(a.next().value.phase, /geometry-budget$/);
+        noteFrameChunkObserver(1, 0);
+        assert.match(a.next().value.phase, /:geometry$/);
+        assert.match(b.next().value.phase, /geometry-budget$/);
+        assert.equal(calls.uploads.length, 2);
+        noteFrameChunkObserver(2, 0);
+        assert.match(b.next().value.phase, /:geometry$/);
+        assert.equal(calls.uploads.length, 3);
+    } finally {
+        a.return(); b.return(); foreground.return();
+        for (const geometry of geometries) geometry.dispose();
+        material.dispose();
+    }
+});
+
+test('first far coverage advances in motion, honours GPU barriers and retains a predecessor', async () => {
+    const tileRoots = new Map(), pendingShaderLinks = new Set();
+    let moving = true, visits = 0, closed = 0;
+    const fence = Promise.withResolvers();
+    const advance = vm.runInNewContext(farBuildingsSource.slice(
+        farBuildingsSource.indexOf('function advanceFarPrewarm('),
+        farBuildingsSource.indexOf('function buildFarTile('),
+    ) + '\nadvanceFarPrewarm', {
+        tileRoots, pendingShaderLinks, frameChunkObserverIsMoving: () => moving,
+        FRAME_CHUNK_DEFER_ITEM, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_WAIT_ITEM,
+        renderer: {}, camera: {}, scene: {},
+        *prewarmDetachedObject(root, options) {
+            assert.equal(options.backgroundUpload, true);
+            assert.equal(options.uploadBatch, 1);
+            try {
+                visits++;
+                yield { phase: 'scan' };
+                visits++;
+                yield { phase: 'shader-start', ready: fence.promise, deferFrame: true };
+                visits++;
+                yield { phase: 'geometry', deferFrame: true };
+            } finally { closed++; }
+        },
+    });
+    const job = key => ({ tileKey: key, uploadTask: { result: () => ({ userData: {} }) } });
+    const first = job('0_0');
+    assert.equal(advance(first), FRAME_CHUNK_REPEAT_ITEM);
+    assert.equal(advance(first), FRAME_CHUNK_WAIT_ITEM);
+    assert.equal(advance(first), FRAME_CHUNK_WAIT_ITEM);
+    assert.equal(visits, 2, 'a pending shader consumes no further generator visits');
+    assert.equal(pendingShaderLinks.size, 1);
+    const cancelled = job('1_0');
+    advance(cancelled);
+    advance(cancelled);
+    cancelled.prewarm.return();
+    fence.resolve();
+    await fence.promise;
+    assert.equal(pendingShaderLinks.size, 0);
+    assert.equal(closed, 1);
+    assert.equal(advance(first), FRAME_CHUNK_DEFER_ITEM);
+    assert.equal(advance(first), undefined);
+    assert.equal(closed, 2);
+    const replacement = { ...job('0_0'), replaceExisting: true };
+    tileRoots.set('0_0', first.candidateRoot);
+    assert.equal(advance(replacement), FRAME_CHUNK_DEFER_ITEM);
+    assert.equal(replacement.candidateRoot, undefined);
+    const missing = { ...job('2_0'), replaceExisting: true };
+    assert.equal(advance(missing), FRAME_CHUNK_REPEAT_ITEM, 'terrain retry has no predecessor');
+    moving = false;
+    assert.equal(advance(replacement), FRAME_CHUNK_REPEAT_ITEM);
+    missing.prewarm.return();
+    replacement.prewarm.return();
+});
+
 test('far-building packets prewarm before atomic publication and close on cancellation', () => {
     assert.match(farBuildingsSource, /FAR_PACKET_PREWARM_ITEM/);
-    assert.match(
-        farBuildingsSource,
-        /if \(frameChunkObserverIsMoving\(\)\) return FRAME_CHUNK_DEFER_ITEM;/,
-        'far packet GPU work waits for a stationary frame',
-    );
     assert.match(farBuildingsSource, /prewarmDetachedObject\(root, \{/);
     assert.match(farBuildingsSource, /label: 'far-building-gpu-prewarm'/);
     assert.match(farBuildingsSource, /const FAR_CHUNK = 32/);
     assert.match(farBuildingsSource, /uploadBatchedGeometry: true/);
-    assert.match(farBuildingsSource, /if \(!outcome\.done\) return FRAME_CHUNK_REPEAT_ITEM/);
     const upload = farBuildingsSource.slice(
         farBuildingsSource.indexOf('const uploadPacket ='),
         farBuildingsSource.indexOf('job.compileHandle = renderCompiler.compile(request)'),
     );
-    const prewarmIndex = upload.indexOf('job.prewarm.next()');
+    const prewarmIndex = upload.indexOf('return advanceFarPrewarm(job, bakedPacket)');
     const publicationIndex = upload.indexOf('publicationTicket.publish(root');
     assert.ok(
         prewarmIndex >= 0 && publicationIndex > prewarmIndex,

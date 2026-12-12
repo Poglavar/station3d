@@ -2,12 +2,12 @@
 
 ## Order of work
 
-The [current audit](audit.md#verdict) covers `5aa5c2e` (1.1.1). The first
-objective is a street that looks complete before the player reaches it.
-The [pixel checks](audit.md#what-actually-changed-on-screen) and
-[policy experiment](audit.md#can-the-two-delays-be-separated) make two small,
-separately reversible scheduling changes the best first engineering trial.
-Everything in this table is proposed. No runtime policy changed in the audit.
+The [implementation results](audit.md#verdict) follow the 1.1.1 baseline.
+The first objective is a street that looks complete before the player reaches
+it. The engine now implements the first scheduling changes in 1–3, partial
+instrumentation in 0 and an offscreen ordering experiment in 5. The table
+lists the scope and decision criteria for each track. Full-session acceptance
+remains open.
 
 | Order | Experiment and owner | Effort | Risk | Decision |
 | --- | --- | --- | --- | --- |
@@ -28,6 +28,12 @@ changes to current packed sources separately. Keep the same fixtures, browser,
 renderer and host admission for both variants.
 
 ### 0. Make a disappearing street measurable
+
+The startup trace now includes inputs ready, aggregate queued, detail
+publication, far packet ready and coarse publication. The focused
+[receipt](../../performance/station3d/building-delivery-2026-12-12.summary.json)
+also measures matched-pose colour changes separately from frame pacing.
+First draw, object identity, depth and the following controls remain open.
 
 - Carry the tile key, content revision, request ID and generation through
   demand, fetch start, response end, decode, dependency waits, preparation,
@@ -58,18 +64,17 @@ renderer and host admission for both variants.
 
 ### 1. Spend the decoder budget where it helps
 
-Start in [decodeTextCooperatively](../../website/station-3d/core/shared-tile-session.js)
-and the [frame queue](../../website/station-3d/core/frame-chunk-queue.js).
-Keep small resumable parse steps. Test a cap of four with the existing time
-deadline as a control. Then rotate between runnable decodes while there is
-headroom. Prefer the initial support cells and newly visible nearby work,
+The [decoder](../../website/station-3d/core/shared-tile-session.js) now uses a
+four-step cap with the existing [frame queue](../../website/station-3d/core/frame-chunk-queue.js)
+deadline and rotation. Cheap and slow simulated steps, cancellation and
+interleaved responses have headless unit coverage. If queues still delay
+support, prefer the initial support cells and newly visible nearby work,
 reserve progress for less urgent layers and stop at the time or count limit.
 Avoid changing repeat semantics for unrelated queues. Raising only
 `maxItemsPerSettledFrame` leaves travel unchanged.
 
-Add deterministic tests with cheap and expensive steps, concurrent support
-and horizon work, interruption, cancellation and a feature crossing the
-character budget. Reuse the [zero-cost reproduction](audit.md#why-a-smaller-file-can-take-longer)
+Extend the deterministic cases to mixed support and horizon pressure with
+features crossing the character budget. Reuse the [zero-cost reproduction](audit.md#why-a-smaller-file-can-take-longer)
 as a lower-bound check. Assert the same decoded objects, ordering within
 each tile and fairness between tiles. Profile the largest atomic parse. If
 one feature still breaks the slice, consider parsing and indexing immutable
@@ -83,13 +88,12 @@ global request concurrency alone can stockpile several large responses.
 
 ### 2. Make distant publication possible throughout a journey
 
-In [buildings-far.js](../../website/station-3d/world/buildings-far.js) first
-serve a visible tile with no previous representation. Let a replacement keep
-its complete predecessor until a safe swap. Use the existing delivery queue.
-Respect `deferFrame` and await shader readiness without polling repeatedly
-inside a flush. Charge all producers sharing a renderer against one allowance
-for time, bytes and upload count. Protect the near layer. On a constrained
-frame, repay deferred work in small increments when headroom returns.
+[First uploads](../../website/station-3d/world/buildings-far.js) can now
+progress in motion. Replacements retain their complete predecessor, shader
+waits yield and the renderer limits background geometry work per frame.
+Verify fairness during sustained foreground uploads, especially when an
+oversized single entity needs an otherwise empty frame. Exercise repeated
+terrain interruptions and shader compilation during session close.
 
 Measure actual GPU time and worst upload. Thirty-two instances can represent
 very different buffer sizes. A single oversized buffer can exceed a limit even
@@ -97,9 +101,9 @@ when the batch contains one geometry. Split it before allocation if measured
 sizes require it. Preserve height evidence, cancellation, disposal, stale
 generation checks, visibility masks and atomic swaps for live and baked data.
 
-Replace the [source assertion](../../website/station-3d/__tests__/detached-gpu-prewarm.test.mjs)
-that requires a stationary frame with behavioural coverage of its safety goal.
-Test a long move with two ready packets and spare budget. Both pending slots
+The [prewarm tests](../../website/station-3d/__tests__/detached-gpu-prewarm.test.mjs)
+exercise moving uploads and retained replacements. Extend the long move to
+a complete-world drive with two ready packets and spare budget. Both pending slots
 must turn over and a third request must start before stopping. Also exercise
 no headroom, a large first geometry, a cancelled shader wait, a replacement,
 a terrain change and a close/reopen. Verify that stationary recovery drains
@@ -107,28 +111,27 @@ and that no obsolete upload resurrects an evicted tile.
 
 ### 3. Shorten the path to nearby detail
 
-Work in [buildings.js](../../website/station-3d/world/buildings.js). Separate
-these trials so each result is attributable.
+The [building layer](../../website/station-3d/world/buildings.js) now overlaps
+independent reads, slices topology work and reranks a bounded set of ready
+aggregates. The comparison measures these together. Isolate their costs next.
 
-1. **Overlap independent reads.** Where enabled, `fetchTileStreetFacing`
-   needs the tile address. Schedule it alongside the selected mesh request,
-   through the existing priority and cancellation machinery. Compare on a
-   delayed link. Abort unused work per tile, deduplicate identical requests
-   and retain the join with proposal and facade evidence. Stop if support
-   requests slip or wasted bytes dominate. The loopback runs had little
-   network latency to save.
-2. **Bound the work before the queue.** Break `enqueueTileFeatures` intake
-   and `createBuildingBuildContextTemplate` into cancellable units. Keep the
-   existing per-tile preparation cache. Compute immutable bounds once and
-   profile [featureLocalBounds](../../website/station-3d/core/view-priority.js).
-   The [bounds check](audit.md#nearby-detail-has-its-own-critical-path)
-   eliminated numeric conversion of nested arrays on the sample. Time that
-   change alone. Add parity cases for holes, multipolygons, numeric strings
-   and malformed inputs before relying on it.
-3. **Carry priority through to the draw.** Track age, pixels still missing
+1. **Network contention.** The facade read starts when the mesh request wins
+   admission. Both use the existing scheduler. Check cancellations, support
+   latency and wasted bytes on a delayed link. Keep the join with proposal
+   and facade evidence. Loopback has little network latency to save.
+2. **Remaining long steps.** The face walk yields even inside a large mesh.
+   The per-tile preparation cache still serves replacements.
+   [Bounds](../../website/station-3d/core/view-priority.js) skip nested-array
+   conversion. Inspect the tails of whole-index construction, synchronous
+   feature work-item allocation and individual building stages. Compare
+   loading and travel separately before further splitting.
+3. **Publication delays.** Queueing and subscribing for completion now share
+   one visit. A headless regression test forces an immediate first completion.
+   Track age, pixels still missing
    and time until arrival through assembly, atlas paint and graphics work.
-   When a bucket waits for paint or a shader, try one other ready bucket
-   within the same budget. Bound detached candidates. Collapse superseded
+   The scheduler skips paint waits when another ready bucket is in its
+   search window. Measure whether an active shader wait still monopolizes
+   assembly. Bound detached candidates. Collapse superseded
    assemblies before their first use only when every dependent tile will
    still receive the right completion. Measure bytes rebuilt per changed
    vertex, first visible draw and the slowest bucket holding a tile. Preserve
@@ -152,6 +155,12 @@ bytes during replacement and after a return journey. Reject visible seams,
 lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
+
+The first change passes the existing vehicle or routed rail focus into
+detailed building requests and construction. Only peripheral or hidden work
+can gain priority within its own tier, by at most 100 m of approach. No new
+tiles are requested. Test this on curves and reversals. The straight walking
+diagnostic has no travel focus and cannot establish a predictive benefit.
 
 Use the [historical techniques](audit.md#lessons-from-games-and-large-worlds)
 to extend the existing view corridor. For each visible or predicted block,

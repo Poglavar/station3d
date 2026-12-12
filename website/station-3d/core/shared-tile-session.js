@@ -542,6 +542,7 @@ class SharedTileSource {
                 observerZ: this.focusZ,
                 headingDeg: this.viewHeadingDeg,
                 fovDeg: this.viewFovDeg,
+                travelFocus: this.travelFocus,
             },
         ));
     }
@@ -561,6 +562,7 @@ class SharedTileSource {
     subscribe(subscriber) {
         if (this.aborted) return () => {};
         const safeSubscriber = {
+            onRequest: subscriber && subscriber.onRequest,
             onFetch: subscriber && subscriber.onFetch,
             onEvict: subscriber && subscriber.onEvict,
             onBuildFailure: subscriber && subscriber.onBuildFailure,
@@ -655,6 +657,10 @@ class SharedTileSource {
                             if (!hold.admits(sequence, tileKey)) return FRAME_CHUNK_DEFER_ITEM;
                         }
                         try {
+                            if (subscriber.onRequest) {
+                                return notifySubscriber(subscriber, 'onFetch', entry.features, tileKey,
+                                    entry.requestController?.signal);
+                            }
                             return notifySubscriber(subscriber, 'onFetch', entry.features, tileKey);
                         } finally {
                             // Source admission waits for the bounded callback,
@@ -761,6 +767,7 @@ class SharedTileSource {
     ensureAround(localX, localZ, view = null) {
         if (this.aborted) return;
         if (!this.fetchController || this.fetchController.signal.aborted) return;
+        this.travelFocus = view?.travelFocus ?? null;
         const previousSupportX = this.supportX;
         const previousSupportZ = this.supportZ;
         const hadSupportFocus = this.hasSupportFocus;
@@ -1081,6 +1088,8 @@ class SharedTileSource {
             // Subscriber/build failures are recorded by deliverTile and
             // retain their fetched payload for a build-only retry.
             if (entry.status === 'retrying' && Array.isArray(entry.features)) return;
+            // Discard any optional dependency started with this request too.
+            entry.requestController?.abort();
             this.tiles.delete(tileKey);
             if (!this.aborted) this.recordFailure(tileKey, 'fetch', err);
         };
@@ -1089,9 +1098,19 @@ class SharedTileSource {
                 || this.tiles.get(tileKey) !== entry || entry.requestController.signal.aborted) {
                 throw new DOMException('Tile request cancelled before loading', 'AbortError');
             }
-            return this.loadPayload
+            const payload = this.loadPayload
                 ? this.loadPayload({ bbox, tileKey, signal: entry.requestController.signal, loadLive })
                 : loadLive();
+            // Start independent reads only once a tile has won a network
+            // slot. The synchronous hook may schedule work but must not join
+            // it here. Delivery releases the parent slot before subscribers
+            // await dependencies. A source may predate any of its subscribers.
+            for (const subscriber of this.subscribers) {
+                if (subscriber.onRequest) {
+                    notifySubscriber(subscriber, 'onRequest', tileKey, entry.requestController.signal);
+                }
+            }
+            return payload;
         })
             .then((data) => {
                 // Body consumption/decoding is complete. Delivery retains a
@@ -1485,7 +1504,10 @@ export function createSharedTileSession({
             }
             return FRAME_CHUNK_REPEAT_ITEM;
         }, {
-            maxItemsPerFrame: 1,
+            // Repeating a cheap scan used to end the entire queue flush.
+            // Check the shared deadline after every step and rotate to the
+            // next response after at most four, even on a very fast host.
+            maxItemsPerFrame: 4,
             describeItem: describe ? () => describe : null,
         });
         request.decodeJob = job;

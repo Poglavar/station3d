@@ -10,6 +10,7 @@ import {
 import {
     createFeatureCollectionJsonParseTask,
 } from '../core/cooperative-feature-collection-json.js';
+import { noteFrameChunkObserver, resetFrameChunkObserver } from '../core/frame-chunk-queue.js';
 import {
     _resetWorldReady,
     beginWorldBuild,
@@ -549,6 +550,86 @@ test('a source can decode large JSON through a resumable frame task', async () =
         controller.abort();
         session.abort();
         globalThis.fetch = originalFetch;
+    }
+});
+
+test('a changing travel focus reranks the same pending tiles without moving support', () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 0, anchorLon: 0, fetchController: controller });
+    try {
+        const source = session.getSource({
+            key: 'predicted', ring: 2, tileM: 100, prioritizeByView: true,
+            loadPayload: async () => ({ features: [] }),
+        });
+        const score = tx => source.tileViewPriority({ tx, tz: 0 }).score;
+        source.ensureAround(50, 50, { headingDeg: 0, travelFocus: { x: 220, z: 50 } });
+        const keys = [...source.tiles.keys()];
+        const support = score(0);
+        assert.ok(score(2) > score(-2));
+        source.ensureAround(50, 50, { headingDeg: 0, travelFocus: { x: -120, z: 50 } });
+        assert.ok(score(-2) > score(2));
+        assert.equal(score(0), support);
+        source.ensureAround(50, 50, { headingDeg: 0 });
+        assert.equal(score(-2), score(2));
+        assert.deepEqual([...source.tiles.keys()], keys);
+    } finally {
+        controller.abort();
+        session.abort();
+    }
+});
+
+test('moving decode shares cheap steps, checks time after each step and rotates responses', async () => {
+    const saved = {
+        fetch: globalThis.fetch, performance: globalThis.performance,
+        requestAnimationFrame: globalThis.requestAnimationFrame,
+        cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    };
+    const pending = new Map(), turns = [], delivered = [];
+    let ms = 0, id = 0, frame = 0;
+    globalThis.performance = { now: () => ms };
+    globalThis.requestAnimationFrame = fn => { pending.set(++id, fn); return id; };
+    globalThis.cancelAnimationFrame = key => pending.delete(key);
+    globalThis.fetch = async url => ({ ok: true, text: async () => url });
+    resetFrameChunkObserver();
+    const session = createSharedTileSession({
+        anchorLat: 0, anchorLon: 0, fetchController: new AbortController(),
+    });
+    try {
+        for (const key of ['first', 'second']) {
+            const source = session.getSource({
+                key, url: () => key, ring: 0,
+                createTextDecodeTask(text) {
+                    let step = 0;
+                    return { step() {
+                        turns.push({ frame, text, step: ++step });
+                        if (step === 5) ms += 10;
+                        return { done: step === 12, result: { features: [text] } };
+                    } };
+                },
+            });
+            source.subscribe({ onFetch: rows => delivered.push(...rows) });
+            source.ensureAround(0, 0);
+        }
+        for (frame = 1; frame <= 20 && delivered.length < 2; frame++) {
+            await new Promise(resolve => setImmediate(resolve));
+            ms = frame * 16;
+            noteFrameChunkObserver(frame * 0.1, 0);
+            const batch = [...pending.values()];
+            pending.clear();
+            for (const callback of batch) callback(ms);
+        }
+        assert.deepEqual(delivered.sort(), ['first', 'second']);
+        assert.equal(turns.length, 24);
+        const firstFrame = turns.filter(t => t.frame === turns[0].frame);
+        assert.equal(firstFrame.length, 4);
+        assert.notEqual(turns[4].text, turns[0].text, 'another response gets the next turn');
+        for (const slow of turns.filter(t => t.step === 5)) {
+            assert.equal(turns.filter(t => t.frame === slow.frame).at(-1), slow);
+        }
+    } finally {
+        session.abort();
+        Object.assign(globalThis, saved);
+        resetFrameChunkObserver();
     }
 });
 

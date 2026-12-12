@@ -35,6 +35,23 @@ function clamp01(value) {
     return Math.max(0, Math.min(1, numeric));
 }
 
+// Each request signal identifies one generation, even on a rapid return to
+// the same tile. Late subscribers and build-only retries can have no request
+// to join. In that case fetch on demand, as for the original delivery path.
+export function createTileFacadeReads(fetchTile, sessionSignal) {
+    const reads = new WeakMap();
+    return (tileKey, requestSignal) => {
+        if (!requestSignal) return fetchTile(tileKey, sessionSignal);
+        let read = reads.get(requestSignal);
+        if (!read) {
+            const signal = AbortSignal.any([requestSignal, sessionSignal]);
+            read = fetchTile(tileKey, signal);
+            reads.set(requestSignal, read);
+        }
+        return read;
+    };
+}
+
 /**
  * Fetches the facades of one bbox. The table is still being built, so an empty
  * collection is a normal answer — callers fall back to local geometry per building.

@@ -1,7 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { fetchStreetFacingFacades } from '../world/street-facing.js';
+import { createTileFacadeReads, fetchStreetFacingFacades } from '../world/street-facing.js';
+import { createSharedTileSession } from '../core/shared-tile-session.js';
+
+test('facade read overlaps the admitted mesh and is reused until eviction or a retry', async () => {
+    const controller = new AbortController(), layer = new AbortController();
+    const session = createSharedTileSession({
+        anchorLat: 0, anchorLon: 0, fetchController: controller, maxConcurrentRequests: 1,
+    });
+    const meshes = [], starts = [], delivered = [];
+    const read = createTileFacadeReads((key, signal) => {
+        starts.push({ key, signal });
+        return Promise.resolve([key]);
+    }, layer.signal);
+    const next = () => new Promise(resolve => setImmediate(resolve));
+    try {
+        const source = session.getSource({
+            key: 'detail', ring: 0, keepRing: 0, tileM: 100,
+            loadPayload: () => new Promise(resolve => meshes.push(resolve)),
+        });
+        const complete = Promise.withResolvers();
+        source.subscribe({
+            onRequest: (key, signal) => { read(key, signal); },
+            onFetch: async (features, key, signal) => {
+                delivered.push(...await read(key, signal));
+                complete.resolve();
+            },
+        });
+        source.ensureAround(0, 0);
+        await next();
+        assert.equal(meshes.length, 1);
+        assert.equal(starts.length, 1, 'did not wait for mesh response');
+        source.ensureAround(500, 0);
+        assert.ok(starts[0].signal.aborted);
+        meshes[0]({ features: [] });
+        await next();
+        assert.equal(starts.length, 2);
+        meshes[1]({ features: [] });
+        await complete.promise;
+        assert.deepEqual(delivered, ['5_0']);
+        assert.equal(starts.length, 2, 'delivery joins the existing read');
+        const retry = new AbortController();
+        await read('5_0', retry.signal);
+        assert.equal(starts.length, 3, 'a new generation can retry the same bbox');
+        layer.abort();
+        assert.ok(starts[2].signal.aborted);
+        assert.deepEqual(await read('late'), ['late']);
+    } finally {
+        controller.abort();
+        session.abort();
+    }
+});
 
 test('street-facing data uses the bounded support lane needed by its parent building tile', async () => {
     const originalFetch = globalThis.fetch;

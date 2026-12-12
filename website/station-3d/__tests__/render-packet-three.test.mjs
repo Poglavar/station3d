@@ -142,6 +142,25 @@ test('cancelled upload disposes created geometry exactly once', () => {
     material.dispose();
 });
 
+test('far geometry splits by backing bytes before the instance limit and accounts for each batch', () => {
+    const source = packet();
+    source.primitives.splice(1, 0, largePacket().primitives[0]);
+    // Keep distinct identities so the two small neighbours cannot be lost.
+    source.primitives[1].entityRanges[0].entityId = 'large';
+    const material = new THREE.MeshBasicMaterial();
+    const task = createFarBuildingPacketUploadTask(source, {
+        material, replacementKey: 'far-buildings:0_0', chunkSize: 32,
+    });
+    try {
+        for (let i = 0; i < 200 && !task.done; i++) task.step(1);
+        assert.ok(task.done);
+        assert.deepEqual(task.root.children.map(batch => batch.userData.objectIdsByBatchId),
+            [['a'], ['large'], ['b']]);
+        assert.deepEqual(estimateFarBuildingUploadBytes(source, 32),
+            estimateFarBuildingUploadBytes(source, 1));
+    } finally { task.dispose(); material.dispose(); }
+});
+
 test('far-building upload is primitive-bounded and batches picking identities', () => {
     const source = packet();
     source.compilerId = 'far-buildings';

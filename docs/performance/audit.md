@@ -1,11 +1,114 @@
 # Station3D performance audit
 
-This audit covers `main` at `5aa5c2e` (package version 1.1.1). See the
-[order of work](next-steps.md#order-of-work) and the
-[building measurements](../../performance/station3d/building-stream-2026-12-12.summary.json).
-The older captures and failed comparisons below retain their original scope.
+The [delivery comparison](../../performance/station3d/building-delivery-2026-12-12.summary.json)
+uses the implementation following the [1.1.1 baseline](../../performance/station3d/building-stream-2026-12-12.summary.json).
+See the [remaining work](next-steps.md#order-of-work). The baseline analysis
+and older failed comparisons below retain their original scope.
 
 ## Verdict
+
+**More of the street appears early, and the skyline can fill in while moving.**
+The table compares the original engine with the working sources identified
+by hash in the [receipt](../../performance/station3d/building-delivery-2026-12-12.summary.json).
+Two headed Chrome runs per build alternated in baseline, candidate, candidate,
+baseline order. Both layers used the same recorded inputs, high quality,
+960 × 540 DPR 1 and a straight 45 m walk at 5 m/s. The four observer tiles
+had to own detail before motion began. The isolated renderer ran at about
+120 Hz. Both builds eventually owned 47 detail and 12 distant tiles, with
+1,286 buildings counted and 1,388 parser steps. No tile remained pending.
+
+| Moving comparison | Original | Updated |
+| --- | ---: | ---: |
+| First detailed tile, frame from start | 68–69 | 33–38 |
+| Four observer tiles ready, frame from start | 103–104 | 68–73 |
+| Detail tiles owned after 2 seconds of movement | 16–17 | 23–27 |
+| Detail tiles owned after 4 seconds | 32–34 | 37 |
+| All 47 detail tiles, seconds after reveal | 5.49–5.70 | 4.94–5.22 |
+| Distant tiles published before stopping | 0 | 12 |
+| All 12 distant tiles, seconds after reveal | 16.52–16.54 | 6.44–6.45 |
+| Peak distant geometry bytes per observed frame | 469,800 | 104,214 |
+| Frame interval p95 during movement | 10.4–10.7 ms | 10.4–10.5 ms |
+| Frame interval p99 during movement | 17.3–17.6 ms | 12.1–13.0 ms |
+| Worst interval during movement | 26.9 ms | 25.9 ms |
+
+**Did the image settle sooner?** In two separate pairs of headed readback
+runs, late colour changes fell by **29.6–34.7% at eye level** and
+**42.2–47.7% at 45 m height**. The first view starts with only about 3,100
+of 518,400 pixels changing. At each height the probe compared six poses from
+0 to 8 seconds with the same poses after drain, counted changes of at least
+eight levels in any RGB channel and integrated the counts by trapezoids.
+Consecutive settled renders agreed. This measures a sampled visual difference,
+including late texture changes. It cannot certify coverage by object, depth or
+appearance parity across builds.
+
+**The remaining bottleneck is publication.** The median gap between starting
+mesh and facade reads fell from 40–43 frames to zero. Synchronous intake p95
+fell from 14.3–19.1 ms to 4.4–4.7 ms, with the newly scheduled preparation
+steps measured separately at 0.3–0.4 ms p95. Earlier arrivals also built up
+behind assembly. The p95 wait from aggregate queueing to ownership rose
+from **45–52 to 92–124 frames**. Mesh-request-to-detail p95 was mixed
+(130–136 versus 135–169 frames). More work is visible early, but individual
+tiles can wait longer. The updated moving runs still pinned about 541 MiB in
+58 facade pages and made 293–299 page updates. Check the last outstanding
+bucket of each visible tile and the cost of updating live pages before
+increasing concurrency.
+
+**Startup wall time remains inconclusive.** One updated walk took 1.47 s
+to the four-tile gate versus 1.26 s for its control. The other took 1.16 s
+versus 1.23 s. A stationary comparison reached all 45 detail tiles in frame
+630 versus 795 and all nine distant tiles in 649 versus 1,268. Its gate
+took 1.34 s versus 1.22 s. Loading still had long steps, including 65.5 ms
+labelled wall colour noise and 115.1 ms labelled facade surface grouping.
+Investigate these with a CPU trace. A stage label alone cannot distinguish
+engine cost from a host stall.
+
+These are diagnostics. Host probes varied beyond the contention threshold,
+the fixture uses flat ground, and the entire simulation does not compete for
+frame time here. The receipt preserves headless experiments and intermediate
+failures separately. Keep the existing cross-mode gates, including the
+complete-source walk and rail controls, before accepting a release claim.
+
+A separate clean-consumer check installed and vendored the packed engine.
+The first attempt faced outside recorded road and building coverage. At the
+recorded heading the walk opened with terrain and roads, travelled 49 m,
+loaded 47 detail and 12 distant tiles and settled with no failed or pending
+work. Optional photographs and a voice manifest were unavailable. This check
+establishes that the package works on that short route.
+
+### Implementation
+
+The shared parser can advance four steps per turn, checking time after each
+one. On the synthetic nine-tile input it completed the same 702 parser visits
+in **186 frames instead of 708** at each simulated speed and refresh rate.
+The clock assigns zero cost to a step. This measures scheduling overhead.
+
+Independent street-facing reads start with the admitted mesh. A request
+generation shares one read, with cancellation on eviction or layer shutdown.
+The proposal decision and facade evidence still gate construction. Streamed
+topology preparation now uses the near queue and yields every eight features
+or 128 mesh faces, with separate whole-index steps. Static construction runs
+the same preparation synchronously. Bounds skip nested-array conversion.
+
+The detail assembly queue checks up to twelve entries against the current
+view, skips paint waits and gives every fourth choice to the oldest ready
+entry. The existing single-upload cap stays in place. Enqueuing a tile's
+aggregates and registering its completion now share one visit. A deterministic
+reproduction showed an intervening frame could otherwise lose the first
+completion and leave the tile waiting for the whole queue to drain.
+
+First distant uploads can progress during motion. Replacements with a live
+predecessor can wait. Interactive detached prewarm allows at most one
+background batch per renderer per frame and checks prior upload time and
+bytes. The batch builder stops at 32 instances or 128 KiB of geometry,
+allowing a larger indivisible building alone. These limits exclude driver
+overhead and textures. Terrain retries include interrupted jobs even when a
+change affects only another region. Shader waits release their queue share.
+
+### Baseline at `5aa5c2e`
+
+The following diagnostic sections through the historical techniques describe
+the original code. The policy and pixel experiments used hardware-accelerated
+headless Chrome. The four combined baseline runs used headed Chrome.
 
 **Start with decode and the nearest visible street.** The shared decoder can
 spend hundreds of frames yielding between tiny batches. Finished detail waits

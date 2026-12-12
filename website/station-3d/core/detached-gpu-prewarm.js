@@ -18,6 +18,22 @@ const LOADING_UPLOAD_BYTES = 2 * 1024 * 1024;
 const LOADING_UPLOAD_BATCHES = 16;
 const LOADING_UPLOAD_MS = 4;
 
+// Interactive background geometry shares a renderer with near support. Give
+// prior uploads first claim, then allow at most one background batch per
+// frame. Foreground producers keep their own deadlines and never wait here.
+function interactiveUploadBudget(state) {
+    const frame = getFrameChunkSequence();
+    if (state.interactiveUploads?.frame !== frame) {
+        state.interactiveUploads = { frame, bytes: 0, ms: 0, background: false };
+    }
+    return state.interactiveUploads;
+}
+
+function backgroundUploadFits(budget, bytes) {
+    return !budget.background && budget.ms < 1
+        && (!budget.bytes || budget.bytes + bytes <= 256 * 1024);
+}
+
 function loadingUploadBudget(state) {
     const frame = getFrameChunkSequence();
     if (state.loadingUploads?.frame !== frame) {
@@ -439,6 +455,7 @@ export function* prewarmDetachedObject(root, {
     sliceMs = DEFAULT_SLICE_MS,
     uploadGeometry = true,
     uploadBatchedGeometry = false,
+    backgroundUpload = false,
     prewarmShaders = true,
     prewarmTextures = true,
 } = {}) {
@@ -598,8 +615,21 @@ export function* prewarmDetachedObject(root, {
                     && (!loadingBudget.batches || loadingBudget.bytes + bytes <= LOADING_UPLOAD_BYTES)) break;
                 yield { phase: `${label}:geometry-budget`, deferFrame: true };
             }
+            let interactive = null;
+            if (asyncShaders && !isWorldBuilding()) {
+                interactive = interactiveUploadBudget(prewarmed);
+                while (backgroundUpload && !backgroundUploadFits(interactive, bytes)) {
+                    yield { phase: `${label}:geometry-budget`, deferFrame: true };
+                    interactive = interactiveUploadBudget(prewarmed);
+                }
+            }
             const uploadStarted = nowMs();
             renderOffscreenBatch(renderer, prewarmScene, prewarmCamera, batch, renderTarget);
+            if (interactive) {
+                interactive.bytes += bytes;
+                interactive.ms += nowMs() - uploadStarted;
+                if (backgroundUpload) interactive.background = true;
+            }
             if (loadingBudget) {
                 loadingBudget.bytes += bytes;
                 loadingBudget.batches++;

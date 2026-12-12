@@ -104,6 +104,32 @@ test('tile bounds and GeoJSON feature bounds use matching local axes', () => {
     });
 });
 
+test('feature bounds recurse through nested arrays without coercing them as coordinates', () => {
+    const hostileNestedArray = [];
+    Object.defineProperty(hostileNestedArray, Symbol.toPrimitive, {
+        value() {
+            throw new Error('nested arrays must not be coerced');
+        },
+    });
+    const feature = {
+        geometry: {
+            type: 'MultiPolygon',
+            coordinates: [
+                hostileNestedArray,
+                [[['16.0002', '45.0003', 12], [16.0001, 45.0001]]],
+                [],
+                [null, ['not-a-coordinate']],
+            ],
+        },
+    };
+
+    assert.deepEqual(featureLocalBounds(feature, 45, 16), featureLocalBounds({
+        geometry: {
+            coordinates: [[[['16.0002', '45.0003', 12], [16.0001, 45.0001]]]],
+        },
+    }, 45, 16));
+});
+
 test('horizontal FOV expands on a landscape viewport', () => {
     const horizontal = horizontalFovDeg(60, 16 / 9);
     assert.ok(horizontal > 90 && horizontal < 100);
@@ -131,6 +157,23 @@ test('camera view heading includes drag-look and rear-cab direction', () => {
         cameraMode: 'rear',
         walkMode: true,
     }), 20);
+});
+
+test('a route or velocity focus only breaks offscreen ties within the same tier', () => {
+    const east = square(140, 0), west = square(-140, 0);
+    const view = { headingDeg: 0 };
+    const turn = { ...view, travelFocus: { x: 140, z: 0 } };
+    const reverse = { ...view, travelFocus: { x: -140, z: 0 } };
+    assert.equal(viewPriorityScore(east, view), viewPriorityScore(west, view));
+    assert.ok(viewPriorityScore(east, turn) > viewPriorityScore(west, turn));
+    assert.ok(viewPriorityScore(east, reverse) < viewPriorityScore(west, reverse));
+    assert.equal(classifyViewPriority(east, turn).tier, 'peripheral');
+    for (const bounds of [square(0, 0), square(0, -250)]) {
+        assert.deepEqual(classifyViewPriority(bounds, turn), classifyViewPriority(bounds, view));
+        assert.ok(viewPriorityScore(bounds, view) > viewPriorityScore(east, turn));
+    }
+    assert.equal(viewPriorityScore(east, { ...view, travelFocus: { x: NaN, z: 0 } }),
+        viewPriorityScore(east, view));
 });
 
 test('world streaming compiles fetch, build, and cancellation from view priority', async () => {

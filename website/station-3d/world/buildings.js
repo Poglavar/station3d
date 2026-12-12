@@ -57,7 +57,8 @@ import {
     FRAME_CHUNK_REPEAT_ITEM,
     getFrameChunkWorkMotionState,
 } from '../core/frame-chunk-queue.js';
-import { buildingAggregateDrainPolicy } from '../core/building-aggregate-drain-policy.js';
+import { buildingAggregateDrainPolicy, promoteReadyBuildingBucket } from '../core/building-aggregate-drain-policy.js';
+import { startupTrace } from '../core/startup-trace.js';
 import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
 import {
     advanceRoadFormationDependency,
@@ -134,6 +135,7 @@ import {
 import { restoreFacadeTopologyCache } from '../core/facade-topology-cache.js';
 import {
     fetchStreetFacingFacades,
+    createTileFacadeReads,
     buildStreetFacingIndex,
     classifyStreetFacingSurface,
 } from './street-facing.js';
@@ -483,6 +485,7 @@ let currentBuildLocalX = 0;
 let currentBuildLocalZ = 0;
 let currentBuildViewHeadingDeg = Number.NaN;
 let currentBuildViewFovDeg = 90;
+let currentBuildTravelFocus = null;
 let staticBuildToken = 0;
 let staticBuildJob = null;
 // Advanced by the late proposal-mask sweep. A contact-AO task owns the revision
@@ -4126,7 +4129,13 @@ function registerBuildingFootprint(
     buildingFootprintIndex.set(objectId, footprint);
 }
 
-function createBuildingBuildContextTemplate(
+function finishBuildingPreparation(steps) {
+    let result;
+    do { result = steps.next(); } while (!result.done);
+    return result.value;
+}
+
+function* prepareBuildingContextTemplate(
     features = [],
     aLat = anchorLat,
     aLon = anchorLon,
@@ -4144,17 +4153,22 @@ function createBuildingBuildContextTemplate(
             buildingPipelineForFeature(feature?.properties, BUILDING_SOURCE) === PIPELINE_MESH
         ))
         : [];
-    const boundaryFaces = meshFeatures.length > 0
-        ? collectFacadeBoundaryFaces(meshFeatures, aLat, aLon, facadeObjectKeys, wallFaces)
-        : [];
+    const boundaryFaces = yield* collectFacadeBoundaryFaces(
+        meshFeatures, aLat, aLon, facadeObjectKeys, wallFaces,
+    );
+    yield 'facade-boundaries';
+    const sharedWallIndex = buildSharedWallIndex(wallFaces);
+    yield 'shared-walls';
+    const streetFacingIndex = buildStreetFacingIndex(streetFacingFeatures, aLat, aLon);
+    yield 'street-facing';
     return {
         // Every wall in the tile, by plane — so a building can tell whether the wall
         // it is about to paint is one another building already models taller.
-        sharedWallIndex: buildSharedWallIndex(wallFaces),
+        sharedWallIndex,
         facadeObjectKeys,
         // The shared answer (public.facade_street) and the local geometric fallback for
         // the buildings it has no row for yet. See classifyFacadeExposure().
-        streetFacingIndex: buildStreetFacingIndex(streetFacingFeatures, aLat, aLon),
+        streetFacingIndex,
         facadeExposureIndex: buildFacadeExposureIndex(boundaryFaces),
     };
 }
@@ -4172,12 +4186,12 @@ function createBuildingBuildContext(
     // generation-owned registries/contribution buffers again. Recomputing the
     // indexes during a ride measured 50-62 ms in rebuildDrain three frames in a
     // row, even though the previous complete visual generation stayed visible.
-    const immutable = template || createBuildingBuildContextTemplate(
+    const immutable = template || finishBuildingPreparation(prepareBuildingContextTemplate(
         features,
         aLat,
         aLon,
         streetFacingFeatures,
-    );
+    ));
     return {
         ...immutable,
         wallFaceRegistry: new Set(),
@@ -4364,7 +4378,8 @@ function registerBuildingEntityTree(root, feature, fallbackSource = null) {
     }
 }
 
-function setBuildFocus(localX, localZ, viewHeadingDeg = Number.NaN, viewFovDeg = 90) {
+function setBuildFocus(localX, localZ, viewHeadingDeg = Number.NaN, viewFovDeg = 90, travelFocus = null) {
+    currentBuildTravelFocus = travelFocus;
     currentBuildLocalX = Number.isFinite(localX) ? localX : 0;
     currentBuildLocalZ = Number.isFinite(localZ) ? localZ : 0;
     currentBuildViewHeadingDeg = Number.isFinite(Number(viewHeadingDeg))
@@ -4381,6 +4396,7 @@ function currentBuildingView() {
         observerZ: currentBuildLocalZ,
         headingDeg: currentBuildViewHeadingDeg,
         fovDeg: currentBuildViewFovDeg,
+        travelFocus: currentBuildTravelFocus,
     };
 }
 
@@ -4694,11 +4710,13 @@ function describeVerticalWallFace(verts, { tolerant = false } = {}) {
 // Recover each building's footprint boundary from its ground-touching GDI
 // wall faces. The resulting index is built once per fetched batch; individual
 // window cells never repeat this work.
-function collectFacadeBoundaryFaces(features, aLat, aLon, objectKeys, allWallFaces = null) {
+function* collectFacadeBoundaryFaces(features, aLat, aLon, objectKeys, allWallFaces = null) {
     const boundaryFaces = [];
     const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(aLat * DEG_TO_RAD);
     const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
+    let facesSinceYield = 0;
     for (let featureIndex = 0; featureIndex < features.length; featureIndex++) {
+        if (featureIndex && featureIndex % 8 === 0) yield 'facade-features';
         const feature = features[featureIndex];
         if (!feature || typeof feature !== 'object') continue;
         const properties = feature.properties || {};
@@ -4715,6 +4733,10 @@ function collectFacadeBoundaryFaces(features, aLat, aLon, objectKeys, allWallFac
         const zMin = properties.z_min || 0;
         const fallbackWallTriangles = [];
         for (const polygonCoords of geometry.coordinates || []) {
+            if (++facesSinceYield > 128) {
+                facesSinceYield = 1;
+                yield 'facade-faces';
+            }
             const verts = localizeGdiFace(
                 polygonCoords,
                 zMin,
@@ -7589,6 +7611,21 @@ function pendingOvertureBucketCount() {
     return pendingOvertureBuckets.length - pendingOvertureBucketHead;
 }
 
+function awaitingFacadePaint(descriptor) {
+    const page = facadeAtlasPageByMaterial.get(descriptor?.material);
+    return page?.paintFailed || page?.paintQueued || page?.pendingPaints?.length > 0;
+}
+
+function aggregatePriority(bucketKey) {
+    const descriptor = overtureBucketDescriptors.get(bucketKey);
+    if (awaitingFacadePaint(descriptor)) return null;
+    const focus = descriptor?.pendingFocus;
+    if (!focus) return 0;
+    return buildingTileBuildPriority(classifyViewPriority(focus.bounds, currentBuildingView()).score, {
+        initialNear: initialNearTileKeys.has(focus.tileKey),
+    });
+}
+
 function getBuildingAggregatePipelineSnapshot() {
     return {
         pendingBuckets: pendingOvertureBucketCount(),
@@ -7651,6 +7688,9 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                 break;
             }
             if (!activeOvertureAssembly) {
+                if (frameBudgetMs !== Infinity && pendingOvertureBucketCount() > 1) {
+                    promoteReadyBuildingBucket(pendingOvertureBuckets, pendingOvertureBucketHead, aggregatePriority);
+                }
                 const bucketKey = pendingOvertureBuckets[pendingOvertureBucketHead];
                 pendingOvertureBucketHead += 1;
                 pendingOvertureBucketSet.delete(bucketKey);
@@ -7659,8 +7699,7 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                     settled.push(bucketKey);
                     continue;
                 }
-                const atlasPage = facadeAtlasPageByMaterial.get(descriptor.material);
-                if (atlasPage?.paintFailed || atlasPage?.paintQueued || atlasPage?.pendingPaints?.length > 0) {
+                if (awaitingFacadePaint(descriptor)) {
                     // The previous complete aggregate remains visible until the exact
                     // pixels for this page have been painted and initialized on the
                     // GPU. Requeue once and let the delivery queue make progress; do
@@ -7668,6 +7707,7 @@ function assembleOvertureBuckets({ frameBudgetMs = Infinity, maxUploads = Infini
                     queueOvertureBucket(bucketKey);
                     break;
                 }
+                descriptor.pendingFocus = null;
                 const active = {
                     bucketKey,
                     stepCalls: 0,
@@ -7860,6 +7900,19 @@ function queueTileAggregates(tileKey) {
     aggregateWaste.regionQueued += bucketKeys.size;
     aggregateWaste.actuallyDirty += changed.length;
     if (changed.length === 0) return null;
+    // The last contributing tile can be much closer than the centre of its
+    // region. Retain its bounds until assembly starts, and score against the
+    // current camera so a turn can redirect an already queued upload.
+    const [tx, tz] = String(tileKey).split('_').map(Number);
+    if (Number.isFinite(tx) && Number.isFinite(tz)) {
+        const focus = { tileKey, bounds: tileLocalBounds(tx, tz, DETAILED_BUILDING_TILE_M) };
+        for (const key of changed) {
+            const descriptor = overtureBucketDescriptors.get(key);
+            if (descriptor && !initialNearTileKeys.has(descriptor.pendingFocus?.tileKey)) {
+                descriptor.pendingFocus = focus;
+            }
+        }
+    }
     queueOvertureBuckets(changed);
     return new Set(changed);
 }
@@ -8907,7 +8960,6 @@ function createBuildingTileFinalizationWorkItem({
         : null;
     let stageIndex = 0;
     let done = false;
-    let awaitedBuckets = null;
     let lastPhase = 'tile-wait';
     let contactAoTask = null;
     const stages = [
@@ -8935,12 +8987,13 @@ function createBuildingTileFinalizationWorkItem({
             run: () => publishTileVisualReplacementAggregates(tileKey),
         },
         {
-            label: 'tile-aggregate-queue',
-            run: () => { awaitedBuckets = queueTileAggregates(tileKey); },
-        },
-        {
             label: 'tile-coverage-gate',
             run: () => {
+                // Register in the same visit. If the time slice ends between
+                // these calls, a ready bucket can publish before its waiter
+                // exists and delay this tile until the entire queue empties.
+                const awaitedBuckets = queueTileAggregates(tileKey);
+                if (startupTrace.enabled) startupTrace.tileEvent('aggregate-queued', 'buildings', tileKey);
                 aggregateGate.await(tileKey, awaitedBuckets, () => {
                     const replacement = finishTileVisualReplacement(tileKey);
                     publishDetailedTile(
@@ -8953,6 +9006,7 @@ function createBuildingTileFinalizationWorkItem({
                     // signal ran in the next finalization stage and revealed
                     // GTA while these four observer tiles were still LOD1.
                     noteInitialNearTileReady(tileKey);
+                    if (startupTrace.enabled) startupTrace.tileEvent('detail-published', 'buildings', tileKey);
                 });
             },
         },
@@ -9687,12 +9741,12 @@ function cancelAllTileBuildJobs() {
 
 // The shared street-facing facades of one building tile, fetched over the same bbox the
 // tile source used for its buildings, so both are keyed on the same object_ids.
-function fetchTileStreetFacing(tileKey) {
+function fetchTileStreetFacing(tileKey, signal) {
     const [tx, tz] = String(tileKey).split('_').map(Number);
     if (!Number.isFinite(tx) || !Number.isFinite(tz)) return Promise.resolve([]);
     return fetchStreetFacing(
         tileBbox(tx, tz, anchorLat, anchorLon, DETAILED_BUILDING_TILE_M),
-        streetFacingFetchController ? streetFacingFetchController.signal : undefined,
+        signal,
         () => classifyViewPriority(
             tileLocalBounds(tx, tz, DETAILED_BUILDING_TILE_M),
             currentBuildingView(),
@@ -9745,6 +9799,47 @@ export function setProposalBuildingMeshesVisible(visible) {
     }
 }
 
+function* prepareBuildingInput(features, tileKey, streetFacingFeatures) {
+    const safeFeatures = applyProposalCarve(dedupeTwinFeatures(features, (n) => {
+        console.log(`[Station3D] buildings tile ${tileKey}: dropped ${n} duplicate twin object(s)`);
+    })).filter(feature => belongsInBuildingLayer(feature?.properties));
+    const contextFeatures = safeFeatures.filter(
+        feature => !feature?.properties?.__proposalTrackDemolished,
+    );
+    yield 'tile-filter';
+    const contextTemplate = yield* prepareBuildingContextTemplate(
+        contextFeatures, anchorLat, anchorLon, streetFacingFeatures,
+    );
+    return { safeFeatures, contextTemplate };
+}
+
+// Two responses can finish in the same microtask checkpoint. Charge their
+// topology work against the existing near queue before exposing either tile
+// to rebuilds. Only a complete, still-current preparation may enter the cache.
+async function prepareStreamedBuildingTile(tile, tileKey, request) {
+    const steps = prepareBuildingInput(tile.features, tileKey, tile.streetFacingFeatures);
+    let stage = 'tile-filter';
+    let result;
+    const job = buildQueue.enqueue([steps], () => {
+        const next = steps.next();
+        if (!next.done) {
+            stage = next.value;
+            return FRAME_CHUNK_REPEAT_ITEM;
+        }
+        stage = 'facade-exposure';
+        result = next.value;
+    }, {
+        priority: () => tileBuildPriority(tileKey),
+        describeItem: () => stage,
+        onCancel: () => steps.return(),
+    });
+    request.job = job;
+    const { cancelled } = await job.promise;
+    if (cancelled) return false;
+    tile.preparedBuildingInput = result;
+    return true;
+}
+
 function enqueueTileFeatures(
     features,
     tileKey,
@@ -9756,22 +9851,9 @@ function enqueueTileFeatures(
     cancelTileBuildJob(tileKey);
     let prepared = preparationCache?.preparedBuildingInput || null;
     if (!prepared) {
-        const safeFeatures = applyProposalCarve(dedupeTwinFeatures(features, (n) => {
-            console.log(`[Station3D] buildings tile ${tileKey}: dropped ${n} duplicate twin object(s)`);
-        })).filter(feature => belongsInBuildingLayer(feature?.properties));
-        const contextFeatures = safeFeatures.filter(
-            feature => !feature?.properties?.__proposalTrackDemolished,
-        );
-        const contextTemplate = withTileBuildingSource(
-            tileSourceKind,
-            () => createBuildingBuildContextTemplate(
-                contextFeatures,
-                anchorLat,
-                anchorLon,
-                streetFacingFeatures,
-            ),
-        );
-        prepared = { safeFeatures, contextTemplate };
+        prepared = withTileBuildingSource(tileSourceKind, () => finishBuildingPreparation(
+            prepareBuildingInput(features, tileKey, streetFacingFeatures),
+        ));
         if (preparationCache) preparationCache.preparedBuildingInput = prepared;
     }
     const { safeFeatures, contextTemplate } = prepared;
@@ -9936,7 +10018,8 @@ export const buildingsLayer = {
         const viewFovDeg = Number.isFinite(Number(pose?.viewFovDeg))
             ? Number(pose.viewFovDeg)
             : 90;
-        setBuildFocus(local && local.x, local && local.z, viewHeadingDeg, viewFovDeg);
+        const travelFocus = pose?.surfaceStreamingFocus ?? null;
+        setBuildFocus(local && local.x, local && local.z, viewHeadingDeg, viewFovDeg, travelFocus);
         recordLayerFrameMs('buildings:focus', performance.now() - phaseStartedMs);
         phaseStartedMs = performance.now();
         const architectureId = architecturalPresentationKey();
@@ -9968,6 +10051,7 @@ export const buildingsLayer = {
             tileSource.ensureAround(local.x, local.z, {
                 headingDeg: viewHeadingDeg,
                 fovDeg: viewFovDeg,
+                travelFocus,
             });
             recordLayerFrameMs('buildings:tileAround', performance.now() - phaseStartedMs);
             // Build the initial view corridor behind the same loading curtain
@@ -10081,7 +10165,10 @@ function attachBuildingsTileSource(buildingSource, sharedTileSession) {
         ...DETAILED_BUILDING_STREAM_OPTIONS,
     });
     tileSource = source;
+    const streetFacing = createTileFacadeReads(fetchTileStreetFacing, streetFacingFetchController.signal);
+    const preparing = new Map();
     tileSubscription = source.subscribe({
+        onRequest: (tileKey, signal) => { streetFacing(tileKey, signal); },
         // A tile can arrive before the proposals (and so before their carve verdicts) are
         // known. Hold it until they are: building a legacy building the road was about to
         // demolish, then deleting it a moment later, is the flicker this avoids — and for a
@@ -10090,25 +10177,31 @@ function attachBuildingsTileSource(buildingSource, sharedTileSession) {
         // The tile's shared street-facing facades are awaited alongside: they decide
         // which of its walls get windows, and a tile built without them would keep the
         // local-geometry fallback until it is evicted and refetched.
-        onFetch: (features, tileKey) => {
-            return Promise.all([
-                proposalsReady(),
-                fetchTileStreetFacing(tileKey),
-            ])
-                .then(([, streetFacingFeatures]) => {
-                    if (tileSource !== source) return;   // session ended/replaced in flight
-                    const streamedTile = {
-                        features,
-                        streetFacingFeatures,
-                        architectureId: architecturalPresentationKey(),
-                    };
-                    streamedBuildingTiles.set(tileKey, streamedTile);
-                    return enqueueTileFeatures(features, tileKey, streetFacingFeatures, () => {
-                        onCountChanged(buildingsGroup ? buildingsGroup.children.length : 0);
-                    }, null, streamedTile);
-                });
+        onFetch: async (features, tileKey, signal) => {
+            const request = { job: null };
+            const current = () => tileSource === source && !signal?.aborted && preparing.get(tileKey) === request;
+            preparing.set(tileKey, request);
+            try {
+                const [, streetFacingFeatures] = await Promise.all([
+                    proposalsReady(),
+                    streetFacing(tileKey, signal),
+                ]);
+                if (!current()) return;
+                if (startupTrace.enabled) startupTrace.tileEvent('inputs-ready', 'buildings', tileKey);
+                const tile = { features, streetFacingFeatures };
+                if (!await prepareStreamedBuildingTile(tile, tileKey, request) || !current()) return;
+                tile.architectureId = architecturalPresentationKey();
+                streamedBuildingTiles.set(tileKey, tile);
+                return enqueueTileFeatures(features, tileKey, streetFacingFeatures, () => {
+                    onCountChanged(buildingsGroup ? buildingsGroup.children.length : 0);
+                }, null, tile);
+            } finally {
+                if (preparing.get(tileKey) === request) preparing.delete(tileKey);
+            }
         },
         onEvict: (tileKey) => {
+            buildQueue.cancel(preparing.get(tileKey)?.job);
+            preparing.delete(tileKey);
             streamedBuildingTiles.delete(tileKey);
             removeTile(tileKey);
         },

@@ -35,10 +35,12 @@ function paints({ throwOnPaint = false, throwOnUpload = false } = {}) {
     const painted = [];
     const uploaded = [];
     const context = load([
+        'awaitingFacadePaint', 'aggregatePriority',
         'advanceFacadeAtlasPaintPage', 'ensureFacadeAtlasPaintQueue',
         'clearFacadeAtlasSourcePaints', 'queueFacadeAtlasPaint', 'clearFacadeAtlasPaintQueue',
     ], {
         facadeResources: cache, facadeAtlasPaintJob: null, facadeAtlasPaintPages: [],
+        facadeAtlasPageByMaterial: new Map(), overtureBucketDescriptors: new Map(),
         facadeAtlasResources: createOwnedResourceCache({ maxIdleBytes: 0 }),
         facadeAtlasStats: { pageUpdates: 0 }, buildingNowMs: () => 0,
         FRAME_CHUNK_REPEAT_ITEM: Symbol('repeat'),
@@ -56,7 +58,12 @@ function paints({ throwOnPaint = false, throwOnUpload = false } = {}) {
             clear() { for (const job of queued) job.callbacks.onCancel(); },
         },
     });
-    const page = () => ({ pendingPaints: [], paintCursor: 0, paintQueued: false, paintFailed: false, texture: {} });
+    const page = () => {
+        const entry = { pendingPaints: [], paintCursor: 0, paintQueued: false, paintFailed: false, texture: {}, material: {} };
+        context.facadeAtlasPageByMaterial.set(entry.material, entry);
+        context.overtureBucketDescriptors.set(entry, { material: entry.material });
+        return entry;
+    };
     return { cache, material, disposed, context, queued, painted, uploaded, page };
 }
 
@@ -65,11 +72,13 @@ test('a real atlas paint releases its source immediately after drawing, before G
     const page = p.page();
     const image = {};
     p.context.queueFacadeAtlasPaint(page, image, {}, p.material);
+    assert.equal(p.context.aggregatePriority(page), null);
     const pending = page.pendingPaints[0];
     assert.equal(p.cache.snapshot().references, 1);
     p.queued[0].step(page);
     assert.deepEqual(p.painted, [image]);
     assert.deepEqual(p.uploaded, [page.texture]);
+    assert.equal(p.context.aggregatePriority(page), 0);
     assert.equal(pending.image, null, 'the completed queue item must not keep the canvas alive');
     assert.equal(p.cache.snapshot().references, 0);
     p.queued[0].callbacks.onComplete();
@@ -105,13 +114,15 @@ for (const failure of ['cancel', 'paint', 'upload']) {
             assert.equal(page.pendingPaints.length, 0);
             assert.equal(page.paintQueued, false);
             assert.equal(page.paintFailed, true);
+            assert.equal(p.context.aggregatePriority(page), null, 'failed pages cannot be promoted');
+            assert.equal(p.context.awaitingFacadePaint({ material: page.material }), true);
         }
         p.context.clearFacadeAtlasPaintQueue(); // repeated teardown must be harmless
         assert.equal(p.cache.snapshot().references, 0);
         assert.equal(p.cache.trim(), 1);
         assert.equal(p.disposed(), 1);
         assert.equal(p.context.facadeAtlasPaintJob, null);
-        assert.match(source, /if \(atlasPage\?\.paintFailed \|\| atlasPage\?\.paintQueued/);
+        assert.match(source, /if \(awaitingFacadePaint\(descriptor\)\)/);
     });
 }
 
