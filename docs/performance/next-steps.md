@@ -34,7 +34,9 @@ The startup trace now includes inputs ready, aggregate queued, detail
 publication, far packet ready and coarse publication. The focused
 [receipt](../../performance/station3d/building-delivery-2026-12-12.summary.json)
 also measures matched-pose colour changes separately from frame pacing.
-First draw, object identity, depth and the following controls remain open.
+The [publication replay](audit.md#startup-and-nearby-building-publication)
+times decoded delivery through render submission. First visible pixels,
+object identity, depth and the following controls remain open.
 
 - Carry the tile key, content revision, request ID and generation through
   demand, fetch start, response end, decode, dependency waits, preparation,
@@ -126,9 +128,13 @@ aggregates. The comparison measures these together. Isolate their costs next.
    conversion. Inspect the tails of whole-index construction, synchronous
    feature work-item allocation and individual building stages. Compare
    loading and travel separately before further splitting.
-3. **Publication delays.** Queueing and subscribing for completion now share
-   one visit. A headless regression test forces an immediate first completion.
-   Track age, pixels still missing
+3. **Publication delays.** Small meshes now share bounded uploads. Repeat the
+   [comparison](audit.md#startup-and-nearby-building-publication) at a stable
+   30 Hz with a passing host probe. Check early tile counts at equal times
+   from demand and from reveal, plus stationary p99 and bytes per frame.
+   The shader polling trial recorded a frame gap on both final turns while
+   the aggregate queue was empty. Capture the main thread, workers and GPU
+   together before reconsidering it. Track age, pixels still missing
    and time until arrival through assembly, atlas paint and graphics work.
    The scheduler skips paint waits when another ready bucket is in its
    search window. Measure whether an active shader wait still monopolizes
@@ -137,6 +143,13 @@ aggregates. The comparison measures these together. Isolate their costs next.
    still receive the right completion. Measure bytes rebuilt per changed
    vertex, first visible draw and the slowest bucket holding a tile. Preserve
    cross-tile reservations, ownership and masks, support, cuts and selection.
+4. **Startup holds.** Keep road graph subscribers registered before the
+   first ground seal. Replay a warm cache with slow frame callbacks across
+   walk, road and rail. Check the actual release reason, pending observer
+   deliveries, surface support and first rendered pose. Keep route-ahead
+   admission separate. Profile the remaining 188–247 ms tasks near reveal
+   in the packed walk and the earlier 420 ms outlier. Confirm attribution
+   before changing shader or upload policy.
 
 ### 4. Control resident facade cost
 

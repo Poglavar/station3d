@@ -7,6 +7,12 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
+**The [latest walking check](#startup-and-nearby-building-publication) found
+a startup timeout on slower frames.** Registering street lamps alongside
+roads removed that wait. In a separate building-only replay, sharing a
+frame between small meshes and shortening loading slices roughly halved
+the median time from decoded delivery to render submission.
+
 **More of the street appears early, and the skyline can fill in while moving.**
 The table compares the original engine with the working sources identified
 by hash in the [receipt](../../performance/station3d/building-delivery-2026-12-12.summary.json).
@@ -186,6 +192,68 @@ before the gate, reaching it in 2.53 s. The repeat reached it in 1.81 s.
 The cause of that startup outlier remains open. All four runs recorded
 zero post-gate long tasks. The broader acceptance checks still apply.
 
+### Startup and nearby building publication
+
+The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)
+separates two changes. The first pair below isolates subscriber order in
+the packed walk. Both builds already use shorter loading slices and bounded
+mesh publication.
+
+**A late streetlamp subscription could hold the loading screen until timeout.**
+When cached road data arrived before the last deferred layer started, the
+ground generation sealed its inputs. Replaying the four observer tiles to
+street lamps put their road graph entries back into the building state.
+Those callbacks needed the next ground admission, which normally starts
+after reveal. Reveal waited for those same tiles. Street lamps now subscribe
+in the immediate layer pass. The corridor stays behind the existing barrier
+and ground support still has to publish.
+
+| Packed walk, one run per cell | Deferred lamps | Immediate subscription |
+| --- | ---: | ---: |
+| Click to first observed post-render ready state, limited to about 30 Hz | 36.73 s, timeout | 17.68 s, ready |
+| Observer lamp callbacks held behind the barrier | 4 | 0 |
+| Time from building support to curtain opening | 17.73 s | 0.001 s |
+| Click to post-render ready state, native high refresh | 7.89 s | 7.64 s |
+
+Both limited-cadence runs used the same frame callback pacing. Host load
+varied. The packed host can fetch missing data from the provider. The
+timings illustrate this ordering failure, with no general speed guarantee.
+At 4.09 m the close layer still owned the test facade. The frame, mullion
+and storefront transitions remained 1, 2 and 2 pixels wide.
+
+**Small building meshes now share a frame.** The detailed layer can publish
+two meshes within 128 KiB while moving or three within 256 KiB when stopped.
+The existing 2 and 3 ms CPU deadlines still apply. The first mesh can exceed
+the byte allowance alone. The count covers positions, other attributes and
+indices. It estimates geometry submitted for publication, excluding texture
+uploads and any later driver work. During opaque loading the near queue
+gets up to 32 ms, down from 48 ms. The shared scheduler targets 40 ms
+including measured scene work with a 20 ms minimum progress allowance.
+
+Two pairs of fresh headed Chrome processes ran the indexed route above in
+opposite order. All four reached 87 detailed tiles, 3,148 buildings, 832
+stated materials and 90 drained frames. The clock starts at decoded mesh
+delivery to the layer and stops when the main render containing the new
+ownership returns. A tile may be outside the camera view.
+
+| Isolated high-refresh route | Previous | Updated |
+| --- | ---: | ---: |
+| Four observer tiles ready | 1.84–1.92 s | 1.07–1.17 s |
+| Long tasks starting before that gate | 15–17 | 0–1 |
+| Median decoded delivery to render submission | 1.26–1.36 s | 0.61–0.63 s |
+| p95 decoded delivery to render submission | 2.88–2.90 s | 2.11–2.19 s |
+| Median aggregate wait to ownership | 0.89–1.02 s | 0.21–0.27 s |
+| Moving frame interval p95 | 11.2–12.0 ms | 11.7–11.9 ms |
+| Stationary drain frame interval p99 | 11.9–16.2 ms | 15.3–17.3 ms |
+| Last tile after gate | 20.49–20.86 s | 19.69–19.85 s |
+
+No matched run recorded a post-gate long task. The stationary tail grew.
+Host probe p95 ranged from 1.1 to 1.4 times the best sample. Slower
+30 Hz runs failed warmup and showed fewer early tiles in the changed
+build. The receipt retains them, a refresh-rate transition and a discarded
+shader polling experiment with two roughly 90 ms frame gaps. The cause of
+those gaps remains open. Keep the cross-mode and pixel checks below open.
+
 ### Implementation
 
 The shared parser can advance four steps per turn, checking time after each
@@ -202,7 +270,8 @@ the same preparation synchronously. Bounds skip nested-array conversion.
 
 The detail assembly queue checks up to twelve entries against the current
 view, skips paint waits and gives every fourth choice to the oldest ready
-entry. The existing single-upload cap stays in place. Enqueuing a tile's
+entry. The [byte and count limits](#startup-and-nearby-building-publication)
+apply after selection. Enqueuing a tile's
 aggregates and registering its completion now share one visit. A deterministic
 reproduction showed an intervening frame could otherwise lose the first
 completion and leave the tile waiting for the whole queue to drain.
