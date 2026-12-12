@@ -1,0 +1,88 @@
+{
+  "schema": "station3d-building-turn-diagnostic-v1",
+  "performanceAccepted": false,
+  "scope": "Development walk preview only. Independent of the sealed straight walk. Supplemental responses include additional requests from earlier attempts.",
+  "packageSha256": "d3c85b68b05b7a5d0d46823c69f6d54913f70ea97905746218f68bb398897cb4",
+  "lastReportedSession": {
+    "missingHttpRequestsByResource": {
+      "building-facade": {
+        "requests": 13,
+        "distinct": 10
+      },
+      "buildings-mesh": {
+        "requests": 949,
+        "distinct": 57
+      },
+      "street-facing/facades": {
+        "requests": 933,
+        "distinct": 55
+      },
+      "roads": {
+        "requests": 577,
+        "distinct": 33
+      },
+      "roads/curbs": {
+        "requests": 110,
+        "distinct": 4
+      },
+      "roads/labels": {
+        "requests": 83,
+        "distinct": 3
+      }
+    },
+    "distinctMissing": 162,
+    "photoTimestampIgnored": true
+  },
+  "previewSupplement": {
+    "manifestSha256": "bbfffc95455e556283b624e64c9d62804bcb94f68057a29f97c8f5e3a77b91ce",
+    "verifiedHttp200": 178,
+    "uncompressedBytes": 1175530800,
+    "gzipBytes": 136232747,
+    "mesh": {
+      "tiles": 59,
+      "jsonBytes": 1163365588,
+      "gzipBytes": 131263625,
+      "largestTileBytes": 93612248,
+      "featureCount": 4323,
+      "featureBytes": 1163358845,
+      "largestFeatureBytes": 10674830,
+      "materialFeatureCount": 2156,
+      "materialFeatureBytes": 1077870808,
+      "repeatedFeatureCount": 1147,
+      "repeatedFeatureBytes": 488378169
+    },
+    "method": "One response per previously missing key across preview sessions. SHA-256 over exact JSON feature bytes. Repeats count features seen in a previous tile in manifest order. Gzip level 3 per response. No production wire or heap saving inferred."
+  },
+  "headedChrome": {
+    "scope": "One walk, original heading to about 110 m north then east for about 45 m. Includes live map reads. Chrome memory sample is for the page, without forced collection.",
+    "failedResourceStatuses": 0,
+    "policyViolations": 0,
+    "photoResponses200": 10,
+    "detailLoaded": 54,
+    "farLoaded": 12,
+    "failed": 0,
+    "pending": 0,
+    "retrying": 0,
+    "meshResources": 74,
+    "meshEncodedBodyBytes": 94554824,
+    "meshDecodedBodyBytes": 600172774,
+    "usedJSHeapSize": 3397033982,
+    "jsHeapSizeLimit": 4395630592
+  },
+  "finalLinkHeadedChrome": {
+    "scope": "Second independent walk, about 90 m north then east for about 45 m. The preview streams live responses through the local host. Different path, no timing comparison.",
+    "failedResourceStatuses": 0,
+    "policyViolations": 0,
+    "photoResponses200": 10,
+    "detailLoaded": 52,
+    "farLoaded": 12,
+    "failed": 0,
+    "pending": 0,
+    "retrying": 0,
+    "meshResources": 68,
+    "meshEncodedBodyBytes": 78629029,
+    "meshDecodedBodyBytes": 456933460,
+    "usedJSHeapSize": 2219952465,
+    "jsHeapSizeLimit": 4395630592
+  }
+}

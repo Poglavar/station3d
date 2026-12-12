@@ -75,6 +75,30 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### What a turn exposed
+
+The [turn diagnostic](../../performance/station3d/building-turn-2026-12-12.summary.json)
+separates two costs that the straight walk missed. First, the preview replayed
+only recorded requests. Turning moved the prefetch corridor beyond that
+recording, even while the observer remained near the start. In one session
+57 missing mesh tiles generated 949 failed reads as the engine tried to
+recover. The interactive preview now uses a separate recording for the
+observed misses and reads new tiles from the provider. Both headed walks
+loaded ten photos and drained without HTTP failures. Neither qualifies for
+the controlled comparison above. Keep acceptance replay isolated from live
+data and check HTTP responses alongside the engine's queue counters.
+
+Second, the current provider can return **93.6 MB of JSON for one 100 m
+tile**. Across 59 previously missing mesh tiles, gzip reduced 1,163 MB to
+131 MB, but the client must still decode the expanded content. Models with
+explicit materials accounted for 92.7% of raw feature bytes. **42.0%** of
+feature bytes matched an earlier tile exactly. The renderer can skip drawing
+a duplicate only after receiving and parsing it. One heading change and walk
+received 600 MB of decoded building responses. Chrome reported 3.40 GB
+of JavaScript memory in use for the page after the queues drained. This is
+a single sample without forced collection. It cannot establish how much
+the engine retained or predict the saving from sharing geometry.
+
 ### Implementation
 
 The shared parser can advance four steps per turn, checking time after each

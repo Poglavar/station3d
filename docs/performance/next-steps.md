@@ -184,6 +184,16 @@ noticeable or if peak memory grows beyond budget.
 
 ### 6. Change the data path only with a measured case
 
+Include a dense turn in the first memory investigation. The
+[turn diagnostic](audit.md#what-a-turn-exposed) found 488 MB of repeated
+feature data and a single feature over 10 MB. Capture the full turn and
+return with fixed responses. Measure peak and post-collection memory for
+source text, decoded coordinates, collision indexes and render buffers.
+Check the largest single-feature parse against the frame budget. Compare
+sharing immutable parts before decoding with the current draw-time
+deduplication. Retain every tile membership and remove one neighbour at a
+time while verifying visible surfaces, walking support and picking.
+
 Benchmark compressed current responses first. Repeated features account for
 about 30% of compact detail JSON in the stationary sample. This is an upper
 bound on raw duplicate feature bytes, with no equivalent wire saving implied.
