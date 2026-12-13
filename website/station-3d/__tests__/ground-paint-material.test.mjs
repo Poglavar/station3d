@@ -120,6 +120,36 @@ test('receiver variants share one atomic cascade mapping and retain material row
     state.dispose(); road.dispose();
 });
 
+test('a moving receiver gates distance fading on the same live coverage as sampling', () => {
+    const state = createGroundPaintMaterialState({ receiver });
+    const material = new THREE.MeshStandardMaterial();
+    bindGroundPaintMaterial(material, { state });
+    const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+    material.onBeforeCompile(shader, {});
+    const near = page();
+    const middle = page({ target: near.target, layer: 1,
+        bounds: { minX: 0, minZ: 0, maxX: 64, maxZ: 64 } });
+    const far = page({ target: near.target, layer: 2,
+        bounds: { minX: 900, minZ: 1900, maxX: 1156, maxZ: 2156 } });
+    const version = material.version;
+    try {
+        state.replacePages([near, middle, far]);
+        const u = shader.uniforms;
+        assert.deepEqual(u.uReceiverPaintBounds.value[1].toArray(), [0, 0, 64, 64]);
+        const moved = { ...middle, bounds: { minX: 980, minZ: 1980, maxX: 1044, maxZ: 2044 } };
+        state.replacePages([near, moved, far], [null, near.bounds]);
+        assert.deepEqual(u.uReceiverPaintBounds.value[1].toArray(), [980, 1980, 64, 64]);
+        assert.deepEqual(u.uReceiverPaintInvalid.value.toArray(), [0, 1, 0]);
+        assert.deepEqual(u.uReceiverPaintInvalidBounds.value[1].toArray(), [996, 1996, 1020, 2020]);
+        state.replacePages([near, moved, far]);
+        assert.deepEqual(u.uReceiverPaintInvalid.value.toArray(), [0, 0, 0]);
+        assert.equal(material.version, version);
+        const fragment = shader.fragmentShader;
+        assert.match(fragment, /if \(!receiverPaintCovers\(level, localXZ\)\) continue;/);
+        assert.match(fragment, /weight = smoothstep[^;]+;\s*if \(receiverPaintCovers\(level \+ 1, localXZ\)\) \{[^}]*weight \*=/);
+    } finally { state.dispose(); material.dispose(); }
+});
+
 test('cascade admission rejects aliases, different targets and reversed scales before publishing', () => {
     const state = createGroundPaintMaterialState({ receiver });
     const near = page();

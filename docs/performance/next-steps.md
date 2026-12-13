@@ -202,10 +202,13 @@ the visible crowns unchanged.
    Record visible work, source completion and total settling separately.
    Count preparation, CPU and uploads by pipeline at fixed revisions and
    during movement. Check the first 12 s on landing and peak sample memory.
-   For the pale grass, test holding the fine texture while the middle
-   page is absent or invalid. Preserve normal filtering over page edges,
-   reject stale coverage and check thin paths. Check the coarse page
-   independently when the fine page has yet to reach the observer.
+   The [ground shader](audit.md#ground-coverage-after-a-flight) now keeps
+   fine paint where the middle page has no coverage. At 30 Hz, trace the
+   roughly ten seconds before even the fine page reaches the observer.
+   Compare the first usable paint against the first source revision with
+   grass and paths. Check why the coarse page still reads zero. Test the
+   far side of the park, thin paths and page boundaries on a reversal.
+   Keep stale paint excluded and verify support independently of colour.
 2. Measure allocations per segment pair in terrain cutout intersection
    checks. Try replacing per-pair generator delegation with a cheap clock
    check. Preserve cancellation, precision, operation limits, support and

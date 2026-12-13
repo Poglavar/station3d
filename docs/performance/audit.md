@@ -766,10 +766,46 @@ grass hit the same terrain tile and read material ID 8 in all four
 fine texels. The middle page still covered the origin and missed the
 landing. The coarse page returned zero at those points. At 34.27 s
 the middle page covered all five points with ID 8, the coarse reads
-were still zero and the patches were green. The shader fades the
+were still zero and the patches were green. The former shader faded the
 fine page with pixel footprint even when the next page cannot cover
 the point. At 30 Hz both final flights also lacked the fine page at
 the observer for about ten seconds after landing.
+
+### Ground coverage after a flight
+
+The [ground coverage comparison](../../performance/station3d/flight-ground-coverage-2026-12-13.summary.json)
+isolates the shader change on top of the mixed building fix. The shader
+now checks whether the next coarser page covers the point and whether
+its data is current before fading with distance. It still softens page
+edges. The change adds a bounds check and can keep sampling fine paint
+longer. It needs no new textures, downloads or ground publications.
+
+In two separate headed Chrome walks, the first screenshot requests
+were 666 ms and 249 ms after touchdown. Compare each view with its own
+settled frame. Of the pixels green at rest in a band between the trees,
+16.5% were green on arrival before the change and 81.5% after. In the
+foreground the figures were 99.8% and 100.0% rounded. The two landings
+were about 25 cm apart. The paths branching to the right appeared
+earlier. Distant patches outside fine coverage still filled in later.
+At 1.25 s the middle page still missed the park and the coarse page
+returned zero. By 31.63 s the middle page covered the park.
+
+Eleven headed WebGL2 cases per shader reproduced the loss of colour
+with missing or stale middle coverage and verified the new fallback.
+Normal distance blending, rejection of stale fine paint, rank checks
+and empty results outside coverage remained intact.
+
+In a separate native timing pair, both versions finished with the same
+2,458 building IDs, 5,518 broadleaf crowns and nine ground publications
+after takeoff. Mean frame intervals during flight, the first 12 s on the
+ground and idle were 14.99, 20.59 and 17.58 ms before and 15.99, 21.72
+and 17.45 ms after. All 184 host samples passed the in-page contention
+check. System load varied and the control ended without focus. The
+changed flight included a 1.53 s pause in motion, a 629 ms pause after
+landing and a single 61 ms road generation item. The pair does not
+isolate the cause of the pauses. Total settling was 33.09 and 33.34 s.
+This fix improves coverage where fine paint is available. The delay
+before the first fine page at 30 Hz remains open.
 
 ### Startup and nearby building publication
 

@@ -194,26 +194,36 @@ ReceiverPaintSample receiverPaintAt(vec2 uv, int level, vec2 point, vec2 dx, vec
     ReceiverPaintSample d = receiverPaintStyle(id, level, point, dx, dy);
     return receiverPaintMix(receiverPaintMix(a, b, f.x), receiverPaintMix(c, d, f.x), f.y);
 }
+bool receiverPaintCovers(int level, vec2 localXZ) {
+    vec4 bounds = uReceiverPaintBounds[level];
+    vec2 point = localXZ - bounds.xy;
+    if (any(lessThan(point, vec2(0.0))) || any(greaterThan(point, bounds.zw))) return false;
+    vec4 stale = uReceiverPaintInvalidBounds[level];
+    return uReceiverPaintInvalid[level] < 0.5 || any(lessThan(localXZ, stale.xy))
+        || any(greaterThan(localXZ, stale.zw));
+}
 ReceiverPaintSample receiverPaintForPoint(vec2 localXZ, vec2 dx, vec2 dy) {
     ReceiverPaintSample result = ReceiverPaintSample(vec4(0.0), vec3(0.0));
     float remaining = 1.0;
     float footprintM = max(length(dx), length(dy));
     for (int level = 0; level < 3; level++) {
         if (level >= uReceiverPaintCount || remaining < 0.0001) break;
-        vec4 stale = uReceiverPaintInvalidBounds[level];
-        if (uReceiverPaintInvalid[level] > 0.5 && all(greaterThanEqual(localXZ, stale.xy))
-            && all(lessThanEqual(localXZ, stale.zw))) continue;
+        if (!receiverPaintCovers(level, localXZ)) continue;
         vec4 bounds = uReceiverPaintBounds[level];
         vec2 point = localXZ - bounds.xy;
         vec2 uv = point / bounds.zw;
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
         float weight = 1.0;
         if (level + 1 < uReceiverPaintCount) {
+            // A flight can move the fine page beyond the middle one. Keep
+            // feathering its edges, but fade with distance only where the
+            // next resolution is ready to take over.
             float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
             weight = smoothstep(0.0, 0.125, edge);
-            float texelM = bounds.z / float(textureSize(uReceiverPaintIds, 0).x);
-            float nextTexelM = uReceiverPaintBounds[level + 1].z / float(textureSize(uReceiverPaintIds, 0).x);
-            weight *= 1.0 - smoothstep(texelM, nextTexelM, footprintM);
+            if (receiverPaintCovers(level + 1, localXZ)) {
+                float texelM = bounds.z / float(textureSize(uReceiverPaintIds, 0).x);
+                float nextTexelM = uReceiverPaintBounds[level + 1].z / float(textureSize(uReceiverPaintIds, 0).x);
+                weight *= 1.0 - smoothstep(texelM, nextTexelM, footprintM);
+            }
         }
         if (weight <= 0.0) continue;
         ReceiverPaintSample sampleValue = receiverPaintAt(uv, level, point, dx, dy);

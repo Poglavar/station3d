@@ -1,0 +1,2722 @@
+{
+  "scope": "Ground paint coverage during flight and arrival",
+  "date": "2026-12-13",
+  "baseline": "8f7efed502ed842f498e4c847f1d65a46fa76119",
+  "packages": {
+    "method": "Build, pack, offline install in separate clean consumers and run station3d-vendor. Each host loads loader.js, configures world and host, then calls openWalk. Both local tarballs use the repository version.",
+    "baselineTarballSha256": "7850d840953754bfa538a1ee4afd3c235f8ecff6494b736c6fbedf1a25375c25",
+    "changedTarballSha256": "e360f3b52cd62e0eadce9346ca2e3daec4e967c3c1193f648558c49e79ca4e87",
+    "changedBundle": {
+      "js": 61,
+      "bytes": 7149249,
+      "assets": 59,
+      "reviewRequired": 0
+    },
+    "changedRuntimeSha256": {
+      "core/ground-paint-material.js": "8a010d3b2d572d10242a2b374e336af53c2c586b6b335c4b6a6cdbd5143a229f"
+    }
+  },
+  "configuration": {
+    "query": "?telemetry=0&profile=full&stats=1",
+    "sameLoopbackUrl": true,
+    "cache": "no-store",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+    "three": "184",
+    "initial": [
+      45.8105,
+      15.96916
+    ],
+    "initialHeadingDeg": 7.78,
+    "time": 14,
+    "weather": "clear",
+    "traffic": true,
+    "farBuildings": true,
+    "streetFacing": true,
+    "buildingMeshFormat": "indexed-v1",
+    "decor": true,
+    "water": true,
+    "terrain": "dgu-dtm-20m",
+    "start": "Five polls 260 ms apart with no reported pending work, fetching, building, retries or failures.",
+    "motion": "Rise with Space for 5.2 s, yaw atan2(954,532), W with Space pulsed between y 58 and 62, release both at x >= 954 and turn west. Stop on first grounded frame. Hold view until 20 consecutive idle samples. Final idle also requires no pending terrain or regional checks, no active visual replacements, no pending buckets and no active assembly.",
+    "data": "Replay of recorded local tiles and indexed geometry with successful live cache fills counted per run. After discovery align water and decor bboxes to the recorded route within 0.00006 degrees. Tile edges and dynamic content can differ. This is not a sealed-source comparison.",
+    "gate": "Diagnostic page wraps requestAnimationFrame in both variants before loading the engine. After initial idle the capped runs forward native timestamps at a target 30 Hz, with no catch-up burst. The same browser and wrapper forward every native frame in uncapped runs. No CPU throttling, allocation profiling or screenshots. This simulates fewer update opportunities on a fast machine. It cannot reproduce the GPU or memory pressure of a low-end device.",
+    "gateSha256": "c6235de85cbb1c180ea0a5effc081cf3be5c72ed17ef2ca14a73bc0ca30363a0",
+    "capTiming": "For a period P = 1000/30 ms, skip native timestamps earlier than target minus 1 ms or within 0.65 P of the last pass. After a pass advance the target by P if less than 0.55 P late, otherwise use the current timestamp plus P. One callback batch per accepted timestamp.",
+    "policy": "During shared flight or arrival, require six consecutive intervals from 28 through 42 ms, measured scene time at most 13 ms and the scene plus previous queue charge at most 25 ms. Near gets 12 ms including a 9 ms maximum for ground generation. Delivery gets 1 ms. The total still respects the scene limit.",
+    "graphics": "Each run records initial pixel ratio, drawing buffer and visibility in topLevelGraphics. Dynamic resolution remains on.",
+    "change": "Only fade with distance at a point covered by the adjacent coarser page outside its stale halo. Keep the existing edge feather, rank tests and pattern filtering."
+  },
+  "definitions": {
+    "samplePeriodMs": 235,
+    "timing": "Intervals between animation frames. Flight includes ascent and descent. Horizontal covers W down to release. Landing covers 12 s. Idle covers the final 3.5 s. Exclude profiler and screenshot runs. Work figures are sampled from reported engine windows, including only nonempty windows for phase means. Stutter entries are engine measurements and may span different boundaries from frame intervals.",
+    "offsets": "Negative milliseconds precede touchdown. Fine page means cascade 0 at local (943,-532). Last replacements use scene group identity, last building work uses active builds, unfinished source tiles or aggregate wait. Quiet is the start of the final idle streak.",
+    "ground": "Observations start after initial idle. Preparation sums reported paint phases of observed ground publications, excluding the initial state. Submissions count the change in the shared paint submission counter, including copies and clears.",
+    "phases": "For each observed ground phase the array holds generator visits, CPU ms, scheduler gap ms and explicit dependency wait ms. Scheduler gaps include other work and time until a later frame. The counts measure preparation steps. They do not measure feature counts or hardware upload times.",
+    "onApproach": "First sampled local x at or above 300, 500, 700, 900 and 950 metres. Each row gives x, ms from takeoff, resident building IDs, unfinished building source tiles, cumulative ground publications.",
+    "loadedBuildings": "Resident ID counts sampled at -10, 0, 10, 20, 30, 45, 60 and 90 seconds from touchdown. Null means the run ended before the sample. The moving window evicts buildings, so this can decrease. Counts do not establish which buildings are visible.",
+    "work": "One-second engine samples grouped by capture time. near12 counts windows showing a 12 ms near allowance at sample time. Work per second uses total class time divided by the sum of window frame counts times mean interval. The first and last windows can straddle phase boundaries.",
+    "longItems": "Queue item counters are cumulative and may include startup. firstWindowLongItems gives queue, count and maximum ms in the first trace sample. longestIntervalMs and longTasksOver50 cover the flight to the end of observation. The stutter log uses engine thresholds.",
+    "host": "clean and known count sampled engine host windows. load1m gives the system load average before navigation and after the walk. startDelayMs is page age when observation began, including five idle polls. peakHeapMB is the largest reported browser usedJSHeapSize in decimal MB. It is not retained memory.",
+    "changedWork": "Counts summed over observed ground publications. Terrain tile visits, road sources and owners can recur in multiple publications. Physical dependencies count recompiles with a changed geometry dependency. Causes can overlap.",
+    "tail": "Times in ms from landing until each condition last cleared. Sources count unfinished building source tiles. Visible counts unfinished build jobs tagged visible. Aggregates count tiles waiting for mesh assembly. Peak and sample counts cover source completion up to the start of the final idle streak. maxActiveReplacements covers the entire landing. Terrain checks include pending or active rebuild checks. Phase counts refer to the current assembly. Ground dependency counters are cumulative since opening the walk. Fields prefixed max and last use the whole landing. lastAllWork includes all final idle conditions. afterSourceMs starts at the end of the last unfinished building source tile. A zero for an individual queue means it was never seen busy after landing.",
+    "pausesOver200ms": "Animation intervals above 200 ms. Offset of interval start from landing, nearest sampled ground phases before and after the gap, and duration of overlapping browser long tasks. The phase labels describe concurrent work only.",
+    "roadReplacements": "One row per observed publication with aggregate uploads. Generation, geometry buckets including clears, geometry bytes, upload generator visits, CPU ms, scheduler gap ms and maximum step ms. totalPreparation gives CPU, scheduler and readiness times across all observed ground phases in ms.",
+    "renderWindowP95Ms": "Flight, first 12 s on the ground and final 3.5 s. Percentile of reported window means, not individual render calls. The idle sample is short.",
+    "foundations": "Differences between the first sample after takeoff and the final idle sample. Each successful check compares actual sample outputs. refreshedTiles counts successful selective commits. refreshedFoundations counts changed sample chains, even if a strip stays flat. verifiedFoundations counts matching chains on successful checks, including entirely retained tiles. Checks and chains can repeat. Bytes cover reserved typed sample buffers only. retainedMixedTiles counts successful rechecks with at least one captured relative lift. mixedSharedChanges counts failed shared comparisons on these tiles. Counts can repeat and exclude tiles whose relative features all lost duplicate claims.",
+    "isolatedUpdates": "Only intervals with at least one selective commit and zero entirely retained tiles. In these intervals every verified foundation belongs to a tile with a changed neighbour. These counts give a lower bound.",
+    "rawSourceMix": "Apply the baseline eligibility rule to raw features that belong in the building layer before filtering twins, carving or masking. Totals can include duplicates.",
+    "ownership": "From the second native pair onward, record source IDs once per observed tile, then compare settled loaded IDs with the paired baseline. Raw IDs precede exclusions, masking and twin filtering. Modelled parts use a source-qualified key. Overlap counts IDs also seen in a tile that later departed. SHA-256 covers sorted JSON arrays. Counts alone cannot prove visual parity.",
+    "park": "Each digit in levels is a cascade index in probe order. Each digit in materials indexes materialPairs (source / first available CPU plan page). Samples at changes, around touchdown and at rest. A page can exist while camera distance or page edges shift shading to another level.",
+    "parkXZ": [
+      [
+        943,
+        -532
+      ],
+      [
+        933,
+        -539
+      ],
+      [
+        928,
+        -523
+      ],
+      [
+        918,
+        -532
+      ],
+      [
+        906,
+        -539
+      ],
+      [
+        902,
+        -520
+      ],
+      [
+        883,
+        -532
+      ],
+      [
+        850,
+        -532
+      ]
+    ],
+    "replacementOccupancy": "Estimates in tile milliseconds. Sum the sampled active visual replacement counts times elapsed time to the next sample from the first grounded poll or source completion. Two live tiles count twice. This measures occupancy, not CPU time."
+  },
+  "order": [
+    "aNativeGrass",
+    "bNativeGrass"
+  ],
+  "runs": [
+    {
+      "label": "aNativeGrass",
+      "build": "baseline",
+      "mode": "timing",
+      "host": {
+        "clean": 91,
+        "known": 91,
+        "admitted": true,
+        "load1m": [
+          4.99,
+          9.54
+        ],
+        "focusAtEnd": false,
+        "visibleAtStart": "visible"
+      },
+      "position": [
+        954.153,
+        5.45,
+        -531.637
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "requests": {
+        "asset": 107,
+        "replayed": 685,
+        "parts": 73
+      },
+      "networkErrors": 0,
+      "pageErrors": 0,
+      "consoleErrors": 0,
+      "flightMs": {
+        "frames": 3616,
+        "mean": 14.99,
+        "p50": 14.4,
+        "p95": 21.7,
+        "p99": 32.7,
+        "max": 130.8,
+        "atLeast50": 19,
+        "windows": 52,
+        "meanHooksMs": 2.94,
+        "meanRenderMs": 5.4,
+        "meanStallMs": 6.93,
+        "meanDeliveryWorkPerFrameMs": 0.5,
+        "medianCalls": 382,
+        "medianTriangles": 1468308,
+        "peakDrawCalls": 865,
+        "peakTriangles": 2260747,
+        "topReportedLayerWindowMeansMs": {
+          "decor:roadIndex": 27.9,
+          "ground:publish": 9.2,
+          "controller:foot": 7.28,
+          "foot:ground": 6.77,
+          "laneMk:strips": 4.14,
+          "laneMk:geometry": 4.14
+        }
+      },
+      "landingMs": {
+        "frames": 583,
+        "mean": 20.59,
+        "p50": 18.7,
+        "p95": 26,
+        "p99": 107.9,
+        "max": 226.4,
+        "atLeast50": 6,
+        "windows": 12,
+        "meanHooksMs": 1.86,
+        "meanRenderMs": 9.41,
+        "meanStallMs": 9.72,
+        "meanDeliveryWorkPerFrameMs": 0.59,
+        "medianCalls": 935,
+        "medianTriangles": 3011273,
+        "peakDrawCalls": 966,
+        "peakTriangles": 3759217,
+        "topReportedLayerWindowMeansMs": {
+          "ground:publish": 6.75,
+          "decor:roadIndex": 3.5,
+          "bld:ovAssemble:copy-color": 3,
+          "bld:ovAssemble:copy-position": 3,
+          "bld:ovAssemble:copy-normal": 3,
+          "rails:segs:formationQuery": 2.1
+        }
+      },
+      "idleMs": {
+        "frames": 200,
+        "mean": 17.58,
+        "p50": 17.5,
+        "p95": 20.1,
+        "p99": 23.7,
+        "max": 29.9,
+        "atLeast50": 0,
+        "windows": 4,
+        "meanHooksMs": 0.69,
+        "meanRenderMs": 12.47,
+        "meanStallMs": 4.38,
+        "meanDeliveryWorkPerFrameMs": 0,
+        "medianCalls": 1174,
+        "medianTriangles": 4418309,
+        "peakDrawCalls": 1177,
+        "peakTriangles": 4419097,
+        "topReportedLayerWindowMeansMs": {
+          "carsUpd:drive": 0.36,
+          "cars": 0.26,
+          "cars:update": 0.25,
+          "controller:foot": 0.07,
+          "foot:ground": 0.05,
+          "carsUpd:bin": 0.03
+        }
+      },
+      "over50msQueueItems": {},
+      "airborneMs": 54215,
+      "groundMissSecondsMax": 0,
+      "groundFailuresMax": 0,
+      "waitingAtEnd": 0,
+      "idleSamples": 20,
+      "landingAndFinalBuildings": [
+        1821,
+        2458
+      ],
+      "landingAndFinalCrowns": [
+        5381,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "BroadleafTreeCrowns": 5518,
+        "DecorHedgeBodies": 4472,
+        "DecorBenchSeats": 458
+      },
+      "afterTouchdownMs": {
+        "firstFinePage": -1355,
+        "lastGroundPublication": 27232,
+        "lastTreeReplacement": 26735,
+        "lastGreeneryReplacement": 32358,
+        "lastBuildingWork": 28211,
+        "quiet": 33086
+      },
+      "ground": {
+        "observedPublications": 9,
+        "publicationOffsetsMs": [
+          -47145,
+          -36450,
+          -24051,
+          -5772,
+          7079,
+          17421,
+          22809,
+          26220,
+          27232
+        ],
+        "paintSteps": 853,
+        "paintPreparationCpuMs": 472.5,
+        "paintPreparationSchedulerMs": 6002.3,
+        "paintPreparationWaitMs": 0,
+        "submissionsSinceFlight": 2783,
+        "failuresMax": 0,
+        "phases": {
+          "roads:aggregate-upload": [
+            302,
+            111.4,
+            3412.9,
+            0
+          ],
+          "road-generation:road": [
+            27348,
+            1463.4,
+            4784.4,
+            0
+          ],
+          "curb-generation:terrain-drape": [
+            5359,
+            1970.7,
+            6199.8,
+            0
+          ],
+          "paint-source-slot": [
+            147,
+            31.5,
+            2923,
+            0
+          ],
+          "terrain-receiver-compile": [
+            114,
+            15.7,
+            2058.5,
+            13631
+          ],
+          "curbs:tile-upload": [
+            139,
+            41,
+            2201.3,
+            0
+          ],
+          "curb-generation:roads": [
+            54491,
+            1101.6,
+            3551.9,
+            0
+          ],
+          "road-aggregate-upload-slot": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "formation": [
+            16141,
+            783.8,
+            2180.9,
+            0
+          ]
+        },
+        "publicationsSinceTakeoff": 9,
+        "roadReplacements": [
+          [
+            7,
+            65,
+            5444632,
+            46,
+            13.6,
+            362.5,
+            0.4
+          ],
+          [
+            8,
+            120,
+            7424580,
+            59,
+            20.7,
+            976.6,
+            0.6
+          ],
+          [
+            9,
+            117,
+            8177344,
+            70,
+            31.5,
+            684.7,
+            2.5
+          ],
+          [
+            10,
+            124,
+            6826096,
+            52,
+            20.1,
+            463.8,
+            0.6
+          ],
+          [
+            11,
+            84,
+            4584196,
+            40,
+            13.7,
+            522.1,
+            0.5
+          ],
+          [
+            12,
+            31,
+            2974188,
+            23,
+            7.8,
+            270.1,
+            0.6
+          ],
+          [
+            13,
+            14,
+            1567652,
+            12,
+            4,
+            133.1,
+            0.6
+          ]
+        ],
+        "roadGeometryBytes": 36998688,
+        "roadGeometryBuckets": 555,
+        "maxUploadStepMs": 2.5,
+        "totalPreparation": [
+          9522.9,
+          47491.2,
+          14009.7
+        ],
+        "changedWork": {
+          "rebuiltTerrainTiles": 114,
+          "roadSourceTiles": 148,
+          "compiledOwners": 2279,
+          "newOwners": 1736,
+          "changedSources": 4,
+          "changedGrades": 73,
+          "physicalDependencies": 543,
+          "fullOwners": 0,
+          "readRetainedOwners": 1373,
+          "omittedOwners": 463,
+          "readReasons": {
+            "id": 245,
+            "region": 298
+          }
+        }
+      },
+      "horizontalMs": {
+        "frames": 2999,
+        "mean": 14.74,
+        "p50": 14.2,
+        "p95": 21.8,
+        "p99": 34.2,
+        "max": 130.8,
+        "atLeast50": 15,
+        "windows": 44,
+        "meanHooksMs": 3.15,
+        "meanRenderMs": 5.23,
+        "meanStallMs": 6.63,
+        "meanDeliveryWorkPerFrameMs": 0.53,
+        "medianCalls": 364,
+        "medianTriangles": 1459446,
+        "peakDrawCalls": 639,
+        "peakTriangles": 1786959,
+        "topReportedLayerWindowMeansMs": {
+          "decor:roadIndex": 27.9,
+          "ground:publish": 9.2,
+          "controller:foot": 7.28,
+          "foot:ground": 6.77,
+          "laneMk:strips": 4.14,
+          "laneMk:geometry": 4.14
+        }
+      },
+      "peakPending": {
+        "surface publications": 224,
+        "buildings": 609,
+        "tile-delivery": 42,
+        "ground-generation": 1,
+        "curbs": 17,
+        "decor": 12
+      },
+      "maxRetrying": 0,
+      "maxFailed": 0,
+      "worstStutters": [
+        {
+          "offsetMs": 6577,
+          "frame": 229.1,
+          "hooks": 3.1,
+          "render": 11.1,
+          "stall": 214.7,
+          "layers": "foot:ground:1 controller:foot:1 buildings:1",
+          "outside": "q:buildings:2"
+        },
+        {
+          "offsetMs": 1027,
+          "frame": 139,
+          "hooks": 1.4,
+          "render": 7.5,
+          "stall": 130.1,
+          "layers": "",
+          "outside": "q:ground-generation:6 q:buildings:2"
+        },
+        {
+          "offsetMs": 1757,
+          "frame": 138.3,
+          "hooks": 4.3,
+          "render": 11.2,
+          "stall": 122.7,
+          "layers": "bld:ovAssemble:3 buildings:aggregate:3 buildings:3 bld:ovAssemble:range:2",
+          "outside": "q:ground-generation:6 q:buildings:2"
+        }
+      ],
+      "reportedStutters": 27,
+      "cap": null,
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 0,
+          "nearCpuMsPerSecond": 240.6,
+          "deliveryCpuMsPerSecond": 35.6
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 0,
+          "nearCpuMsPerSecond": 234.3,
+          "deliveryCpuMsPerSecond": 22.4
+        },
+        "later": {
+          "windows": 14,
+          "near12": 0,
+          "nearCpuMsPerSecond": 56,
+          "deliveryCpuMsPerSecond": 0
+        }
+      },
+      "loadedBuildings": [
+        1278,
+        1821,
+        2414,
+        2458,
+        2458,
+        null,
+        null,
+        null
+      ],
+      "finePageSustained": true,
+      "peakHeapMB": 2784.8,
+      "onApproach": [
+        [
+          300.4,
+          18967,
+          1636,
+          24,
+          7
+        ],
+        [
+          502.7,
+          28235,
+          1260,
+          33,
+          7
+        ],
+        [
+          703.5,
+          37450,
+          1135,
+          29,
+          8
+        ],
+        [
+          902.1,
+          46990,
+          1545,
+          11,
+          8
+        ],
+        [
+          954.2,
+          49407,
+          1516,
+          7,
+          9
+        ]
+      ],
+      "touchedDown": {
+        "turnAtMs": 49407,
+        "turnHeight": 62.1,
+        "lastAirborneBuildings": 1797,
+        "sourceTilesUnfinished": 15,
+        "tileDelivery": 36,
+        "firstMaterial": "decor-green",
+        "finalMaterial": "decor-green"
+      },
+      "firstWindowLongItems": [],
+      "longestIntervalMs": 226.4,
+      "longTasksOver50": 26,
+      "renderWindowP95Ms": [
+        7.9,
+        10.94,
+        12.7
+      ],
+      "tail": {
+        "sourcesQuiet": 18906,
+        "visibleWorkQuiet": 27971,
+        "lastIdCountChange": 27721,
+        "aggregatesQuiet": 28211,
+        "terrainChecksQuiet": 28211,
+        "regionalQuiet": 0,
+        "replacementsQuiet": 28211,
+        "maxActiveReplacements": 2,
+        "sampleCount": 58,
+        "withReplacements": 4,
+        "atLimit": 0,
+        "withVisibleWork": 2,
+        "withTerrainChecks": 12,
+        "peakTerrainChecks": 27,
+        "peakPendingBuckets": 21,
+        "peakRegional": 0,
+        "withAggregateWait": 3,
+        "phases": {
+          "none": 57,
+          "gpu-prewarm": 1
+        },
+        "groundDependenciesAtSourceCompletion": {
+          "tiles": 53,
+          "bytes": 2708480,
+          "peakBytes": 3441920,
+          "maxBytes": 10485760,
+          "refreshedTiles": 26,
+          "refreshedFoundations": 205,
+          "verifiedFoundations": 2407,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 83,
+          "changedChecks": 26
+        },
+        "groundDependenciesAtRest": {
+          "tiles": 53,
+          "bytes": 2717440,
+          "peakBytes": 3441920,
+          "maxBytes": 10485760,
+          "refreshedTiles": 43,
+          "refreshedFoundations": 412,
+          "verifiedFoundations": 3203,
+          "retainedMixedTiles": 18,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 106,
+          "changedChecks": 43
+        },
+        "lastBuildingReplacement": 28211,
+        "lastTerrainCheck": 28211,
+        "lastAssembly": 28211,
+        "lastAllWork": 33086,
+        "afterSourceMs": 14180,
+        "maxActiveReplacementTiles": 2,
+        "maxTerrainCheckQueue": 54,
+        "maxPendingBuckets": 209,
+        "peakVisibleWork": 602,
+        "sourceEndResidentIds": 2458,
+        "minResidentIdsAfterSource": 2439,
+        "activeReplacementTileMs": 19327,
+        "activeReplacementAfterSourceTileMs": 985,
+        "visibleWorkAfterSourceMs": 9065,
+        "sourceEndDependencies": {
+          "tiles": 53,
+          "bytes": 2708480,
+          "peakBytes": 3441920,
+          "maxBytes": 10485760,
+          "refreshedTiles": 26,
+          "refreshedFoundations": 205,
+          "verifiedFoundations": 2407,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 83,
+          "changedChecks": 26
+        },
+        "visibleWaitMaxMs": 4481.2
+      },
+      "pausesOver200ms": [
+        {
+          "offsetMs": 6592,
+          "intervalMs": 226.4,
+          "groundBefore": "terrain-gpu-prewarm:geometry",
+          "groundAfter": "terrain-gpu-prewarm:geometry",
+          "overlappingLongTasksMs": [
+            228
+          ]
+        }
+      ],
+      "foundations": {
+        "start": {
+          "tiles": 45,
+          "bytes": 2846720,
+          "peakBytes": 2846720,
+          "maxBytes": 10485760,
+          "refreshedTiles": 5,
+          "refreshedFoundations": 68,
+          "verifiedFoundations": 956,
+          "retainedMixedTiles": 1,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 32,
+          "changedChecks": 5
+        },
+        "landed": {
+          "tiles": 50,
+          "bytes": 2410240,
+          "peakBytes": 3441920,
+          "maxBytes": 10485760,
+          "refreshedTiles": 5,
+          "refreshedFoundations": 68,
+          "verifiedFoundations": 1025,
+          "retainedMixedTiles": 2,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 35,
+          "changedChecks": 5
+        },
+        "end": {
+          "rebuildPending": 0,
+          "replacing": 0,
+          "aggregate": {
+            "pendingBuckets": 0,
+            "activeBucket": null,
+            "activePhase": null,
+            "activeCurrent": null,
+            "activeStepCalls": 0,
+            "activeCpuMs": 0,
+            "activeRemainingMs": null,
+            "waitingTiles": 0
+          },
+          "ground": {
+            "tiles": 53,
+            "bytes": 2717440,
+            "peakBytes": 3441920,
+            "maxBytes": 10485760,
+            "refreshedTiles": 43,
+            "refreshedFoundations": 412,
+            "verifiedFoundations": 3203,
+            "retainedMixedTiles": 18,
+            "mixedSharedChanges": 0,
+            "retainedChecks": 106,
+            "changedChecks": 43
+          },
+          "reserved": 0
+        },
+        "delta": {
+          "retainedChecks": 74,
+          "changedChecks": 38,
+          "refreshedTiles": 38,
+          "refreshedFoundations": 344,
+          "verifiedFoundations": 2247,
+          "retainedMixedTiles": 17,
+          "mixedSharedChanges": 0
+        },
+        "isolatedUpdates": {
+          "isolatedTileUpdates": 12,
+          "changedChains": 155,
+          "matchingChains": 102,
+          "intervals": 3
+        },
+        "rawSourceMix": {
+          "resident": 54,
+          "eligible": 45,
+          "withExcludedFeatures": 9,
+          "withOneExcluded": 7,
+          "mixedWithMesh": 9,
+          "excludedFeatures": 14,
+          "meshFeaturesInExcludedTiles": 237,
+          "modelledPartsInExcludedTiles": 533,
+          "excludedFootprints": 14
+        }
+      },
+      "park": {
+        "observations": 66,
+        "stages": [
+          {
+            "ms": -10866,
+            "levels": "22222222",
+            "materials": "00000000"
+          },
+          {
+            "ms": -868,
+            "levels": "00000002",
+            "materials": "00000000"
+          },
+          {
+            "ms": 114,
+            "levels": "00000002",
+            "materials": "00000000"
+          },
+          {
+            "ms": 7810,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 11712,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 17668,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 19160,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 32358,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 33086,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 37505,
+            "levels": "00000011",
+            "materials": "00000000"
+          }
+        ],
+        "materialPairs": [
+          "decor-green / decor-green"
+        ]
+      },
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "startDelayMs": 35559,
+      "stopped": false,
+      "ownership": {
+        "distinctRaw": 2525,
+        "rawIdSetSha256": "333534de33e06093d7be416db3debd8ce6049d989b1200551f429333741e4751",
+        "loaded": 2458,
+        "loadedIdSetSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c",
+        "outsideRaw": 0,
+        "alsoInDepartedAndAbsentAtRest": 1,
+        "onlyBaseline": 0,
+        "onlyRun": 0,
+        "removedOverlap": 0,
+        "restoredOverlap": 0
+      }
+    },
+    {
+      "label": "bNativeGrass",
+      "build": "changed",
+      "mode": "timing",
+      "host": {
+        "clean": 93,
+        "known": 93,
+        "admitted": true,
+        "load1m": [
+          9.17,
+          13.04
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible"
+      },
+      "position": [
+        954.269,
+        5.449,
+        -532.355
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "requests": {
+        "asset": 107,
+        "replayed": 680,
+        "parts": 73
+      },
+      "networkErrors": 0,
+      "pageErrors": 0,
+      "consoleErrors": 0,
+      "flightMs": {
+        "frames": 3675,
+        "mean": 15.99,
+        "p50": 14.8,
+        "p95": 23.1,
+        "p99": 35.3,
+        "max": 1528.9,
+        "atLeast50": 22,
+        "windows": 55,
+        "meanHooksMs": 3.33,
+        "meanRenderMs": 7.26,
+        "meanStallMs": 8.08,
+        "meanDeliveryWorkPerFrameMs": 0.51,
+        "medianCalls": 348,
+        "medianTriangles": 1303173,
+        "peakDrawCalls": 851,
+        "peakTriangles": 2271445,
+        "topReportedLayerWindowMeansMs": {
+          "bld:ovAssemble:allocate": 112.4,
+          "ground:publish": 13.5,
+          "buildings": 10.03,
+          "buildings:aggregate": 9.97,
+          "bld:ovAssemble": 9.96,
+          "controller:foot": 7.95
+        }
+      },
+      "landingMs": {
+        "frames": 553,
+        "mean": 21.72,
+        "p50": 18.7,
+        "p95": 26.7,
+        "p99": 119.5,
+        "max": 629.1,
+        "atLeast50": 11,
+        "windows": 11,
+        "meanHooksMs": 3.68,
+        "meanRenderMs": 9.28,
+        "meanStallMs": 10.47,
+        "meanDeliveryWorkPerFrameMs": 0.57,
+        "medianCalls": 750,
+        "medianTriangles": 2507490,
+        "peakDrawCalls": 907,
+        "peakTriangles": 2586569,
+        "topReportedLayerWindowMeansMs": {
+          "bld:ovAssemble:allocate": 35.7,
+          "carsUpd:crossBrake": 26.97,
+          "cars": 20.23,
+          "cars:update": 20.21,
+          "ground:publish": 12,
+          "laneMk:paths": 4.1
+        }
+      },
+      "idleMs": {
+        "frames": 200,
+        "mean": 17.45,
+        "p50": 17.3,
+        "p95": 20,
+        "p99": 23.3,
+        "max": 23.6,
+        "atLeast50": 0,
+        "windows": 3,
+        "meanHooksMs": 0.74,
+        "meanRenderMs": 12.33,
+        "meanStallMs": 4.28,
+        "meanDeliveryWorkPerFrameMs": 0,
+        "medianCalls": 1170,
+        "medianTriangles": 4430255,
+        "peakDrawCalls": 1170,
+        "peakTriangles": 4430255,
+        "topReportedLayerWindowMeansMs": {
+          "carsUpd:drive": 0.43,
+          "cars": 0.31,
+          "cars:update": 0.3,
+          "controller:foot": 0.07,
+          "foot:ground": 0.06,
+          "buildings:closeFacades:select": 0.05
+        }
+      },
+      "over50msQueueItems": {
+        "ground-generation": {
+          "count": 1,
+          "longestMs": 61.4,
+          "item": "road-generation:road 780644337 ring 1/1 surface:terrain:finalize"
+        }
+      },
+      "airborneMs": 58794,
+      "groundMissSecondsMax": 0,
+      "groundFailuresMax": 0,
+      "waitingAtEnd": 0,
+      "idleSamples": 20,
+      "landingAndFinalBuildings": [
+        1487,
+        2458
+      ],
+      "landingAndFinalCrowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "BroadleafTreeCrowns": 5518,
+        "DecorHedgeBodies": 4472,
+        "DecorBenchSeats": 459
+      },
+      "afterTouchdownMs": {
+        "firstFinePage": -2970,
+        "lastGroundPublication": 27456,
+        "lastTreeReplacement": 26744,
+        "lastGreeneryReplacement": 32609,
+        "lastBuildingWork": 28222,
+        "quiet": 33338
+      },
+      "ground": {
+        "observedPublications": 9,
+        "publicationOffsetsMs": [
+          -51935,
+          -38481,
+          -27002,
+          -7431,
+          5764,
+          15588,
+          21517,
+          25968,
+          27456
+        ],
+        "paintSteps": 830,
+        "paintPreparationCpuMs": 468.8,
+        "paintPreparationSchedulerMs": 5470.9,
+        "paintPreparationWaitMs": 0,
+        "submissionsSinceFlight": 2752,
+        "failuresMax": 0,
+        "phases": {
+          "roads:aggregate-upload": [
+            284,
+            106.7,
+            3069.2,
+            0
+          ],
+          "road-generation:road": [
+            25803,
+            1637.9,
+            6764.8,
+            0
+          ],
+          "curb-generation:terrain-drape": [
+            4731,
+            1769.9,
+            4632.5,
+            0
+          ],
+          "paint-source-slot": [
+            143,
+            33.4,
+            2691.2,
+            0
+          ],
+          "terrain-receiver-compile": [
+            113,
+            22.5,
+            3487,
+            15171.6
+          ],
+          "curbs:tile-upload": [
+            133,
+            43.2,
+            2098.4,
+            0
+          ],
+          "curb-generation:roads": [
+            50367,
+            1113,
+            2785.8,
+            0
+          ],
+          "road-aggregate-upload-slot": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "formation": [
+            15700,
+            842.3,
+            2574.1,
+            0
+          ]
+        },
+        "publicationsSinceTakeoff": 9,
+        "roadReplacements": [
+          [
+            7,
+            63,
+            5083976,
+            39,
+            13.8,
+            324.1,
+            0.7
+          ],
+          [
+            8,
+            113,
+            6905452,
+            54,
+            19.6,
+            827.9,
+            0.6
+          ],
+          [
+            9,
+            119,
+            8645924,
+            68,
+            30.2,
+            660.7,
+            3.3
+          ],
+          [
+            10,
+            114,
+            6366840,
+            52,
+            19.8,
+            474,
+            0.7
+          ],
+          [
+            11,
+            87,
+            4560432,
+            37,
+            13.9,
+            346.8,
+            0.5
+          ],
+          [
+            12,
+            31,
+            2974188,
+            22,
+            5.8,
+            251.2,
+            0.4
+          ],
+          [
+            13,
+            14,
+            1567652,
+            12,
+            3.6,
+            184.5,
+            0.4
+          ]
+        ],
+        "roadGeometryBytes": 36104464,
+        "roadGeometryBuckets": 541,
+        "maxUploadStepMs": 3.3,
+        "totalPreparation": [
+          9687.9,
+          50065.6,
+          15634.7
+        ],
+        "changedWork": {
+          "rebuiltTerrainTiles": 113,
+          "roadSourceTiles": 145,
+          "compiledOwners": 2176,
+          "newOwners": 1673,
+          "changedSources": 2,
+          "changedGrades": 61,
+          "physicalDependencies": 503,
+          "fullOwners": 0,
+          "readRetainedOwners": 1311,
+          "omittedOwners": 463,
+          "readReasons": {
+            "id": 212,
+            "region": 291
+          }
+        }
+      },
+      "horizontalMs": {
+        "frames": 2998,
+        "mean": 15.82,
+        "p50": 14.5,
+        "p95": 23.2,
+        "p99": 36.7,
+        "max": 1528.9,
+        "atLeast50": 21,
+        "windows": 46,
+        "meanHooksMs": 3.6,
+        "meanRenderMs": 7.39,
+        "meanStallMs": 7.96,
+        "meanDeliveryWorkPerFrameMs": 0.53,
+        "medianCalls": 317,
+        "medianTriangles": 1274290,
+        "peakDrawCalls": 644,
+        "peakTriangles": 1698334,
+        "topReportedLayerWindowMeansMs": {
+          "bld:ovAssemble:allocate": 112.4,
+          "ground:publish": 13.5,
+          "buildings": 10.03,
+          "buildings:aggregate": 9.97,
+          "bld:ovAssemble": 9.96,
+          "controller:foot": 7.95
+        }
+      },
+      "peakPending": {
+        "surface publications": 213,
+        "buildings": 468,
+        "tile-delivery": 43,
+        "ground-generation": 1,
+        "curbs": 16,
+        "decor": 10
+      },
+      "maxRetrying": 0,
+      "maxFailed": 0,
+      "worstStutters": [
+        {
+          "offsetMs": -48572,
+          "frame": 1534.3,
+          "hooks": 113.9,
+          "render": 1357.1,
+          "stall": 63.3,
+          "layers": "bld:ovAssemble:113 buildings:aggregate:113 buildings:113 bld:ovAssemble:allocate:112",
+          "outside": "perf:windowUpdate:21 perf:frameEvidence:14"
+        },
+        {
+          "offsetMs": 1293,
+          "frame": 620.5,
+          "hooks": 586.2,
+          "render": 15.2,
+          "stall": 19,
+          "layers": "cars:update:579 cars:579 carsUpd:crossBrake:566 carsUpd:drive:13 curbs:5 bld:ovAssemble:2 buildings:aggregate:2 building",
+          "outside": "perf:windowUpdate:8 q:buildings:1"
+        },
+        {
+          "offsetMs": 15060,
+          "frame": 251,
+          "hooks": 2.1,
+          "render": 20,
+          "stall": 228.8,
+          "layers": "bld:ovAssemble:1 buildings:aggregate:1 buildings:1",
+          "outside": "q:buildings:1"
+        }
+      ],
+      "reportedStutters": 37,
+      "cap": null,
+      "work": {
+        "horizontal": {
+          "windows": 46,
+          "near12": 0,
+          "nearCpuMsPerSecond": 226.7,
+          "deliveryCpuMsPerSecond": 33.4
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 0,
+          "nearCpuMsPerSecond": 242,
+          "deliveryCpuMsPerSecond": 22.8
+        },
+        "later": {
+          "windows": 14,
+          "near12": 0,
+          "nearCpuMsPerSecond": 73.5,
+          "deliveryCpuMsPerSecond": 0.5
+        }
+      },
+      "loadedBuildings": [
+        1146,
+        1487,
+        1723,
+        2298,
+        2458,
+        null,
+        null,
+        null
+      ],
+      "finePageSustained": true,
+      "peakHeapMB": 5045.8,
+      "onApproach": [
+        [
+          303.1,
+          20568,
+          1380,
+          25,
+          7
+        ],
+        [
+          500.4,
+          29609,
+          1232,
+          34,
+          7
+        ],
+        [
+          703,
+          38882,
+          882,
+          39,
+          8
+        ],
+        [
+          905.2,
+          50381,
+          1094,
+          16,
+          8
+        ],
+        [
+          953.1,
+          52584,
+          1283,
+          13,
+          9
+        ]
+      ],
+      "touchedDown": {
+        "turnAtMs": 52635,
+        "turnHeight": 64.7,
+        "lastAirborneBuildings": 1477,
+        "sourceTilesUnfinished": 19,
+        "tileDelivery": 36,
+        "firstMaterial": "decor-green",
+        "finalMaterial": "decor-green"
+      },
+      "firstWindowLongItems": [],
+      "longestIntervalMs": 1528.9,
+      "longTasksOver50": 36,
+      "renderWindowP95Ms": [
+        7.91,
+        13.33,
+        12.63
+      ],
+      "tail": {
+        "sourcesQuiet": 25730,
+        "visibleWorkQuiet": 27973,
+        "lastIdCountChange": 27973,
+        "aggregatesQuiet": 28222,
+        "terrainChecksQuiet": 28222,
+        "regionalQuiet": 0,
+        "replacementsQuiet": 28222,
+        "maxActiveReplacements": 2,
+        "sampleCount": 31,
+        "withReplacements": 7,
+        "atLimit": 0,
+        "withVisibleWork": 1,
+        "withTerrainChecks": 9,
+        "peakTerrainChecks": 14,
+        "peakPendingBuckets": 71,
+        "peakRegional": 0,
+        "withAggregateWait": 7,
+        "phases": {
+          "gpu-prewarm": 1,
+          "none": 30
+        },
+        "groundDependenciesAtSourceCompletion": {
+          "tiles": 53,
+          "bytes": 2743040,
+          "peakBytes": 3311360,
+          "maxBytes": 10485760,
+          "refreshedTiles": 32,
+          "refreshedFoundations": 291,
+          "verifiedFoundations": 2649,
+          "retainedMixedTiles": 16,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 89,
+          "changedChecks": 32
+        },
+        "groundDependenciesAtRest": {
+          "tiles": 53,
+          "bytes": 2743040,
+          "peakBytes": 3311360,
+          "maxBytes": 10485760,
+          "refreshedTiles": 33,
+          "refreshedFoundations": 292,
+          "verifiedFoundations": 3007,
+          "retainedMixedTiles": 19,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 101,
+          "changedChecks": 33
+        },
+        "lastBuildingReplacement": 28222,
+        "lastTerrainCheck": 28222,
+        "lastAssembly": 28222,
+        "lastAllWork": 33338,
+        "afterSourceMs": 7608,
+        "maxActiveReplacementTiles": 2,
+        "maxTerrainCheckQueue": 41,
+        "maxPendingBuckets": 208,
+        "peakVisibleWork": 453,
+        "sourceEndResidentIds": 2458,
+        "minResidentIdsAfterSource": 2450,
+        "activeReplacementTileMs": 25716,
+        "activeReplacementAfterSourceTileMs": 1763,
+        "visibleWorkAfterSourceMs": 2243,
+        "sourceEndDependencies": {
+          "tiles": 53,
+          "bytes": 2743040,
+          "peakBytes": 3311360,
+          "maxBytes": 10485760,
+          "refreshedTiles": 32,
+          "refreshedFoundations": 291,
+          "verifiedFoundations": 2649,
+          "retainedMixedTiles": 16,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 89,
+          "changedChecks": 32
+        },
+        "visibleWaitMaxMs": 7972.5
+      },
+      "pausesOver200ms": [
+        {
+          "offsetMs": -48574,
+          "intervalMs": 1528.9,
+          "groundBefore": "road-generation:road 1236855762 paint",
+          "groundAfter": "road-generation:road 1524051930 paint",
+          "overlappingLongTasksMs": [
+            1530
+          ]
+        },
+        {
+          "offsetMs": 1274,
+          "intervalMs": 629.1,
+          "groundBefore": "terrain-receiver-compile",
+          "groundAfter": "terrain-receiver-compile",
+          "overlappingLongTasksMs": [
+            121,
+            616
+          ]
+        },
+        {
+          "offsetMs": 15083,
+          "intervalMs": 240.3,
+          "groundBefore": "terrain-gpu-prewarm:geometry",
+          "groundAfter": "terrain-gpu-prewarm:geometry",
+          "overlappingLongTasksMs": [
+            251
+          ]
+        }
+      ],
+      "foundations": {
+        "start": {
+          "tiles": 45,
+          "bytes": 2846720,
+          "peakBytes": 2846720,
+          "maxBytes": 10485760,
+          "refreshedTiles": 7,
+          "refreshedFoundations": 86,
+          "verifiedFoundations": 991,
+          "retainedMixedTiles": 1,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 31,
+          "changedChecks": 7
+        },
+        "landed": {
+          "tiles": 46,
+          "bytes": 2091520,
+          "peakBytes": 3311360,
+          "maxBytes": 10485760,
+          "refreshedTiles": 8,
+          "refreshedFoundations": 87,
+          "verifiedFoundations": 1151,
+          "retainedMixedTiles": 2,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 38,
+          "changedChecks": 8
+        },
+        "end": {
+          "rebuildPending": 0,
+          "replacing": 0,
+          "aggregate": {
+            "pendingBuckets": 0,
+            "activeBucket": null,
+            "activePhase": null,
+            "activeCurrent": null,
+            "activeStepCalls": 0,
+            "activeCpuMs": 0,
+            "activeRemainingMs": null,
+            "waitingTiles": 0
+          },
+          "ground": {
+            "tiles": 53,
+            "bytes": 2743040,
+            "peakBytes": 3311360,
+            "maxBytes": 10485760,
+            "refreshedTiles": 33,
+            "refreshedFoundations": 292,
+            "verifiedFoundations": 3007,
+            "retainedMixedTiles": 19,
+            "mixedSharedChanges": 0,
+            "retainedChecks": 101,
+            "changedChecks": 33
+          },
+          "reserved": 0
+        },
+        "delta": {
+          "retainedChecks": 70,
+          "changedChecks": 26,
+          "refreshedTiles": 26,
+          "refreshedFoundations": 206,
+          "verifiedFoundations": 2016,
+          "retainedMixedTiles": 18,
+          "mixedSharedChanges": 0
+        },
+        "isolatedUpdates": {
+          "isolatedTileUpdates": 5,
+          "changedChains": 34,
+          "matchingChains": 134,
+          "intervals": 4
+        },
+        "rawSourceMix": {
+          "resident": 54,
+          "eligible": 45,
+          "withExcludedFeatures": 9,
+          "withOneExcluded": 7,
+          "mixedWithMesh": 9,
+          "excludedFeatures": 14,
+          "meshFeaturesInExcludedTiles": 237,
+          "modelledPartsInExcludedTiles": 533,
+          "excludedFootprints": 14
+        }
+      },
+      "park": {
+        "observations": 67,
+        "stages": [
+          {
+            "ms": -12110,
+            "levels": "22222222",
+            "materials": "00000000"
+          },
+          {
+            "ms": -2970,
+            "levels": "00000002",
+            "materials": "00000000"
+          },
+          {
+            "ms": 198,
+            "levels": "00000002",
+            "materials": "00000000"
+          },
+          {
+            "ms": 6022,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 10507,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 15836,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 18079,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 32847,
+            "levels": "00000022",
+            "materials": "00000000"
+          },
+          {
+            "ms": 33587,
+            "levels": "00000011",
+            "materials": "00000000"
+          },
+          {
+            "ms": 37980,
+            "levels": "00000011",
+            "materials": "00000000"
+          }
+        ],
+        "materialPairs": [
+          "decor-green / decor-green"
+        ]
+      },
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "startDelayMs": 40963,
+      "stopped": false,
+      "ownership": {
+        "distinctRaw": 2525,
+        "rawIdSetSha256": "333534de33e06093d7be416db3debd8ce6049d989b1200551f429333741e4751",
+        "loaded": 2458,
+        "loadedIdSetSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c",
+        "outsideRaw": 0,
+        "alsoInDepartedAndAbsentAtRest": 1,
+        "onlyBaseline": 0,
+        "onlyRun": 0,
+        "removedOverlap": 0,
+        "restoredOverlap": 0
+      }
+    }
+  ],
+  "tests": [
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/ground-paint-material.test.mjs",
+        "website/station-3d/__tests__/ground-paint-material-lifecycle.test.mjs",
+        "website/station-3d/__tests__/ground-paint-cache.test.mjs",
+        "website/station-3d/__tests__/ground-paint-cascade-layout.test.mjs",
+        "website/station-3d/__tests__/ground-paint-source-generation.test.mjs"
+      ],
+      "total": 45,
+      "passed": 44,
+      "failed": 1,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "The former shader faded to an unavailable middle page."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/ground-paint-material.test.mjs",
+        "website/station-3d/__tests__/ground-paint-material-lifecycle.test.mjs",
+        "website/station-3d/__tests__/ground-paint-cache.test.mjs",
+        "website/station-3d/__tests__/ground-paint-cascade-layout.test.mjs",
+        "website/station-3d/__tests__/ground-paint-source-generation.test.mjs"
+      ],
+      "total": 45,
+      "passed": 45,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Three live page mappings, stale halo, shared receiver binding, cache publication and lifecycle."
+    }
+  ],
+  "comparison": "The prior building receipt contains the control screenshot hashes and readbacks. Compare each fixed park view against its own settled frame. The untimed walks run without the diagnostic wrapper. Timing runs use only the native rate.",
+  "caveats": [
+    "The control finished without focus. System load varied and the earlier image was sampled on CPU during part of the control flight. In-page contention windows, dynamic resolution and the whole run are preserved. These single flights check for regressions.",
+    "A partial view of the ground, camera placement, changing shadows, moving objects and anti-aliasing can affect the colour comparison. No inference about tree counts, collision, picking or ownership from RGB.",
+    "The change cannot supply missing source data or a page that has yet to reach the camera. The capped schedule and other modes need separate checks."
+  ],
+  "gpu": {
+    "kind": "One headed WebGL2 comparison with eleven cases per shader. One pixel RGBA8 readback per case. Driver-reported shader and WebGL errors fail the check.",
+    "stopped": false,
+    "fixture": "Use each production fragment declaration block with green fine and blue middle pages, an unpainted coarse page, 16 by 16 ownership layers and square spans of 16, 64 and 256. At page centre use a 4 m pixel footprint, 0.3 m near and 2.5 m for the distance blend. Shift the middle page away or invalidate the centre. Also check the fine edge at one texel from its boundary, outside the stale area and below the allowed rank.",
+    "before": {
+      "near": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "distance": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "crossfade": [
+        0,
+        128,
+        128,
+        255
+      ],
+      "midMissing": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "midInvalid": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "midValidOutsideStale": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "fineInvalid": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "bothInvalid": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "rank": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "edge": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "after": {
+      "near": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "distance": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "crossfade": [
+        0,
+        128,
+        128,
+        255
+      ],
+      "midMissing": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "midInvalid": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "midValidOutsideStale": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "fineInvalid": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "bothInvalid": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "rank": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "edge": [
+        0,
+        128,
+        0,
+        128
+      ],
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "pixels": {
+    "method": "Bounds give fractions left, right, top, bottom of each 2400 by 1636 capture. Green requires G at least 12 above both R and B. Percent gives the share of pixels green at rest also green in the first screenshot. changedByOver24 counts all pixels in the band differing by more than 24 in any colour channel.",
+    "control": [
+      {
+        "bounds": [
+          0.05,
+          0.95,
+          0.515,
+          0.59
+        ],
+        "area": 263520,
+        "greenAtRest": 227039,
+        "alreadyGreen": 37414,
+        "percent": 16.5,
+        "changedByOver24": 167374
+      },
+      {
+        "bounds": [
+          0.25,
+          0.75,
+          0.515,
+          0.59
+        ],
+        "area": 146400,
+        "greenAtRest": 125732,
+        "alreadyGreen": 21870,
+        "percent": 17.4,
+        "changedByOver24": 98249
+      },
+      {
+        "bounds": [
+          0.05,
+          0.95,
+          0.63,
+          0.77
+        ],
+        "area": 494640,
+        "greenAtRest": 376312,
+        "alreadyGreen": 375615,
+        "percent": 99.8,
+        "changedByOver24": 0
+      }
+    ],
+    "changed": [
+      {
+        "bounds": [
+          0.05,
+          0.95,
+          0.515,
+          0.59
+        ],
+        "area": 263520,
+        "greenAtRest": 223025,
+        "alreadyGreen": 181720,
+        "percent": 81.5,
+        "changedByOver24": 50473
+      },
+      {
+        "bounds": [
+          0.25,
+          0.75,
+          0.515,
+          0.59
+        ],
+        "area": 146400,
+        "greenAtRest": 122296,
+        "alreadyGreen": 101443,
+        "percent": 82.9,
+        "changedByOver24": 24281
+      },
+      {
+        "bounds": [
+          0.05,
+          0.95,
+          0.63,
+          0.77
+        ],
+        "area": 494640,
+        "greenAtRest": 373951,
+        "alreadyGreen": 373929,
+        "percent": 100,
+        "changedByOver24": 0
+      }
+    ]
+  },
+  "consumerSmoke": {
+    "kind": "one headed Chrome full-world walk, no timing or frame cap",
+    "query": "?telemetry=0&profile=full",
+    "noStore": true,
+    "servedLoaderMatchesVendor": true,
+    "loaderSha256": "650207fcd8139583a38ac50ed6f0559d7982aae792e4530ce73fd06633237cab",
+    "loadedBuildings": 1190,
+    "broadleafCrowns": 6236,
+    "groundPublications": 5,
+    "httpErrors": 0,
+    "pageErrors": 0,
+    "stopped": false,
+    "postFlight": {
+      "idle": 20,
+      "end": {
+        "rebuildPending": 0,
+        "replacing": 0,
+        "aggregate": {
+          "pendingBuckets": 0,
+          "activeBucket": null,
+          "activePhase": null,
+          "activeCurrent": null,
+          "activeStepCalls": 0,
+          "activeCpuMs": 0,
+          "activeRemainingMs": null,
+          "waitingTiles": 0
+        },
+        "ground": {
+          "tiles": 53,
+          "bytes": 2739200,
+          "peakBytes": 3338240,
+          "maxBytes": 10485760,
+          "refreshedTiles": 28,
+          "refreshedFoundations": 301,
+          "verifiedFoundations": 2257,
+          "retainedMixedTiles": 11,
+          "mixedSharedChanges": 0,
+          "retainedChecks": 79,
+          "changedChecks": 32
+        },
+        "reserved": 0
+      },
+      "counts": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "buildings": 2458,
+      "trees": 5518,
+      "position": [
+        954.0073338350095,
+        7.149801472896839,
+        -532.084784368644
+      ],
+      "failed": 0,
+      "maxMiss": 0
+    },
+    "screenshotRequestMsAfterTouchdown": 249,
+    "visualCheck": "Near doors, lane edges and tram tracks were distinct before takeoff. Green ground and branching paths were visible between the trees at landing. The far side of the park still filled in later, outside the fine page.",
+    "consoleErrors": 0,
+    "diagnostic": "Downward and camera rays against visible terrain and other potential ground receivers. Eight fixed XZ probes and eight rays from normalized canvas coordinates. Some miss. Four neighbouring GPU material IDs at each in-bounds level. Timing in ms from landing. This samples geometry and texture data, not the final depth or stencil result.",
+    "groundReadbacks": [
+      {
+        "offsetMs": 1250,
+        "pages": [
+          [
+            {
+              "minX": 896,
+              "minZ": -592,
+              "maxX": 1024,
+              "maxZ": -464
+            },
+            0,
+            null,
+            2
+          ],
+          [
+            {
+              "minX": -512,
+              "minZ": -512,
+              "maxX": 512,
+              "maxZ": 512
+            },
+            53,
+            {
+              "minX": -411.5136073386272,
+              "minZ": -2471.518515035911,
+              "maxX": 1667.1439785609898,
+              "maxZ": 559.2548835587116
+            },
+            0
+          ],
+          [
+            {
+              "minX": -1536,
+              "minZ": -2560,
+              "maxX": 2560,
+              "maxZ": 1536
+            },
+            0,
+            null,
+            1
+          ]
+        ],
+        "probes": [
+          {
+            "ray": [
+              0.12,
+              0.47
+            ],
+            "x": null,
+            "z": null
+          },
+          {
+            "ray": [
+              0.21,
+              0.48
+            ],
+            "x": 881.9,
+            "z": -494.16,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.28,
+              0.49
+            ],
+            "x": 890.76,
+            "z": -506.85,
+            "source": "concrete-path",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.405,
+              0.53
+            ],
+            "x": 919.85,
+            "z": -526.2,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.58,
+              0.48
+            ],
+            "x": 901.15,
+            "z": -539.75,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.69,
+              0.485
+            ],
+            "x": 907.59,
+            "z": -548.08,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.75,
+              0.52
+            ],
+            "x": 921.13,
+            "z": -546.99,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.89,
+              0.5
+            ],
+            "x": 917.63,
+            "z": -557.82,
+            "source": "concrete-path",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 943,
+            "z": -532,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 933,
+            "z": -539,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 928,
+            "z": -523,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 918,
+            "z": -532,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 906,
+            "z": -539,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 902,
+            "z": -520,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 883,
+            "z": -532,
+            "source": "decor-green"
+          },
+          {
+            "ray": null,
+            "x": 850,
+            "z": -532,
+            "source": "decor-green"
+          }
+        ]
+      },
+      {
+        "offsetMs": 31631,
+        "pages": [
+          [
+            {
+              "minX": 896,
+              "minZ": -592,
+              "maxX": 1024,
+              "maxZ": -464
+            },
+            0,
+            null,
+            2
+          ],
+          [
+            {
+              "minX": 384,
+              "minZ": -1024,
+              "maxX": 1408,
+              "maxZ": 0
+            },
+            0,
+            null,
+            3
+          ],
+          [
+            {
+              "minX": -1536,
+              "minZ": -2560,
+              "maxX": 2560,
+              "maxZ": 1536
+            },
+            0,
+            null,
+            1
+          ]
+        ],
+        "probes": [
+          {
+            "ray": [
+              0.12,
+              0.47
+            ],
+            "x": null,
+            "z": null
+          },
+          {
+            "ray": [
+              0.21,
+              0.48
+            ],
+            "x": 881.9,
+            "z": -494.16,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.28,
+              0.49
+            ],
+            "x": 890.76,
+            "z": -506.85,
+            "source": "concrete-path",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.405,
+              0.53
+            ],
+            "x": 919.85,
+            "z": -526.2,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.58,
+              0.48
+            ],
+            "x": 901.15,
+            "z": -539.75,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.69,
+              0.485
+            ],
+            "x": 907.59,
+            "z": -548.08,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.75,
+              0.52
+            ],
+            "x": 921.13,
+            "z": -546.99,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": [
+              0.89,
+              0.5
+            ],
+            "x": 917.63,
+            "z": -557.82,
+            "source": "concrete-path",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 943,
+            "z": -532,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 933,
+            "z": -539,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 928,
+            "z": -523,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 918,
+            "z": -532,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 906,
+            "z": -539,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 902,
+            "z": -520,
+            "source": "decor-green",
+            "mesh": "TerrainTileMesh:2:-2",
+            "texels": [
+              [
+                0,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                1,
+                8,
+                8,
+                8,
+                8
+              ],
+              [
+                2,
+                0,
+                0,
+                0,
+                0
+              ]
+            ]
+          },
+          {
+            "ray": null,
+            "x": 883,
+            "z": -532,
+            "source": "decor-green"
+          },
+          {
+            "ray": null,
+            "x": 850,
+            "z": -532,
+            "source": "decor-green"
+          }
+        ]
+      }
+    ],
+    "screenCapturesSha256": {
+      "local": "6d2895d5f3859c216e0d8f22401c5f6b1a9e9cd0d494b4c0befaec3ffa8e3bce",
+      "park": "d9a4da708addcede1b63914f75dba0cf047c49f2398ce88c46b6e13f3b4a5c17",
+      "settled": "2212e279f51345c984ec049a375bcac35c0f429fe2f779b4d44cd4fc4c6ea3de"
+    }
+  }
+}
