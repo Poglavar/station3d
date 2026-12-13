@@ -330,8 +330,10 @@ function withOffscreenTarget(renderer, renderTarget, run) {
 
 function* compileShaderBatch(shaderRoot, {
     renderer, camera, targetScene, asyncShaders, label, renderTarget = null, beforeCompile = null,
+    reuseLinkedPrograms = false,
 }) {
     const programs = new Set();
+    const initialized = prewarmStateFor(renderer).programs;
     const priorPrograms = new Map();
     shaderRoot.traverse(object => {
         for (const material of materialList(object.material)) {
@@ -364,6 +366,20 @@ function* compileShaderBatch(shaderRoot, {
         return result;
     };
     if (asyncShaders && typeof renderer.compileAsync === 'function') {
+        // A new aggregate material often selects an existing program. Let
+        // Three select the actual scene variant before consulting the cache.
+        // Only skip the frame fence when every selected program (including
+        // both sides of transparent materials) has already passed binding
+        // discovery on this renderer. Cold starts retain compileAsync's
+        // readiness and cancellation semantics.
+        if (reuseLinkedPrograms && typeof renderer.compile === 'function') {
+            const materials = start(() => renderer.compile(shaderRoot, camera, targetScene));
+            if (materials?.size > 0 && programs.size > 0
+                && [...materials].every(material => programs.has(renderer.properties.get(material)?.currentProgram))
+                && [...programs].every(program => initialized.has(program) && program.diagnostics?.runnable !== false)) {
+                return;
+            }
+        }
         let state = 'pending';
         let failure = null;
         const ready = start(() => renderer.compileAsync(shaderRoot, camera, targetScene)).then(async () => {
@@ -386,7 +402,6 @@ function* compileShaderBatch(shaderRoot, {
         start(() => renderer.compile(shaderRoot, camera, targetScene));
         yield { phase: `${label}:shader`, count: shaderRoot.children.length, deferFrame: true };
     }
-    const initialized = prewarmStateFor(renderer).programs;
     for (const program of programs) {
         if (initialized.has(program)) continue;
         // Three r184 links asynchronously, but its lazy first-use path still
@@ -460,6 +475,7 @@ export function* prewarmDetachedObject(root, {
     backgroundUpload = false,
     prewarmShaders = true,
     prewarmTextures = true,
+    reuseLinkedPrograms = false,
 } = {}) {
     if (!root || !renderer || !camera || !targetScene) return root;
 
@@ -541,7 +557,9 @@ export function* prewarmDetachedObject(root, {
             ));
             const representativeStates = attachRepresentatives(shaderRoot, shaderRepresentatives);
             try {
-                yield* compileShaderBatch(shaderRoot, { renderer, camera, targetScene, asyncShaders, label });
+                yield* compileShaderBatch(shaderRoot, {
+                    renderer, camera, targetScene, asyncShaders, label, reuseLinkedPrograms,
+                });
             } finally {
                 restoreRepresentatives(representativeStates);
                 for (const representative of shaderRepresentatives) disposePrewarmProxy(representative);

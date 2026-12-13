@@ -235,13 +235,22 @@ the visible crowns unchanged.
    off scene and publish the complete vehicle grid, passage cuts and track
    patches together. Exercise duplicate ownership, eviction, proposal
    changes and session disposal before allowing delayed publication.
-5. In the [combined 30 Hz flight](audit.md#full-world-flight-results),
-   visible building work still lasted 36 s and all work lasted 44 s.
-   Separate the last jobs by screen area, source arrival, foundation
-   checks and assembly. Measure the foreground path and tree pixels
-   alongside them. Check the 62–71 ms render spikes against shader
-   preparation, buffer uploads and draw counts. Repeat both rates in
-   fresh browsers with matched camera paths before changing budgets.
+5. **Account for each occupied building tile slot (medium).** The
+   [assembly comparison](audit.md#landmark-geometry-and-aggregate-shader-waits)
+   found more than 40 s of unfinished sources with no assembly work
+   in the slow-display runs. Record per-tile time waiting for admission,
+   mesh parts, delivery, ground evidence, duplicate owners and construction.
+   Split CPU work from time between visits. Compare the projected screen
+   area of each unfinished tile with the last visible job. Use that result
+   to choose between overlapping preparation and reducing redundant work.
+   Keep replacement memory bounded and check reversals and superseded jobs.
+6. **Locate the long render calls (medium).** Timed geometry submissions
+   leave the largest stalls unexplained. Sample texture transfers, shader
+   binding, main and shadow draws, GPU completion and garbage collection
+   separately on a fixed landing. Include the first fine ground page and
+   nearby tree pixels. Pair runs by actual display cadence and callback
+   rate, record the warm-up interval and repeat in reverse order. Verify
+   the first 12 s and worst frame before raising any upload budget.
 
 For a fixed landing, inject
 [`createStreetSampler`](../../tools/lib/perf-street-appearance.mjs) in

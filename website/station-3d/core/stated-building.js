@@ -37,20 +37,27 @@ export function* statedBuildingSteps(geometry, {
     const colors = new Float32Array(raw.length);
     const normal = new Float32Array(raw.length);
     const uv = texture ? new Float32Array(raw.length / 3 * 2) : null;
-    const chunk = new THREE.BufferGeometry();
-    // Independent triangles let Three compute the same flat normals in
-    // bounded ranges. UV projection still uses the original double precision.
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    // Independent triangles have one flat normal each. Match Three's cross
+    // product and intermediate Float32 write before normalization, without
+    // constructing buffer attributes or normalizing three times per face.
     for (let start = 0; start < raw.length; start += TRIANGLES_PER_STEP * 9) {
         const end = Math.min(raw.length, start + TRIANGLES_PER_STEP * 9);
         const vertices = raw.subarray ? raw.subarray(start, end) : raw.slice(start, end);
         position.set(vertices, start);
-        for (let i = start; i < end; i += 3) {
-            colors[i] = color.r; colors[i + 1] = color.g; colors[i + 2] = color.b;
+        for (let i = start; i < end; i += 9) {
+            a.fromArray(position, i);
+            b.fromArray(position, i + 3);
+            c.fromArray(position, i + 6);
+            c.sub(b).cross(a.sub(b));
+            c.set(Math.fround(c.x), Math.fround(c.y), Math.fround(c.z)).normalize();
+            for (let j = i; j < i + 9; j += 3) {
+                c.toArray(normal, j);
+                colors[j] = color.r; colors[j + 1] = color.g; colors[j + 2] = color.b;
+            }
         }
+        // UV projection still uses the original double precision.
         if (uv) uv.set(boxProjectedUvs(vertices, Number(texture.scale) || 1.8), start / 3 * 2);
-        chunk.setAttribute('position', new THREE.BufferAttribute(position.subarray(start, end), 3));
-        chunk.setAttribute('normal', new THREE.BufferAttribute(normal.subarray(start, end), 3));
-        chunk.computeVertexNormals();
         if (end < raw.length) yield 'landmark-attributes';
     }
     const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY }) : null;

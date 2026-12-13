@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {
     buildLandmarkWalkIndex,
     farOutlineIsWalkerWall,
+    landmarkWalkIndexSteps,
     landmarkSupportY,
     landmarkWallFootprint,
     landmarkWallSegments,
@@ -64,6 +65,38 @@ test('a landmark far outline is not a walker wall; an ordinary building outline 
     assert.equal(farOutlineIsWalkerWall({ footprint_source: 'landmark' }), false);
     assert.equal(farOutlineIsWalkerWall({ footprint_source: 'gdi' }), true);
     assert.equal(farOutlineIsWalkerWall({}), true);
+});
+
+test('classification and packing both yield and retain only accepted faces in source order', () => {
+    const floor = plate(-4, 4, -4, 0, 1, 'down');
+    const edge = wall(-4, 0, 4, 0, 0, 3);
+    const faces = [
+        ...floor.slice(0, 9), ...edge, ...floor.slice(9),
+        ...new Array(9).fill(0), ...new Array(9).fill(NaN),
+    ];
+    const positions = Float32Array.from(Array(64).fill(faces).flat());
+    const steps = landmarkWalkIndexSteps(positions, { liftY: 0.1 });
+    const phases = [];
+    let step;
+    while (!(step = steps.next()).done) phases.push(step.value);
+    assert.deepEqual(phases, [
+        'landmark-walk-classify', 'landmark-walk-classify',
+        'landmark-walk-faces', 'landmark-walk-faces',
+    ]);
+    const index = step.value;
+    for (const [bucket, source] of [[index.floors, floor], [index.walls, edge]]) {
+        assert.equal(bucket.count, 128);
+        assert.equal(bucket.tris.buffer.byteLength, bucket.count * 9 * 4);
+        assert.equal(bucket.yRange.buffer.byteLength, bucket.count * 2 * 4);
+        assert.deepEqual(bucket.tris, Float32Array.from(Array(64).fill(source).flat(),
+            (v, i) => i % 3 === 1 ? v + 0.1 : v));
+    }
+    // Both endpoints lie on cell boundaries. Every cell along the wall,
+    // including the last one, must keep both triangles in insertion order.
+    assert.equal(index.walls.cells.size, 3);
+    assert.deepEqual(index.walls.ends, Uint32Array.of(128, 256, 384));
+    assert.deepEqual(index.walls.entries, Uint32Array.from({ length: 384 }, (_, i) => i % 128));
+    assert.equal(landmarkSupportY(index, -1, -2, 2), Math.fround(1.1));
 });
 
 test('an upright wall is cut at the query height along its full width, solid from both sides', () => {

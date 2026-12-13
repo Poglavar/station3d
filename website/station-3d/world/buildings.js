@@ -7927,6 +7927,7 @@ function assembleOvertureBuckets({
                     // prevent that Promise from ever settling.
                     asyncShaders: frameBudgetMs !== Infinity,
                     label: 'building-aggregate-shader',
+                    reuseLinkedPrograms: true,
                     uploadGeometry: false,
                     prewarmShaders: true,
                     prewarmTextures: false,

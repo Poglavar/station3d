@@ -1,0 +1,2637 @@
+{
+  "scope": "Landmark render buffers, walk surfaces and detailed building shader readiness after flight",
+  "date": "2026-12-13",
+  "baseline": "e08110785b379739d5ec84dc3d4e23d3ce918d88",
+  "packages": {
+    "method": "Build, pack, offline install in separate clean consumers and run station3d-vendor. Each host loads loader.js, configures world and host, then calls openWalk. All local tarballs use the repository version.",
+    "baselineTarballSha256": "77e261bf6324568075fb0bba348a619862e50f0273c6bb5627ca60af0f455031",
+    "changedTarballSha256": "4c34675c159a66255cc1fad3ac2d65c815e749d2d359144f02157deeae9fef4b",
+    "changedBundle": {
+      "js": 61,
+      "bytes": 7152134,
+      "assets": 59,
+      "reviewRequired": 0
+    },
+    "changedRuntimeSha256": {
+      "core/detached-gpu-prewarm.js": "be75151eba700d13d996930321b3d64ecd7d973eed70e3a0e3c211d752345669",
+      "core/landmark-walk-surfaces.js": "7d43ca1ae580a039b54bd1960ba7dc92407c545894130ec4283b247af280d4d3",
+      "core/stated-building.js": "afcaebf877f9af30617d9addd1e2101d04d686c0ff3acbde6405ca06dfe8ab06",
+      "world/buildings.js": "1c7db4534e0372c8ee5040445cfc497d44d592734e77f8e3e8f479896c3d43c2"
+    }
+  },
+  "configuration": {
+    "query": "?telemetry=0&profile=full&stats=1",
+    "sameLoopbackUrl": true,
+    "cache": "no-store",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+    "three": "184",
+    "initial": [
+      45.8105,
+      15.96916
+    ],
+    "initialHeadingDeg": 7.78,
+    "time": 14,
+    "weather": "clear",
+    "traffic": true,
+    "farBuildings": true,
+    "streetFacing": true,
+    "buildingMeshFormat": "indexed-v1",
+    "decor": true,
+    "water": true,
+    "terrain": "dgu-dtm-20m",
+    "start": "Five polls 260 ms apart with no reported pending work, fetching, building, retries or failures.",
+    "motion": "Rise with Space for 5.2 s, yaw atan2(954,532), W with Space pulsed between y 58 and 62, release both at x >= 954 and turn west. Stop on first grounded frame. Hold view until 20 consecutive idle samples. Final idle also requires no pending terrain or regional checks, no active visual replacements, no pending buckets and no active assembly.",
+    "data": "Replay of recorded local tiles and indexed geometry with successful live cache fills counted per run. After discovery align water and decor bboxes to the recorded route within 0.00006 degrees. Tile edges and dynamic content can differ. This is not a sealed-source comparison.",
+    "gate": "Diagnostic page wraps requestAnimationFrame in both variants before loading the engine. After initial idle the capped runs forward native timestamps at a target 30 Hz, with no catch-up burst. The same browser and wrapper forward every native frame in uncapped runs. No CPU throttling, allocation profiling or screenshots. This simulates fewer update opportunities on a fast machine. It cannot reproduce the GPU or memory pressure of a low-end device.",
+    "gateSha256": "c6235de85cbb1c180ea0a5effc081cf3be5c72ed17ef2ca14a73bc0ca30363a0",
+    "capTiming": "For a period P = 1000/30 ms, skip native timestamps earlier than target minus 1 ms or within 0.65 P of the last pass. After a pass advance the target by P if less than 0.55 P late, otherwise use the current timestamp plus P. One callback batch per accepted timestamp.",
+    "policy": "During shared flight or arrival, require six consecutive intervals from 28 through 42 ms, measured scene time at most 13 ms and the scene plus previous queue charge at most 25 ms. Near gets 12 ms including a 9 ms maximum for ground generation. Delivery gets 1 ms. The total still respects the scene limit.",
+    "graphics": "Each run records initial pixel ratio, drawing buffer and visibility in topLevelGraphics. Dynamic resolution remains on.",
+    "change": "Exact per-kind landmark walk buffers, direct single-row cell assignment, one normal per independent triangle and immediate reuse of known bound programs for aggregate materials only. Identical scheduler and byte and batch limits.",
+    "browser": "One fresh headed Chrome process per run. Both control and changed builds use the recorded walk and the same route. Cap null passes every frame. Capture starts after initial idle."
+  },
+  "definitions": {
+    "samplePeriodMs": 235,
+    "timing": "Intervals between animation frames. Flight includes ascent and descent. Horizontal covers W down to release. Landing covers 12 s. Idle covers the final 3.5 s. Exclude profiler and screenshot runs. Work figures are sampled from reported engine windows, including only nonempty windows for phase means. Stutter entries are engine measurements and may span different boundaries from frame intervals.",
+    "offsets": "Negative milliseconds precede touchdown. Fine page means cascade 0 at local (943,-532). Last replacements use scene group identity, last building work uses active builds, unfinished source tiles or aggregate wait. Quiet is the start of the final idle streak.",
+    "loadedBuildings": "Resident ID counts sampled at -10, 0, 10, 20, 30, 45, 60 and 90 seconds from touchdown. Null means the run ended before the sample. The moving window evicts buildings, so this can decrease. Counts do not establish which buildings are visible.",
+    "work": "One-second engine samples grouped by capture time. near12 counts windows showing a 12 ms near allowance at sample time. Work per second uses total class time divided by the sum of window frame counts times mean interval. The first and last windows can straddle phase boundaries.",
+    "host": "clean and known count sampled engine host windows. load1m gives the system load average before navigation and after the walk. startDelayMs is page age when observation began, including five idle polls. peakHeapMB is the largest reported browser usedJSHeapSize in decimal MB. It is not retained memory.",
+    "ownership": "SHA-256 of sorted settled building IDs as a JSON array.",
+    "touchedDown": "Time zero is the first grounded animation frame. lastAllWork includes every readiness condition in the route description. Landing counts use the first sample after touchdown. visibleWorkQuiet counts pending jobs tagged visible. This does not measure rendered pixel coverage. afterSourceMs runs from the last unfinished source clearing to the start of the final idle streak.",
+    "firstResidentCountMs": "First sample meeting at least 1000, 1500, 2000 and 2400 resident IDs, in ms from landing. Counts can fall after that sample and include offscreen and staged work. Crowns are scene instance counts at landing and rest.",
+    "source": "Successful mesh response timestamps use Resource Timing. Ongoing source slots include tiles preparing and building. No assembly means no dirty buckets, active assembly or waiting tiles. Durations use sample-and-hold from landing while work is pending.",
+    "assembly": "Main scene render elapsed time and buffer call durations are in milliseconds on the CPU. The frame probe records bufferData and bufferSubData input view lengths, so a partial buffer update can overcount and numeric allocations do not count as submitted bytes. Aggregate attribution uses geometry array identity recorded at takeoff and when a mesh is attached. The batch count uses new mesh IDs. The observedOnUpload count is the subset seen in buffer calls before capture ended.",
+    "shaders": "Counts include all renderer compileAsync submissions from takeoff to the end of the idle streak. All runs after the first two also count compile calls, including those nested inside compileAsync. No GPU execution timer. A retained program still needs Three to select it.",
+    "largeRenders": "At least 40 ms in main scene renderer calls in an observed frame. Largest rows give offset from landing, main CPU render ms, all buffer bytes, buffer CPU ms, aggregate bytes and compileAsync submission ms.",
+    "phases": "Engine phase counters from takeoff to rest. Rows show label, visits and CPU ms for all landmark phases and other phases over 200 ms. cpuMs sums landmark phases only. A visit ends when the iterator yields. Final partial blocks can be charged to another phase.",
+    "fixedWork": "Independent Node replay of the first control route, excluding decode, renderer, other layers and queues. Use each distinct indexed part once with source base height, lift from 119.5 m, fixed colour and texture scale 1.8. Hash position, normal, colour, UV, walk bounds and both ordered cell maps and packed walk buffers. Warm both paths during verification, then time baseline, change, change, baseline twice. Durations in ms."
+  },
+  "pairs": [
+    {
+      "control": "aNativeAgg",
+      "changed": "bNativeAgg",
+      "cap": null,
+      "condition": "Slower display"
+    },
+    {
+      "control": "aFast30Agg",
+      "changed": "b30Agg",
+      "cap": 30,
+      "condition": "Faster display with gate"
+    },
+    {
+      "control": "aFastNativeAgg",
+      "changed": "bFastNativeAgg",
+      "cap": null,
+      "condition": "Faster display"
+    }
+  ],
+  "order": [
+    "a30Agg",
+    "aNativeAgg",
+    "bNativeAgg",
+    "b30Agg",
+    "aFast30Agg",
+    "aFastNativeAgg",
+    "bFastNativeAgg"
+  ],
+  "runs": [
+    {
+      "label": "a30Agg",
+      "build": "baseline",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 4068,
+        "passes": 4054
+      },
+      "stopped": false,
+      "host": {
+        "clean": 133,
+        "known": 133,
+        "admitted": true,
+        "load1m": [
+          3.64,
+          6.62
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.04
+      },
+      "position": [
+        954.321,
+        5.449,
+        -532.156
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1,
+        1.5
+      ],
+      "startDelayMs": 92109,
+      "airborneMs": 53424,
+      "turnHeight": 58.8,
+      "turnAtMs": 48966,
+      "requests": {
+        "asset": 107,
+        "replayed": 618,
+        "parts": 69
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1590,
+        "mean": 33.58,
+        "p50": 33.4,
+        "p95": 44.5,
+        "p99": 54,
+        "max": 124.8,
+        "atLeast50": 38,
+        "medianCalls": 166,
+        "medianTriangles": 960256,
+        "meanRenderMs": 3.72
+      },
+      "landingMs": {
+        "frames": 360,
+        "mean": 33.38,
+        "p50": 33.4,
+        "p95": 44.1,
+        "p99": 51.4,
+        "max": 69.2,
+        "atLeast50": 8,
+        "medianCalls": 690,
+        "medianTriangles": 1800290,
+        "meanRenderMs": 5.9
+      },
+      "idleMs": {
+        "frames": 104,
+        "mean": 33.63,
+        "p50": 33.3,
+        "p95": 37.5,
+        "p99": 49.1,
+        "max": 60.2,
+        "atLeast50": 1,
+        "medianCalls": 1157,
+        "medianTriangles": 4464441,
+        "meanRenderMs": 10.81
+      },
+      "longestIntervalMs": 166.6,
+      "reportedStutters": 37,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": -9371,
+        "frame": 167.5,
+        "hooks": 94.3,
+        "render": 18.5,
+        "stall": 54.6,
+        "layers": "cars:update:52 cars:52 carsUpd:drive:47 bld:ovAssemble:copy-position:20 bld:ovAssemble:20 buildings:aggregate:20 buildin",
+        "outside": "perf:frameEvidence:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46286,
+        -29451,
+        -4205,
+        17593,
+        29956,
+        38101,
+        49171,
+        50705
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 43,
+          "near12": 40,
+          "nearCpuMsPerSecond": 158.2,
+          "deliveryCpuMsPerSecond": 22.2
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 14,
+          "nearCpuMsPerSecond": 166.3,
+          "deliveryCpuMsPerSecond": 23.6
+        },
+        "later": {
+          "windows": 58,
+          "near12": 0,
+          "nearCpuMsPerSecond": 116.5,
+          "deliveryCpuMsPerSecond": 9.2
+        }
+      },
+      "peakHeapMB": 2502.9,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        317,
+        210,
+        353,
+        630,
+        881,
+        942,
+        1623,
+        null
+      ],
+      "firstResidentCountMs": [
+        51462,
+        58287,
+        66922,
+        72104
+      ],
+      "crowns": [
+        5377,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -2581,
+        "lastGroundPublication": 50705,
+        "lastTreeReplacement": 49928,
+        "lastGreeneryReplacement": 58527,
+        "lastBuildingWork": 77987,
+        "quiet": 77987,
+        "visibleWorkQuiet": 64560,
+        "lastTerrainCheck": 65592,
+        "lastReplacement": 60624,
+        "lastMeshResponse": 72032,
+        "sourcesQuiet": 72624,
+        "lastAssembly": 77987,
+        "lastAllWork": 77987
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 117984,
+        "lastBuildingWork": 131411,
+        "lastAllWork": 131411
+      },
+      "pending": {
+        "meshResponses": 66,
+        "arrivedAtTouchdown": 19,
+        "sourceTilesAtTouchdown": 51,
+        "peakBuckets": 246,
+        "peakReplacements": 1,
+        "withSources": 279,
+        "noAssembly": 167,
+        "unfinishedSourceAndNoAssemblyMs": 43242,
+        "visibleWorkAndNoAssemblyMs": 38836
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 33,
+          "changedChecks": 9,
+          "refreshedTiles": 9,
+          "refreshedFoundations": 86,
+          "verifiedFoundations": 961,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 5363,
+        "cpuMs": 2526.2,
+        "phases": [
+          [
+            "landmark-walk-faces",
+            30943,
+            1496.2
+          ],
+          [
+            "facade-overlay-mesh",
+            4057,
+            1147.2
+          ],
+          [
+            "landmark-attributes",
+            30943,
+            892.3
+          ],
+          [
+            "publish",
+            4147,
+            767.4
+          ],
+          [
+            "geometry-triangles",
+            2696,
+            569.1
+          ],
+          [
+            "facade-surface",
+            20595,
+            333.7
+          ],
+          [
+            "foundation-skirt-geometry",
+            24875,
+            283.7
+          ],
+          [
+            "geometry-finalize",
+            1583,
+            210.1
+          ],
+          [
+            "landmark-project",
+            7310,
+            137.7
+          ]
+        ],
+        "batches": 1503,
+        "observedOnUpload": 1168,
+        "publishedMiB": 659.4,
+        "observedPublishedMiB": 599.5,
+        "asyncCompiles": 745,
+        "asyncAfterLanding": 451,
+        "asyncSubmitMs": 223.4,
+        "asyncMedianReadyMs": 13.1,
+        "all": {
+          "count": 4045,
+          "mainRenderP95": 10.7,
+          "mainRenderMax": 90.4,
+          "bufferTimeMs": 90,
+          "peakBufferTimeMs": 2.7,
+          "aggregateBufferMiB": 601.6,
+          "aggregateBufferTimeMs": 64.8,
+          "peakAggregateMiB": 15.05
+        },
+        "afterLanding": {
+          "count": 2454,
+          "mainRenderP95": 10.9,
+          "mainRenderMax": 90.4,
+          "bufferTimeMs": 59.5,
+          "peakBufferTimeMs": 2.7,
+          "aggregateBufferMiB": 458.8,
+          "aggregateBufferTimeMs": 47.3,
+          "peakAggregateMiB": 15.05
+        },
+        "largeRenderCount": 8,
+        "largeRendersWithBufferUploads": 0,
+        "largeRendersWithAsyncShaderStarts": 0,
+        "largestRenders": [
+          [
+            76427,
+            90.4,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            76697,
+            88.9,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            76585,
+            88.6,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            35638,
+            59.3,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            35734,
+            58.6,
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "aNativeAgg",
+      "build": "baseline",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "stopped": false,
+      "host": {
+        "clean": 134,
+        "known": 134,
+        "admitted": true,
+        "load1m": [
+          12.47,
+          3.82
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.03
+      },
+      "position": [
+        954.225,
+        5.449,
+        -532.103
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.2,
+        1.5
+      ],
+      "startDelayMs": 93475,
+      "airborneMs": 53516,
+      "turnHeight": 57.5,
+      "turnAtMs": 48907,
+      "requests": {
+        "asset": 107,
+        "replayed": 600,
+        "parts": 69
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1601,
+        "mean": 33.4,
+        "p50": 33.3,
+        "p95": 43.3,
+        "p99": 52.2,
+        "max": 135.8,
+        "atLeast50": 36,
+        "medianCalls": 165,
+        "medianTriangles": 944016,
+        "meanRenderMs": 3.81
+      },
+      "landingMs": {
+        "frames": 358,
+        "mean": 33.59,
+        "p50": 33.4,
+        "p95": 42.7,
+        "p99": 52.1,
+        "max": 121.5,
+        "atLeast50": 9,
+        "medianCalls": 629,
+        "medianTriangles": 1560341,
+        "meanRenderMs": 5.47
+      },
+      "idleMs": {
+        "frames": 105,
+        "mean": 33.33,
+        "p50": 33.4,
+        "p95": 35.6,
+        "p99": 49.9,
+        "max": 50.2,
+        "atLeast50": 1,
+        "medianCalls": 1145,
+        "medianTriangles": 4455175,
+        "meanRenderMs": 11.3
+      },
+      "longestIntervalMs": 185.5,
+      "reportedStutters": 22,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": 47059,
+        "frame": 165.8,
+        "hooks": 52.8,
+        "render": 54.3,
+        "stall": 58.6,
+        "layers": "cars:update:16 cars:16 streetLamps:15 carsUpd:drive:15 foot:ground:6 controller:foot:6 laneMk:receiver:5 laneMarkings:5",
+        "outside": "perf:frameEvidence:48 decor:benches:6 decor:greenery:ground-paint:6 q:ground-generation:3"
+      },
+      "groundPublicationOffsetsMs": [
+        -46136,
+        -28774,
+        -3341,
+        15849,
+        35533,
+        46224,
+        48045
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 43,
+          "near12": 42,
+          "nearCpuMsPerSecond": 161.8,
+          "deliveryCpuMsPerSecond": 23.3
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 16,
+          "nearCpuMsPerSecond": 193.2,
+          "deliveryCpuMsPerSecond": 20.5
+        },
+        "later": {
+          "windows": 59,
+          "near12": 0,
+          "nearCpuMsPerSecond": 118.4,
+          "deliveryCpuMsPerSecond": 9.8
+        }
+      },
+      "peakHeapMB": 2479.1,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        453,
+        126,
+        349,
+        477,
+        593,
+        689,
+        1482,
+        null
+      ],
+      "firstResidentCountMs": [
+        53075,
+        60639,
+        70141,
+        75278
+      ],
+      "crowns": [
+        5381,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -1209,
+        "lastGroundPublication": 48045,
+        "lastTreeReplacement": 47033,
+        "lastGreeneryReplacement": 55146,
+        "lastBuildingWork": 79125,
+        "quiet": 79125,
+        "visibleWorkQuiet": 66828,
+        "lastTerrainCheck": 54629,
+        "lastReplacement": 61641,
+        "lastMeshResponse": 75320,
+        "sourcesQuiet": 75808,
+        "lastAssembly": 79125,
+        "lastAllWork": 79125
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 120344,
+        "lastBuildingWork": 132641,
+        "lastAllWork": 132641
+      },
+      "pending": {
+        "meshResponses": 66,
+        "arrivedAtTouchdown": 19,
+        "sourceTilesAtTouchdown": 51,
+        "peakBuckets": 202,
+        "peakReplacements": 2,
+        "withSources": 292,
+        "noAssembly": 170,
+        "unfinishedSourceAndNoAssemblyMs": 44177,
+        "visibleWorkAndNoAssemblyMs": 42329
+      },
+      "ground": {
+        "publications": 7,
+        "changedWork": {
+          "retainedChecks": 24,
+          "changedChecks": 0,
+          "refreshedTiles": 0,
+          "refreshedFoundations": 0,
+          "verifiedFoundations": 419,
+          "retainedMixedTiles": 4,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 3317,
+        "cpuMs": 2836.8,
+        "phases": [
+          [
+            "landmark-walk-faces",
+            33716,
+            1666.9
+          ],
+          [
+            "facade-overlay-mesh",
+            4148,
+            1134.9
+          ],
+          [
+            "landmark-attributes",
+            33716,
+            1016
+          ],
+          [
+            "publish",
+            4497,
+            815
+          ],
+          [
+            "geometry-triangles",
+            3156,
+            675.4
+          ],
+          [
+            "facade-surface",
+            22009,
+            329.1
+          ],
+          [
+            "foundation-skirt-geometry",
+            25789,
+            300.8
+          ],
+          [
+            "geometry-finalize",
+            1614,
+            217
+          ],
+          [
+            "landmark-project",
+            7937,
+            153.9
+          ]
+        ],
+        "batches": 1681,
+        "observedOnUpload": 1174,
+        "publishedMiB": 720.7,
+        "observedPublishedMiB": 628.2,
+        "asyncCompiles": 754,
+        "asyncAfterLanding": 399,
+        "asyncSubmitMs": 223.1,
+        "asyncMedianReadyMs": 13.9,
+        "all": {
+          "count": 4111,
+          "mainRenderP95": 11.4,
+          "mainRenderMax": 54.3,
+          "bufferTimeMs": 97.8,
+          "peakBufferTimeMs": 4.6,
+          "aggregateBufferMiB": 630.5,
+          "aggregateBufferTimeMs": 73.1,
+          "peakAggregateMiB": 16.18
+        },
+        "afterLanding": {
+          "count": 2509,
+          "mainRenderP95": 11.8,
+          "mainRenderMax": 54.3,
+          "bufferTimeMs": 70.1,
+          "peakBufferTimeMs": 4.6,
+          "aggregateBufferMiB": 512.6,
+          "aggregateBufferTimeMs": 58.4,
+          "peakAggregateMiB": 16.18
+        },
+        "largeRenderCount": 2,
+        "largeRendersWithBufferUploads": 0,
+        "largeRendersWithAsyncShaderStarts": 0,
+        "largestRenders": [
+          [
+            47218,
+            54.3,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            47033,
+            53.3,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            6183,
+            36.5,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            6273,
+            36.2,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            -48160,
+            19.9,
+            184836,
+            0.1,
+            184836,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "bNativeAgg",
+      "build": "changed",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "stopped": false,
+      "host": {
+        "clean": 124,
+        "known": 124,
+        "admitted": true,
+        "load1m": [
+          3.18,
+          3.98
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.03
+      },
+      "position": [
+        954.666,
+        5.448,
+        -532.348
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1,
+        1.5
+      ],
+      "startDelayMs": 93519,
+      "airborneMs": 53576,
+      "turnHeight": 58.8,
+      "turnAtMs": 49100,
+      "requests": {
+        "asset": 107,
+        "replayed": 604,
+        "parts": 70
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1596,
+        "mean": 33.54,
+        "p50": 33.3,
+        "p95": 43.2,
+        "p99": 51.7,
+        "max": 233.5,
+        "atLeast50": 30,
+        "medianCalls": 169,
+        "medianTriangles": 961152,
+        "meanRenderMs": 3.83
+      },
+      "landingMs": {
+        "frames": 354,
+        "mean": 33.99,
+        "p50": 33.3,
+        "p95": 45.4,
+        "p99": 56,
+        "max": 145.3,
+        "atLeast50": 5,
+        "medianCalls": 644,
+        "medianTriangles": 1806101,
+        "meanRenderMs": 5.41
+      },
+      "idleMs": {
+        "frames": 106,
+        "mean": 33.32,
+        "p50": 33.3,
+        "p95": 35.4,
+        "p99": 50.5,
+        "max": 51.5,
+        "atLeast50": 2,
+        "medianCalls": 1146,
+        "medianTriangles": 4459632,
+        "meanRenderMs": 11.1
+      },
+      "longestIntervalMs": 233.5,
+      "reportedStutters": 27,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": 959,
+        "frame": 247.2,
+        "hooks": 36.6,
+        "render": 36.7,
+        "stall": 173.8,
+        "layers": "cars:update:36 cars:36 carsUpd:drive:31 carsUpd:bin:5",
+        "outside": "q:buildings:26 perf:frameEvidence:15 decor:trees:6 q:tile-delivery:5 decor:hedges:2"
+      },
+      "groundPublicationOffsetsMs": [
+        -45805,
+        -27341,
+        1079,
+        18037,
+        37508,
+        48187,
+        49771
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 43,
+          "near12": 41,
+          "nearCpuMsPerSecond": 156.3,
+          "deliveryCpuMsPerSecond": 24
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 17,
+          "nearCpuMsPerSecond": 188.8,
+          "deliveryCpuMsPerSecond": 21.9
+        },
+        "later": {
+          "windows": 48,
+          "near12": 0,
+          "nearCpuMsPerSecond": 118.8,
+          "deliveryCpuMsPerSecond": 10.9
+        }
+      },
+      "peakHeapMB": 2406.7,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        477,
+        213,
+        382,
+        571,
+        807,
+        973,
+        1840,
+        null
+      ],
+      "firstResidentCountMs": [
+        47667,
+        55306,
+        63018,
+        67516
+      ],
+      "crowns": [
+        4747,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": 2338,
+        "lastGroundPublication": 49771,
+        "lastTreeReplacement": 48972,
+        "lastGreeneryReplacement": 57893,
+        "lastBuildingWork": 68794,
+        "quiet": 68794,
+        "visibleWorkQuiet": 60721,
+        "lastTerrainCheck": 59159,
+        "lastReplacement": 57388,
+        "lastMeshResponse": 67487,
+        "sourcesQuiet": 68012,
+        "lastAssembly": 68794,
+        "lastAllWork": 68794
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 114297,
+        "lastBuildingWork": 122370,
+        "lastAllWork": 122370
+      },
+      "pending": {
+        "meshResponses": 68,
+        "arrivedAtTouchdown": 22,
+        "sourceTilesAtTouchdown": 50,
+        "peakBuckets": 191,
+        "peakReplacements": 2,
+        "withSources": 261,
+        "noAssembly": 163,
+        "unfinishedSourceAndNoAssemblyMs": 42423,
+        "visibleWorkAndNoAssemblyMs": 36210
+      },
+      "ground": {
+        "publications": 7,
+        "changedWork": {
+          "retainedChecks": 32,
+          "changedChecks": 3,
+          "refreshedTiles": 3,
+          "refreshedFoundations": 28,
+          "verifiedFoundations": 642,
+          "retainedMixedTiles": 9,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 782,
+        "cpuMs": 1273.2,
+        "phases": [
+          [
+            "facade-overlay-mesh",
+            4259,
+            1113.6
+          ],
+          [
+            "publish",
+            4570,
+            773.9
+          ],
+          [
+            "geometry-triangles",
+            3384,
+            712.5
+          ],
+          [
+            "landmark-walk-classify",
+            34070,
+            443.5
+          ],
+          [
+            "landmark-walk-faces",
+            34070,
+            355.4
+          ],
+          [
+            "facade-surface",
+            22952,
+            352.8
+          ],
+          [
+            "landmark-attributes",
+            34070,
+            319.9
+          ],
+          [
+            "foundation-skirt-geometry",
+            26829,
+            300.7
+          ],
+          [
+            "geometry-finalize",
+            1645,
+            219.7
+          ],
+          [
+            "landmark-project",
+            8023,
+            154.4
+          ]
+        ],
+        "batches": 1841,
+        "observedOnUpload": 1407,
+        "publishedMiB": 765.4,
+        "observedPublishedMiB": 699.7,
+        "asyncCompiles": 74,
+        "asyncAfterLanding": 52,
+        "asyncSubmitMs": 20.8,
+        "asyncMedianReadyMs": 0.4,
+        "allCompileCalls": 775,
+        "compileMs": 189.5,
+        "compileCallsAfterLanding": 405,
+        "all": {
+          "count": 3784,
+          "mainRenderP95": 11.1,
+          "mainRenderMax": 60.1,
+          "bufferTimeMs": 89.2,
+          "peakBufferTimeMs": 3.3,
+          "aggregateBufferMiB": 701.8,
+          "aggregateBufferTimeMs": 66.1,
+          "peakAggregateMiB": 15.05
+        },
+        "afterLanding": {
+          "count": 2187,
+          "mainRenderP95": 11.5,
+          "mainRenderMax": 60.1,
+          "bufferTimeMs": 61.5,
+          "peakBufferTimeMs": 3.3,
+          "aggregateBufferMiB": 511.1,
+          "aggregateBufferTimeMs": 48.7,
+          "peakAggregateMiB": 15.05
+        },
+        "largeRenderCount": 4,
+        "largeRendersWithBufferUploads": 0,
+        "largeRendersWithAsyncShaderStarts": 0,
+        "largestRenders": [
+          [
+            50398,
+            60.1,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            50598,
+            59.2,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            35119,
+            54.9,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            34968,
+            53.7,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            -44707,
+            36.8,
+            491520,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "b30Agg",
+      "build": "changed",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 10843,
+        "passes": 3180
+      },
+      "stopped": false,
+      "host": {
+        "clean": 103,
+        "known": 104,
+        "admitted": true,
+        "load1m": [
+          4.94,
+          9.09
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.205,
+        5.449,
+        -532.092
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 59385,
+      "airborneMs": 53455,
+      "turnHeight": 57.8,
+      "turnAtMs": 48908,
+      "requests": {
+        "asset": 107,
+        "replayed": 636,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1600,
+        "mean": 33.38,
+        "p50": 33.3,
+        "p95": 41.5,
+        "p99": 46.6,
+        "max": 62.4,
+        "atLeast50": 9,
+        "medianCalls": 225,
+        "medianTriangles": 1106157,
+        "meanRenderMs": 3.97
+      },
+      "landingMs": {
+        "frames": 352,
+        "mean": 34.07,
+        "p50": 33.5,
+        "p95": 42,
+        "p99": 73.1,
+        "max": 136.2,
+        "atLeast50": 5,
+        "medianCalls": 738,
+        "medianTriangles": 2230722,
+        "meanRenderMs": 7.09
+      },
+      "idleMs": {
+        "frames": 104,
+        "mean": 33.32,
+        "p50": 33.1,
+        "p95": 41.9,
+        "p99": 42.7,
+        "max": 45.4,
+        "atLeast50": 0,
+        "medianCalls": 1174,
+        "medianTriangles": 4432853,
+        "meanRenderMs": 10.57
+      },
+      "longestIntervalMs": 136.2,
+      "reportedStutters": 18,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": 11732,
+        "frame": 142.2,
+        "hooks": 27.5,
+        "render": 57.5,
+        "stall": 57.1,
+        "layers": "cars:update:21 cars:21 carsUpd:drive:16 roads:ctrAround:5 roads:5",
+        "outside": "q:ground-generation:32 perf:frameEvidence:11 q:buildings:8"
+      },
+      "groundPublicationOffsetsMs": [
+        -46374,
+        -32210,
+        -14164,
+        2081,
+        17034,
+        32226,
+        37833,
+        38888
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 38,
+          "nearCpuMsPerSecond": 170.7,
+          "deliveryCpuMsPerSecond": 22.5
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 12,
+          "nearCpuMsPerSecond": 169.1,
+          "deliveryCpuMsPerSecond": 17.9
+        },
+        "later": {
+          "windows": 29,
+          "near12": 1,
+          "nearCpuMsPerSecond": 99.8,
+          "deliveryCpuMsPerSecond": 6.5
+        }
+      },
+      "peakHeapMB": 2557.2,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        614,
+        697,
+        1026,
+        1690,
+        1956,
+        2458,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        9190,
+        17034,
+        36852,
+        44238
+      ],
+      "crowns": [
+        4749,
+        5507
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5507,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": 3120,
+        "lastGroundPublication": 38888,
+        "lastTreeReplacement": 38362,
+        "lastGreeneryReplacement": 46902,
+        "lastBuildingWork": 45302,
+        "quiet": 47933,
+        "visibleWorkQuiet": 40389,
+        "lastTerrainCheck": 41429,
+        "lastReplacement": 40899,
+        "lastMeshResponse": 44460,
+        "sourcesQuiet": 44774,
+        "lastAssembly": 45302,
+        "lastAllWork": 47933
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 93844,
+        "lastBuildingWork": 98757,
+        "lastAllWork": 101388
+      },
+      "pending": {
+        "meshResponses": 67,
+        "arrivedAtTouchdown": 34,
+        "sourceTilesAtTouchdown": 37,
+        "peakBuckets": 157,
+        "peakReplacements": 2,
+        "withSources": 174,
+        "noAssembly": 85,
+        "unfinishedSourceAndNoAssemblyMs": 21939,
+        "visibleWorkAndNoAssemblyMs": 16833
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 52,
+          "changedChecks": 10,
+          "refreshedTiles": 10,
+          "refreshedFoundations": 36,
+          "verifiedFoundations": 1483,
+          "retainedMixedTiles": 13,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 3159,
+        "cpuMs": 905.8,
+        "phases": [
+          [
+            "facade-overlay-mesh",
+            4369,
+            1189.5
+          ],
+          [
+            "publish",
+            4642,
+            773.8
+          ],
+          [
+            "geometry-triangles",
+            3279,
+            577
+          ],
+          [
+            "landmark-attributes",
+            34404,
+            301.7
+          ],
+          [
+            "facade-surface",
+            22967,
+            281.7
+          ],
+          [
+            "landmark-walk-faces",
+            34404,
+            265.4
+          ],
+          [
+            "foundation-skirt-geometry",
+            27117,
+            237.7
+          ],
+          [
+            "landmark-walk-classify",
+            34404,
+            190.7
+          ],
+          [
+            "landmark-project",
+            8092,
+            148
+          ]
+        ],
+        "batches": 1895,
+        "observedOnUpload": 1489,
+        "publishedMiB": 799.5,
+        "observedPublishedMiB": 735.5,
+        "asyncCompiles": 81,
+        "asyncAfterLanding": 53,
+        "asyncSubmitMs": 28.3,
+        "asyncMedianReadyMs": 0.5,
+        "allCompileCalls": 787,
+        "compileMs": 198,
+        "compileCallsAfterLanding": 365,
+        "all": {
+          "count": 3176,
+          "mainRenderP95": 12.1,
+          "mainRenderMax": 57.9,
+          "bufferTimeMs": 114,
+          "peakBufferTimeMs": 3.8,
+          "aggregateBufferMiB": 737.5,
+          "aggregateBufferTimeMs": 82.8,
+          "peakAggregateMiB": 16.18
+        },
+        "afterLanding": {
+          "count": 1576,
+          "mainRenderP95": 13.1,
+          "mainRenderMax": 57.9,
+          "bufferTimeMs": 72.9,
+          "peakBufferTimeMs": 3.8,
+          "aggregateBufferMiB": 444.6,
+          "aggregateBufferTimeMs": 55.5,
+          "peakAggregateMiB": 16.18
+        },
+        "largeRenderCount": 3,
+        "largeRendersWithBufferUploads": 0,
+        "largeRendersWithAsyncShaderStarts": 1,
+        "largestRenders": [
+          [
+            11701,
+            57.9,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            11859,
+            57.5,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            44327,
+            43.6,
+            0,
+            0,
+            0,
+            0.9
+          ],
+          [
+            44187,
+            28.8,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            42273,
+            23.7,
+            95568,
+            0,
+            95568,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "aFast30Agg",
+      "build": "baseline",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 10723,
+        "passes": 3143
+      },
+      "stopped": false,
+      "host": {
+        "clean": 103,
+        "known": 103,
+        "admitted": true,
+        "load1m": [
+          8.66,
+          9.31
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.122,
+        5.45,
+        -532.045
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.3,
+        1.5
+      ],
+      "startDelayMs": 36101,
+      "airborneMs": 53701,
+      "turnHeight": 60.1,
+      "turnAtMs": 48946,
+      "requests": {
+        "asset": 107,
+        "replayed": 637,
+        "parts": 73
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1607,
+        "mean": 33.4,
+        "p50": 33.3,
+        "p95": 40.6,
+        "p99": 44.1,
+        "max": 150.9,
+        "atLeast50": 5,
+        "medianCalls": 199,
+        "medianTriangles": 981708,
+        "meanRenderMs": 3.79
+      },
+      "landingMs": {
+        "frames": 359,
+        "mean": 33.46,
+        "p50": 33.3,
+        "p95": 42,
+        "p99": 43.8,
+        "max": 77.5,
+        "atLeast50": 2,
+        "medianCalls": 720,
+        "medianTriangles": 2297722,
+        "meanRenderMs": 6.6
+      },
+      "idleMs": {
+        "frames": 105,
+        "mean": 33.28,
+        "p50": 33.3,
+        "p95": 36.2,
+        "p99": 38.4,
+        "max": 38.8,
+        "atLeast50": 0,
+        "medianCalls": 1160,
+        "medianTriangles": 4470103,
+        "meanRenderMs": 10.91
+      },
+      "longestIntervalMs": 150.9,
+      "reportedStutters": 10,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": -16403,
+        "frame": 136.9,
+        "hooks": 4.3,
+        "render": 3.1,
+        "stall": 129.5,
+        "layers": "streetNames:2 streetNames:build:contour-pixels:1",
+        "outside": "q:buildings:3"
+      },
+      "groundPublicationOffsetsMs": [
+        -46357,
+        -31763,
+        -15993,
+        1401,
+        15451,
+        29089,
+        34789,
+        36075
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 43,
+          "near12": 40,
+          "nearCpuMsPerSecond": 171.5,
+          "deliveryCpuMsPerSecond": 22.3
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 12,
+          "nearCpuMsPerSecond": 175.6,
+          "deliveryCpuMsPerSecond": 14.6
+        },
+        "later": {
+          "windows": 27,
+          "near12": 0,
+          "nearCpuMsPerSecond": 105.8,
+          "deliveryCpuMsPerSecond": 8
+        }
+      },
+      "peakHeapMB": 2489.5,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        612,
+        648,
+        990,
+        1468,
+        1809,
+        2458,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        10755,
+        20645,
+        39147,
+        44297
+      ],
+      "crowns": [
+        4745,
+        5507
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5507,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": 2972,
+        "lastGroundPublication": 36075,
+        "lastTreeReplacement": 35552,
+        "lastGreeneryReplacement": 44297,
+        "lastBuildingWork": 46164,
+        "quiet": 46164,
+        "visibleWorkQuiet": 37389,
+        "lastTerrainCheck": 36881,
+        "lastReplacement": 37883,
+        "lastMeshResponse": 44310,
+        "sourcesQuiet": 44832,
+        "lastAssembly": 46164,
+        "lastAllWork": 46164
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 91090,
+        "lastBuildingWork": 99865,
+        "lastAllWork": 99865
+      },
+      "pending": {
+        "meshResponses": 68,
+        "arrivedAtTouchdown": 33,
+        "sourceTilesAtTouchdown": 39,
+        "peakBuckets": 168,
+        "peakReplacements": 2,
+        "withSources": 173,
+        "noAssembly": 55,
+        "unfinishedSourceAndNoAssemblyMs": 14218,
+        "visibleWorkAndNoAssemblyMs": 11923
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 50,
+          "changedChecks": 10,
+          "refreshedTiles": 10,
+          "refreshedFoundations": 88,
+          "verifiedFoundations": 1182,
+          "retainedMixedTiles": 14,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 1332,
+        "cpuMs": 1522.3,
+        "phases": [
+          [
+            "facade-overlay-mesh",
+            4506,
+            1204.9
+          ],
+          [
+            "landmark-walk-faces",
+            34767,
+            817.7
+          ],
+          [
+            "publish",
+            4724,
+            655.6
+          ],
+          [
+            "geometry-triangles",
+            3436,
+            611.3
+          ],
+          [
+            "landmark-attributes",
+            34767,
+            563
+          ],
+          [
+            "facade-surface",
+            23892,
+            286.2
+          ],
+          [
+            "foundation-skirt-geometry",
+            28066,
+            241
+          ],
+          [
+            "geometry-finalize",
+            1736,
+            208.6
+          ],
+          [
+            "landmark-project",
+            8179,
+            141.6
+          ]
+        ],
+        "batches": 1887,
+        "observedOnUpload": 1469,
+        "publishedMiB": 842.8,
+        "observedPublishedMiB": 771.7,
+        "asyncCompiles": 760,
+        "asyncAfterLanding": 366,
+        "asyncSubmitMs": 231.5,
+        "asyncMedianReadyMs": 13.2,
+        "allCompileCalls": 760,
+        "compileMs": 225,
+        "compileCallsAfterLanding": 366,
+        "all": {
+          "count": 3138,
+          "mainRenderP95": 11.8,
+          "mainRenderMax": 22.3,
+          "bufferTimeMs": 108.6,
+          "peakBufferTimeMs": 2.9,
+          "aggregateBufferMiB": 773.9,
+          "aggregateBufferTimeMs": 78.1,
+          "peakAggregateMiB": 16.18
+        },
+        "afterLanding": {
+          "count": 1530,
+          "mainRenderP95": 12.8,
+          "mainRenderMax": 22.3,
+          "bufferTimeMs": 70.7,
+          "peakBufferTimeMs": 2.9,
+          "aggregateBufferMiB": 528.3,
+          "aggregateBufferTimeMs": 54.9,
+          "peakAggregateMiB": 16.18
+        },
+        "largeRenderCount": 0,
+        "largeRendersWithBufferUploads": 0,
+        "largeRendersWithAsyncShaderStarts": 0,
+        "largestRenders": [
+          [
+            44146,
+            22.3,
+            2168564,
+            1.8,
+            67776,
+            0
+          ],
+          [
+            41058,
+            20.8,
+            258984,
+            0.1,
+            258984,
+            0.9
+          ],
+          [
+            42439,
+            20,
+            141636,
+            0.1,
+            141636,
+            0
+          ],
+          [
+            44471,
+            19.9,
+            250536,
+            0.1,
+            250536,
+            0
+          ],
+          [
+            43403,
+            19.8,
+            197244,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "aFastNativeAgg",
+      "build": "baseline",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "stopped": false,
+      "host": {
+        "clean": 85,
+        "known": 85,
+        "admitted": true,
+        "load1m": [
+          9.07,
+          7.97
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.134,
+        5.449,
+        -532.236
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 35900,
+      "airborneMs": 53815,
+      "turnHeight": 54.4,
+      "turnAtMs": 49531,
+      "requests": {
+        "asset": 107,
+        "replayed": 675,
+        "parts": 71
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 3605,
+        "mean": 14.92,
+        "p50": 14.4,
+        "p95": 21.3,
+        "p99": 28.8,
+        "max": 290.5,
+        "atLeast50": 5,
+        "medianCalls": 362,
+        "medianTriangles": 1411493,
+        "meanRenderMs": 5.33
+      },
+      "landingMs": {
+        "frames": 652,
+        "mean": 18.41,
+        "p50": 16.9,
+        "p95": 30,
+        "p99": 54.6,
+        "max": 114.5,
+        "atLeast50": 8,
+        "medianCalls": 711,
+        "medianTriangles": 2316802,
+        "meanRenderMs": 8.58
+      },
+      "idleMs": {
+        "frames": 198,
+        "mean": 17.66,
+        "p50": 17.5,
+        "p95": 21.8,
+        "p99": 23.9,
+        "max": 24.4,
+        "atLeast50": 0,
+        "medianCalls": 1169,
+        "medianTriangles": 4429730,
+        "meanRenderMs": 12.47
+      },
+      "longestIntervalMs": 290.5,
+      "reportedStutters": 11,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": -11835,
+        "frame": 240,
+        "hooks": 228.7,
+        "render": 6.6,
+        "stall": 4.5,
+        "layers": "foot:ground:213 controller:foot:213 cars:update:8 cars:8 carsUpd:bin:7 buildings:aggregate:1 buildings:1 bld:ovAssemble:",
+        "outside": "q:buildings:1"
+      },
+      "groundPublicationOffsetsMs": [
+        -46989,
+        -37264,
+        -23644,
+        -8696,
+        2771,
+        8870,
+        16462,
+        20716,
+        22265
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 0,
+          "nearCpuMsPerSecond": 247.4,
+          "deliveryCpuMsPerSecond": 34.5
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 0,
+          "nearCpuMsPerSecond": 251.6,
+          "deliveryCpuMsPerSecond": 19.1
+        },
+        "later": {
+          "windows": 9,
+          "near12": 0,
+          "nearCpuMsPerSecond": 27.8,
+          "deliveryCpuMsPerSecond": 0.8
+        }
+      },
+      "peakHeapMB": 2640.2,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        1075,
+        1456,
+        1971,
+        2241,
+        2458,
+        null,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        65,
+        1766,
+        8380,
+        23767
+      ],
+      "crowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -7021,
+        "lastGroundPublication": 22265,
+        "lastTreeReplacement": 21501,
+        "lastGreeneryReplacement": 27430,
+        "lastBuildingWork": 24511,
+        "quiet": 27912,
+        "visibleWorkQuiet": 23530,
+        "lastTerrainCheck": 24273,
+        "lastReplacement": 24026,
+        "lastMeshResponse": 20561,
+        "sourcesQuiet": 24273,
+        "lastAssembly": 24511,
+        "lastAllWork": 27912
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 77345,
+        "lastBuildingWork": 78326,
+        "lastAllWork": 81727
+      },
+      "pending": {
+        "meshResponses": 80,
+        "arrivedAtTouchdown": 62,
+        "sourceTilesAtTouchdown": 20,
+        "peakBuckets": 171,
+        "peakReplacements": 2,
+        "withSources": 98,
+        "noAssembly": 25,
+        "unfinishedSourceAndNoAssemblyMs": 6096,
+        "visibleWorkAndNoAssemblyMs": 6096
+      },
+      "ground": {
+        "publications": 9,
+        "changedWork": {
+          "retainedChecks": 62,
+          "changedChecks": 23,
+          "refreshedTiles": 23,
+          "refreshedFoundations": 161,
+          "verifiedFoundations": 1697,
+          "retainedMixedTiles": 13,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 3639,
+        "cpuMs": 1727.6,
+        "phases": [
+          [
+            "facade-overlay-mesh",
+            4942,
+            1429.2
+          ],
+          [
+            "landmark-walk-faces",
+            35130,
+            887.9
+          ],
+          [
+            "publish",
+            5015,
+            774.7
+          ],
+          [
+            "geometry-triangles",
+            3706,
+            706.3
+          ],
+          [
+            "landmark-attributes",
+            35130,
+            693.9
+          ],
+          [
+            "facade-surface",
+            25936,
+            320.2
+          ],
+          [
+            "foundation-skirt-geometry",
+            30263,
+            283.9
+          ],
+          [
+            "geometry-finalize",
+            1966,
+            229.1
+          ],
+          [
+            "landmark-project",
+            8266,
+            145.8
+          ]
+        ],
+        "batches": 2047,
+        "observedOnUpload": 1670,
+        "publishedMiB": 821.3,
+        "observedPublishedMiB": 764.5,
+        "asyncCompiles": 785,
+        "asyncAfterLanding": 336,
+        "asyncSubmitMs": 274.6,
+        "asyncMedianReadyMs": 12.3,
+        "allCompileCalls": 785,
+        "compileMs": 267.1,
+        "compileCallsAfterLanding": 336,
+        "all": {
+          "count": 5251,
+          "mainRenderP95": 12.7,
+          "mainRenderMax": 60.8,
+          "bufferTimeMs": 135,
+          "peakBufferTimeMs": 6,
+          "aggregateBufferMiB": 766.8,
+          "aggregateBufferTimeMs": 99.6,
+          "peakAggregateMiB": 16.18
+        },
+        "afterLanding": {
+          "count": 1646,
+          "mainRenderP95": 14.2,
+          "mainRenderMax": 60.8,
+          "bufferTimeMs": 77.4,
+          "peakBufferTimeMs": 6,
+          "aggregateBufferMiB": 447.3,
+          "aggregateBufferTimeMs": 64.6,
+          "peakAggregateMiB": 16.18
+        },
+        "largeRenderCount": 3,
+        "largeRendersWithBufferUploads": 2,
+        "largeRendersWithAsyncShaderStarts": 2,
+        "largestRenders": [
+          [
+            9607,
+            60.8,
+            990816,
+            0.1,
+            7776,
+            0
+          ],
+          [
+            9505,
+            57.5,
+            517872,
+            0.1,
+            26352,
+            0.9
+          ],
+          [
+            9685,
+            40.6,
+            0,
+            0,
+            0,
+            1.8
+          ],
+          [
+            -37136,
+            29.5,
+            368544,
+            0.1,
+            368544,
+            0
+          ],
+          [
+            -36962,
+            29.3,
+            1131612,
+            0,
+            497772,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "label": "bFastNativeAgg",
+      "build": "changed",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "stopped": false,
+      "host": {
+        "clean": 85,
+        "known": 85,
+        "admitted": true,
+        "load1m": [
+          8.13,
+          7.89
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.1
+      },
+      "position": [
+        954.319,
+        5.449,
+        -532.378
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 35782,
+      "airborneMs": 57566,
+      "turnHeight": 64,
+      "turnAtMs": 51390,
+      "requests": {
+        "asset": 107,
+        "replayed": 678,
+        "parts": 70
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 3734,
+        "mean": 15.41,
+        "p50": 14.8,
+        "p95": 22.9,
+        "p99": 31.6,
+        "max": 74.9,
+        "atLeast50": 8,
+        "medianCalls": 387,
+        "medianTriangles": 1438296,
+        "meanRenderMs": 5.56
+      },
+      "landingMs": {
+        "frames": 636,
+        "mean": 18.91,
+        "p50": 17.7,
+        "p95": 28.9,
+        "p99": 39.9,
+        "max": 114.1,
+        "atLeast50": 4,
+        "medianCalls": 797,
+        "medianTriangles": 3116284,
+        "meanRenderMs": 9.09
+      },
+      "idleMs": {
+        "frames": 199,
+        "mean": 17.54,
+        "p50": 17.4,
+        "p95": 20.5,
+        "p99": 22.6,
+        "max": 23.7,
+        "atLeast50": 0,
+        "medianCalls": 1181,
+        "medianTriangles": 4415392,
+        "meanRenderMs": 11.91
+      },
+      "longestIntervalMs": 114.1,
+      "reportedStutters": 10,
+      "groundAlwaysGreenAfterLanding": true,
+      "longestEngineFrame": {
+        "offsetMs": 8138,
+        "frame": 111.3,
+        "hooks": 24,
+        "render": 84.5,
+        "stall": 2.8,
+        "layers": "cars:18 cars:update:18 carsUpd:drive:18 bld:ovAssemble:6 buildings:aggregate:6 buildings:6 bld:ovAssemble:prewarm-comple",
+        "outside": ""
+      },
+      "groundPublicationOffsetsMs": [
+        -50984,
+        -41306,
+        -29084,
+        -11702,
+        1,
+        6149,
+        12054,
+        17744,
+        18983
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 46,
+          "near12": 0,
+          "nearCpuMsPerSecond": 244.6,
+          "deliveryCpuMsPerSecond": 35.1
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 0,
+          "nearCpuMsPerSecond": 207.4,
+          "deliveryCpuMsPerSecond": 15.6
+        },
+        "later": {
+          "windows": 5,
+          "near12": 0,
+          "nearCpuMsPerSecond": 2.7,
+          "deliveryCpuMsPerSecond": 0
+        }
+      },
+      "peakHeapMB": 2598.5,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        1316,
+        1606,
+        1995,
+        2458,
+        null,
+        null,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        1,
+        1,
+        6911,
+        16504
+      ],
+      "crowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -9280,
+        "lastGroundPublication": 18983,
+        "lastTreeReplacement": 18495,
+        "lastGreeneryReplacement": 23881,
+        "lastBuildingWork": 19492,
+        "quiet": 24376,
+        "visibleWorkQuiet": 14782,
+        "lastTerrainCheck": 19492,
+        "lastReplacement": 19492,
+        "lastMeshResponse": 13618,
+        "sourcesQuiet": 17234,
+        "lastAssembly": 19492,
+        "lastAllWork": 24376
+      },
+      "fromTakeoffMs": {
+        "visibleWorkQuiet": 72348,
+        "lastBuildingWork": 77058,
+        "lastAllWork": 81942
+      },
+      "pending": {
+        "meshResponses": 80,
+        "arrivedAtTouchdown": 67,
+        "sourceTilesAtTouchdown": 17,
+        "peakBuckets": 161,
+        "peakReplacements": 2,
+        "withSources": 70,
+        "noAssembly": 27,
+        "unfinishedSourceAndNoAssemblyMs": 6625,
+        "visibleWorkAndNoAssemblyMs": 6130
+      },
+      "ground": {
+        "publications": 9,
+        "changedWork": {
+          "retainedChecks": 71,
+          "changedChecks": 23,
+          "refreshedTiles": 23,
+          "refreshedFoundations": 157,
+          "verifiedFoundations": 1898,
+          "retainedMixedTiles": 15,
+          "mixedSharedChanges": 0
+        }
+      },
+      "assembly": {
+        "afterSourceMs": 7142,
+        "cpuMs": 1050,
+        "phases": [
+          [
+            "facade-overlay-mesh",
+            5116,
+            1461.4
+          ],
+          [
+            "publish",
+            5122,
+            744.1
+          ],
+          [
+            "geometry-triangles",
+            3202,
+            600.7
+          ],
+          [
+            "landmark-attributes",
+            36507,
+            356.9
+          ],
+          [
+            "facade-surface",
+            24766,
+            338.8
+          ],
+          [
+            "landmark-walk-faces",
+            36507,
+            333.8
+          ],
+          [
+            "foundation-skirt-geometry",
+            30429,
+            281.3
+          ],
+          [
+            "geometry-finalize",
+            1986,
+            229.6
+          ],
+          [
+            "landmark-walk-classify",
+            36507,
+            212.4
+          ],
+          [
+            "landmark-project",
+            8594,
+            146.9
+          ]
+        ],
+        "batches": 2053,
+        "observedOnUpload": 1639,
+        "publishedMiB": 803.4,
+        "observedPublishedMiB": 729.2,
+        "asyncCompiles": 95,
+        "asyncAfterLanding": 49,
+        "asyncSubmitMs": 33.5,
+        "asyncMedianReadyMs": 0.4,
+        "allCompileCalls": 774,
+        "compileMs": 218.2,
+        "compileCallsAfterLanding": 241,
+        "all": {
+          "count": 5220,
+          "mainRenderP95": 12.5,
+          "mainRenderMax": 84.5,
+          "bufferTimeMs": 127.9,
+          "peakBufferTimeMs": 11.4,
+          "aggregateBufferMiB": 731.5,
+          "aggregateBufferTimeMs": 93.7,
+          "peakAggregateMiB": 16.18
+        },
+        "afterLanding": {
+          "count": 1486,
+          "mainRenderP95": 14.2,
+          "mainRenderMax": 84.5,
+          "bufferTimeMs": 65.9,
+          "peakBufferTimeMs": 11.4,
+          "aggregateBufferMiB": 393.4,
+          "aggregateBufferTimeMs": 57.6,
+          "peakAggregateMiB": 16.18
+        },
+        "largeRenderCount": 2,
+        "largeRendersWithBufferUploads": 2,
+        "largeRendersWithAsyncShaderStarts": 0,
+        "largestRenders": [
+          [
+            8249,
+            84.5,
+            149688,
+            0.1,
+            149688,
+            0
+          ],
+          [
+            8041,
+            70.2,
+            1944432,
+            0.1,
+            1944432,
+            0
+          ],
+          [
+            -31180,
+            32.7,
+            130840,
+            0.1,
+            123336,
+            0
+          ],
+          [
+            -40798,
+            22.5,
+            32160,
+            0,
+            31776,
+            0
+          ],
+          [
+            15463,
+            20.9,
+            289008,
+            0,
+            289008,
+            0
+          ]
+        ]
+      }
+    }
+  ],
+  "fixedWork": {
+    "reference": "ce3a947a490021ac01b229d61373eda44f6a2e8345a3e47e764dfb3989012af2",
+    "polys": 3765153,
+    "parts": 1422,
+    "tiles": 104,
+    "baseline": [
+      1021,
+      1039,
+      995,
+      1009
+    ],
+    "changed": [
+      652,
+      656,
+      653,
+      658
+    ]
+  },
+  "tests": [
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/landmark-walk-surfaces.test.mjs",
+        "website/station-3d/__tests__/indexed-building-mesh.test.mjs"
+      ],
+      "total": 24,
+      "passed": 23,
+      "failed": 1,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Missing bounded walk classification pass."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/landmark-walk-surfaces.test.mjs",
+        "website/station-3d/__tests__/indexed-building-mesh.test.mjs"
+      ],
+      "total": 24,
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Walk and mesh buffer parity after the change."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/detached-gpu-prewarm.test.mjs"
+      ],
+      "total": 28,
+      "passed": 27,
+      "failed": 1,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "The second owner of a bound renderer program always paid a frame wait."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/detached-gpu-prewarm.test.mjs",
+        "website/station-3d/__tests__/building-aggregate-drain-policy.test.mjs"
+      ],
+      "total": 35,
+      "passed": 35,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Both program reuse and the cold fence, rejected variants and renderer isolation."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/landmark-walk-surfaces.test.mjs",
+        "website/station-3d/__tests__/indexed-building-mesh.test.mjs",
+        "website/station-3d/__tests__/walk-building-collision.test.mjs",
+        "website/station-3d/__tests__/walk-collision.test.mjs",
+        "website/station-3d/__tests__/pedestrian-routing.test.mjs",
+        "website/station-3d/__tests__/cooperative-build-task.test.mjs",
+        "website/station-3d/__tests__/detached-gpu-prewarm.test.mjs",
+        "website/station-3d/__tests__/detached-shader-bindings.test.mjs",
+        "website/station-3d/__tests__/queued-shader-warmup.test.mjs",
+        "website/station-3d/__tests__/building-aggregate-drain-policy.test.mjs",
+        "website/station-3d/__tests__/aggregate-gate.test.mjs",
+        "website/station-3d/__tests__/building-geometry-lifecycle.test.mjs",
+        "website/station-3d/__tests__/building-geometry-memory.test.mjs",
+        "website/station-3d/__tests__/building-facade-resource-ownership.test.mjs",
+        "website/station-3d/__tests__/building-atlas-resource-ownership.test.mjs",
+        "website/station-3d/__tests__/building-evidence-pending-order.test.mjs",
+        "website/station-3d/__tests__/building-foundation-readiness.test.mjs"
+      ],
+      "total": 138,
+      "passed": 138,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Targeted collision, routing, geometry, queue, shader, ownership and publication contracts."
+    }
+  ],
+  "caveats": [
+    "The first three flights delivered roughly 30 Hz even without the gate. The browser delivered over 100 callbacks per second before gating in the next two flights. Match b30Agg with aFast30Agg. Preserve a30Agg separately.",
+    "The last changed flight turned at about 64 m and landed 3.75 s later than the corresponding control. Compare from takeoff as well as after touchdown.",
+    "Dynamic resolution, delivery and terrain publication timing vary. A short job queue or an equal final ID set does not establish appearance or picking parity. No live, static, road or rail browser run, full suite or release check.",
+    "Geometry submission times do not measure texture work, GPU completion, driver stalls or garbage collection. Render stalls remain unresolved."
+  ]
+}

@@ -87,6 +87,59 @@ test('material-only prewarm compiles shaders without forcing an offscreen draw',
     material.dispose();
 });
 
+test('a fresh aggregate can publish immediately only for fully initialized renderer programs', async () => {
+    const camera = new THREE.PerspectiveCamera(), targetScene = new THREE.Scene();
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const selected = new WeakMap();
+    let asyncStarts = 0, bindings = 0;
+    const program = () => ({
+        isReady: () => true, getUniforms() {}, getAttributes() { bindings++; },
+    });
+    const shared = program();
+    let variants = [shared];
+    const renderer = {
+        properties: { get: material => selected.get(material) },
+        compile(root, view, scene) {
+            assert.equal(view, camera);
+            assert.equal(scene, targetScene);
+            const material = root.children[0].material;
+            selected.set(material, { currentProgram: variants[0], programs: new Map(variants.entries()) });
+            return new Set([material]);
+        },
+        async compileAsync(...args) {
+            asyncStarts++;
+            this.compile(...args);
+        },
+    };
+    const build = (options = {}) => prewarmDetachedObject(
+        new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()), {
+            renderer, camera, targetScene, uploadGeometry: false, reuseLinkedPrograms: true, ...options,
+        });
+    async function cold(steps) {
+        const first = steps.next();
+        assert.ok(first.value.waiting);
+        await first.value.ready;
+        while (!steps.next().done) {}
+    }
+    await cold(build());
+    assert.equal(bindings, 1);
+    assert.equal(build().next().done, true);
+    assert.equal(asyncStarts, 1);
+    // A second side can introduce a new variant while currentProgram stays hot.
+    variants = [shared, program()];
+    await cold(build());
+    assert.equal(bindings, 2);
+    assert.equal(build().next().done, true);
+    await cold(build({ reuseLinkedPrograms: false }));
+    await cold(build({ renderer: { ...renderer } }));
+    assert.equal(bindings, 4, 'renderer caches are independent');
+    variants = [];
+    await cold(build());
+    variants = [shared, { ...program(), diagnostics: { runnable: false } }];
+    await assert.rejects(cold(build()), /shader/i);
+    geometry.dispose();
+});
+
 test('async shader prewarm starts at most one material family per step', async () => {
     const root = new THREE.Group();
     const materials = Array.from({ length: 5 }, () => new THREE.MeshStandardMaterial());

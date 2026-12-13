@@ -57,7 +57,9 @@ function stripSpan(px, pz, z0, z1) {
     for (let e = 0; e < 3; e++) {
         const ax = px[e], az = pz[e], bx = px[(e + 1) % 3], bz = pz[(e + 1) % 3];
         if (az >= z0 && az <= z1) { lo = Math.min(lo, ax); hi = Math.max(hi, ax); }
-        for (const z of (az === bz ? [] : [z0, z1])) {
+        if (az === bz) continue;
+        for (let edge = 0; edge < 2; edge++) {
+            const z = edge === 0 ? z0 : z1;
             const t = (z - az) / (bz - az);
             if (t <= 0 || t >= 1) continue;
             const x = ax + (bx - ax) * t;
@@ -71,28 +73,39 @@ function stripSpan(px, pz, z0, z1) {
 // a time. Its axis-aligned box would do for small faces, but a stadium's 164 m
 // lattice bars run at 17.6 degrees to the grid, and their boxes filed each thin
 // triangle in some 500 cells.
-function addToBucket(bucket, values, lo, hi, cellM) {
+function addToBucket(bucket, ax, ay, az, bx, by, bz, cx, cy, cz, cellM) {
     const k = bucket.count++;
-    bucket.tris.set(values, k * 9);
-    bucket.yRange[k * 2] = lo;
-    bucket.yRange[k * 2 + 1] = hi;
-    const px = [values[0], values[3], values[6]];
-    const pz = [values[2], values[5], values[8]];
-    const j0 = Math.floor(Math.min(...pz) / cellM), j1 = Math.floor(Math.max(...pz) / cellM);
+    const { tris, yRange, cells } = bucket;
+    const offset = k * 9;
+    tris[offset] = ax; tris[offset + 1] = ay; tris[offset + 2] = az;
+    tris[offset + 3] = bx; tris[offset + 4] = by; tris[offset + 5] = bz;
+    tris[offset + 6] = cx; tris[offset + 7] = cy; tris[offset + 8] = cz;
+    yRange[k * 2] = Math.min(ay, by, cy);
+    yRange[k * 2 + 1] = Math.max(ay, by, cy);
+    const j0 = Math.floor(Math.min(az, bz, cz) / cellM), j1 = Math.floor(Math.max(az, bz, cz) / cellM);
+    // Most details fit in one row. The full X span is exact there.
+    if (j0 === j1) {
+        fileSpan(cells, k, j0, Math.min(ax, bx, cx), Math.max(ax, bx, cx), cellM);
+        return;
+    }
+    const px = [ax, bx, cx], pz = [az, bz, cz];
     for (let j = j0; j <= j1; j++) {
         const span = stripSpan(px, pz, j * cellM, (j + 1) * cellM);
-        if (!span) continue;
-        for (let i = Math.floor(span[0] / cellM); i <= Math.floor(span[1] / cellM); i++) {
-            const key = cellKey(i, j);
-            let list = bucket.cells.get(key);
-            if (!list) bucket.cells.set(key, list = []);
-            list.push(k);
-        }
+        if (span) fileSpan(cells, k, j, span[0], span[1], cellM);
     }
 }
 
-// Copies to exact size (a subarray would keep both full-size scratch buffers
-// alive) and packs every cell's triangle list into one array: cell key ->
+function fileSpan(cells, k, j, lo, hi, cellM) {
+    const last = Math.floor(hi / cellM);
+    for (let i = Math.floor(lo / cellM); i <= last; i++) {
+        const key = cellKey(i, j);
+        let list = cells.get(key);
+        if (!list) cells.set(key, list = []);
+        list.push(k);
+    }
+}
+
+// Packs every cell's triangle list into one array: cell key ->
 // start in `entries`, with `ends` closing each run. Thousands of small arrays
 // cost more than the triangles themselves.
 function* finishBucket(bucket) {
@@ -114,8 +127,8 @@ function* finishBucket(bucket) {
         if (cell % 512 === 0) yield 'landmark-pack-cells';
     }
     return {
-        tris: bucket.tris.slice(0, bucket.count * 9),
-        yRange: bucket.yRange.slice(0, bucket.count * 2),
+        tris: bucket.tris,
+        yRange: bucket.yRange,
         cells,
         ends,
         entries,
@@ -125,22 +138,29 @@ function* finishBucket(bucket) {
     };
 }
 
+// Match the Float32 render positions after the batcher's translation.
+function sceneY(y, liftY) {
+    return liftY ? Math.fround(y + liftY) : y;
+}
+
 // positions: flat [x, y, z, ...] triangle soup in scene metres (Y up).
 export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_M, liftY = 0 } = {}) {
     const count = Math.floor((positions?.length || 0) / 9);
-    const walls = createBucket(count);
-    const floors = createBucket(count);
+    // One byte per face avoids two worst-case buffers and a final, unbounded
+    // copy. Both passes read the same detached positions in source order.
+    const kinds = new Uint8Array(count);
+    const FLOOR = 1, WALL = 2;
+    let floorCount = 0, wallCount = 0;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    const values = new Array(9);
     for (let t = 0; t < count; t++) {
-        if (t && t % 128 === 0) yield 'landmark-walk-faces';
-        for (let v = 0; v < 9; v++) values[v] = positions[t * 9 + v];
-        // Match the Float32 render positions after the batcher's translation.
-        if (liftY) {
-            for (let v = 1; v < 9; v += 3) values[v] = Math.fround(values[v] + liftY);
-        }
-        if (!values.every(Number.isFinite)) continue;
-        const [ax, ay, az, bx, by, bz, cx, cy, cz] = values;
+        if (t && t % 128 === 0) yield 'landmark-walk-classify';
+        const p = t * 9;
+        const ax = positions[p], ay = sceneY(positions[p + 1], liftY), az = positions[p + 2];
+        const bx = positions[p + 3], by = sceneY(positions[p + 4], liftY), bz = positions[p + 5];
+        const cx = positions[p + 6], cy = sceneY(positions[p + 7], liftY), cz = positions[p + 8];
+        if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)
+            || !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)
+            || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) continue;
         const ux = bx - ax, uy = by - ay, uz = bz - az;
         const vx = cx - ax, vy = cy - ay, vz = cz - az;
         const nx = uy * vz - uz * vy;
@@ -151,11 +171,26 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
         const lo = Math.min(ay, by, cy);
         const hi = Math.max(ay, by, cy);
         const upness = ny / length;
-        if (upness >= WALKABLE_NORMAL_Y || -upness >= LEVEL_NORMAL_Y) addToBucket(floors, values, lo, hi, cellM);
-        else if (hi - lo >= MIN_FACE_RISE_M) addToBucket(walls, values, lo, hi, cellM);
-        else continue;
+        if (upness >= WALKABLE_NORMAL_Y || -upness >= LEVEL_NORMAL_Y) {
+            kinds[t] = FLOOR;
+            floorCount++;
+        } else if (hi - lo >= MIN_FACE_RISE_M) {
+            kinds[t] = WALL;
+            wallCount++;
+        } else continue;
         minX = Math.min(minX, ax, bx, cx); maxX = Math.max(maxX, ax, bx, cx);
         minZ = Math.min(minZ, az, bz, cz); maxZ = Math.max(maxZ, az, bz, cz);
+    }
+    const walls = createBucket(wallCount);
+    const floors = createBucket(floorCount);
+    for (let t = 0; t < count; t++) {
+        if (t && t % 128 === 0) yield 'landmark-walk-faces';
+        if (!kinds[t]) continue;
+        const p = t * 9;
+        addToBucket(kinds[t] === FLOOR ? floors : walls,
+            positions[p], sceneY(positions[p + 1], liftY), positions[p + 2],
+            positions[p + 3], sceneY(positions[p + 4], liftY), positions[p + 5],
+            positions[p + 6], sceneY(positions[p + 7], liftY), positions[p + 8], cellM);
     }
     return {
         cellM,

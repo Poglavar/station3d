@@ -1019,6 +1019,87 @@ separate screenshot and profile flight used vegetation reuse alone.
 Keep live-provider, cold-cache, memory, cross-mode, selection and
 appearance checks open.
 
+### Landmark geometry and aggregate shader waits
+
+The [assembly comparison](../../performance/station3d/flight-assembly-2026-12-13.summary.json)
+uses the same 1.09 km park flight with fresh browsers and the full walk.
+The uncapped browser initially delivered roughly 30 Hz. The
+earlier 44 s landing used a faster display with callbacks gated to 30 Hz.
+Use the controls from this comparison for elapsed time.
+
+**Geometry.** Each non-indexed triangle now computes its flat normal
+once, with the same intermediate Float32 rounding as Three. Texture
+coordinates still use the original precision. The walk index classifies
+128 faces at a time, spending one byte per face to allocate exact wall
+and floor buffers. This removes two worst-case buffers and a final copy.
+Faces within one grid row use their exact horizontal span. Longer faces
+still get clipped to each row. Packing preserves source order.
+
+The first control supplied 1,422 distinct indexed parts from 104 tiles.
+Across 3,765,153 triangles, the hashes matched for position, normal,
+colour, texture coordinates, bounds and ordered walk buffers. The median
+of four warm Node traversals fell from 1,015 to 654.5 ms. This isolates
+geometry preparation from source decoding, tile scheduling and rendering.
+
+**Shader readiness.** A new batch material used to wait at least one
+frame even when another material had already prepared the same shader.
+For streamed building batches, Three now selects the exact programs for
+the current scene first. The batch can continue immediately if every
+program has passed binding discovery on this renderer. A cold selection
+can traverse the scene twice and still waits for asynchronous compilation.
+The existing frame, batch count and byte limits apply throughout.
+
+The first 12 s after landing supply the frame percentiles. The worst
+interval spans the whole flight and landing. Visible work counts jobs
+tagged visible until the last such job clears. The buildings column includes all
+source work, construction and tiles waiting for assembly. Idle includes
+terrain, vegetation and all remaining monitored queues.
+
+| Display and build | Landmark CPU, ms | Async shader starts | Visible work, s | Buildings, s | Idle, s | Landing p95 / p99, ms | Worst interval, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Slow, 30 Hz cap, extra control | 2,526 | 745 | 64.56 | 77.99 | 77.99 | 44.1 / 51.4 | 166.6 |
+| Slow, uncapped control | 2,837 | 754 | 66.83 | 79.13 | 79.13 | 42.7 / 52.1 | 185.5 |
+| Slow, uncapped changed | 1,273 | 74 | 60.72 | 68.79 | 68.79 | 45.4 / 56.0 | 233.5 |
+| Fast, 30 Hz cap, control | 1,522 | 760 | 37.39 | 46.16 | 46.16 | 42.0 / 43.8 | 150.9 |
+| Fast, 30 Hz cap, changed | 906 | 81 | 40.39 | 45.30 | 47.93 | 42.0 / 73.1 | 136.2 |
+| Fast, uncapped control | 1,728 | 785 | 23.53 | 24.51 | 27.91 | 30.0 / 54.6 | 290.5 |
+| Fast, uncapped changed | 1,050 | 95 | 14.78 | 19.49 | 24.38 | 28.9 / 39.9 | 114.1 |
+
+The faster uncapped flight turned higher and landed 3.75 s later with
+1,606 resident IDs against 1,456. From takeoff, visible jobs cleared
+in 72.35 s against 77.35 s, building work in 77.06 s against 78.33 s
+and the entire scene in 81.94 s against 81.73 s. This puts the gain
+in earlier building coverage. The complete trip to idle was about even.
+The longer 84.5 ms render call on the changed build included 0.1 ms
+in buffer calls.
+
+At the 30 Hz cap on the faster display, the changed run first reached
+1,500 resident IDs after 17.0 s against 20.6 s. The last visible job
+finished 3.0 s later. These counts include offscreen work and IDs can
+leave the window. The final greenery replacement followed building
+completion by 1.6 s. This run's landing p99 also rose by 29.3 ms.
+On the slower display, building completion advanced by 10.3 s, but the
+finest ground page at the park sample went from 1.2 s before landing to
+2.3 s after. Do not treat either pair as a general frame pacing win.
+
+The slower uncapped control spent 44.2 s with unfinished source tiles
+and no assembly work observed. That fell to 42.4 s. The gap between
+source completion and idle fell from 3.3 to 0.8 s. The largest render
+calls in these two runs carried no measured geometry bytes. In the
+faster uncapped control, a 60.8 ms render interval included just 0.1 ms
+in buffer calls. Those durations measure CPU submission only. They
+cannot rule out earlier transfers, texture work or a GPU stall.
+
+The seven walks ended with the same 2,458 building IDs and no observed
+network errors, retries, ground failures or support misses. The park
+sample stayed green after landing. Final crown counts matched within each
+pair, with one fewer bench seat in the slower uncapped changed run.
+The display cadence changed between the third and fourth flights. The
+capped pair on the faster display ran changed first, then control. Each
+condition has one matched pair. The extra control remains in the table
+for context. These data leave pixel coverage, selection, live streaming
+and other modes open for verification.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)
