@@ -1802,6 +1802,105 @@ the source emptied at 17.50 s, ground published again at 24.12 and
 selection, exact support, night appearance, live delivery and static,
 road and rail acceptance remain open.
 
+### Ground work after a flight
+
+The [ground flight receipt](../../performance/station3d/flight-ground-2026-12-14.summary.json)
+follows the same 1.09 km walk flight, turn and landing through the last
+ground publication, building checks and vegetation swaps. Each pair uses
+two packed consumers, one URL and recorded responses with live fills off.
+Only the diagnostic pair instruments the source captures, change ledger
+and building notifications.
+
+**Why two extra passes ran**
+
+At +16.48 s the control had seven curb tiles left. The first six had
+higher view priority. The seventh, `4_-1`, was already decoded and
+waiting for delivery. It got a pass of its own,
+rebuilding two terrain tiles and issuing 15 building tile checks across
+two notifications. The trees changed again at +29.89 s. A separate
+station and water pass at +30.66 s then retained all terrain. The physical
+passes had already prepared openings but left their requests pending.
+
+**Scheduling change**
+
+At rest, include the seventh tile only when it finishes the queue,
+is already buffered behind the delivery barrier and lies inside the
+retention window. Keep the same six tiles first. Larger
+queues, movement and turns keep the usual batch. A road, rail or terrain
+pass also takes pending station and water revisions through its admission
+boundary. A later revision still needs a successor. A residency update
+cannot consume either one. Station changes still require rail construction.
+The extra tile can add road mask work to the last batch. Bootstrap, source
+capacity, frame budgets and atomic publication stay unchanged.
+
+In the diagnostic pair the changed build took all seven at +11.60 s.
+Post-landing publications fell from five to three. Each recorded 59
+terrain tile rebuilds after landing. Preparation CPU for those publications fell
+from 4.47 to 3.71 s, including work begun in the air. Last tree and
+greenery swaps moved from 29.89 and 36.27 s to 22.46 and 28.31 s.
+Median host ratios were 1.06× and 1.03×. We replayed the three admissions
+that absorbed openings, removing only the station and water changes.
+The affected bounds and rail reuse decisions stayed the same. Each
+admission already included rail work.
+
+**Timing without the diagnostic probes**
+
+Pairs show control → change. Times are seconds from touchdown. The view
+column tracks the last unfinished building source in the landing view.
+The buildings column includes assembly, replacement and terrain checks.
+Quiet includes all layers.
+A tree or greenery time records a scene group swap. None measures first
+visible pixels. Native runs include a final 20 s at rest. The 30 Hz
+runs limit frame callbacks on the same machine.
+
+| Pair | Host ratio | Ground passes | View | Buildings | Trees | Greenery | Quiet |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 30 Hz | 1.06 → 1.03 | 4 → 4 | 22.22 → 45.89 | 40.52 → 57.05 | 33.73 → 47.43 | 42.59 → 58.79 | 43.38 → 60.09 |
+| Native | 1.06 → 1.03 | 5 → 4 | 15.56 → 21.36 | 25.17 → 43.77 | 23.92 → 41.05 | 29.58 → 48.70 | 30.31 → 49.46 |
+| 30 Hz reversed order | 1.06 → 1.06 | 5 → 3 | 27.57 → 20.53 | 40.65 → 37.52 | 34.76 → 34.16 | 43.81 → 44.11 | 44.85 → 45.40 |
+| Native reversed order | 1.06 → 1.06 | 5 → 3 | 11.11 → 14.42 | 23.35 → 21.54 | 22.37 → 20.80 | 27.50 → 25.70 | 27.98 → 26.17 |
+
+All runs passed the 90% clean host window check. One-minute system load
+rose from 37 to 125 during the first changed 30 Hz flight. It was still
+above 140 at each end of the first changed native flight. That run also
+started at a lower pixel ratio and logged two building queue items over
+50 ms, the longest 152 ms. Retain both comparisons as adverse outcomes.
+They cannot isolate the effect of scheduling. On the first 30 Hz pair the
+control had 1,334 buildings at touchdown and the change had 699. In the
+repeat those counts were 513 and 907. The repeat started at different
+pixel ratios too, converging before touchdown.
+
+The native repeat held pixel ratio at 1.5, landed with 1,393 and 1,380
+buildings and rebuilt 59 terrain tiles each after touchdown. Preparation
+CPU for those updates went from 3.90 to 3.65 s. Mean horizontal frame
+time went from 15.84 to 16.08 ms. Mean frame time over the full landing
+went from 20.68 to 20.44 ms, with p99 rising from 45.0 to 48.7 ms.
+One changed curb drape took 51.1 ms during flight. The last 20 s averaged
+20.56 and 20.66 ms, both with a p99 of 30.2 ms. Geometry and texture
+counts held steady in both idle periods. Peak sampled JS heap went from
+2,697 to 2,646 MB. The largest observed peak was 2,913 MB in the first
+changed native flight.
+
+**Decision**
+
+Keep the bounded change. Every control ended with an extra station and
+water publication that removed or rebuilt zero terrain tiles. Its
+preparation used 177–212 ms of CPU over 1.11–1.36 s. None of the five
+changed flights needed that last pass. Other work overlapped it, and
+total settlement improved in only one of four timing pairs. Greenery
+still changed 5.64–12.13 s after the last terrain change. Decor was the
+only busy layer or queue for 2.63–5.85 s excluding the publication
+registry. Measure the work inside that refresh next.
+
+All ten runs finished with the same 2,458 building IDs, 5,507–5,518
+crowns, no retries, resource errors, ground misses or pending work.
+All 684 post-landing park samples showed grass at eight points. Settled
+screenshots retained the paths, trees and landmark. Source occupancy
+stayed within four slots and active replacements within two. Two turns
+are covered for held callbacks in Node. Browser reversals, exact support,
+pixel coverage, selection, sparse trees, night, live sources and static,
+road and rail acceptance remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

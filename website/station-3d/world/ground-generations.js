@@ -7,10 +7,10 @@ import { createGroundGenerationCoordinator } from '../core/ground-generation-coo
 import { createGroundSourceAdmission } from '../core/ground-source-admission.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
-import { groundGenerationScope, reusesPublishedRailConstruction } from '../core/ground-generation-scope.js';
+import { GROUND_PRIORITY_COMPANIONS, groundGenerationScope, reusesPublishedRailConstruction } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
 import { prepareGroundConsumerSteps } from '../core/ground-consumer-preparation.js';
-import { createFrameChunkQueue, frameChunkFlightArrivalActive, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
+import { createFrameChunkQueue, frameChunkFlightArrivalActive, getFrameChunkWorkMotionState, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
     FRAME_CHUNK_WAIT_ITEM } from '../core/frame-chunk-queue.js';
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
 import { prepareTerrainCutoutTilesSteps } from '../core/terrain-cutout-tiles.js';
@@ -575,8 +575,11 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
             // source registration after each callback has returned.
             const requestedTileKeys = managed
                 ? ctx.sharedTileSession.capturePrioritySourceTileKeys?.('roads:curbs', {
-                    maxTiles: Math.min(GROUND_SOURCE_BATCH_TILES, limits.curbs.maxTiles),
-                    includeTileKeys: [],
+                    // Once the view settles, a lone buffered neighbour can
+                    // join the corridor instead of forcing a separate pass.
+                    batchSize: Math.min(GROUND_SOURCE_BATCH_TILES, limits.curbs.maxTiles),
+                    maxTiles: Math.min(GROUND_SOURCE_BATCH_TILES
+                        + (getFrameChunkWorkMotionState() === 'stationary' ? 1 : 0), limits.curbs.maxTiles),
                 }) ?? null
                 : [...initialWorldSupportTileKeys()];
             drainingSources = createGroundSourceAdmission({ session: ctx.sharedTileSession,
@@ -679,9 +682,7 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
         defer: FRAME_CHUNK_DEFER_ITEM, wait: FRAME_CHUNK_WAIT_ITEM,
         registry: ctx.surfacePublications, boundary: ctx.groundPublications, admit: admitSources, prepareSteps: prepare,
         windowMoveM: 400, priorityFamilies: [...windowFamilies, 'terrain', 'rails', 'roads'],
-        // Physical passes already seal curb inputs and drape the affected
-        // receivers. Include pending curb keys in that same dependency union.
-        priorityCompanions: { terrain: ['curbs'], rails: ['curbs'], roads: ['curbs'] },
+        priorityCompanions: GROUND_PRIORITY_COMPANIONS,
         onPublished: () => {
             // Track and road geometry become visible at this same atomic
             // publication boundary. Their source queues can drain much

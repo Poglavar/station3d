@@ -1,3 +1,11 @@
+// Every physical pass prepares the current station entrances and water
+// openings as well as curbs. Capture their pending revisions at the same
+// seal. A residency-only pass keeps the previous openings and cannot do so.
+const PHYSICAL_COMPANIONS = Object.freeze(['curbs', 'stations', 'water']);
+export const GROUND_PRIORITY_COMPANIONS = Object.freeze({
+    terrain: PHYSICAL_COMPANIONS, rails: PHYSICAL_COMPANIONS, roads: PHYSICAL_COMPANIONS,
+});
+
 // Source changes flow toward dependent receivers. Curbs do not own road/rail
 // formations or terrain openings, so their source tiles cannot dirty those
 // upstream receivers. They still join the same ground publication boundary.

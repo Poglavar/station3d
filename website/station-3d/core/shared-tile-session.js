@@ -449,8 +449,9 @@ class SharedTileSource {
         return this.admissionBarrier ? this.pendingCallbacks.size : 0;
     }
 
-    capturePriorityTileKeys({ maxTiles, includeTileKeys = [] } = {}) {
+    capturePriorityTileKeys({ maxTiles, batchSize = maxTiles, includeTileKeys = [] } = {}) {
         if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Array.isArray(includeTileKeys)
+            || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > maxTiles
             || new Set(includeTileKeys).size !== includeTileKeys.length) {
             throw new TypeError('Priority tile capture requires a bounded unique seed');
         }
@@ -467,7 +468,19 @@ class SharedTileSource {
             return (Number(pb.score) || 0) - (Number(pa.score) || 0)
                 || (a.sequence || 0) - (b.sequence || 0);
         });
-        for (const [key] of pending) add(key);
+        // Only widen the batch when it empties the remaining queue. Extra
+        // callbacks must already be parked locally behind the last seal.
+        // Never pull a new fetch, retry or expiring corridor into the tail.
+        const remaining = Math.max(0, batchSize - selected.length);
+        const finish = pending.length > remaining && selected.length + pending.length <= maxTiles
+            && this.admissionBarrier && this.lastTx !== null && this.lastTz !== null
+            && pending.slice(remaining).every(([, entry]) => entry.status === 'building'
+                && Array.isArray(entry.features) && Math.abs(entry.tx - this.lastTx) <= this.keepRing
+                && Math.abs(entry.tz - this.lastTz) <= this.keepRing);
+        for (const [key] of pending) {
+            if (!finish && selected.length >= batchSize) break;
+            add(key);
+        }
         return selected;
     }
 

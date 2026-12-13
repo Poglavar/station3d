@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createSharedTileSession, __resetEvictionBudgetForTests } from '../core/shared-tile-session.js';
 import { createGroundSourceAdmission } from '../core/ground-source-admission.js';
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
+import { GROUND_PRIORITY_COMPANIONS } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
@@ -252,7 +253,7 @@ test('the production world admission requests missing curb masks before handing 
         createPublishedGroundReadSlot, initialWorldSupportTileKeys, createHeldDeliveryWake,
         isWorldBuilding: () => true,
         GROUND_ROAD_SOURCE_KEYS: ['roads:cab', 'roads:graph', 'roads:vertical-alignments', 'roads:curbs'],
-        GROUND_GENERATION_LIMITS, FRAME_CHUNK_REPEAT_ITEM: Symbol(), FRAME_CHUNK_DEFER_ITEM: Symbol(),
+        GROUND_GENERATION_LIMITS, GROUND_PRIORITY_COMPANIONS, FRAME_CHUNK_REPEAT_ITEM: Symbol(), FRAME_CHUNK_DEFER_ITEM: Symbol(),
         FRAME_CHUNK_WAIT_ITEM: Symbol(),
         createFrameChunkQueue: () => ({ dispose() {} }), registerBackgroundActivityReader: () => () => {},
         createGroundGenerationCoordinator({ admit }) { return {

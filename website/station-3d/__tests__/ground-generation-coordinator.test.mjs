@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createGroundGenerationCoordinator, preparationPhaseKey } from '../core/ground-generation-coordinator.js';
 import { createSurfacePublicationRegistry } from '../core/surface-publication-registry.js';
 import { createGroundPublicationBoundary } from '../core/ground-publication-boundary.js';
+import { GROUND_PRIORITY_COMPANIONS } from '../core/ground-generation-scope.js';
 
 function harness(t, behavior = {}) {
     const jobs = [], errors = [], registry = createSurfacePublicationRegistry(), boundary = createGroundPublicationBoundary();
@@ -174,6 +175,36 @@ test('only a physical admission absorbs dirty curb keys through its seal', async
         [['curbs', '1_0', '2_0'], ['roads', '0_0']], [['curbs', '3_0']],
     ]);
     assert.equal(h.coordinator.isSettled(), true);
+});
+
+test('only a physical pass consumes station and water changes, up to its admission boundary', async t => {
+    for (const family of ['roads', 'rails', 'terrain']) {
+        const h = harness(t, {
+            priorityFamilies: ['terrain-window', family],
+            priorityCompanions: GROUND_PRIORITY_COMPANIONS,
+            admit({ changes }) {
+                if (changes.some(change => change.family === family)) {
+                    h.coordinator.invalidate('water', { reason: 'mapped-source' });
+                }
+                return {};
+            },
+        });
+        const publish = async () => {
+            h.pump(); h.pump(); h.boundary.publishReady(); await Promise.resolve();
+            return h.coordinator.snapshot().lastPublication.families;
+        };
+        const owner = h.coordinator;
+        owner.invalidate('bootstrap'); owner.onFrame({}); await publish();
+        owner.invalidate('stations'); owner.invalidate('terrain-window'); owner.onFrame({});
+        assert.deepEqual(await publish(), ['terrain-window']);
+        owner.invalidate(family); owner.onFrame({});
+        owner.invalidate('water', { reason: 'urban-coast-window' });
+        assert.deepEqual(await publish(), ['stations', family, 'water']);
+        assert.equal(owner.snapshot().pending, 1, 'a later coastline still needs its own publication');
+        owner.onFrame({});
+        assert.deepEqual(await publish(), ['water']);
+        assert.equal(owner.isSettled(), true);
+    }
 });
 
 test('high-speed policy defers physical source work but still admits priority residency', async t => {

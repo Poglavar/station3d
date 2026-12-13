@@ -180,22 +180,27 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-**Next landing experiment.** Investigate the delay between building
-delivery and the last ground and vegetation updates. The
-[delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn)
-found that the building subscriber held the four slots while jobs shared
-construction time or waited for foundations. Earlier admission alone did
-not make the whole street settle consistently sooner.
+**Next landing experiment.** Trace the time from the final terrain change
+to the final greenery swap in the [ground flight](audit.md#ground-work-after-a-flight).
+The decor layer restarts a window refresh on terrain changes. Separate
+cancelled work, road formation waits, polygon preparation, draping, upload
+and paint. Record which receivers changed, which building checks actually
+replaced geometry and when trees and greenery first draw in the landing
+view. Measure the cost of the same refresh outside the view.
 
-Track each ground generation from demand through publication. Record which
-road, formation, curb or terrain change triggered it, which building tiles
-used it and when trees and greenery first draw against the new surface.
-Separate work that affects the landing view from distant updates. Test
-coalescing obsolete preparations before they start while preserving support
-and every required publication. Include the longest wait for a peripheral
-feature after a second turn. Measure changes in rendered street coverage,
-retained bytes, selection and movement frame times with the same four
-source slots and two replacement generations.
+Start with counters in a recorded walk. If unchanged land use dominates,
+test retaining prepared polygons with exact evidence for the source,
+clipping window, surface ownership, terrain samples and road revisions.
+Bound retained bytes and invalidate on changes to any dependency. Compare
+with rebuilding the entire local window after a small terrain patch.
+
+Repeat the flight in both orders at native cadence and 30 Hz. Match the
+work left at touchdown and track stalls during approach. Include the
+longest wait for a peripheral feature after a second turn. Keep the four
+source slots and two replacement generations from the
+[delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn).
+Check movement frame times, exact support, selection and rendered street
+coverage across static, walk, road and rail before broadening the policy.
 
 Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.

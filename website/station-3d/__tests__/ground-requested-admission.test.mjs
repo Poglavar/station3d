@@ -144,6 +144,53 @@ test('priority capture keeps required support and bounds the nearest pending sou
     } finally { controller.abort(); session.abort(); }
 });
 
+test('a final buffered local tile can join a full corridor without displacing its visible requests', async () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
+    const source = session.getSource({ key: 'curbs', ring: 0, keepRing: 2, prioritizeByView: true, maxConcurrentRequests: 8,
+        loadPayload: async () => ({ features: [] }) });
+    const delivered = [];
+    source.subscribe({ onFetch: (_, key) => delivered.push(key) });
+    const barrier = session.holdSources(['curbs'], { handoffDelivery: true });
+    let lease;
+    try {
+        source.ensureAround(100, 100);
+        await until(() => source.pendingCallbacks.size === 1);
+        barrier.armHandoff();
+        barrier.release();
+        source.notePriorityView(100, 100, { headingDeg: 90, fovDeg: 75 });
+        source.fetchTile(-2, 0);
+        const capture = (maxTiles, batchSize) =>
+            session.capturePrioritySourceTileKeys('curbs', { maxTiles, batchSize });
+        assert.deepEqual(capture(2, 1), ['0_0'], 'do not expand for an unstarted request');
+        source.pumpFetchQueue();
+        await until(() => source.pendingCallbacks.size === 2);
+        assert.deepEqual(capture(1), ['0_0'], 'ordinary admission still applies the hard cap');
+        assert.deepEqual(capture(2, 1), ['0_0', '-2_0']);
+        for (const [x, z] of [[2, 0], [2, -1], [2, 1], [-2, -1], [-2, 1]]) source.fetchTile(x, z);
+        source.pumpFetchQueue();
+        await until(() => source.pendingCallbacks.size === 7);
+        const east = capture(6);
+        source.notePriorityView(100, 100, { headingDeg: 270, fovDeg: 75 });
+        const west = capture(6);
+        assert.deepEqual(east.slice(1, 4).sort(), ['2_-1', '2_0', '2_1']);
+        assert.deepEqual(west.slice(1, 4).sort(), ['-2_-1', '-2_0', '-2_1']);
+        source.notePriorityView(100, 100, { headingDeg: 90, fovDeg: 75 });
+        const keys = capture(7, 6);
+        assert.deepEqual(keys.slice(0, 6), east, 'the second turn restores the original priority order');
+        assert.equal(keys.length, 7);
+        source.fetchTile(-4, 0);
+        assert.deepEqual(capture(7, 6), east, 'a long backlog still takes the ordinary batch');
+        source.pumpFetchQueue();
+        await until(() => source.pendingCallbacks.size === 8);
+        assert.deepEqual(capture(8, 7), keys, 'an obsolete buffered tile must not widen a batch');
+        assert.deepEqual(delivered, []);
+        lease = session.holdSources(['curbs'], { drainRequested: true, requestedTileKeys: keys, maxTiles: 7 });
+        await until(() => lease.isReady());
+        assert.deepEqual(delivered.sort(), [...keys].sort());
+    } finally { controller.abort(); lease?.release(); barrier.release(); session.abort(); }
+});
+
 test('requested source capacity rejection releases holds already acquired from siblings', () => {
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
