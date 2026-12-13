@@ -3,6 +3,7 @@
 import { triangulateGroundPaintPolygon } from './ground-paint-triangulation.js';
 import { GROUND_PAINT_UPDATE, planGroundPaintUpdate } from './ground-paint-update.js';
 import { captureGroundPaintStyles } from './ground-paint-styles.js';
+import { groundPaintBatchSteps } from './ground-paint-batches.js';
 
 export const GROUND_PAINT_PACKET = 'station3d-ground-paint-packet-v3';
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -127,9 +128,13 @@ export function* createGroundPaintPacketSteps({ plan, bounds, size, styles, limi
         }
     }
     yield* emitGroup(group);
+    const batches = yield* groundPaintBatchSteps(draws, {
+        verticesPerPolygon: limits.verticesPerPolygon,
+        geometryBytes: (limits.geometryBytes ?? geometryBytes) - geometryBytes,
+    });
     return Object.freeze({
         contract: GROUND_PAINT_PACKET, receiver: plan.receiver, receiverBounds: plan.bounds, bounds: pageBounds, size,
-        draws: Object.freeze(draws), update, styles: styleTable,
+        draws: Object.freeze(draws), batches, update, styles: styleTable,
         stats: Object.freeze({ vertices, triangles, geometryBytes, draws: draws.length, submissions,
             triangulations, triangulationHits,
             // Exact R8 material ID; zero is uncovered. Material textures and

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { geoToLocal } from '../core/math.js';
 import { createGroundCompositePlanSteps } from '../core/ground-composite-plan.js';
 import { createGroundPaintPacketSteps } from '../core/ground-paint-packet.js';
+import { groundPaintBatchSteps } from '../core/ground-paint-batches.js';
 import { createGroundPaintPagePainter } from '../core/ground-paint-page-three.js';
 import { planGroundPaintUpdate } from '../core/ground-paint-update.js';
 import { compileSurfaceClaim, SURFACE_CLASS } from '../core/surface-hierarchy.js';
@@ -119,10 +120,43 @@ test('two material classes retain independent recipes regardless of arrival orde
     const records = ['a', 'b'].map((key, index) => ({ key, sourceRevision: key, materialRevision: 'm', materialKey: key, claim,
         receiver, polygons: [{ outerRing: [{x:index*2,z:0},{x:index*2+1,z:0},{x:index*2,z:1}], holeRings: [] }] }));
     const p = run(createGroundCompositePlanSteps({ receiver, records: records.reverse(), limits }));
-    const out = packet(p, new Map([['a',{id:3,revision:'m',linearColor:[1,0,0]}],['b',{id:4,revision:'m',linearColor:[0,1,0]}]]));
+    const out = packet(p, new Map([['a',{id:3,revision:'m',linearColor:[1,0,0]}],['b',{id:4,revision:'m',linearColor:[0,1,0]}]]),
+        { geometryBytes: 512 });
     assert.deepEqual(out.draws.map(draw => draw.styleId), [3, 4]);
+    assert.equal(out.batches.length, 1);
+    assert.deepEqual([...out.batches[0].positions].filter((_, i) => i % 3 === 2), [3, 3, 3, 4, 4, 4]);
     const conflict = new Map([['a',{id:3,revision:'m',linearColor:[1,0,0]}],['b',{id:3,revision:'m',linearColor:[0,1,0]}]]);
     assert.throws(() => packet(p, conflict), /Conflicting/);
+});
+
+test('packed scissors replay the exact ordered triangle and style stream under tight staging limits', () => {
+    const left = { x: 0 }, right = { x: 8 };
+    const draws = [[left, right], [right], [left], [right, left], [left]].map((regions, i) => ({
+        regions, styleId: [1, 255, 4, 1, 9][i],
+        positions: new Float32Array([0, i, 0, 1, 2, 0, 1, i, 0]),
+        indices: new Uint32Array([2, 0, 1]),
+    }));
+    function replay(batches, x) {
+        const result = [];
+        for (const batch of batches) for (const rect of batch.regions) {
+            if (rect.x !== x) continue;
+            const { start = 0, count = batch.indices.length } = rect;
+            for (const index of batch.indices.subarray(start, start + count)) {
+                const [u, v, style] = batch.positions.subarray(index * 3, index * 3 + 3);
+                result.push([u, v, batch.styleId + style]);
+            }
+        }
+        return result;
+    }
+    for (const geometryBytes of [0, 107, 108, 168, 1024]) {
+        const batches = run(groundPaintBatchSteps(draws, { verticesPerPolygon: 9, geometryBytes }));
+        for (const rect of [left, right]) assert.deepEqual(replay(batches, rect.x), replay(draws, rect.x));
+        const packed = batches.filter(draw => !draws.includes(draw));
+        assert.ok(packed.every(draw => draw.positions.length <= 27));
+        assert.ok(packed.reduce((n, d) => n + d.positions.byteLength + d.indices.byteLength, 0) <= geometryBytes);
+        if (geometryBytes < 108) assert.deepEqual(batches, draws);
+        else assert.ok(packed.length);
+    }
 });
 
 test('the actual 82/15-vertex Jelačić source triangulates its full area minus the hole', () => {

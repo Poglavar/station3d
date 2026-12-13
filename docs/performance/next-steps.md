@@ -184,11 +184,31 @@ Their tile windows are unchanged. Test this on curves and reversals.
 The [touchdown check](audit.md#support-cost-and-the-view-at-touchdown)
 separates colour convergence from background completion. The 180 m roof
 already meets the 1% colour threshold at touchdown on both builds. Keep
-it as a regression check. To reproduce the missing trees and ground,
-cross the 900 m decor rebuild distance and turn toward a park or open
-square. Record the last visible tree and ground transitions independently
-of distant building work. Retain the traffic-on run before isolating moving
-vehicles in a separate visual pass.
+it as a regression check. The [park flight](audit.md#landing-beyond-the-decor-window)
+crossed the 900 m decor rebuild boundary and reproduced bare ground with
+trees present. Keep the traffic-on replay and the foreground grass and
+path check. Repeat at a second landing with sparse initial tree coverage,
+a heading reversal and a cold start. Track actual tree pixels alongside
+the current counts and replacement times. A group replacement can leave
+the visible crowns unchanged.
+
+1. Trace the isolated 1.99 s startup pause and the remaining landing stalls
+   with overlapping main-thread, worker and garbage collection events.
+   Repeat the park route at a controlled 30 Hz without heap sampling.
+   Record time spent waiting for frame-count limits and for source
+   publication separately, especially when flying faster than uploads.
+   Record the numbers of building faces, terrain windows and road segments
+   processed per interval. Compare equal work before assigning a cost to a
+   layer. Check the road formation queries and landmark walk-index scratch
+   arrays first on the main thread.
+2. Measure allocations per segment pair in terrain cutout intersection
+   checks. Try replacing per-pair generator delegation with a cheap clock
+   check. Preserve cancellation, precision, operation limits, support and
+   topology validation. Compare worker timings and total memory separately.
+3. Check why seven tree group replacements still occur during the park
+   flight. Measure the overlap of each changed terrain or corridor footprint
+   with visible tree bases. Reuse unchanged placement only after proving
+   ground height, rail exclusion and overhead clearance still agree.
 
 For a fixed landing, inject
 [`createStreetSampler`](../../tools/lib/perf-street-appearance.mjs) in

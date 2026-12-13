@@ -2126,14 +2126,19 @@ function* prepareRoadCollisionSupportBucketSteps(bucketKey, queryBounds = null, 
         if (previousOwners?.size > maxOwners) {
             throw Object.assign(new RangeError(`Road aggregate retained support owner capacity exceeded: ${previousOwners.size} > ${maxOwners}: ${key}`), { code: 'ground-generation-capacity' });
         }
-        rows.set(key, { dirtyOwners, previousDirtyOwners, previousOwners, nextOwners: new Set(),
+        rows.set(key, { key, dirtyOwners, previousDirtyOwners, previousOwners, nextOwners: new Set(),
             revision: roadCollisionBucketRevisions.get(key),
             previousCandidates: roadCollisionCandidatesByBucket.get(key),
             candidates: candidateSources?.get(key)?.candidates || roadCollisionCandidatesByBucket.get(key), footprints: null });
     }
     if (!rows.size) return null;
-    const current = () => [...rows].every(([key, row]) => roadCollisionBucketRevisions.get(key) === row.revision
-        && (publishedRoadSurfaceOwnersByBucket.get(key) || null) === row.previousOwners);
+    // Membership is fixed after admission. Check the live revisions on every
+    // visit, without copying the map for each point and each paint step.
+    const admitted = [...rows.values()];
+    const rowCurrent = row => roadCollisionBucketRevisions.get(row.key) === row.revision
+        && (publishedRoadSurfaceOwnersByBucket.get(row.key) || null) === row.previousOwners;
+    const current = () => admitted.every(rowCurrent);
+    const footprintCurrent = row => !row.footprints || row.footprints.isCurrent();
     for (const [key, row] of rows) {
         for (const featureKey of row.previousOwners || []) {
             if (!current()) return null;
@@ -2157,7 +2162,7 @@ function* prepareRoadCollisionSupportBucketSteps(bucketKey, queryBounds = null, 
     }
     let support = null, handedOff = false, committed = false;
     const rollbackFootprints = () => {
-        for (const row of [...rows.values()].reverse()) row.footprints?.rollback();
+        for (let i = admitted.length - 1; i >= 0; i--) admitted[i].footprints?.rollback();
     };
     try {
         support = yield* renderedRoadSurfaces.preparePublicationSteps(prepared,
@@ -2167,7 +2172,11 @@ function* prepareRoadCollisionSupportBucketSteps(bucketKey, queryBounds = null, 
             function* footprintOwners() {
                 for (const owner of row.nextOwners) yield [owner, row.candidates?.get(owner)?.groundCoverRings || []];
             }
-            row.footprints = yield* prepareGroundCoverRoadBucketSteps(key, footprintOwners(), { isCurrent: current });
+            // While yielding, check the whole group. After handoff the outer
+            // guard checks it once before visiting the individual footprints.
+            row.footprints = yield* prepareGroundCoverRoadBucketSteps(key, footprintOwners(), {
+                isCurrent: () => handedOff ? rowCurrent(row) : current(),
+            });
             if (!current()) return null;
         }
         handedOff = true;
@@ -2176,10 +2185,9 @@ function* prepareRoadCollisionSupportBucketSteps(bucketKey, queryBounds = null, 
             captureReadSnapshotSteps: support.captureReadSnapshotSteps,
             changesQueryWindow: support.changesQueryWindow,
             changesDrivableQueryWindow: support.changesDrivableQueryWindow,
-            isCurrent: () => current() && support.isCurrent()
-                && [...rows.values()].every(row => !row.footprints || row.footprints.isCurrent()),
+            isCurrent: () => current() && support.isCurrent() && admitted.every(footprintCurrent),
             commit() {
-                if (!current() || [...rows.values()].some(row => row.footprints && !row.footprints.isCurrent())
+                if (!current() || !admitted.every(footprintCurrent)
                     || !support.commit()) return false;
                 try {
                     for (const row of rows.values()) {

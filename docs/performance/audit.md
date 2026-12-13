@@ -7,11 +7,12 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
-**Measure the view and background work separately.** In the
-[short flight checks](#full-world-arrival) the roof already looked close
-to its settled appearance at touchdown. Work continued for seconds.
-Narrowing curb intersections cut the cost of checking ground while flying.
-Long frames remain, including a 165 ms frame in the earlier check.
+**Measure the view and background work separately.** The roof in the
+[short flight checks](#full-world-arrival) already looked nearly complete
+at touchdown. A [long flight into a park](#landing-beyond-the-decor-window)
+reproduced bare ground. After batching material draws, the grass and path
+were visible at touchdown in the visual replay. Distant trees, buildings
+and ground continued to change. Long frames remain.
 
 **The [latest walking check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
@@ -376,7 +377,93 @@ The short routes did not reproduce the reported bare landscape. These
 samples can miss small details, absent objects of similar colour and
 anything still missing at the end. Traffic, viewpoint differences and
 automatic quality changes preclude ranking the builds from these counts.
-Check longer flights before using visual convergence to prioritize work.
+
+#### Landing beyond the decor window
+
+The [park flight receipt](../../performance/station3d/flight-park-2026-12-13.summary.json)
+compares the packed walk at `de1c61e` with the updated renderer. From
+a settled start, fly 1.09 km across the 900 m decor boundary, turn west
+and land among trees with traffic on. The first pair of visual captures
+landed within 30 cm of one another. Trees were already visible on both.
+In the earlier build the foreground was brown through 13.79 s. At 14.59 s
+the lawn and path were visible. In the new build both were present before
+touchdown and stayed visible. Further grass and trees appeared in the
+background later. These are sampled views of one approach.
+
+The coarse CPU query already reported grass during the approach. The
+timing of the close paint page tracked the visible change much better.
+The compositor used to submit each group of polygons to every intersected
+block separately. Now each block gets its own ordered index range in a
+shared mesh. A flat vertex value supplies the exact material ID. Scissors
+remain disjoint and every block replays the same triangle order. The
+original source ranges remain available for inspection. Batches share the
+existing byte limit with the source geometry and fall back to individual
+draws when there is no space or no saving. The frame and pixel limits,
+copy rules, terrain, collision and publication boundary are unchanged.
+
+On the last coarse page of both visual captures, 2,304 logical submissions
+became 181 draws with the same 1,747,332 bytes of source geometry.
+The [GPU check](../../website/station-3d/__tests__/fixtures/ground-paint-proof.js)
+found zero incorrect material IDs in 147,077 samples across six cases and
+zero mismatches across six incremental page updates. It also checked
+reversed delivery, holes, removal, separate decks and stale work.
+
+| Separate timing flights, two per build | Previous | Updated |
+|---|---:|---:|
+| Near paint at a point 11 m ahead, relative to landing | +11.1 to +15.9 s | −0.9 to +1.3 s |
+| Ground-paint submissions during the route, including copies and clears | 12,020–12,563 | 2,445–2,760 |
+| Final ground publication | +46.1 to +54.2 s | +28.8 to +29.1 s |
+| Final tree group replacement | +45.1 to +53.0 s | +28.3 to +28.6 s |
+| Final greenery group replacement | +55.2 to +63.8 s | +33.3 to +34.5 s |
+| Building queues quiet | +60.8 to +70.6 s | +41.4 to +44.5 s |
+| Flight mean frame interval | 15.05–15.99 ms | 15.00–15.23 ms |
+| Flight p95 | 21.3–23.1 ms | 21.4–21.9 ms |
+| First 12 s after landing, p95 | 24.5–27.9 ms | 26.6–29.2 ms |
+| First 12 s, frames ≥50 ms | 5, 7 | 11, 7 |
+| Final 3.5 s idle, p95 | 19.7–22.1 ms | 19.6–20.3 ms |
+
+All 444 timing windows passed the in-page host check. The first baseline
+ended without focus and filled three uncached requests. The second pair
+needed no live responses. All four ended with empty queues, no observed
+retry, ground failure or missed support, and at least 2,449 buildings.
+The tree group changed seven times per flight. Final broadleaf counts
+differed by 11 out of about 5,500. Moving windows and traffic differ, so
+these comparisons cannot establish object parity. The near paint timing
+is a cache observation. Only the separate visual flights measure pixels.
+
+Frame pacing remains uneven. The worst intervals after landing in the
+first 12 s were 251 and 194 ms before, 184 and 263 ms after. The second
+updated run also logged a 1.99 s stutter while opening the world, before
+the flight, with 1.93 s charged to a facade item. Preserve it separately
+from the timing windows. The interrupted code alone cannot identify the
+cause. There was no recurring new paint item above 50 ms.
+
+Chrome allocation sampling revealed a separate cost. Every road support
+check copied the bucket map, then each footprint repeated the group check.
+The engine now captures membership once, checks live dependencies across
+yields and validates all rows once before individual footprint checks.
+The [road test](../../website/station-3d/__tests__/road-aggregate-publication.test.mjs)
+counts revision reads and invalidates the last of twelve buckets to
+ensure the whole update is rejected. For one validation with 12 buckets,
+revision reads fell from 156 to 24. With 64 they fell from 4,160 to 128.
+Both versions rejected a change to the final bucket.
+
+From roughly 650 m east of the start to 12.5 s after landing, the profile
+attributed 3,191 MB of allocations to ground-cover footprints before and
+1.6 MB after. The main thread sampled 13.55 GB and 6.08 GB in total.
+Workers sampled 5.00 GB and 5.81 GB, mostly terrain cutouts. The updated
+profile contained roughly half as many frames and varied its pixel ratio.
+Use these samples to identify hot code only. They include objects collected
+during each run and cannot establish a total memory or allocation saving.
+The timing comparisons above exclude profiling.
+
+The repeat allocation capture also ran at about 30 fps. It recorded
+2.5 MB for footprints, 915 frames and zero ground publications during
+sampling, versus 1,801 frames and two publications in the baseline.
+Only 204 building IDs were resident at touchdown. The near page arrived
+20.2 s later and building work ended at +112.5 s. This is a useful stress
+case for testing the scheduler at low frame rates. A controlled comparison
+at 30 Hz without profiling is still needed.
 
 ### Startup and nearby building publication
 

@@ -14,7 +14,7 @@ import { setSceneRenderOrigin, applyRenderOriginForRender, resetSceneRenderOrigi
 const status = document.querySelector('#status'), output = document.querySelector('#result');
 const painters = new WeakMap();
 const limits = { records: 32, vertices: 20000, verticesPerRecord: 10000, oversized: 32 };
-const pageLimits = { pixels: 65536, draws: 64, verticesPerPolygon: 2048 };
+const pageLimits = { pixels: 65536, draws: 64, verticesPerPolygon: 2048, geometryBytes: 1024 * 1024 };
 const receiver = { key: 'proof-ground', verticalBand: 'ground', coverageRevision: 'footprint:1',
     bounds: { minX: 0, minZ: 0, maxX: 16, maxZ: 16 } };
 const ring = (a, b) => [{ x: a, z: a }, { x: b, z: a }, { x: b, z: b }, { x: a, z: b }];
@@ -527,6 +527,8 @@ async function run() {
     try {
         const cases = [];
         cases.push(await runCase(renderer, 'rank-and-hole', records));
+        assert(cases[0].receipt.drawCalls === 1 && cases[0].receipt.submissions === 2,
+            'The road and paving must share one GPU draw while preserving both source ranks');
         cases.push(await runCase(renderer, 'reversed-delivery', [...records].reverse()));
         cases.push(await runCase(renderer, 'removal-reveals-road', records.slice(0, 1)));
         cases.push(await runCase(renderer, 'same-xz-deck', [record('deck', 'road-carriageway', ring(1, 15), [], deck)], deck));

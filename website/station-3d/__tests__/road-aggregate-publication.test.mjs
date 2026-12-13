@@ -45,6 +45,29 @@ const between = (a, b) => {
     assert.ok(source.includes(a) && source.includes(b), 'production adapter boundaries exist');
     return source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
 };
+test('road support revalidates every admitted bucket with linear work and rejects a stale sibling', () => {
+    const f = fixture();
+    const keys = Array.from({ length: 12 }, (_, i) => 'road-' + i);
+    try {
+        keys.forEach((key, i) => f.stage(key, key, 1, i * 32));
+        const r = f.runtime;
+        const support = drain(r.prepareRoadCollisionSupportBucketSteps(keys[0], null, keys));
+        const revisions = r.roadCollisionBucketRevisions;
+        const read = revisions.get.bind(revisions);
+        let checks = 0;
+        revisions.get = key => { checks++; return read(key); };
+        assert.equal(support.isCurrent(), true);
+        assert.ok(checks >= keys.length && checks <= 2 * keys.length, 'no nested full-group validation');
+        const last = keys.at(-1);
+        revisions.set(last, read(last) + 1);
+        assert.equal(support.isCurrent(), false);
+        assert.equal(support.commit(), false);
+        assert.equal(r.publishedRoadSurfaceOwnersByBucket.size, 0);
+        assert.equal(f.maskUpdates(), 0);
+        support.discard();
+    } finally { f.close(); }
+});
+
 const drain = (steps, inspect = () => {}) => {
     for (let n = 0; n < 100000; n++) { const next = steps.next(); inspect(); if (next.done) return next.value; }
     throw new Error('Road publication did not converge');

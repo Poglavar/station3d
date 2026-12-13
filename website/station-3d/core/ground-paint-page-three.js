@@ -10,18 +10,24 @@ const vertexShader = `
 precision highp float;
 in vec3 position;
 uniform vec2 pageSizeM;
+uniform float paintStyle;
+flat out float styleId;
 out vec2 pagePosition;
-void main() { pagePosition = position.xy; gl_Position = vec4(position.xy / pageSizeM * 2.0 - 1.0, 0.0, 1.0); }
+void main() {
+    styleId = paintStyle + position.z;
+    pagePosition = position.xy;
+    gl_Position = vec4(position.xy / pageSizeM * 2.0 - 1.0, 0.0, 1.0);
+}
 `;
 const fragmentShader = `
 precision highp float;
-uniform float paintStyle;
+flat in float styleId;
 uniform vec4 receiverBounds;
 in vec2 pagePosition;
 layout(location = 0) out vec4 materialId;
 void main() {
     if (any(lessThan(pagePosition, receiverBounds.xy)) || any(greaterThan(pagePosition, receiverBounds.zw))) discard;
-    materialId = vec4(paintStyle / 255.0, 0.0, 0.0, 1.0);
+    materialId = vec4(styleId / 255.0, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -159,6 +165,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
         packet.receiverBounds.minZ - packet.bounds.minZ, packet.receiverBounds.maxX - packet.bounds.minX,
         packet.receiverBounds.maxZ - packet.bounds.minZ);
     let state = 'created', cursor = 0, regionCursor = 0, copyCursor = 0, clearCursor = 0, transferred = false;
+    const batches = packet.batches ?? packet.draws;
     let loadedDraw = null;
     const timing = { prepareMs: 0, workMs: 0, maxItemMs: 0, drawMs: 0, maxDrawMs: 0, drawCalls: 0, triangles: 0,
         copiedPixels: 0, clearedPixels: 0, submittedPixels: 0, copyCalls: 0, clearCalls: 0, maxPixelsPerItem: 0 };
@@ -202,7 +209,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
             } catch (error) { discard(); throw error; }
             timing.prepareMs += performance.now() - start;
         },
-        // One pattern step, ID copy, scissored clear, or polygon-in-block per scheduler
+        // One pattern step, ID copy, scissored clear, or batch-in-block per scheduler
         // item. The private target may contain incomplete ranks between steps.
         step() {
             assertCurrent();
@@ -233,8 +240,8 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
                     });
                     timing.clearCalls++; timing.clearedPixels += rect.width * rect.height;
                     timing.maxPixelsPerItem = Math.max(timing.maxPixelsPerItem, rect.width * rect.height);
-                } else if (cursor < packet.draws.length) {
-                    const draw = packet.draws[cursor], rect = draw.regions[regionCursor];
+                } else if (cursor < batches.length) {
+                    const draw = batches[cursor], rect = draw.regions[regionCursor];
                     if (loadedDraw !== draw) {
                         if (mesh.geometry !== pipeline.idleGeometry) mesh.geometry.dispose();
                         mesh.geometry = new THREE.BufferGeometry();
@@ -242,6 +249,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
                         mesh.geometry.setIndex(new THREE.BufferAttribute(draw.indices, 1));
                         loadedDraw = draw;
                     }
+                    mesh.geometry.setDrawRange(rect.start ?? 0, rect.count ?? draw.indices.length);
                     material.uniforms.paintStyle.value = draw.styleId;
                     withRenderState(renderer, () => {
                         renderer.setRenderTarget(target, layer);
@@ -253,7 +261,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
                     if (++regionCursor === draw.regions.length) { cursor++; regionCursor = 0; }
                 }
                 if (patterns.ready && copyCursor === packet.update.copies.length && clearCursor === packet.update.repaints.length
-                    && cursor === packet.draws.length) state = 'complete';
+                    && cursor === batches.length) state = 'complete';
             } catch (error) { discard(); throw error; }
             const elapsed = performance.now() - start;
             timing.workMs += elapsed; timing.maxItemMs = Math.max(timing.maxItemMs, elapsed);
