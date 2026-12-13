@@ -533,6 +533,9 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
     limits = GROUND_GENERATION_LIMITS }) {
     if (!ctx.terrainSource || !ctx.publishedTerrain) throw new TypeError('Ground coordinator requires the terrain source and published provider');
     const queue = createFrameChunkQueue({ label: 'ground-generation', frameBudgetMs: 6,
+        // During sustained low-cadence flight, use the full surface share
+        // of the 12 ms near budget. Buildings retain their own slice.
+        slowFlightBudgetMs: 9,
         // This compiler now owns terrain, road, rail and curb preparation.
         // A single old layer's 2 ms cap strands the shared near-world allowance
         // while its consumers wait. Class sharing, scene headroom and charged

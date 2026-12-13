@@ -875,7 +875,7 @@ export function startLoop() {
     // hook must not leave the PERF window absent precisely while loading is
     // stalled; its initial DOM carries an explicit warming state.
     maybeInitPerfOverlay();
-    const loop = () => {
+    const loop = frameTimestampMs => {
         animationHandle = requestAnimationFrame(loop);
         const tLoop0 = performance.now();
         // Full frame period: gap between successive loop starts. Catches time
@@ -1039,7 +1039,7 @@ export function startLoop() {
                 (perfOutOfLoop.get('perf:windowUpdate') || 0) + perfWindowUpdateMs,
             );
         }
-        noteFrameChunkSceneWork(performance.now() - tLoop0);
+        noteFrameChunkSceneWork(performance.now() - tLoop0, frameTimestampMs);
     };
     loop();
 }

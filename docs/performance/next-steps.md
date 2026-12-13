@@ -192,11 +192,16 @@ a heading reversal and a cold start. Track actual tree pixels alongside
 the current counts and replacement times. A group replacement can leave
 the visible crowns unchanged.
 
-1. Trace the isolated 1.99 s startup pause and the remaining landing stalls
-   with overlapping main-thread, worker and garbage collection events.
-   Repeat the park route at a controlled 30 Hz without heap sampling.
-   Record time spent waiting for frame-count limits and for source
-   publication separately, especially when flying faster than uploads.
+1. The [controlled 30 Hz flights](audit.md#streaming-during-a-30-hz-flight)
+   still needed about 70 s for all building work to finish after landing.
+   In the two updated runs, road aggregate uploads used 207–215 ms of CPU
+   time and accumulated 11.2–11.9 s between steps. Separate explicit
+   next-frame yields from exhausted budgets and dependency waits. Count
+   the bytes, draw submissions and shader waits per turn before testing a
+   second small, already compiled upload within the existing byte and time
+   limits. Preserve cancellation and check render p95 and support at the
+   same poses. Trace the isolated 1.99 s and 1.58 s startup pauses and the
+   remaining landing stalls alongside worker and garbage collection events.
    Record the numbers of building faces, terrain windows and road segments
    processed per interval. Compare equal work before assigning a cost to a
    layer. Check the road formation queries and landmark walk-index scratch
@@ -221,7 +226,9 @@ touchdown, one-second and three-second samples and inspect the peak frame.
 Use a separate flight for timing. An object ID and depth pass is still
 needed for actual missing building area and the preview decision below.
 
-Compare the current split with a smaller flight allowance on slower hardware.
+Repeat the flight on slower hardware with the same 75/25 split. Compare
+the adaptive allowance with a smaller one and record how often the scene
+cost prevents the increase. Check 24, 30, 40 and 60 Hz and changes in rate.
 Include a stop above the street, a reversal and an 800 m horizon crossing.
 Inspect the first second after touchdown separately. Correlate long tasks
 with road admission, frame submission, collection pauses and shader waits.

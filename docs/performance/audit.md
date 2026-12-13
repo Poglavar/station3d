@@ -11,8 +11,10 @@ and older failed comparisons below retain their original scope.
 [short flight checks](#full-world-arrival) already looked nearly complete
 at touchdown. A [long flight into a park](#landing-beyond-the-decor-window)
 reproduced bare ground. After batching material draws, the grass and path
-were visible at touchdown in the visual replay. Distant trees, buildings
-and ground continued to change. Long frames remain.
+were visible at touchdown in the visual replay. In the [30 Hz replay](#streaming-during-a-30-hz-flight),
+using spare time in flight cut about 19–20 s from the wait for building
+work to finish. Distant trees, buildings and ground continued to change.
+Long frames remain.
 
 **The [latest walking check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
@@ -461,9 +463,71 @@ The repeat allocation capture also ran at about 30 fps. It recorded
 2.5 MB for footprints, 915 frames and zero ground publications during
 sampling, versus 1,801 frames and two publications in the baseline.
 Only 204 building IDs were resident at touchdown. The near page arrived
-20.2 s later and building work ended at +112.5 s. This is a useful stress
-case for testing the scheduler at low frame rates. A controlled comparison
-at 30 Hz without profiling is still needed.
+20.2 s later and building work ended at +112.5 s. That prompted a separate
+comparison without allocation sampling.
+
+#### Streaming during a 30 Hz flight
+
+The [cadence receipt](../../performance/station3d/flight-cadence-2026-12-13.summary.json)
+uses the same park route and the packed walk at `2b86a3f` as its control.
+After the initial world settled, the diagnostic page passed through about
+30 animation callbacks per second. It left the CPU, GPU and data provider
+alone. Both versions ran with traffic, adaptive resolution, detailed
+buildings, terrain and vegetation.
+
+At 20 m/s the scheduler used to allow 6 ms for nearby work and 0.5 ms for
+delivery per frame during flight. Halving the refresh rate halved the
+available work per second. After six consecutive 28–42 ms intervals the
+adaptive scheduler can now allow 12 ms for nearby work and 1 ms for
+delivery. When the two producers compete, the ground compiler can take
+9 ms and buildings get 3 ms. This also applies during the existing shared
+arrival window while both have work. Normal walking, driving, rail,
+loading and offline baking retain their budgets.
+
+The clock comes from animation frame timestamps. The engine requires
+a measured scene cost of at most 13 ms and checks that this cost plus
+the preceding frame's charged queue time fits within 25 ms. A fast frame,
+long gap or expensive scene drops the extra allowance. The scheduler
+still subtracts scene work and charges indivisible overruns in full.
+GPU upload limits and the conditions for publishing ground are unchanged.
+
+| Packed walk, two capped flights per build | Previous | Updated |
+|---|---:|---:|
+| Near work per second during forward travel | 103–109 ms | 153–156 ms |
+| Resident buildings at touchdown | 183–347 | 443–772 |
+| Broadleaf crowns at touchdown | 4,747–4,748 | 5,381 |
+| Fine ground page 11 m ahead, relative to touchdown | +8.5 to +14.4 s | −2.4 to +0.5 s |
+| Final ground publication | +57.3 to +58.4 s | +38.2 to +41.7 s |
+| Building queues quiet | +89.7 to +90.2 s | +70.2 to +70.7 s |
+| Flight mean frame interval | 33.56–33.62 ms | 33.52–33.58 ms |
+| Flight p95 | 39.2–39.8 ms | 41.4–42.4 ms |
+| First 12 s after landing, frames ≥50 ms | 5, 5 | 5, 7 |
+| Final 3.5 s idle mean frame interval | 33.24–33.30 ms | 33.33–33.40 ms |
+
+The first updated flight ran 3.8 s longer than the first control. The
+repeat pair took 53.53 and 53.57 s in the air with the same pixel ratio.
+At x ≈ 954 m, 48.94 s into both flights, the control had 183 resident
+buildings and the updated version had 416. All four flights ended with
+empty queues, 2,449–2,458 buildings, 5,518 broadleaf crowns and no observed
+retry, failed ground publication or missed support. All 546 capped host
+samples passed. The close page remained resident after it arrived. Page
+residency and scene counts are proxies for what a player sees.
+
+The means conceal some uneven pacing. The first updated run already
+showed a 1.58 s curb item in its first trace sample, before the controlled
+flight interval. The longest interval from takeoff through settling in
+that run was 276 ms. No second capped run reproduced the long curb item.
+The cap tests fewer callbacks on one machine. Actual slow hardware may
+leave less spare time for construction.
+
+The back-to-back native pair showed no 12 ms allowance in the sampled
+windows. All 196 host samples passed. Mean intervals went from 15.63 to
+15.85 ms in flight and 17.86 to 17.95 ms at idle. The worst frame went
+from 191 to 315 ms. The updated flight had fewer buildings at touchdown
+(1,395 versus 1,564) and its fine page arrived 2.2 s after landing versus
+2.0 s before. Building work finished at +38.1 versus +44.5 s. These mixed
+results provide no evidence for a speedup at native refresh. An earlier
+control overlapped packaging and is retained separately in the receipt.
 
 ### Startup and nearby building publication
 

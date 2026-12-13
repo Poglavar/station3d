@@ -34,6 +34,21 @@ test('flight keeps room for the ground compiler and respects the scene ceiling',
     }
 });
 
+test('slow flight doubles transit construction and delivery without increasing the scene ceiling', () => {
+    const transit = { motionState: 'transit', previousFrameMs: 33, sceneWorkMs: 6 };
+    const flight = { ...transit, airborneWalk: true };
+    const base = adaptiveFrameWorkBudget(flight);
+    const slow = adaptiveFrameWorkBudget({ ...flight, slowFlight: true });
+    assert.deepEqual(slow.classBudgets, { ...base.classBudgets, delivery: 1, near: 12 });
+    assert.equal(slow.totalBudgetMs, 14);
+    assert.equal(slow.frameCeilingMs, base.frameCeilingMs);
+    assert.equal(adaptiveFrameWorkBudget({ ...flight, slowFlight: true, sceneWorkMs: 13 }).totalBudgetMs, 12);
+    for (const options of [transit, { ...flight, routeRide: true }, { ...flight, offlineCompile: true },
+        { ...flight, loading: true }]) {
+        assert.deepEqual(adaptiveFrameWorkBudget({ ...options, slowFlight: true }), adaptiveFrameWorkBudget(options));
+    }
+});
+
 test('classifies the same speeds independently of render frequency', () => {
     for (const fps of [15, 30, 60, 120]) {
         assert.equal(sampleSpeed(1.8, fps).tracker.snapshot().state, 'slow', `${fps} fps walk`);

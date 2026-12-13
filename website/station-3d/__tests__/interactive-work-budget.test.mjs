@@ -36,10 +36,11 @@ function frames(run) {
     const env = {
         spend(ms) { clock += ms; },
         queue(label, workClass = 'near', costMs = 1, count = 30, frameBudgetMs = 4,
-            workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false) {
+            workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false,
+            slowFlightBudgetMs) {
             const queue = createFrameChunkQueue({
                 label, workClass, workTier, workWeight, criticalPath, buildDuringFlight,
-                preferAnimationFrame: true, frameBudgetMs,
+                preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs,
             });
             queues.push(queue);
             queue.enqueue(Array.from({ length: count }, (_, i) => i), () => { clock += costMs; });
@@ -158,6 +159,91 @@ test('flight construction shares ground frames without taking the surface reserv
         assert.deepEqual(totals(false), [48, 8, 0]);
     });
 });
+
+test('sustained 30 Hz flight spends spare time on ground and buildings in either callback order', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 2000, 6, 'surface', 12, true, false, 9);
+        env.queue('buildings', 'near', 0.25, 2000, 5, 'default', 1, false, true);
+        env.queue('ordinary', 'near', 1, 100);
+        let stamp = 0;
+        const air = { walkMode: true, airborneWalk: true, flightApproach: true };
+        const step = (ms, sceneMs = 5, options = air) => {
+            env.spend(ms - getFrameChunkSchedulerSnapshot().spentTotalMs);
+            noteFrameChunkObserver(0, 0, options);
+            noteFrameChunkSceneWork(sceneMs, stamp += ms);
+            const before = getFrameChunkSchedulerSnapshot().queues;
+            return env.repeat(reverse).queues.map((q, i) => q.processedItems - before[i].processedItems);
+        };
+        const normal = [24, 8, 0], slow = [36, 12, 0];
+        for (let i = 0; i < 10; i++) assert.deepEqual(step(16), normal);
+        assert.deepEqual(step(33), normal, 'one missed refresh');
+        assert.deepEqual(step(16), normal);
+        for (let i = 0; i < 10; i++) step(33);
+        assert.deepEqual(step(33), slow);
+        assert.deepEqual(step(33, 5, { walkMode: true }), slow);
+        assert.deepEqual(step(16), normal, 'fast display resumes');
+        for (let i = 0; i < 10; i++) step(33);
+        assert.deepEqual(step(33), slow);
+        assert.deepEqual(step(1000), normal, 'suspended tab');
+        for (let i = 0; i < 10; i++) step(33);
+        assert.deepEqual(step(33, 22).reduce((a, b) => a + b), 12, '3 ms left in a busy frame');
+        assert.deepEqual(step(33, 5, { routeRide: true }), [24, 0, 0]);
+        assert.deepEqual(step(33), normal);
+    });
+});
+
+test('moving flight can deliver and prepare equal work per second at half the refresh rate', () => {
+    for (const interval of [16, 32]) frames(env => {
+        env.queue('ground', 'near', 0.25, 3000, 6, 'surface', 12, true, false, 9);
+        env.queue('buildings', 'near', 0.25, 3000, 5, 'default', 1, false, true);
+        env.queue('delivery', 'delivery', 0.25, 3000, 1);
+        let stamp = 0;
+        const fly = duration => {
+            const end = stamp + duration;
+            while (stamp < end) {
+                env.spend(interval - getFrameChunkSchedulerSnapshot().spentTotalMs);
+                stamp += interval;
+                noteFrameChunkObserver(stamp * 0.02, 0, { walkMode: true, airborneWalk: true });
+                noteFrameChunkSceneWork(5, stamp);
+                env.repeat();
+            }
+            return getFrameChunkSchedulerSnapshot().queues.map(q => q.processedItems);
+        };
+        const warm = fly(480);
+        const delta = fly(960).map((count, i) => count - warm[i]);
+        assert.deepEqual(delta, [1080, 360, 120]);
+    });
+});
+
+test('slow flight needs fresh spare frames after overruns, loading, missing stamps and resets', () => frames(env => {
+    let stamp = 0;
+    const step = (scene = 5, stamped = true) => {
+        env.spend(33 - getFrameChunkSchedulerSnapshot().spentTotalMs);
+        noteFrameChunkObserver(0, 0, { walkMode: true, airborneWalk: true });
+        stamp += 33;
+        noteFrameChunkSceneWork(scene, stamped ? stamp : undefined);
+        return env.repeat().classBudgets.near;
+    };
+    const qualify = () => {
+        for (let i = 0; i < 6; i++) step();
+        assert.equal(step(), 12);
+    };
+    for (let i = 0; i < 10; i++) assert.equal(step(14), 8);
+    qualify();
+    env.queue('overrun', 'near', 23, 1);
+    assert.equal(step(), 12);
+    assert.equal(step(), 8);
+    qualify();
+    assert.equal(step(5, false), 8);
+    qualify();
+    beginWorldBuild();
+    assert.equal(step(), 32);
+    forceWorldReady();
+    assert.equal(step(), 8);
+    qualify();
+    resetFrameChunkObserver();
+    assert.equal(step(), 8);
+}));
 
 test('a flight approach retains the split briefly on foot and never carries into another mode', () => {
     for (const reverse of [false, true]) frames(env => {

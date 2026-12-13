@@ -110,9 +110,25 @@ let arrivalUntil = -Infinity;
 // longer on slower frames. Let the queues share for up to another 12 s,
 // only while both producers are runnable, within the scene ceiling.
 const ARRIVAL_WINDOW_MS = 12000;
+// Qualify with display timestamps, independent of when callbacks run within
+// a frame. A single hitch or a hidden tab must never buy more queue time.
+const SLOW_FLIGHT_INTERVALS = 6;
+let lastFlightStampMs = NaN;
+let slowFlightIntervals = 0;
+
+function resetFlightCadence() {
+    lastFlightStampMs = NaN;
+    slowFlightIntervals = 0;
+}
+
+function slowFlightActive() {
+    return slowFlightIntervals >= SLOW_FLIGHT_INTERVALS && shareFlightBudget
+        && currentSceneWorkMs() !== null;
+}
 
 export function setFrameChunkSchedulerThroughput(enabled) {
     schedulerThroughputOverride = enabled === true;
+    resetFlightCadence();
     resetAdaptiveFrame();
 }
 
@@ -127,6 +143,7 @@ function currentAdaptiveBudget() {
         offlineCompile: schedulerThroughputOverride,
         routeRide: observerRouteRide,
         airborneWalk: shareFlightBudget,
+        slowFlight: slowFlightActive(),
     });
 }
 
@@ -138,10 +155,23 @@ function currentSceneWorkMs() {
 // diagnostics. This refines this frame's allowance without refunding work
 // already charged by queue callbacks. Display cadence still sizes explicit
 // item-count guards, but is not a measurement of occupied CPU time.
-export function noteFrameChunkSceneWork(durationMs) {
+export function noteFrameChunkSceneWork(durationMs, frameTimestampMs) {
     sceneWorkMs = typeof durationMs === 'number' && Number.isFinite(durationMs)
         && durationMs >= 0 ? durationMs : null;
     sceneWorkAtMs = nowMs();
+    if (shareFlightBudget && !observerRouteRide && !schedulerThroughputOverride
+        && !isWorldBuilding() && schedulerMode() === 'adaptive'
+        && Number.isFinite(frameTimestampMs) && sceneWorkMs !== null) {
+        const interval = frameTimestampMs - lastFlightStampMs;
+        lastFlightStampMs = frameTimestampMs;
+        // Leave room for the enlarged near slice under the 25 ms ceiling.
+        // Back off immediately after an expensive scene or queue overrun.
+        slowFlightIntervals = interval >= 28 && interval <= 42
+            && sceneWorkMs <= 13 && sceneWorkMs + lastFrameChargedTotalMs <= 25
+            ? slowFlightIntervals + 1 : 0;
+    } else {
+        resetFlightCadence();
+    }
     adaptiveBudget = currentAdaptiveBudget();
 }
 
@@ -166,10 +196,12 @@ function resetAdaptiveFrame() {
 
 export function setFrameChunkSchedulerMode(mode = null) {
     schedulerModeOverride = mode === 'legacy' || mode === 'adaptive' ? mode : null;
+    resetFlightCadence();
     resetAdaptiveFrame();
 }
 
 export function resetFrameChunkObserver() {
+    resetFlightCadence();
     observerRouteRide = false;
     shareFlightBudget = false;
     approachActive = false;
@@ -718,6 +750,7 @@ function describeQueueItem(job, item, index) {
 export function createFrameChunkQueue({
     label = 'work',
     frameBudgetMs = 4,
+    slowFlightBudgetMs = null,
     pauseDuringMovement = true,
     preferAnimationFrame = false,
     trackWorldReady = true,
@@ -745,6 +778,9 @@ export function createFrameChunkQueue({
     // context layer is worth having early, but not worth stealing frames from
     // the buildings you are walking past forever after.
     const resolveFrameBudgetMs = () => {
+        if (slowFlightBudgetMs > 0 && adaptiveBudget.phase === 'interactive' && slowFlightActive()) {
+            return slowFlightBudgetMs;
+        }
         const raw = typeof frameBudgetMs === 'function' ? Number(frameBudgetMs()) : Number(frameBudgetMs);
         return Math.max(0.05, Number.isFinite(raw) && raw > 0 ? raw : 4);
     };

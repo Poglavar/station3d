@@ -149,6 +149,7 @@ export function adaptiveFrameWorkBudget({
     offlineCompile = false,
     routeRide = false,
     airborneWalk = false,
+    slowFlight = false,
 } = {}) {
     const throughput = offlineCompile === true;
     const translationState = MOTION_STATES.includes(motionState) ? motionState : 'stationary';
@@ -171,8 +172,13 @@ export function adaptiveFrameWorkBudget({
     // delayed terrain on descent. Keep its 4–6 ms available under the 75/25
     // split when there is headroom. The same scene ceiling still wins below.
     if (airborneWalk && !loading && !throughput && !routeRide) {
-        classBudgets.near += 2;
-        configuredTotalMs += 2;
+        // At a sustained 30 Hz, allow up to two transit frames' work.
+        // Keep the 75/25 split and leave the other classes at their usual caps.
+        const near = slowFlight ? 12 : classBudgets.near + 2;
+        const delivery = slowFlight ? 1 : classBudgets.delivery;
+        configuredTotalMs += near - classBudgets.near + delivery - classBudgets.delivery;
+        classBudgets.near = near;
+        classBudgets.delivery = delivery;
     }
     // A frame interval includes display/GPU waiting, not just occupied main
     // thread time. Subtract measured scene work when available: a 30/40 Hz
