@@ -180,16 +180,22 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-**Next landing experiment.** Find what keeps an already parsed tile in
-one of the four building slots. In the [park replay](audit.md#large-building-uploads-and-walk-support)
-all four held parsed tiles for about 10 s while other requests waited.
-Sample each tile's visibility, subscriber wait, runnable time, dependency,
-terrain replacement and last progress. Check whether a nearby runnable
-tile can finish and release a slot sooner within the existing limits.
-Measure first visible detail, time to the last request, frame intervals,
-idle cost and retained bytes on a reversal. Preserve support, selection,
-eviction and cancellation. The observed wait is an upper bound on the
-opportunity in that flight.
+**Next landing experiment.** Investigate the delay between building
+delivery and the last ground and vegetation updates. The
+[delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn)
+found that the building subscriber held the four slots while jobs shared
+construction time or waited for foundations. Earlier admission alone did
+not make the whole street settle consistently sooner.
+
+Track each ground generation from demand through publication. Record which
+road, formation, curb or terrain change triggered it, which building tiles
+used it and when trees and greenery first draw against the new surface.
+Separate work that affects the landing view from distant updates. Test
+coalescing obsolete preparations before they start while preserving support
+and every required publication. Include the longest wait for a peripheral
+feature after a second turn. Measure changes in rendered street coverage,
+retained bytes, selection and movement frame times with the same four
+source slots and two replacement generations.
 
 Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.

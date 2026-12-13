@@ -437,6 +437,7 @@ let buildingEntranceIndex = createBuildingEntranceIndex();
 let buildingFootprintIndex = createBuildingFootprintIndex();
 let authoritativeBuildingFootprintIndex = createBuildingFootprintIndex();
 let tileSource = null;
+let buildingDeliveryPressure = false;
 let tileSubscription = null;
 const streamedBuildingTiles = new Map();
 let buildingArchitectureRegionId = null;
@@ -4542,7 +4543,7 @@ function prioritizeFeatures(features) {
         .map((entry) => entry.feature);
 }
 
-function tileBuildPriority(tileKey, workItems = null) {
+function tileBuildPriority(tileKey, workItems = null, deliveryTile = null) {
     const items = Array.isArray(workItems) ? workItems : [];
     const initialNear = initialNearTileKeys.has(String(tileKey));
     const inProgress = items.find(item => item?.isInProgress());
@@ -4556,11 +4557,24 @@ function tileBuildPriority(tileKey, workItems = null) {
         });
     }
     let bestRemaining = -Number.MAX_SAFE_INTEGER;
+    let bestTier;
     for (const item of items) {
         if (!item || item.isDone()) continue;
-        bestRemaining = Math.max(bestRemaining, item.viewPriority().score);
+        const priority = item.viewPriority();
+        if (priority.score > bestRemaining) {
+            bestRemaining = priority.score;
+            bestTier = priority.tier;
+        }
     }
     if (bestRemaining > -Number.MAX_SAFE_INTEGER) {
+        // Under pressure, keep a nearby tile's rank as its closest features
+        // finish. Otherwise adjacent tiles can all finish in the same frame
+        // and leave no slot for the next street until the entire row is done.
+        // Never promote hidden features just because their tile spans the view.
+        if (buildingDeliveryPressure && deliveryTile && !initialNear) {
+            const tile = classifyBuildingWorkItem(deliveryTile);
+            if (tile.tier === bestTier) bestRemaining = Math.max(bestRemaining, tile.score);
+        }
         return buildingTileBuildPriority(bestRemaining, { initialNear });
     }
     if (tileKey == null) return buildingTileBuildPriority(0, { initialNear });
@@ -4573,6 +4587,32 @@ function tileBuildPriority(tileKey, workItems = null) {
         currentBuildingView(),
     ).score;
     return buildingTileBuildPriority(viewScore, { initialNear });
+}
+
+// Every completed feature sorts the entire queue. An untouched job's
+// remaining features and staged transaction cannot change during another
+// job's turn. Reuse its rank until its own next step or a policy/view change.
+function createTileBuildSchedule(tileKey, workItems, deliveryTile) {
+    let revision = -1;
+    let pressure;
+    let initialNear;
+    let rank;
+    return {
+        advance(item) {
+            revision = -1;
+            return advanceBuildingFeatureWorkItem(item);
+        },
+        priority() {
+            const near = initialNearTileKeys.has(tileKey);
+            if (revision !== buildViewRevision || pressure !== buildingDeliveryPressure || initialNear !== near) {
+                rank = tileBuildPriority(tileKey, workItems, deliveryTile);
+                revision = buildViewRevision;
+                pressure = buildingDeliveryPressure;
+                initialNear = near;
+            }
+            return rank;
+        },
+    };
 }
 
 // A feature whose terrain evidence has not arrived ranks below every runnable
@@ -10110,9 +10150,14 @@ function enqueueTileFeatures(
             onComplete,
         }),
     ];
+    // Only the original streamed delivery holds a source slot. The finalizer
+    // has immutable tile bounds even while it is ineligible for execution.
+    const deliveryTile = preparationCache && !tileVisualReplacements.has(String(tileKey))
+        ? workItems.at(-1) : null;
+    const schedule = createTileBuildSchedule(tileKey, workItems, deliveryTile);
     const job = buildQueue.enqueue(
         workItems,
-        advanceBuildingFeatureWorkItem,
+        schedule.advance,
         {
             onComplete: () => {
                 groundDependencies?.seal();
@@ -10128,7 +10173,7 @@ function enqueueTileFeatures(
             // queue's millisecond deadline is the real safety boundary; the
             // former whole-building item cap would turn thousands of cheap
             // stages into many seconds of artificial stationary latency.
-            priority: () => tileBuildPriority(tileKey, workItems),
+            priority: schedule.priority,
             itemPriority: buildingWorkItemPriority,
             reorderBetweenItems: true,
             describeItem: describeBuildingFeatureWorkItem,
@@ -10279,6 +10324,10 @@ export const buildingsLayer = {
                     ? GTA_DETAILED_BUILDING_AHEAD
                     : DETAILED_BUILDING_AHEAD,
             );
+            // Sample once per view update, never per feature or sort comparison.
+            buildingDeliveryPressure = !isWorldBuilding() && !travelFocus
+                && getFrameChunkWorkMotionState() === 'stationary'
+                && tileSource.hasQueuedTilePressure();
             recordLayerFrameMs('buildings:tileAhead', performance.now() - phaseStartedMs);
         }
         // Rebuild any Overture buckets left dirty by tile eviction, a few per
@@ -10320,6 +10369,7 @@ export const buildingsLayer = {
         tileSubscription = null;
         terrainBuildingRebuildQueue = [];
         tileSource = null;
+        buildingDeliveryPressure = false;
         if (streetFacingFetchController) {
             streetFacingFetchController.abort();
             streetFacingFetchController = null;

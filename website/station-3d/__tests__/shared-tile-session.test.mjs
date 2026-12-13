@@ -889,6 +889,39 @@ test('held decoded inputs are bounded per source while independent downloads and
     } finally { hold.release(); controller.abort(); session.abort(); }
 });
 
+test('tile pressure needs both a full buffer and a queued successor and clears on admission', async () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 0, anchorLon: 0, fetchController: controller });
+    const source = session.getSource({ key: 'pressure', maxConcurrentRequests: 1,
+        loadPayload: async () => ({ features: [] }) });
+    const release = [];
+    source.subscribe({ onFetch: () => new Promise(resolve => release.push(resolve)) });
+    try {
+        source.fetchTile(0, 0);
+        assert.equal(source.hasQueuedTilePressure(), false);
+        source.pumpFetchQueue();
+        await waitFor(() => release.length === 1);
+        assert.equal(source.hasQueuedTilePressure(), false);
+        source.fetchTile(1, 0);
+        source.pumpFetchQueue();
+        assert.equal(source.hasQueuedTilePressure(), true);
+        const hold = session.holdSources(['pressure']);
+        assert.equal(source.hasQueuedTilePressure(), false, 'a hold is a separate admission barrier');
+        hold.release();
+        assert.equal(source.hasQueuedTilePressure(), true);
+        release[0]();
+        await waitFor(() => release.length === 2);
+        assert.equal(source.pendingTileCount, 1);
+        assert.equal(source.hasQueuedTilePressure(), false);
+        release[1]();
+        await waitFor(() => source.pendingTileCount === 0);
+    } finally {
+        for (const resolve of release) resolve();
+        controller.abort();
+        session.abort();
+    }
+});
+
 test('a bounded successor can fetch through an older full decoded buffer', async () => {
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97,

@@ -305,6 +305,18 @@ class SharedTileSource {
         }));
     }
 
+    // Completing a subscriber can admit another tile only when the ordinary
+    // payload limit is binding. A held generation has its own admission rules.
+    hasQueuedTilePressure() {
+        if (this.aborted || this.deliveryHolds.size || this.pendingTileCount < this.maxPendingTiles) {
+            return false;
+        }
+        for (const entry of this.tiles.values()) {
+            if (entry.status === 'queued') return true;
+        }
+        return false;
+    }
+
     getDebugCounts() {
         const counts = {
             loaded: 0,

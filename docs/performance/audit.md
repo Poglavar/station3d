@@ -1673,6 +1673,135 @@ hold was active in these samples. Measure time waiting for dependencies
 and time ready to run per tile before changing admission. A wider queue
 could retain more geometry and leave the same work in front of the player.
 
+### Releasing building delivery slots after a turn
+
+The [admission replay](../../performance/station3d/flight-admission-2026-12-13.summary.json)
+follows the 1.09 km park flight, clearing the roof and turning about
+151° before landing. The two instrumented walks tracked each subscription,
+original build, preparation job and retained replacement. The timing walks
+ran the vendored code without those probes.
+
+**Where the slots went.** In the baseline trace, all 16 building callbacks
+that finished after touchdown ended within 10 ms of their corresponding
+build jobs. Their median duration was 2.65 s. The longest callback from
+either other subscriber was 90 ms. For 7.56 s, four slots held parsed
+tiles while more tiles waited. Four of the 16 builds encountered explicit
+waits. Foundation checks accounted for 315 waits after landing. In the
+other 12 jobs the median elapsed time was 1.88 s and median time inside
+their construction steps was 66 ms. Elapsed time includes other jobs,
+rendering and the wait for the next frame.
+
+In two successive groups, all four jobs finished within 164 ms and
+71 ms of each other respectively. When the best remaining feature
+determined each job's rank, adjacent blocks took turns almost to the end.
+The next street had to wait for most of those features before it could
+start downloading.
+
+**Scheduling rule.** After reveal, while stationary without a travel
+focus, check once per view update for queued work behind a full building
+source. Skip explicit delivery holds. An original streamed job can keep
+the higher of its tile score and its best remaining feature score when
+both are in the same visibility tier. A tile on the edge of the view
+cannot lend its visibility to an offscreen feature. Feature selection,
+staged transactions, foundation waits and replacement limits stay intact.
+
+**Fixed input.** Replaying the feature bounds in the same landing view
+isolates the ordering effect. Each row starts with four complete tiles.
+The slot counts below give how many features had run at first finalization.
+They do not estimate seconds saved. New arrivals, wait states, rendering
+and ground changes are outside this comparison.
+
+| Input features | Original first release | Tile rank first release | Priority reads with tile rank | Reads with rank reuse |
+| ---: | ---: | ---: | ---: | ---: |
+| 544 | 505 | 197 | 148,783 | 45,445 |
+| 167 | 157 | 73 | 14,195 | 4,341 |
+| 403 | 287 | 153 | 81,808 | 26,835 |
+| 604 | 580 | 200 | 183,626 | 50,629 |
+
+The first candidate re-ranked all jobs at every feature boundary. The
+second reused the rank of untouched jobs until their next step or a
+change in the view, source pressure or initial reveal set. All four
+feature order hashes matched between candidates. The read counts cover
+feature scores requested during job sorting only.
+
+**Tradeoff at the edge.** On the first 30 Hz pair the first slot freed
+after about 1.76 s with tile rank, down from 3.83 s. Two other slots
+remained occupied until about 18 s, up from 4.60 s. All eight features
+in one of those tiles and 75 of 137 in the other classified as peripheral
+from the landing pose. Their boxes both classified as visible. The four
+tiles alone finished their visible features after the same 320 steps in
+both orderings. Additional arrivals and dependency waits can change when
+the peripheral work gets a turn.
+
+**Packed walks.** Each cell gives baseline → candidate in seconds after
+touchdown. The view column ends when no outstanding source tile intersects
+the visible or support tiers at the landing pose. It measures delivery.
+Terrain replacements, the first visible pixels and the time when every
+layer goes quiet are separate events. The engine sampled source status
+roughly every quarter second.
+
+| Pair | Last mesh request | View | All building sources | Buildings settled | All work |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tile rank, native | 12.32 → 10.12 | 12.50 → 10.30 | 13.23 → 15.72 | 18.92 → 23.87 | 23.55 → 28.81 |
+| Tile rank, 30 Hz | 28.65 → 28.84 | 20.15 → 18.18 | 31.01 → 39.58 | 32.80 → 40.84 | 37.24 → 47.57 |
+| Tile rank, native reverse order | 10.51 → 9.03 | 10.63 → 9.22 | 15.15 → 14.45 | 19.13 → 23.12 | 24.02 → 28.01 |
+| Rank reuse, 30 Hz | 33.57 → 31.63 | 19.54 → 18.98 | 34.52 → 34.60 | 35.55 → 36.67 | 40.55 → 40.06 |
+| Rank reuse, native under load | 22.26 → 13.63 | 22.28 → 14.98 | 26.78 → 17.22 | 27.78 → 29.80 | 31.94 → 34.49 |
+| Rank reuse, native with idle hold | 15.75 → 9.21 | 15.83 → 10.06 | 20.81 → 17.50 | 23.01 → 26.86 | 27.95 → 31.30 |
+
+The first native run of rank reuse lost focus and remains outside the
+pairs. In the native pair under load, the baseline reached the ground
+with 1,319 buildings and a 2.66 s p95 for geometry part requests. The
+candidate arrived with 1,667 and a 0.56 s p95. System load rose sharply.
+The first 12 s on the ground averaged 18.16 → 21.93 ms per frame while
+median triangle count rose from 2.28 M to 3.09 M. That is a 20.8% increase
+in this window. Across the complete landing it was 20.56 → 21.81 ms.
+One candidate host probe signalled contention. This pair cannot isolate
+the effect of scheduling.
+
+With rank reuse at 30 Hz, the landing p99 rose from 52.9 to 76.3 ms
+and the count of intervals at least 50 ms rose from four to nine.
+Horizontal movement averaged 33.41 → 33.42 ms. Two tiles at the edge
+of the view took 9.45 s to clear versus 2.30 s. The candidate began
+at DPR 1.4 and returned to 1.5 within seven seconds of takeoff. Both
+landings ran at 1.5. The 30 Hz gate simulates fewer update opportunities
+on the same machine.
+
+**Final uncapped pair.** Both runs held DPR 1.5 and had focus at the
+end of the walk. The median host ratio was 1.06 in both. All 105
+baseline probes and 108 of 109 candidate probes passed. The busy probe
+came 7.86 s after landing. System load rose, and 1,479 → 1,830 buildings
+were already resident at landing. The differences include that head
+start.
+
+| Phase | Baseline | Rank reuse |
+| --- | ---: | ---: |
+| Horizontal mean / p99 | 15.38 / 30.7 ms | 14.98 / 30.1 ms |
+| First 12 s on ground, mean / p99 | 20.07 / 74.4 ms | 21.51 / 44.3 ms |
+| First 12 s, median triangles / draw calls | 2.33 M / 723 | 4.02 M / 1,056 |
+| Landing to all quiet, mean / p99 | 20.97 / 45.9 ms | 21.40 / 42.8 ms |
+| Last 20 s at rest, mean / p99 | 17.99 / 25.1 ms | 17.65 / 22.8 ms |
+| Idle geometries / textures | 1,534 / 352 | 1,590 / 356 |
+| Peak sampled JS heap | 2,505 MB | 2,760 MB |
+
+Both 20 s idle windows had stable resource counts and zero occupied
+source slots. The higher heap peak warrants a longer reversal test.
+Across all 15 flights the source stayed within four slots and the engine
+kept at most two active replacements. Every run finished with the same
+2,458 building IDs, 5,507–5,518 tree crowns, sustained fine ground paint
+and no network failures, retries, ground misses or pending work. The
+first native control logged one 81 ms ground cut mask. No candidate
+reported a queue item over 50 ms.
+
+**Decision.** Keep the bounded ordering and rank reuse for earlier
+delivery in the landing view. All six timing pairs improved that measure.
+Whole-world settlement improved in only one pair. In the final candidate
+the source emptied at 17.50 s, ground published again at 24.12 and
+25.61 s, building checks continued to 26.86 s and greenery changed at
+30.81 s. Trace those publications next. Pixel coverage, a second reversal,
+selection, exact support, night appearance, live delivery and static,
+road and rail acceptance remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)
