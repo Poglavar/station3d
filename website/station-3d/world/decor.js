@@ -155,16 +155,6 @@ const DECOR_MARKING_DRAPE_CHUNK_VERTICES = 1;
 // `greenery:surface` label.
 const DECOR_SURFACE_SOURCE_CHUNK_ITEMS = 64;
 const DECOR_SURFACE_REFINEMENT_CHUNK_TRIANGLES = 64;
-// How often the 2 ms budget is actually CONSULTED. This used to be 32, which
-// meant the budget bounded nothing: a step is one prop (a tree costs a terrain
-// height sample plus its trunk/crown maths), so the real slice was 32 steps of
-// whatever those cost — tens of milliseconds on a dense tile, i.e. a dropped
-// frame every time decor rebuilt, which is once per 900 m of travel.
-// The clock read is ~50 ns against a per-prop cost thousands of times that, and
-// each step already awaits a microtask through maybeYieldBuild, so checking
-// every step is free in practice and is the only value that makes the slice
-// bounded by the budget rather than by the step count.
-const DECOR_BUILD_YIELD_EVERY = 1;
 // The road layer prefetches a long corridor in the viewing direction. A turn
 // can therefore fetch/evict dozens of road tiles without the camera moving.
 // Those tiles only affect generated parking access/paint; wait for the fetch
@@ -481,16 +471,12 @@ function nextAnimationFrame() {
 }
 
 function resetBuildYieldState(yieldState) {
-    const now = nowMs();
-    yieldState.frameStartMs = now;
-    yieldState.lastStepMs = now;
+    yieldState.lastStepMs = nowMs();
     yieldState.cpuSliceMs = 0;
 }
 
 function createBuildYieldState() {
     const state = {
-        frameStartMs: 0,
-        steps: 0,
         lastStepMs: 0,
         cpuSliceMs: 0,
     };
@@ -540,19 +526,26 @@ if (typeof window !== 'undefined') {
     );
 }
 
-// The budget is consulted every step (DECOR_BUILD_YIELD_EVERY = 1), so a slice
-// longer than the budget can only mean ONE step overran it — the budget decides
-// whether to yield BETWEEN steps and cannot interrupt one. Slices peaked at
+// The budget is consulted every step, including rejected tree candidates.
+// Checking once per 32 props let a whole row of terrain probes run past
+// the deadline. Keep the clock check synchronous so thousands of cheap
+// placements don't each queue a Promise and a clock-reset microtask.
+// The budget decides whether to yield between steps. Slices peaked at
 // 138 ms against a 2 ms budget, so somewhere a single step is doing ~70× its
 // share, and `decor:build` alone cannot say which of the eleven builders it is.
 // The label is the cheapest thing that can.
-async function maybeYieldBuild(yieldState, shouldCancel, label = 'build', forceFrame = false) {
-    yieldState.steps += 1;
+function decorFrameWait(yieldState, shouldCancel, label, forceFrame = false) {
     const stepEndedMs = nowMs();
     const stepMs = stepEndedMs - yieldState.lastStepMs;
     if (stepMs > (decorStepMax.get(label) || 0)) decorStepMax.set(label, stepMs);
     yieldState.cpuSliceMs += stepMs;
     yieldState.lastStepMs = stepEndedMs;
+    if (!forceFrame && yieldState.cpuSliceMs < DECOR_BUILD_BUDGET_MS
+        && !frameChunkWorkShouldPauseForMovement()) return null;
+    return waitForDecorFrame(yieldState, shouldCancel, label);
+}
+
+async function waitForDecorFrame(yieldState, shouldCancel, label) {
     // Vegetation/landuse construction has its own async builder rather than a
     // frame-chunk queue. Keep it under the same movement-first contract: while
     // flying, do not resume even a nominally budgeted greenery slice.
@@ -567,14 +560,6 @@ async function maybeYieldBuild(yieldState, shouldCancel, label = 'build', forceF
         resetBuildYieldState(yieldState);
         return !shouldCancel();
     }
-    if (!forceFrame && (yieldState.steps % DECOR_BUILD_YIELD_EVERY) !== 0) {
-        resetBuildStepClockBeforeContinuation(yieldState);
-        return !shouldCancel();
-    }
-    if (!forceFrame && yieldState.cpuSliceMs < DECOR_BUILD_BUDGET_MS) {
-        resetBuildStepClockBeforeContinuation(yieldState);
-        return !shouldCancel();
-    }
     // These slices resume in the builder's own animation frame, so they are
     // outside the render loop exactly like a queue flush is. Report measured
     // CPU only; wall time across Promise continuations belongs to whichever
@@ -582,6 +567,15 @@ async function maybeYieldBuild(yieldState, shouldCancel, label = 'build', forceF
     reportOutOfLoopWork(`decor:${label}`, yieldState.cpuSliceMs);
     await nextAnimationFrame();
     resetBuildYieldState(yieldState);
+    return !shouldCancel();
+}
+
+// Builders that interleave other async work still need a continuation
+// clock. Pure instance loops can run to the same deadline without yielding.
+async function maybeYieldBuild(yieldState, shouldCancel, label = 'build', forceFrame = false) {
+    const wait = decorFrameWait(yieldState, shouldCancel, label, forceFrame);
+    if (wait) return wait;
+    resetBuildStepClockBeforeContinuation(yieldState);
     return !shouldCancel();
 }
 
@@ -2039,6 +2033,8 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
     const nearby = [];
     const yieldState = createBuildYieldState();
     for (const entry of candidates) {
+        const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
+        if (wait && !(await wait)) return null;
         const { lat, lng, osmH, treeType } = entry;
         const local = geoToLocal(lng, lat, anchorLon, anchorLat);
         const dx = local.x - centerLocal.x;
@@ -2058,7 +2054,6 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         const treeTopY = groundY + trunkH + (treeType === TREE_TYPE_PALM ? crownR * 0.58 : crownR * 1.8);
         if (treeIntersectsElevatedTrack(local.x, local.z, treeTopY, crownR)) continue;
         nearby.push({ id: entry.id, local, totalH, groundY, treeType });
-        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'trees'))) return null;
     }
     if (nearby.length === 0) return null;
 
@@ -2132,7 +2127,8 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         dummy.scale.set(crownR, crownR * 1.15, crownR);
         dummy.updateMatrix();
         crownMesh.setMatrixAt(index, dummy.matrix);
-        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'trees'))) {
+        const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
+        if (wait && !(await wait)) {
             disposeLocal();
             return null;
         }
@@ -2155,7 +2151,8 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         dummy.scale.set(crownR * crownVariation, crownR, crownR / crownVariation);
         dummy.updateMatrix();
         palmCrownMesh.setMatrixAt(index, dummy.matrix);
-        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'trees'))) {
+        const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
+        if (wait && !(await wait)) {
             disposeLocal();
             return null;
         }
@@ -2460,13 +2457,14 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
     const yieldState = createBuildYieldState();
 
     for (const entry of candidates) {
-        const localPoints = [];
+        let previous = null;
         for (const [lon, lat] of entry.coords) {
-            localPoints.push(geoToLocal(lon, lat, anchorLon, anchorLat));
-        }
-        for (let i = 0; i < localPoints.length - 1; i++) {
-            const a = localPoints[i];
-            const b = localPoints[i + 1];
+            const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
+            if (wait && !(await wait)) return null;
+            const a = previous;
+            const b = geoToLocal(lon, lat, anchorLon, anchorLat);
+            previous = b;
+            if (!a) continue;
             const dx = b.x - a.x;
             const dz = b.z - a.z;
             const length = Math.hypot(dx, dz);
@@ -2487,6 +2485,8 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
                 moduleLength = (length - HEDGE_MODULE_GAP_M * (moduleCount - 1)) / moduleCount;
             }
             for (let moduleIndex = 0; moduleIndex < moduleCount; moduleIndex++) {
+                const moduleWait = decorFrameWait(yieldState, shouldCancel, 'hedges');
+                if (moduleWait && !(await moduleWait)) return null;
                 const offsetAlong = -length * 0.5 + moduleLength * 0.5 + moduleIndex * (moduleLength + HEDGE_MODULE_GAP_M);
                 const moduleX = midX + dirX * offsetAlong;
                 const moduleZ = midZ + dirZ * offsetAlong;
@@ -2509,7 +2509,6 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
                     groundY: moduleGroundY,
                 });
             }
-            if (!(await maybeYieldBuild(yieldState, shouldCancel, 'hedges'))) return null;
         }
     }
 
@@ -2546,7 +2545,8 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         dummy.scale.set(HEDGE_STRIP_WIDTH_M, HEDGE_STRIP_HEIGHT_M, length + HEDGE_SEGMENT_OVERLAP_M);
         dummy.updateMatrix();
         stripMesh.setMatrixAt(i, dummy.matrix);
-        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'hedges'))) {
+        const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
+        if (wait && !(await wait)) {
             stripGeo.dispose();
             stripMat.dispose();
             hedgeGeo.dispose();
@@ -2561,7 +2561,8 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         dummy.scale.set(width, height, length);
         dummy.updateMatrix();
         hedgeMesh.setMatrixAt(i, dummy.matrix);
-        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'hedges'))) {
+        const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
+        if (wait && !(await wait)) {
             stripGeo.dispose();
             stripMat.dispose();
             hedgeGeo.dispose();

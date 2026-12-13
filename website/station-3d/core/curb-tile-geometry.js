@@ -2,8 +2,44 @@
 // share the same position buffers; cancellation releases only private geometry.
 import * as THREE from 'three';
 import { clipReceiverOpeningsSteps } from './receiver-opening-geometry.js';
+import { createOwnerRangeRaycast } from './owner-range-raycast.js';
 
 const MAX_CHUNK_VERTICES = 24000;
+
+// Curb strips are ordered along the street. A single tile sphere admits
+// thousands of triangles on every descent frame, even over an empty road.
+// Bound short runs in the final, clipped draw order. Only the rejection
+// boxes are approximate. Three still intersects the actual drawn faces.
+const RANGE_VERTICES = 32 * 3;
+function* prepareCurbRaycast(mesh, isCurrent, now) {
+    const geometry = mesh.geometry;
+    const positions = geometry.attributes.position.array, index = geometry.index?.array;
+    const length = index ? index.length : positions.length / 3;
+    if (length <= RANGE_VERTICES) return;
+    const ranges = [], box = new THREE.Box3(), corner = new THREE.Vector3();
+    let started = now();
+    for (let start = 0; start < length; start += RANGE_VERTICES) {
+        const end = Math.min(start + RANGE_VERTICES, length);
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = start; i < end; i++) {
+            const offset = (index ? index[i] : i) * 3;
+            const x = positions[offset], y = positions[offset + 1], z = positions[offset + 2];
+            minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
+            maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+        }
+        box.min.min(corner.set(minX, minY, minZ));
+        box.max.max(corner.set(maxX, maxY, maxZ));
+        ranges.push({ start, count: end - start, bounds: { minX, minY, minZ, maxX, maxY, maxZ } });
+        if (now() - started >= 0.5) {
+            yield { phase: 'curb-ray-bounds' };
+            if (!isCurrent()) return;
+            started = now();
+        }
+    }
+    geometry.boundingBox = box.expandByScalar(1e-7 * Math.max(1, box.min.length(), box.max.length()));
+    mesh.raycast = createOwnerRangeRaycast(ranges);
+}
 
 export function* prepareCurbTileGeometrySteps(state, {
     materials = {}, uvPerM = {}, claims = {}, renderOrders = {},
@@ -72,6 +108,10 @@ export function* prepareCurbTileGeometrySteps(state, {
             else geometry.setAttribute('normal', new THREE.BufferAttribute(clipped.normals || normals, 3));
             geometry.computeBoundingSphere();
             const mesh = new THREE.Mesh(geometry, openingRead ? materialForGeometry(material) : material);
+            if (walkableSurface) {
+                yield* prepareCurbRaycast(mesh, isCurrent, now);
+                if (!isCurrent()) return null;
+            }
             mesh.name = name; mesh.receiveShadow = true;
             mesh.userData.walkableSurface = walkableSurface;
             if (!profile) { mesh.userData.surfaceType = surfaceType; mesh.renderOrder = renderOrder; }

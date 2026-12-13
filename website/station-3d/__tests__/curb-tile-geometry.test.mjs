@@ -20,6 +20,73 @@ const options = material => ({ materials: { curb: material, ramp: material, gree
     uvPerM: { ramp: .4, greenRamp: .3, terrainSeam: .2 }, renderOrders: { curbRamp: 3, roadEarthwork: 4 } });
 const floats = values => [...new Float32Array(values)];
 
+test('curb and seam rays prune long runs and preserve the original faces, UVs and draw range', () => {
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const positions = [], uvs = [];
+    for (let x = -100; x < 100; x++) {
+        positions.push(x, 2, 0, x, 2, 1, x + 1, 2, 0);
+        uvs.push(x, 0, x, 1, x + 1, 0);
+    }
+    const strip = tri(positions, uvs);
+    const { root } = run(prepareCurbTileGeometrySteps(state({ curb: strip, terrainSeam: strip }), options(material)));
+    root.position.set(1, 2, -3);
+    root.updateMatrixWorld(true);
+    for (const mesh of root.children) {
+        let visits = 0;
+        const get = mesh.getVertexPosition;
+        mesh.getVertexPosition = function (...args) { visits++; return get.apply(this, args); };
+        for (const x of [-100, -68, -1.5, 0, 99.25]) {
+            const origin = new THREE.Vector3(x, 10, .25).applyMatrix4(mesh.matrixWorld);
+            const ray = new THREE.Raycaster(origin, new THREE.Vector3(0, -1, 0));
+            const expected = [];
+            THREE.Mesh.prototype.raycast.call(mesh, ray, expected);
+            assert.equal(expected.length, 1);
+            visits = 0;
+            const actual = ray.intersectObject(mesh);
+            assert.deepEqual(actual, expected);
+            assert.ok(visits <= 64 * 3, `${mesh.name} checked ${visits} vertices`);
+            assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
+        }
+        mesh.geometry.dispose();
+    }
+    material.dispose();
+});
+
+test('bounds follow clipped indices, including a partial final run and cancellation', () => {
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const positions = [], uvs = [];
+    for (let x = 0; x < 66; x++) {
+        positions.push(x, 2, 0, x, 2, 1, x + 1, 2, 0);
+        uvs.push(x, 0, x, 1, x + 1, 0);
+    }
+    const input = state({ curb: tri(positions, uvs), bounds: { minX: 0, maxX: 66, minZ: 0, maxZ: 1 } });
+    const openingRead = run(createSurfaceOpeningReadSteps({ authored: captureAuthoredOpeningRegions([
+        { minX: 32, maxX: 32.5, minZ: -1, maxZ: 2, minY: 1, maxY: 3 }], 1),
+        limits: { maxRegions: 4, maxSourceVertices: 256, maxCandidates: 4, maxFragments: 512 } }));
+    const config = { ...options(material), openingRead, openingClaim: { surfaceClass: SURFACE_CLASS.ROAD_DRESSING } };
+    const mesh = run(prepareCurbTileGeometrySteps(input, config)).root.children[0];
+    assert.ok(mesh.geometry.index);
+    assert.notEqual(mesh.raycast, THREE.Mesh.prototype.raycast);
+    mesh.geometry.setDrawRange(3, mesh.geometry.index.count - 3);
+    const range = { ...mesh.geometry.drawRange };
+    for (const x of [.25, 30.25, 32.25, 32.6, 65.25]) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(x, 8, .2), new THREE.Vector3(0, -1, 0));
+        const expected = [];
+        THREE.Mesh.prototype.raycast.call(mesh, ray, expected);
+        assert.equal(expected.length, x === .25 || x === 32.25 ? 0 : 1);
+        assert.deepEqual(ray.intersectObject(mesh), expected);
+        assert.deepEqual(mesh.geometry.drawRange, range);
+    }
+    let current = true, time = 0;
+    const steps = prepareCurbTileGeometrySteps(input, { ...config, isCurrent: () => current, now: () => time++ });
+    let step;
+    do { step = steps.next(); } while (!step.done && step.value.phase !== 'curb-ray-bounds');
+    assert.equal(step.done, false);
+    current = false;
+    assert.equal(run(steps), null);
+    mesh.geometry.dispose(); material.dispose();
+});
+
 test('known curb positions, normals and UVs retain the exact visible support buffer', () => {
     const input = state(), material = new THREE.MeshBasicMaterial();
     const output = run(prepareCurbTileGeometrySteps(input, options(material)));

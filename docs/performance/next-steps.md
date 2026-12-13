@@ -181,14 +181,35 @@ Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.
 Their tile windows are unchanged. Test this on curves and reversals.
 
-The [full-world arrival diagnostic](audit.md#full-world-arrival) shows why we need two
-clocks. Measure the first credible street independently of the last ground
-publication and last detail swap. On matched full-world flights, measure
-uncovered screen area at touchdown, one second and three seconds. Compare
-the current split with a smaller flight allowance on slower hardware.
+The [touchdown check](audit.md#support-cost-and-the-view-at-touchdown)
+separates colour convergence from background completion. The 180 m roof
+already meets the 1% colour threshold at touchdown on both builds. Keep
+it as a regression check. To reproduce the missing trees and ground,
+cross the 900 m decor rebuild distance and turn toward a park or open
+square. Record the last visible tree and ground transitions independently
+of distant building work. Retain the traffic-on run before isolating moving
+vehicles in a separate visual pass.
+
+For a fixed landing, inject
+[`createStreetSampler`](../../tools/lib/perf-street-appearance.mjs) in
+the diagnostic page with the renderer canvas and camera. Once per rendered
+frame, pass the returned function milliseconds from the first grounded frame,
+starting at zero. Keep non-null samples through at least 12 s of observation
+and a separate 2.5 s quiet reference. Pass them to `measureStreetAppearance`
+with the start time of the final uninterrupted idle interval. Keep the
+touchdown, one-second and three-second samples and inspect the peak frame.
+Use a separate flight for timing. An object ID and depth pass is still
+needed for actual missing building area and the preview decision below.
+
+Compare the current split with a smaller flight allowance on slower hardware.
 Include a stop above the street, a reversal and an 800 m horizon crossing.
 Inspect the first second after touchdown separately. Correlate long tasks
 with road admission, frame submission, collection pauses and shader waits.
+The [descent trace](audit.md#support-cost-and-the-view-at-touchdown)
+shows one major collection inside a frame charged to walking support.
+Sample allocation stacks during approach across the main thread and
+workers before choosing what to retain or reuse. Repeat with tracing off
+and check the peak live heap as well as time spent collecting.
 Test a turn back 9–15 seconds after leaving the old corridor. The new
 ground pass can retire that corridor early if its grace period will expire
 during compilation. Compare return latency and repeat downloads.

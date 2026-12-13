@@ -7,10 +7,11 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
-**The world settled sooner after a short flight.** In the
-[full-world arrival check](#full-world-arrival) the last ground update
-arrived 9–12 seconds after touchdown and building work finished in 14–16
-seconds. The first second still needs attention. One run hit a 165 ms frame.
+**Measure the view and background work separately.** In the
+[short flight checks](#full-world-arrival) the roof already looked close
+to its settled appearance at touchdown. Work continued for seconds.
+Narrowing curb intersections cut the cost of checking ground while flying.
+Long frames remain, including a 165 ms frame in the earlier check.
 
 **The [latest walking check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
@@ -304,6 +305,78 @@ The first run had six frames at or above 50 ms within 1.1 seconds of
 touchdown. The second had none in that interval. Investigate this burst
 before increasing the preview or work allowance. Longer flights,
 reversals and other movement modes still need separate comparisons.
+
+#### Support cost and the view at touchdown
+
+The [touchdown receipt](../../performance/station3d/flight-touchdown-2026-12-13.summary.json)
+compares the packed engine at `8791009` with two changes. Walkable curbs
+and seams now reject runs of 32 triangles by bounds computed after clipping.
+Three.js still checks the surviving faces. Tree and hedge placement checks
+the clock synchronously on each step, including rejected candidates and
+individual hedge modules. The builder waits at the two-millisecond budget
+or a movement pause and checks cancellation on resumption.
+
+On the same 51 vertical probes after each flight, curb triangle visits fell
+from 389,596 to 8,530. All support heights matched to the recorded centimetre.
+The [geometry tests](../../website/station-3d/__tests__/curb-tile-geometry.test.mjs)
+also compare full hits including face indices and UVs, clipped openings,
+transforms and draw ranges. This saves CPU on descent without simplifying
+the surface or changing collision buffers.
+
+| 180 m flight, two runs per build | Previous | Updated |
+|---|---:|---:|
+| Median of moving `foot:ground` window means | 1.44–1.53 ms | 0.85–0.89 ms |
+| Flight frame interval p95 | 21.5–24.2 ms | 19.2–19.5 ms |
+| First 12 s after landing, p95 | 21.7–25.8 ms | 25.2–26.3 ms |
+| First 12 s, frames ≥50 ms per run | 8, 3 | 2, 5 |
+| Last 3.5 s idle, p95 | 16.3–17.6 ms | 17.1–20.4 ms |
+| Last building work after landing | 14.4–17.7 s | 11.8–16.4 s |
+
+These are paired route diagnostics. The in-page CPU probe rated all 144
+known windows clean. System load jumped during the second pair and the
+last baseline ended without focus. The first pair had 21.5 vs 19.2 ms
+moving p95 and 16.3 vs 17.1 ms idle p95. Automatic pixel ratio adjustment
+remained active. The second pair includes a worse idle p95 on the new
+build. No idle interval reached 50 ms. The evidence supports cheaper
+ground checks. It does not establish a general frame or settling gain.
+
+One focused Chrome trace illustrates a trap in the layer labels. Three
+seconds before landing, a 121.9 ms frame charged 96 ms to `foot:ground`.
+The same frame contained 89.1 ms of major garbage collection. Reported
+heap use fell from 652 to 385 MB. The interrupted code need not be the
+source of those allocations. No major collection appeared in the following
+7.7 s of post-landing trace. System load spiked during profiling, so use
+this trace for attribution alone.
+
+The [visual probe](../../tools/lib/perf-street-appearance.mjs) samples the
+rendered canvas at 192 × 120, four times a second for three seconds and
+twice a second thereafter. It compares each fixed camera with its own quiet
+tail and rejects camera or projection drift. A pixel counts as changed if
+any colour channel differs by more than 24 from the reference mean.
+Pixels varying by more than 12 during the reference are excluded. Readback
+can itself exceed 50 ms, so none of these flights enter the timing table.
+
+| Changed pixels out of 23,040 | Touchdown | +1 s | +3 s | Background quiet |
+|---|---:|---:|---:|---:|
+| Roof, previous | 70 | 70 | 67 | 13.9 s |
+| Roof, updated | 36 | 35 | 33 | 15.6 s |
+| Street without vehicle rendering, previous | 2 | 2 | 2 | 21.3 s |
+| Street without vehicle rendering, updated | 17 | 17 | 5 | 21.1 s |
+
+Each row is one flight. Both builds stayed within 1% at every sample
+on these two views. The 230 m landing turns north down a narrow street.
+In the original traffic-on pair a passing truck obscured the centre of
+the updated view. At touchdown 1,779 of 21,580 stable pixels differed.
+The repeat hid the vehicle group at key release in the probe alone, with
+simulation still running. In both repeats the lower crop had zero changed
+pixels at touchdown. The street ended with 2,062 resident buildings and
+6,235 broadleaf tree crowns in all four captures.
+
+The short routes did not reproduce the reported bare landscape. These
+samples can miss small details, absent objects of similar colour and
+anything still missing at the end. Traffic, viewpoint differences and
+automatic quality changes preclude ranking the builds from these counts.
+Check longer flights before using visual convergence to prioritize work.
 
 ### Startup and nearby building publication
 
