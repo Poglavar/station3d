@@ -897,6 +897,128 @@ the change every hit included grass, with two adjacent path texels
 at one point. Checking the rendered image and the GPU data caught a
 failure that checking the page bounds or source plan alone missed.
 
+### Tree and hedge updates after landing
+
+[Vegetation comparison and browser trace](../../performance/station3d/flight-vegetation-2026-12-13.summary.json)
+
+A new terrain publication used to replace both vegetation groups even
+if it left every instance in place. In the first uncapped control three
+of seven tree replacements and two of six hedge replacements repeated
+the previous ordered matrix fingerprints. The flight crosses the decor
+source boundary. Changing the source or its centre still requires a
+fresh selection.
+
+Within the same source window, each accepted instance now remembers
+its terrain tile identity and exact ground height. The identity follows
+the same edge and rollback rules as a height query and holds no tile
+geometry. Recheck all corridor exclusions and tree clearance. Probe
+changed tiles, unknown receivers and previously rejected points. Reuse
+both transforms of a matching instance, including when a neighbouring
+removal shifts its slot. If every placement still matches, leave the
+live meshes and obstacles alone. Only commit evidence while the request
+and terrain generation are current. Partial changes still upload full
+replacement buffers and replace the tree obstacle list. The extra cost
+is a map entry per accepted instance and a new map during a scan.
+
+The first capped pair avoided five replacements in thirteen completed
+refreshes. It reused 51,299 of 62,355 placements and skipped 43,934 height
+queries. The first uncapped pair avoided eight replacements in sixteen
+refreshes. One late tree swap had identical float matrices even though
+four placements failed exact reuse. Rounding rendered transforms would
+lose information used for collision.
+
+A separate 30 Hz flight had 4,748 trees by the first check at 1.28 s
+and 5,507 at rest. Both checks had 218 within 100 m. All trunk bases
+matched the terrain. All crown centres and hedge pairs agreed with
+their placements. In a band spanning 18–45% of screen height, 99.9% of
+the pixels green at rest were green in the arrival capture requested
+at 234 ms. This checks canopy coverage in this view only. There was no
+visible hole in the trees. The foreground path edges were visibly coarse
+until the fine page arrived 2.80 s after landing. The broader counts
+depend on the source window. Both uncapped controls and both vegetation
+changes at that rate finished with matching fingerprints for all 5,518
+trees and 4,472 hedge modules.
+
+#### What delayed the animation callbacks
+
+Two issues looked like one. After a frame wait, another builder could
+run before the vegetation loop resumed. A deterministic test charged a
+236 ms intervening job to a 0.25 ms tree step. Resetting the step clock
+immediately before resuming corrects this attribution. It does nothing
+to shorten the actual pause.
+
+A separate Chrome timeline on the vegetation build between 11.05 and
+21.34 s after landing found five animation callbacks over 50 ms, lasting
+98–276 ms. Of 5,510 main-thread samples inside them, 4,270 were attributed
+to extracting building footprints for courtyard passages. Of those,
+2,384 landed at the wall plane accumulation call. The longest observed
+main-thread collection was 3.5 ms. The profiler itself cost 784 ms to
+start and that interval is excluded. The profile cannot assign the
+earlier 236 ms pause to a particular function.
+
+The passage code grouped triangles by formatting four decimal strings
+per wall triangle. The same quantised plane now uses an exact integer
+key, with a separate representation for distances outside the safe
+integer range. The three signed normal components have 41 possible
+values each. Keeping the original rounding and first-seen order preserves
+the wall segments used for passages and vehicle queries.
+
+Replaying all 1,457 distinct indexed parts from 106 tiles in the capped
+route gave identical footprint results over 3,816,705 triangles. Median
+time across four warm Node traversals fell from 1,271 to 426 ms. This
+excludes decoding, pairing with roads, vehicle queries and rendering.
+
+#### Full-world flight results
+
+The same 1.09 km route used recorded tiles, traffic, dynamic resolution
+and indexed meshes on an M1 Pro. Native runs used the display cadence.
+The 30 Hz gate reduced update opportunities on the same machine. The
+first four timed flights shared a browser. The remaining timed flights
+each used a fresh browser. The last two include numeric plane grouping.
+Times start at touchdown. Visible means unfinished building jobs tagged
+visible, so a timer can continue after the screen looks complete.
+
+| Run | First 12 s mean / p95 / p99, ms | Worst interval, ms | Visible building work, s | All building work, s | All monitored work, s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 30 Hz control | 33.76 / 42.9 / 52.4 | 240.6 | 35.51 | 44.94 | 44.94 |
+| 30 Hz vegetation | 33.89 / 44.9 / 59.8 | 161.3 | 39.16 | 45.60 | 45.60 |
+| Native vegetation | 20.82 / 30.3 / 121.6 | 355.9 | 26.58 | 27.06 | 31.46 |
+| Native control | 17.62 / 24.0 / 53.4 | 263.7 | 20.81 | 22.04 | 25.94 |
+| Fresh native control | 19.40 / 28.0 / 92.9 | 291.4 | 22.58 | 24.32 | 27.98 |
+| Fresh native vegetation | 18.26 / 25.3 / 69.5 | 298.2 | 23.97 | 24.47 | 28.62 |
+| Fresh native combined | 17.90 / 25.2 / 47.3 | 122.0 | 19.91 | 21.63 | 25.05 |
+| Fresh 30 Hz combined | 33.42 / 42.1 / 46.6 | 137.5 | 36.12 | 44.08 | 44.08 |
+
+The vegetation-only changes saved repeated work but did not shorten
+the wait for idle. In the first uncapped comparison landing p95 and
+time to idle both regressed by more than 10%. The changed run already
+reported 3.06 GB of JavaScript heap at takeoff and peaked at 4.97 GB.
+The control started at 0.64 GB and peaked at 2.62 GB. Reversing the
+order in fresh browsers produced peaks of 2.76 GB for control and
+2.70 GB for vegetation. The combined native run peaked at 2.86 GB.
+These are sampled browser estimates without forced collection.
+
+The first capped vegetation flight reported a 293 ms building foundation
+item in the first window and a maximum tree step of 94 ms including
+startup. The first uncapped control reported a 267 ms building ground
+check in its first window. Keep startup and flight measurements separate.
+
+Compared with the fresh native control, the combined run recorded 11
+stutters against 27. At 30 Hz the count fell from 27 to 12, but the
+last visible building job finished 0.61 s later and all work settled
+only 0.86 s sooner. The capped control and combined runs used different
+browser sessions. Each combined result is a single flight. Source timing,
+descent height, host load and dynamic resolution varied. The remaining
+worst stutters included 62 and 71 ms in rendering, respectively.
+
+The combined runs matched their controls' final trunk, crown, hedge
+strip and body matrix fingerprints at both rates. All nine instrumented
+flights finished with the same 2,458 building IDs, no observed HTTP
+errors, ground support misses, failed publications or retries. The
+separate screenshot and profile flight used vegetation reuse alone.
+Keep live-provider, cold-cache, memory, cross-mode, selection and
+appearance checks open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

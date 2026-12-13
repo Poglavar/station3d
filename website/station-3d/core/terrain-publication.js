@@ -272,6 +272,9 @@ export function createPublishedTerrainReference(frame, {
                 const receiver = row.receiver || { positions, indices, sourceTriangleOffsets: null };
                 yield* validateReceiverSteps(receiver, { positions, indices, segments, step, key, maxReceiverBytes });
                 const tile = Object.freeze({ key, tileX, tileZ, tileM, snapshot, segments,
+                    // A placement may remember this token without pinning a
+                    // retired receiver, its snapshot or any geometry buffers.
+                    identity: Object.freeze({}),
                     receiver: Object.freeze({ positions: receiver.positions, indices: receiver.indices,
                         sourceTriangleOffsets: receiver.sourceTriangleOffsets || null }) });
                 changed.set(key, tile);
@@ -454,6 +457,7 @@ export function createPublishedTerrainReference(frame, {
             }
             return result;
         },
+        receiverIdentityAtLocal: (x, z) => at(x, z)?.identity ?? null,
         receiverSceneYAtLocal: (x, z) => terrainReceiverSceneYAtLocal(at(x, z), x, z),
         sceneYAtLocal: (x, z) => terrainReceiverSceneYAtLocal(at(x, z), x, z) ?? fallbackY,
         // Evidence availability belongs to the retained source. Point support

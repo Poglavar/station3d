@@ -221,12 +221,27 @@ the visible crowns unchanged.
    faces, terrain windows and road segments processed per interval. Check
    road formation queries and landmark walk-index scratch arrays on the
    main thread.
-3. Check why seven tree group replacements still occur during the park
-   flight. Trace the pause during decor work in the capped paint run
-   and check whether fewer resident crowns at landing left a visible gap.
-   Measure the overlap of each changed terrain or corridor footprint
-   with visible tree bases. Reuse unchanged placement only after proving
-   ground height, rail exclusion and overhead clearance still agree.
+3. [Tree and hedge updates](audit.md#tree-and-hedge-updates-after-landing)
+   now retain identical groups. The park view kept all 218 nearby trees
+   by count, even when the wider group grew by 759. Check a sparse landing
+   by ID and depth. Measure the cost of the remaining scans, full buffer
+   uploads, obstacle publication and memory before changing group sizes.
+   Keep exact height, masks, overhead clearance, pick order and rollback.
+4. [Courtyard passages](audit.md#what-delayed-the-animation-callbacks)
+   accounted for most main-thread samples inside the five long callbacks
+   in the landing trace. After numeric plane grouping, measure the largest
+   single mesh and the longest tile delivery separately. Try reusing indexed
+   vertices and spreading footprint extraction across frames. Collect results
+   off scene and publish the complete vehicle grid, passage cuts and track
+   patches together. Exercise duplicate ownership, eviction, proposal
+   changes and session disposal before allowing delayed publication.
+5. In the [combined 30 Hz flight](audit.md#full-world-flight-results),
+   visible building work still lasted 36 s and all work lasted 44 s.
+   Separate the last jobs by screen area, source arrival, foundation
+   checks and assembly. Measure the foreground path and tree pixels
+   alongside them. Check the 62–71 ms render spikes against shader
+   preparation, buffer uploads and draw counts. Repeat both rates in
+   fresh browsers with matched camera paths before changing budgets.
 
 For a fixed landing, inject
 [`createStreetSampler`](../../tools/lib/perf-street-appearance.mjs) in

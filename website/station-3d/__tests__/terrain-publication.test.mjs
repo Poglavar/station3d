@@ -69,6 +69,28 @@ test('read-only terrain participants preserve revision, roots and notifications 
     held.release(); view.close(); assert.equal(view.usage().readSnapshots, 0);
 });
 
+test('receiver identities follow the same closed edges as placement through replacement and rollback', () => {
+    const snapshot = captureTerrainReadSnapshot(reference()), view = createPublishedTerrainReference(snapshot, limits);
+    publish(view, [tile(snapshot), tile(snapshot, 1)]);
+    const left = view.receiverIdentityAtLocal(5, 5), right = view.receiverIdentityAtLocal(40, 5);
+    assert.ok(left && right);
+    assert.notEqual(left, right);
+    assert.equal(view.receiverIdentityAtLocal(80, 5), right);
+    assert.equal(view.receiverIdentityAtLocal(81, 5), null);
+    const tx = drain(view.prepareSteps([], { removeKeys: ['1_0'] }));
+    assert.equal(view.receiverIdentityAtLocal(40, 5), right);
+    tx.commit();
+    assert.equal(view.receiverIdentityAtLocal(40, 5), left);
+    tx.rollback();
+    assert.equal(view.receiverIdentityAtLocal(40, 5), right);
+    tx.discard();
+    publish(view, [tile(snapshot, 1)]);
+    assert.notEqual(view.receiverIdentityAtLocal(40, 5), right, 'a new receiver can cut different openings on the same source');
+    assert.equal(view.receiverIdentityAtLocal(5, 5), left);
+    view.close();
+    assert.equal(view.receiverIdentityAtLocal(5, 5), null);
+});
+
 test('point queries include Float32 lattice-edge rounding and match independent rendered triangles', () => {
     const snapshot = captureTerrainReadSnapshot(reference((x, z) => 100 + .01 * x + .005 * z,
         { surfaceStepM: 40 / 110 }));

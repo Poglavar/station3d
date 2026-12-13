@@ -124,6 +124,12 @@ function hashStr(s) {
 // plane signature so we can recover face rectangles per wall plane.
 export function makeFaceAccumulator() {
     const faces = new Map();
+    // Each signed normal bin is in [-20, 20]. In base 41 any two
+    // distinct triples differ by less than one distance bin. Keep the
+    // original quantisation and insertion order without formatting four
+    // decimal strings for every triangle on the tile delivery thread.
+    const radix = 2 * Math.round(1 / NORMAL_QUANT) + 1;
+    const maxDistanceBin = Math.floor(Number.MAX_SAFE_INTEGER / (radix ** 3)) - 1;
     return {
         push(v0, v1, v2) {
             const e1x = v1[0]-v0[0], e1y = v1[1]-v0[1], e1z = v1[2]-v0[2];
@@ -135,11 +141,13 @@ export function makeFaceAccumulator() {
             if (len < 1e-6) return;
             const nx = cnx/len, ny = cny/len, nz = cnz/len;
             const d  = nx*v0[0] + ny*v0[1] + nz*v0[2];
-            const qx = Math.round(nx / NORMAL_QUANT) * NORMAL_QUANT;
-            const qy = Math.round(ny / NORMAL_QUANT) * NORMAL_QUANT;
-            const qz = Math.round(nz / NORMAL_QUANT) * NORMAL_QUANT;
-            const qd = Math.round(d  / PLANE_D_QUANT) * PLANE_D_QUANT;
-            const key = `${qx.toFixed(2)}|${qy.toFixed(2)}|${qz.toFixed(2)}|${qd.toFixed(1)}`;
+            const qx = Math.round(nx / NORMAL_QUANT);
+            const qy = Math.round(ny / NORMAL_QUANT);
+            const qz = Math.round(nz / NORMAL_QUANT);
+            const qd = Math.round(d  / PLANE_D_QUANT);
+            const key = Math.abs(qd) <= maxDistanceBin
+                ? ((qd * radix + qx) * radix + qy) * radix + qz
+                : `${qx}|${qy}|${qz}|${(qd * PLANE_D_QUANT).toFixed(1)}`;
             let f = faces.get(key);
             if (!f) {
                 f = { nx, ny, nz, tris: [] };

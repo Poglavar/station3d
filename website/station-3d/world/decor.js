@@ -56,6 +56,7 @@ import { roadGroundPaintStyle, getRenderedRoadSurfaceRevision, renderedRoadTrian
 import { groundPaintReceiverAcceptsClaim } from '../core/ground-paint-receiver-claim.js';
 import { projectReceiverDetailSteps } from '../core/receiver-detail-projection.js';
 import { createDecorAssetReadiness } from '../core/decor-asset-readiness.js';
+import { createVegetationRefresh, copyVegetationMatrix, vegetationStats } from '../core/decor-vegetation.js';
 import {
     SESSION_CAPABILITY,
     sessionCapabilityEnabled,
@@ -557,16 +558,14 @@ async function waitForDecorFrame(yieldState, shouldCancel, label) {
             if (shouldCancel()) return false;
             await nextAnimationFrame();
         }
-        resetBuildYieldState(yieldState);
-        return !shouldCancel();
+    } else {
+        reportOutOfLoopWork(`decor:${label}`, yieldState.cpuSliceMs);
+        await nextAnimationFrame();
     }
-    // These slices resume in the builder's own animation frame, so they are
-    // outside the render loop exactly like a queue flush is. Report measured
-    // CPU only; wall time across Promise continuations belongs to whichever
-    // queued task actually consumed it.
-    reportOutOfLoopWork(`decor:${label}`, yieldState.cpuSliceMs);
-    await nextAnimationFrame();
     resetBuildYieldState(yieldState);
+    // Other jobs can run after this frame promise resolves but before the
+    // instance loop resumes. Start measuring in front of its continuation.
+    resetBuildStepClockBeforeContinuation(yieldState);
     return !shouldCancel();
 }
 
@@ -2030,9 +2029,12 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
     const r2 = RADIUS_M * RADIUS_M;
     const centerLocal = geoToLocal(centerLon, centerLat, anchorLon, anchorLat);
     const candidates = querySpatialIndex(treesIndex, radiusBounds(centerLat, centerLon, RADIUS_M));
+    const previous = treesGroup;
+    const refresh = createVegetationRefresh(previous, treesIndex, anchorLat, anchorLon,
+        centerLat, centerLon, terrainReference, terrainBaseY);
     const nearby = [];
     const yieldState = createBuildYieldState();
-    for (const entry of candidates) {
+    for (const [ordinal, entry] of candidates.entries()) {
         const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
         if (wait && !(await wait)) return null;
         const { lat, lng, osmH, treeType } = entry;
@@ -2049,13 +2051,17 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         // Cull the base OR the crown footprint over the track corridor (cut/fill/
         // formation/mask); the elevated-deck test below then covers viaducts.
         if (standsOnOrOverCorridor(local.x, local.z, lat, lng, crownR)) continue;
-        const groundY = terrainBaseY(local.x, local.z);
-        if (groundY === null) continue;
+        const probe = refresh.probe(ordinal, local.x, local.z);
+        if (!probe) continue;
+        const { groundY } = probe;
         const treeTopY = groundY + trunkH + (treeType === TREE_TYPE_PALM ? crownR * 0.58 : crownR * 1.8);
         if (treeIntersectsElevatedTrack(local.x, local.z, treeTopY, crownR)) continue;
-        nearby.push({ id: entry.id, local, totalH, groundY, treeType });
+        const oldSlot = refresh.accept(ordinal, probe, treeType);
+        nearby.push({ id: entry.id, local, totalH, groundY, treeType, oldSlot });
     }
     if (nearby.length === 0) return null;
+    const retained = refresh.retained();
+    if (retained) return retained;
 
     const broadleafTrunkGeo = new THREE.CylinderGeometry(0.12, 0.18, 1, 5);
     const crownGeo = new THREE.SphereGeometry(1, 6, 5);
@@ -2115,18 +2121,25 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
     }
 
     const dummy = new THREE.Object3D();
+    const oldTrunks = previous?.getObjectByName('BroadleafTreeTrunks');
+    const oldCrowns = previous?.getObjectByName('BroadleafTreeCrowns');
     for (let index = 0; index < broadleafTrees.length; index++) {
-        const { local, totalH, groundY } = broadleafTrees[index];
-        const { trunkHeightM: trunkH, crownRadiusM: crownR } = treeShapeDimensions(totalH);
-        dummy.position.set(local.x, groundY + trunkH / 2, local.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, trunkH, 1);
-        dummy.updateMatrix();
-        broadleafTrunkMesh.setMatrixAt(index, dummy.matrix);
-        dummy.position.set(local.x, groundY + trunkH + crownR * 0.65, local.z);
-        dummy.scale.set(crownR, crownR * 1.15, crownR);
-        dummy.updateMatrix();
-        crownMesh.setMatrixAt(index, dummy.matrix);
+        const { local, totalH, groundY, oldSlot } = broadleafTrees[index];
+        if (oldSlot >= 0) {
+            copyVegetationMatrix(oldTrunks, oldSlot, broadleafTrunkMesh, index);
+            copyVegetationMatrix(oldCrowns, oldSlot, crownMesh, index);
+        } else {
+            const { trunkHeightM: trunkH, crownRadiusM: crownR } = treeShapeDimensions(totalH);
+            dummy.position.set(local.x, groundY + trunkH / 2, local.z);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, trunkH, 1);
+            dummy.updateMatrix();
+            broadleafTrunkMesh.setMatrixAt(index, dummy.matrix);
+            dummy.position.set(local.x, groundY + trunkH + crownR * 0.65, local.z);
+            dummy.scale.set(crownR, crownR * 1.15, crownR);
+            dummy.updateMatrix();
+            crownMesh.setMatrixAt(index, dummy.matrix);
+        }
         const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
         if (wait && !(await wait)) {
             disposeLocal();
@@ -2136,21 +2149,28 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
     if (broadleafTrunkMesh) broadleafTrunkMesh.instanceMatrix.needsUpdate = true;
     if (crownMesh) crownMesh.instanceMatrix.needsUpdate = true;
 
+    const oldPalmTrunks = previous?.getObjectByName('PalmTreeTrunks');
+    const oldPalmCrowns = previous?.getObjectByName('PalmTreeCrowns');
     for (let index = 0; index < palmTrees.length; index++) {
-        const { local, totalH, groundY } = palmTrees[index];
-        const { trunkHeightM: trunkH, crownRadiusM: crownR, trunkRadiusM } = treeShapeDimensions(totalH, TREE_TYPE_PALM);
-        const yaw = rng(local.x, local.z) * Math.PI * 2;
-        dummy.position.set(local.x, groundY, local.z);
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(trunkRadiusM, trunkH, trunkRadiusM);
-        dummy.updateMatrix();
-        palmTrunkMesh.setMatrixAt(index, dummy.matrix);
-        dummy.position.set(local.x, groundY + trunkH, local.z);
-        dummy.rotation.set(0, yaw, 0);
-        const crownVariation = 0.92 + rng(local.z, local.x) * 0.14;
-        dummy.scale.set(crownR * crownVariation, crownR, crownR / crownVariation);
-        dummy.updateMatrix();
-        palmCrownMesh.setMatrixAt(index, dummy.matrix);
+        const { local, totalH, groundY, oldSlot } = palmTrees[index];
+        if (oldSlot >= 0) {
+            copyVegetationMatrix(oldPalmTrunks, oldSlot, palmTrunkMesh, index);
+            copyVegetationMatrix(oldPalmCrowns, oldSlot, palmCrownMesh, index);
+        } else {
+            const { trunkHeightM: trunkH, crownRadiusM: crownR, trunkRadiusM } = treeShapeDimensions(totalH, TREE_TYPE_PALM);
+            const yaw = rng(local.x, local.z) * Math.PI * 2;
+            dummy.position.set(local.x, groundY, local.z);
+            dummy.rotation.set(0, yaw, 0);
+            dummy.scale.set(trunkRadiusM, trunkH, trunkRadiusM);
+            dummy.updateMatrix();
+            palmTrunkMesh.setMatrixAt(index, dummy.matrix);
+            dummy.position.set(local.x, groundY + trunkH, local.z);
+            dummy.rotation.set(0, yaw, 0);
+            const crownVariation = 0.92 + rng(local.z, local.x) * 0.14;
+            dummy.scale.set(crownR * crownVariation, crownR, crownR / crownVariation);
+            dummy.updateMatrix();
+            palmCrownMesh.setMatrixAt(index, dummy.matrix);
+        }
         const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
         if (wait && !(await wait)) {
             disposeLocal();
@@ -2176,7 +2196,7 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         treeType: tree.treeType,
         destructive: false,
     }));
-    return group;
+    return refresh.attach(group);
 }
 
 // ─── Greenery (landuse / natural / leisure polygons) ───────────────────────
@@ -2452,7 +2472,10 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
     const HEDGE_RADIUS_M = 1500;
     const centerLocal = geoToLocal(centerLon, centerLat, anchorLon, anchorLat);
     const candidates = querySpatialIndex(hedgesIndex, radiusBounds(centerLat, centerLon, HEDGE_RADIUS_M));
-    const stripSegments = [];
+    const previousGroup = hedgesGroup;
+    const refresh = createVegetationRefresh(previousGroup, hedgesIndex, anchorLat, anchorLon,
+        centerLat, centerLon, terrainReference, terrainBaseY);
+    let ordinal = 0;
     const hedgeModules = [];
     const yieldState = createBuildYieldState();
 
@@ -2475,7 +2498,6 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
             const offsetZ = midZ - centerLocal.z;
             const maxDist = HEDGE_RADIUS_M + length * 0.5;
             if ((offsetX * offsetX + offsetZ * offsetZ) > maxDist * maxDist) continue;
-            if (standsOnOrOverCorridor(midX, midZ, NaN, NaN, 0.6)) continue;
             const dirX = dx / length;
             const dirZ = dz / length;
             let moduleCount = Math.max(1, Math.round((length + HEDGE_MODULE_GAP_M) / (HEDGE_MODULE_TARGET_LENGTH_M + HEDGE_MODULE_GAP_M)));
@@ -2484,35 +2506,42 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
                 moduleCount -= 1;
                 moduleLength = (length - HEDGE_MODULE_GAP_M * (moduleCount - 1)) / moduleCount;
             }
+            // Reserve the entire segment's ordinals even if the corridor
+            // removes it, or every later segment would inherit wrong slots.
+            const start = ordinal;
+            ordinal += moduleCount;
+            if (standsOnOrOverCorridor(midX, midZ, NaN, NaN, 0.6)) continue;
             for (let moduleIndex = 0; moduleIndex < moduleCount; moduleIndex++) {
                 const moduleWait = decorFrameWait(yieldState, shouldCancel, 'hedges');
                 if (moduleWait && !(await moduleWait)) return null;
                 const offsetAlong = -length * 0.5 + moduleLength * 0.5 + moduleIndex * (moduleLength + HEDGE_MODULE_GAP_M);
                 const moduleX = midX + dirX * offsetAlong;
                 const moduleZ = midZ + dirZ * offsetAlong;
-                const moduleGroundY = terrainBaseY(moduleX, moduleZ);
-                if (moduleGroundY === null) continue;
-                stripSegments.push({
-                    x: moduleX,
-                    z: moduleZ,
-                    yaw: Math.atan2(dx, dz),
-                    length: moduleLength + HEDGE_MODULE_GAP_M,
-                    groundY: moduleGroundY,
-                });
+                const probe = refresh.probe(start + moduleIndex, moduleX, moduleZ);
+                if (!probe) continue;
+                const oldSlot = refresh.accept(start + moduleIndex, probe);
+                if (oldSlot >= 0) {
+                    hedgeModules.push({ oldSlot });
+                    continue;
+                }
                 hedgeModules.push({
+                    oldSlot,
                     x: moduleX,
                     z: moduleZ,
                     yaw: Math.atan2(dx, dz),
+                    stripLength: moduleLength + HEDGE_MODULE_GAP_M + HEDGE_SEGMENT_OVERLAP_M,
                     length: moduleLength + HEDGE_SEGMENT_OVERLAP_M,
                     width: HEDGE_WIDTH_M * (0.96 + seededNoise(moduleX, moduleZ, moduleIndex + 17) * 0.08),
                     height: HEDGE_HEIGHT_M * (0.97 + seededNoise(moduleX, moduleZ, moduleIndex + 53) * 0.06),
-                    groundY: moduleGroundY,
+                    groundY: probe.groundY,
                 });
             }
         }
     }
 
-    if (stripSegments.length === 0 || hedgeModules.length === 0) return null;
+    if (hedgeModules.length === 0) return null;
+    const retained = refresh.retained();
+    if (retained) return retained;
 
     const stripGeo = new THREE.BoxGeometry(1, 1, 1);
     stripGeo.translate(0, 0.5, 0);
@@ -2521,7 +2550,7 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         color: 0x4e6a3e,
         roughness: 0.95,
     });
-    const stripMesh = createInstancedMesh(stripGeo, stripMat, stripSegments.length);
+    const stripMesh = createInstancedMesh(stripGeo, stripMat, hedgeModules.length);
     stripMesh.name = 'DecorHedgeStrips';
     stripMesh.receiveShadow = true;
 
@@ -2538,29 +2567,24 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
     hedgeMesh.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < stripSegments.length; i++) {
-        const { x, z, yaw, length, groundY } = stripSegments[i];
-        dummy.position.set(x, groundY + HEDGE_STRIP_Y, z);
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(HEDGE_STRIP_WIDTH_M, HEDGE_STRIP_HEIGHT_M, length + HEDGE_SEGMENT_OVERLAP_M);
-        dummy.updateMatrix();
-        stripMesh.setMatrixAt(i, dummy.matrix);
-        const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
-        if (wait && !(await wait)) {
-            stripGeo.dispose();
-            stripMat.dispose();
-            hedgeGeo.dispose();
-            hedgeMat.dispose();
-            return null;
-        }
-    }
+    const oldStrips = previousGroup?.getObjectByName('DecorHedgeStrips');
+    const oldBodies = previousGroup?.getObjectByName('DecorHedgeBodies');
     for (let i = 0; i < hedgeModules.length; i++) {
-        const { x, z, yaw, width, height, length, groundY } = hedgeModules[i];
-        dummy.position.set(x, groundY + 0.012, z);
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(width, height, length);
-        dummy.updateMatrix();
-        hedgeMesh.setMatrixAt(i, dummy.matrix);
+        const { oldSlot, x, z, yaw, width, height, length, stripLength, groundY } = hedgeModules[i];
+        if (oldSlot >= 0) {
+            copyVegetationMatrix(oldStrips, oldSlot, stripMesh, i);
+            copyVegetationMatrix(oldBodies, oldSlot, hedgeMesh, i);
+        } else {
+            dummy.position.set(x, groundY + HEDGE_STRIP_Y, z);
+            dummy.rotation.set(0, yaw, 0);
+            dummy.scale.set(HEDGE_STRIP_WIDTH_M, HEDGE_STRIP_HEIGHT_M, stripLength);
+            dummy.updateMatrix();
+            stripMesh.setMatrixAt(i, dummy.matrix);
+            dummy.position.set(x, groundY + 0.012, z);
+            dummy.scale.set(width, height, length);
+            dummy.updateMatrix();
+            hedgeMesh.setMatrixAt(i, dummy.matrix);
+        }
         const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
         if (wait && !(await wait)) {
             stripGeo.dispose();
@@ -2578,7 +2602,7 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
     group.userData.decorKind = 'hedge';
     group.add(stripMesh);
     group.add(hedgeMesh);
-    return group;
+    return refresh.attach(group);
 }
 
 // ─── Surface edging ────────────────────────────────────────────────────────
@@ -5119,6 +5143,7 @@ export function getDecorReadinessSnapshot() {
     const pending = Math.max(decorActivityCount, assets.pending)
         + (waitingTerrain || decorRoadRefreshTimer != null || naturalRefreshTimer != null ? 1 : 0);
     return Object.freeze({ ...assets, initialized: decorInitialized, pending, waitingTerrain,
+        vegetation: { trees: vegetationStats(treesGroup), hedges: vegetationStats(hedgesGroup) },
         ready: decorInitialized && pending === 0 && assets.failed === 0 });
 }
 
@@ -5647,6 +5672,18 @@ async function loadAsset(
             ? await buildGroup(indexedAsset, () => requestStale()
                 || !decorTerrainGenerationIsCurrent(terrainGeneration))
             : null;
+        if (group?.retainVegetation) {
+            const retained = group;
+            group = null;
+            if (requestStale()) return;
+            if (!decorTerrainGenerationIsCurrent(terrainGeneration)) {
+                awaitDecorTerrain(terrainGeneration.centerLat, terrainGeneration.centerLon);
+                return;
+            }
+            retained.retainVegetation();
+            decorAssetReadiness.complete(readinessTicket);
+            return;
+        }
         if (group) {
             // Acquire the replacement's shader programs BEFORE disposing the
             // old group. Otherwise its last material can release the program,

@@ -16,8 +16,8 @@ const deferred = () => {
     return { promise, resolve, reject };
 };
 
-function harness() {
-    const readiness = createDecorAssetReadiness(['greenery']);
+function harness(kind = 'greenery') {
+    const readiness = createDecorAssetReadiness([kind]);
     const published = [], disposed = [], warnings = [];
     let requestId = 1, terrainCurrent = true, outcome = 'published', terrainWaits = 0;
     const runtime = vm.createContext({
@@ -43,7 +43,7 @@ function harness() {
         setOutcome: value => { outcome = value; },
         advance: () => { requestId++; },
         run: (fetch = async () => ({}), build = async () => ({ name: 'candidate' })) =>
-            runtime.loadAsset(requestId, { centerLat: 45, centerLon: 16 }, 'test-greenery', 'greenery', fetch, build),
+            runtime.loadAsset(requestId, { centerLat: 45, centerLon: 16 }, 'test-' + kind, kind, fetch, build),
     };
 }
 
@@ -105,6 +105,23 @@ test('an older in-flight request cannot publish over or complete its successor',
     assert.deepEqual(h.disposed, [oldGroup]);
     assert.equal(h.readiness.snapshot().published, 1);
     assert.equal(h.readiness.snapshot().failed, 0);
+});
+
+test('a retained vegetation pass completes without swapping or disposing, only while current', async () => {
+    for (const cause of ['current', 'terrain', 'request']) {
+        const h = harness('trees');
+        let retained = 0;
+        await h.run(undefined, async () => {
+            if (cause === 'terrain') h.setTerrain(false);
+            if (cause === 'request') h.advance();
+            return { retainVegetation() { retained++; } };
+        });
+        assert.equal(retained, cause === 'current' ? 1 : 0);
+        assert.equal(h.readiness.snapshot().published, retained);
+        assert.equal(h.waits(), cause === 'terrain' ? 1 : 0);
+        assert.deepEqual(h.published, []);
+        assert.deepEqual(h.disposed, []);
+    }
 });
 
 test('a compiler throwing after a receiver change requests refresh instead of latching a producer failure', async () => {

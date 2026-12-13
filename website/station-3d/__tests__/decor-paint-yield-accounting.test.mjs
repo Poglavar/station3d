@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { groundPaintOwnerReplacementsSteps } from '../core/ground-paint-owner-set.js';
+import { createVegetationRefresh } from '../core/decor-vegetation.js';
 
 function fixture({ workMs = .75, cancelOnFrame = false } = {}) {
     const source = readFileSync(new URL('../world/decor.js', import.meta.url), 'utf8');
@@ -30,6 +31,7 @@ function fixture({ workMs = .75, cancelOnFrame = false } = {}) {
         frameChunkWorkShouldPauseForMovement: () => false,
         reportOutOfLoopWork: (label, ms) => reports.push({ label, ms }),
         decorStepMax: max, groundPaintOwnerReplacementsSteps,
+        createVegetationRefresh, treesGroup: null, hedgesGroup: null, terrainReference: null,
         EMPTY_GROUND_PAINT_OWNERS: Object.freeze([]),
     };
     runInNewContext(functions + '\nglobalThis.prepare = prepareGreeneryPaint;', context);
@@ -79,6 +81,31 @@ test('a movement pause preempts even an inexpensive placement and excludes suspe
     assert.equal(state.cpuSliceMs, .5);
     assert.equal(f.max.get('trees'), .5);
     assert.deepEqual(f.reports, []);
+});
+
+test('a different builder running between frame wakeup and tree continuation is not tree CPU', async () => {
+    const f = fixture();
+    let frames = 0, probes = 0;
+    Object.assign(f.context, {
+        requestAnimationFrame(wake) {
+            frames++;
+            queueMicrotask(() => {
+                wake();
+                // The inner wait resolves, then another queued job runs
+                // before the vegetation loop can actually resume.
+                queueMicrotask(() => f.step(236));
+            });
+        },
+        radiusBounds: () => ({}), querySpatialIndex: entries => entries,
+        geoToLocal: x => ({ x, z: 0 }), standsOnOrOverCorridor: () => false,
+        treeShapeDimensions: () => ({ trunkHeightM: 1, crownRadiusM: 1 }),
+        terrainBaseY() { f.step(++probes === 1 ? 2 : .25); return null; },
+    });
+    const rows = Array.from({ length: 4 }, () => ({ lng: 1, lat: 1, osmH: 5 }));
+    await f.context.buildTreesGroup(rows, 0, 0, 0, 0, () => false);
+    assert.equal(probes, 4);
+    assert.equal(f.max.get('trees'), 2);
+    assert.equal(frames, 1);
 });
 
 test('rejected trees and long hedge segments both yield inside the candidate scan', async () => {
