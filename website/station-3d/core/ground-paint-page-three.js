@@ -40,8 +40,6 @@ export function groundPaintPageMatchesReceiver(page, receiver) {
 function withRenderState(renderer, operation) {
     const target = renderer.getRenderTarget();
     const cubeFace = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
-    const viewport = renderer.getViewport(new THREE.Vector4());
-    const scissor = renderer.getScissor(new THREE.Vector4()), scissorTest = renderer.getScissorTest();
     const clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
     const autoClear = renderer.autoClear, autoReset = renderer.info.autoReset, xr = renderer.xr.enabled;
     try {
@@ -51,10 +49,27 @@ function withRenderState(renderer, operation) {
         return operation();
     } finally {
         renderer.setRenderTarget(target, cubeFace, mip);
-        renderer.setViewport(viewport); renderer.setScissor(scissor); renderer.setScissorTest(scissorTest);
         renderer.setClearColor(clearColor, clearAlpha);
         renderer.autoClear = autoClear; renderer.info.autoReset = autoReset; renderer.xr.enabled = xr;
     }
+}
+
+// Renderer.setScissor scales by the canvas pixel ratio. The target's own
+// scissor is in texels, like the packet and the copy commands. Restore it
+// before rebinding the previous target, which may share this array.
+function withPaintBlock(renderer, target, layer, rect, operation) {
+    return withRenderState(renderer, () => {
+        const scissor = target.scissor.clone(), enabled = target.scissorTest;
+        try {
+            target.scissor.set(rect.x, rect.y, rect.width, rect.height);
+            target.scissorTest = true;
+            renderer.setRenderTarget(target, layer);
+            return operation();
+        } finally {
+            target.scissor.copy(scissor);
+            target.scissorTest = enabled;
+        }
+    });
 }
 
 export function createGroundPaintTarget(size, layers = 1) {
@@ -233,9 +248,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
                     timing.maxPixelsPerItem = Math.max(timing.maxPixelsPerItem, rect.width * rect.height);
                 } else if (clearCursor < packet.update.repaints.length) {
                     const rect = packet.update.repaints[clearCursor++];
-                    withRenderState(renderer, () => {
-                        renderer.setRenderTarget(target, layer);
-                        renderer.setScissor(rect.x, rect.y, rect.width, rect.height); renderer.setScissorTest(true);
+                    withPaintBlock(renderer, target, layer, rect, () => {
                         renderer.setClearColor(0x000000, 0); renderer.clear(true, false, false);
                     });
                     timing.clearCalls++; timing.clearedPixels += rect.width * rect.height;
@@ -251,9 +264,7 @@ function createGroundPaintPageTask({ renderer, packet, pipeline, isCurrent = () 
                     }
                     mesh.geometry.setDrawRange(rect.start ?? 0, rect.count ?? draw.indices.length);
                     material.uniforms.paintStyle.value = draw.styleId;
-                    withRenderState(renderer, () => {
-                        renderer.setRenderTarget(target, layer);
-                        renderer.setScissor(rect.x, rect.y, rect.width, rect.height); renderer.setScissorTest(true);
+                    withPaintBlock(renderer, target, layer, rect, () => {
                         renderer.render(scene, camera);
                     });
                     timing.submittedPixels += rect.width * rect.height;

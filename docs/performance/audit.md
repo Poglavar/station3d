@@ -804,8 +804,98 @@ check. System load varied and the control ended without focus. The
 changed flight included a 1.53 s pause in motion, a 629 ms pause after
 landing and a single 61 ms road generation item. The pair does not
 isolate the cause of the pauses. Total settling was 33.09 and 33.34 s.
-This fix improves coverage where fine paint is available. The delay
-before the first fine page at 30 Hz remains open.
+This fix improved coverage where fine paint was available. The
+[next comparison](#ground-paint-at-different-display-scales) measures
+the delay before that page arrives at 30 Hz.
+
+### Ground paint at different display scales
+
+The [paint comparison](../../performance/station3d/flight-paint-texels-2026-12-13.summary.json)
+uses the previous shader fix as the control. Two things could leave a
+park pale at landing, even with grass in the source plan at takeoff.
+
+**Wrong texture coordinates.** Copies use texture pixels. The clear and
+draw calls used the renderer's canvas scissor, which Three.js scaled by
+the display pixel ratio. As a result a moved page could draw a block
+over retained pixels or miss its intended block. Even a populated page
+could contain zeros where the CPU found grass. Changing resolution
+between steps could send a clear and its redraw to different places.
+
+The compositor now sets the scissor on the texture target in texels,
+then restores the target's previous rectangle and test flag. The
+[headed WebGL2 fixture](../../website/station-3d/__tests__/fixtures/ground-paint-proof.js)
+reproduced 160 mismatches among 1,024 pixels after diagonal movement at
+1.5×. With the fix, six updates at each of 0.75×, 1×, 1.5× and 2×
+matched all 24,576 expected pixels. The fixture also checks the previous
+framebuffer and scissor, retention of the old page, removal, stale work
+and physical support.
+
+**Long gaps between paint steps.** The previous scheduler could give
+a movement page no turns while physical ground was runnable. The next
+source transaction then had to wait for the page to finish and release
+the only spare texture layer. Paint now shares the existing flight and
+arrival allowance with buildings. The physical surface tier keeps its
+reservation. The visit limit scales with frame time during motion.
+Source and movement work still share a 1 ms submission budget and a
+hard limit of eight submissions per frame. The four-layer texture pool
+and atomic publication are unchanged.
+
+The paired 1.09 km walks kept traffic, scenery and dynamic resolution
+enabled. All 374 timed host samples passed the in-page check. The median
+contention ratio was 1.06–1.07. Each entry is one flight. Negative times
+precede touchdown.
+
+| Time from touchdown in seconds | Native control | Native change | 30 Hz control | 30 Hz change |
+| --- | ---: | ---: | ---: | ---: |
+| Fine paint available 11 m ahead | 0.84 | −7.59 | 10.52 | 2.93 |
+| Last ground publication | 21.02 | 20.44 | 34.54 | 31.16 |
+| Last unfinished building job classified visible | 20.78 | 22.42 | 36.54 | 33.72 |
+| Last building work including assembly | 21.26 | 24.39 | 43.02 | 40.13 |
+| Last greenery replacement | 26.10 | 26.59 | 44.06 | 40.13 |
+| All monitored queues settled | 26.59 | 27.06 | 44.82 | 41.19 |
+
+The changed flights started descending about 10 m lower and spent
+about 1.9 s less time descending. Measured from the turn instead of
+touchdown, the last visible building job finished at 27.01 vs 26.74 s
+native and 42.71 vs 38.00 s capped. Both pairs retained identical
+sets of 2,458 building IDs. At 30 Hz the broadleaf crown counts were
+5,380 vs 4,748 at landing and 5,518 vs 5,507 at rest. The two native
+flights both had 5,382 at landing and 5,518 at rest. The counters cover
+whole resident groups and do not establish which trees were visible.
+
+| Frame intervals and work | Native control | Native change | 30 Hz control | 30 Hz change |
+| --- | ---: | ---: | ---: | ---: |
+| Flight mean, ms | 15.20 | 14.66 | 33.54 | 33.51 |
+| First 12 s on ground mean, ms | 20.02 | 18.27 | 33.75 | 34.39 |
+| Idle mean, ms | 17.33 | 17.39 | 33.33 | 33.31 |
+| Worst interval, ms | 286.4 | 276.9 | 165.7 | 256.7 |
+| Paint submissions including copies and clears | 2,741 | 4,416 | 2,326 | 3,664 |
+| Forward samples inside fine page bounds | 19/191 | 99/182 | 20/178 | 90/171 |
+
+The added work is real. More movement pages finish and the camera
+spends more time over the fine page. The bounds counts ignore stale
+rectangles. The worst capped pause coincided with decor work. No
+tracked queue item exceeded 50 ms. All four flights ended without
+observed HTTP errors, retries, failed publications or missed ground
+support. The variation in source timing, camera height, frame pacing
+and host load limits conclusions about total throughput.
+
+Two separate 30 Hz screenshot flights landed 0.50 m apart. The first
+captures were requested 136 ms and 187 ms after landing. Trees were
+present in both. The control had brown ground and no branching paths.
+With the change, grass and paths were visible immediately, with soft
+path edges that sharpened later. Of the pixels green at rest in a band
+between the trees, 0% were green on arrival in the control and 95.7%
+with the change. In the foreground the figures were 0% and 84.5%.
+The first fine page 11 m ahead arrived after 6.04 and 1.34 s in these
+two flights.
+
+At 918 and 990 ms the source plan showed grass at all six fixed probes
+that hit terrain. Two others missed in both flights. All four coarse
+texels around each hit were zero in the control, even at rest. With
+the change every hit included grass, with two adjacent path texels
+at one point. Checking the rendered image and the GPU data caught a
+failure that checking the page bounds or source plan alone missed.
 
 ### Startup and nearby building publication
 

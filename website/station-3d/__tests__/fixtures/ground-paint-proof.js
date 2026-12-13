@@ -285,8 +285,10 @@ async function incrementalPageProof(renderer) {
     const originalTarget = renderer.getRenderTarget(), sentinel = new THREE.WebGLRenderTarget(8, 8);
     const oldViewport = renderer.getViewport(new THREE.Vector4()), oldScissor = renderer.getScissor(new THREE.Vector4());
     const oldScissorTest = renderer.getScissorTest();
+    sentinel.scissor.set(1, 2, 6, 4);
+    sentinel.scissorTest = true;
     renderer.setRenderTarget(sentinel);
-    const framebuffer = renderer.getContext().getParameter(renderer.getContext().FRAMEBUFFER_BINDING);
+    const gl = renderer.getContext(), framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     try {
         for (const item of cases) {
             const before = active ? await read(active) : null;
@@ -305,8 +307,11 @@ async function incrementalPageProof(renderer) {
                 while (true) {
                     const complete = task.step();
                     assert(JSON.stringify(renderState(renderer)) === state, 'Incremental step leaked Three render state');
-                    assert(renderer.getContext().getParameter(renderer.getContext().FRAMEBUFFER_BINDING) === framebuffer,
+                    assert(gl.getParameter(gl.FRAMEBUFFER_BINDING) === framebuffer,
                         'Incremental copy leaked the actual GL framebuffer');
+                    assert(gl.isEnabled(gl.SCISSOR_TEST) && sentinel.scissor.equals(
+                        new THREE.Vector4().fromArray(gl.getParameter(gl.SCISSOR_BOX))),
+                        'Paint block changed the previous framebuffer scissor');
                     if (complete) break;
                     let refused = false; try { task.result(); } catch { refused = true; }
                     assert(refused, 'A partly copied/composited successor was publishable');
@@ -536,6 +541,16 @@ async function run() {
         cases.push(await conflictingJelacic(renderer));
         const texturedPaving = await texturedPavingProof(renderer);
         const incrementalPages = await incrementalPageProof(renderer);
+        const scaledPages = [];
+        // The canvas can be scaled independently of the R8 pages. Exercise
+        // offsets, copies, partial clears and draw ranges at each scale.
+        for (const pixelRatio of [1.5, 0.75, 2]) {
+            renderer.setPixelRatio(pixelRatio);
+            const result = await incrementalPageProof(renderer);
+            scaledPages.push({ pixelRatio, cases: result.cases.map(({ name, checkedPixels, mismatches }) =>
+                ({ name, checkedPixels, mismatches })) });
+        }
+        renderer.setPixelRatio(1);
         const cascadeMaterials = await cascadeMaterialProof(renderer);
         const physical = await physicalReceiverProof(renderer, records);
         const before = memory(renderer), cycles = [];
@@ -561,7 +576,7 @@ async function run() {
         assert(painter.stats().compileCalls === 1, 'Page updates repeatedly compiled their paint shader');
         const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
         return { contract: 'station3d-ground-paint-proof-v1', ok: true, cases, texturedPaving, incrementalPages, cascadeMaterials, physical,
-            painter: painter.stats(),
+            scaledPages, painter: painter.stats(),
             cleanup: { before, cycles, after: memory(renderer), sharedWarmTexture: 'Three r184 DFG LUT for standard materials' }, staleReplacementRetainedOld: true,
             gpu: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
             renderer: THREE.REVISION, evidence: 'isolated material pages; no production cutover or performance acceptance' };

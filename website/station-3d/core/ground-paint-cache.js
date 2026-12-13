@@ -41,7 +41,10 @@ export function createGroundPaintCache({ renderer, receiver, size, widthsM, bloc
     for (const widthM of widths) planGroundPaintCascadeLayout({ cameraX: 0, cameraZ: 0, widthM, size, blockSize });
     pool ||= createGroundPaintTargetPool({ size, maxTargets: widths.length+1, maxTextureBytes });
     const materialState = createGroundPaintMaterialState({ receiver });
-    queue ||= createFrameChunkQueue({ label: 'ground:paint', frameBudgetMs: 1,
+    // A movement page can hold the only spare layer across a physical
+    // generation. Share the flight allowance with buildings so the page
+    // can finish before the next source turn needs that layer.
+    queue ||= createFrameChunkQueue({ label: 'ground:paint', frameBudgetMs: 1, buildDuringFlight: true,
         pauseDuringMovement: false, preferAnimationFrame: true, workClass: 'near', trackWorldReady: true });
     painter ||= createGroundPaintPagePainter({ renderer });
     const active = widths.map(() => null), invalid = widths.map(() => null), dirtyBlocks = widths.map(() => null);
@@ -180,7 +183,7 @@ export function createGroundPaintCache({ renderer, receiver, size, widthsM, bloc
                 c.ticket.promise.then(c.finalize, error => fail(c,error));
                 return;
             }
-        }, { maxItemsPerFrame: 4, maxItemsPerSettledFrame: 8,
+        }, { maxItemsPerFrame: 4, maxItemsPerSettledFrame: 8, scaleMaxItemsWithFrameTime: true,
             onError: error => fail(c,error), onCancel: () => releaseCandidate(c),
             describeItem: () => `${c.index}:${c.phase}` });
     }

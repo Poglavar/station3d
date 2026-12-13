@@ -6,7 +6,9 @@ import { createSurfacePublicationRegistry } from '../core/surface-publication-re
 import { createGroundPublicationBoundary } from '../core/ground-publication-boundary.js';
 import { createGroundCompositePlanSteps } from '../core/ground-composite-plan.js';
 import { compileSurfaceClaim } from '../core/surface-hierarchy.js';
-import { FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM } from '../core/frame-chunk-queue.js';
+import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
+    noteFrameChunkObserver, noteFrameChunkSceneWork, resetFrameChunkObserver,
+    setFrameChunkSchedulerMode } from '../core/frame-chunk-queue.js';
 import { captureGroundPaintMaterialRows } from '../core/ground-paint-styles.js';
 
 const receiver = { key: 'ground:test', verticalBand: 'ground', coverageRevision: 'r1',
@@ -29,7 +31,7 @@ function plan(paving = true, farOutside = false, separated = false) {
     return finish(createGroundCompositePlanSteps({receiver,records,
         limits:{records:4,vertices:20,verticesPerRecord:20,oversized:4}}));
 }
-function harness() {
+function harness({ realQueue = false } = {}) {
     const jobs = [], events = [], packets = [], controls = { failDraw:false, rejectCommit:false, now:0, frame:0,
         prepareHold:false, gpuSteps:0, stepsPerPage:1, submissionMs:0 };
     const queue = {
@@ -80,7 +82,7 @@ function harness() {
     const cache = createGroundPaintCache({renderer:{domElement:new EventTarget()},receiver,
         size:8,widthsM:[16,64,256],blockSize:2,maxTextureBytes:8*8*4,
         packetLimits:{pixels:64,draws:4,verticesPerPolygon:20},registry:publicationRegistry,
-        boundary,queue,painter,pool,now:()=>controls.now,frameSequence:()=>controls.frame});
+        boundary,queue:realQueue ? null : queue,painter,pool,now:()=>controls.now,frameSequence:()=>controls.frame});
     async function step(advanceFrame = true) {
         if (advanceFrame) controls.frame++;
         const job=jobs.find(j=>!j.done);
@@ -160,6 +162,50 @@ async function submitWithinFrame(iterator) {
     }
     assert.fail('bounded packet preparation must reach its submission gate');
 }
+
+test('flight paint advances beside critical ground work and publishes only a completed page', async () => {
+    const saved = { performance: globalThis.performance, requestAnimationFrame: globalThis.requestAnimationFrame,
+        cancelAnimationFrame: globalThis.cancelAnimationFrame };
+    const callbacks = new Map();
+    let time = 0, id = 0, groundSteps = 0, peakSteps = 0;
+    globalThis.performance = { now: () => time };
+    globalThis.requestAnimationFrame = fn => { callbacks.set(++id, fn); return id; };
+    globalThis.cancelAnimationFrame = key => callbacks.delete(key);
+    resetFrameChunkObserver();
+    setFrameChunkSchedulerMode('adaptive');
+    const h = harness({ realQueue: true });
+    const ground = createFrameChunkQueue({ label: 'ground', criticalPath: true, workTier: 'surface',
+        preferAnimationFrame: true });
+    try {
+        await h.source(plan());
+        h.controls.stepsPerPage = 24;
+        const start = h.controls.gpuSteps;
+        ground.enqueue([1], () => { groundSteps++; return FRAME_CHUNK_DEFER_ITEM; });
+        h.cache.onFrame(0,0);
+        for (let frame = 0; frame < 12 && !h.boundary.snapshot().pending; frame++) {
+            time += 33;
+            h.controls.frame++;
+            noteFrameChunkObserver(frame, 0, { walkMode: true, airborneWalk: true });
+            noteFrameChunkSceneWork(5, time);
+            const batch = [...callbacks.values()], before = h.controls.gpuSteps;
+            callbacks.clear();
+            for (const fn of batch) fn();
+            await Promise.resolve();
+            peakSteps = Math.max(peakSteps, h.controls.gpuSteps - before);
+            assert.equal(h.cache.paintAt(0,0,receiver).cascade, 2);
+        }
+        assert.ok(groundSteps > 0);
+        assert.equal(h.controls.gpuSteps - start, 24);
+        assert.equal(peakSteps, 8, 'a 30 Hz frame can fill but never exceed the submission cap');
+        h.boundary.publishReady();
+        await Promise.resolve();
+        assert.equal(h.cache.paintAt(0,0,receiver).cascade, 0);
+    } finally {
+        h.cache.dispose(); h.boundary.close(); ground.dispose();
+        resetFrameChunkObserver(); setFrameChunkSchedulerMode(null);
+        Object.assign(globalThis, saved);
+    }
+});
 
 test('small paint submissions share a frame up to the fixed operation limit', async () => {
     const h = harness(); let iterator;

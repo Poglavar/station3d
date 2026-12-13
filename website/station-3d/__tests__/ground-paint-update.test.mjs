@@ -89,6 +89,44 @@ test('a fixed pool retains active targets, reuses only released targets and disp
     desktop.dispose();
 });
 
+test('page clears and draws use exact target texels across canvas resolution changes', async () => {
+    const calls = [];
+    let ratio = 1.5, region, enabled;
+    const gl = { MAX_ARRAY_TEXTURE_LAYERS: 1, FRAMEBUFFER_COMPLETE: 2,
+        getParameter: () => 4, checkFramebufferStatus: () => 2 };
+    const renderer = {
+        isWebGLRenderer: true, capabilities: { maxTextureSize: 64 }, xr: { enabled: false },
+        info: { autoReset: true, render: { calls: 0, triangles: 0 } },
+        initTexture() {}, initRenderTarget() {}, compileAsync: async () => {}, getContext: () => gl,
+        getRenderTarget: () => null, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+        getViewport: v => v, getScissor: v => v, getScissorTest: () => false, setViewport() {},
+        getClearColor: v => v, getClearAlpha: () => 1, setClearColor() {}, getPixelRatio: () => ratio,
+        // WebGLRenderer scales its public scissor by the display ratio. A
+        // render target supplies its own rectangle directly in texture pixels.
+        setScissor(...args) { region = args.map(n => Math.round(n * ratio)); },
+        setScissorTest(on) { enabled = on; },
+        setRenderTarget(t) { region = t?.scissor.toArray(); enabled = t?.scissorTest; },
+        clear() { calls.push(['clear', enabled, region]); },
+        render() { calls.push(['draw', enabled, region]); },
+    };
+    const painter = createGroundPaintPagePainter({ renderer });
+    const pool = createGroundPaintTargetPool({ size: 64, maxTargets: 1, maxTextureBytes: 64*64 });
+    const lease = pool.acquire(), rect = { x: 32, y: 16, width: 16, height: 16 };
+    const packet = { contract: GROUND_PAINT_PACKET, size: 64, receiver, receiverBounds: bounds, bounds,
+        styles: { recipes: [] }, update: { copies: [], repaints: [rect] },
+        draws: [{ positions: new Float32Array(9), indices: new Uint16Array(3), styleId: 1, regions: [rect] }] };
+    try {
+        const task = painter.createTask({ packet, targetLease: lease });
+        await task.prepare();
+        assert.equal(task.step(), false);
+        ratio = 0.75;
+        assert.equal(task.step(), true);
+        assert.deepEqual(calls, [['clear', true, [32,16,16,16]], ['draw', true, [32,16,16,16]]]);
+        assert.deepEqual(lease.target.scissor.toArray(), [0,0,64,64]);
+        assert.equal(lease.target.scissorTest, false);
+    } finally { painter.dispose(); pool.dispose(); }
+});
+
 test('one painter owns one candidate; cancellation and context loss release its staging lease', () => {
     const listeners = new Map();
     const renderer = { isWebGLRenderer: true, capabilities: { maxTextureSize: 64 }, initTexture() {}, domElement: {

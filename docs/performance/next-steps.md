@@ -202,13 +202,15 @@ the visible crowns unchanged.
    Record visible work, source completion and total settling separately.
    Count preparation, CPU and uploads by pipeline at fixed revisions and
    during movement. Check the first 12 s on landing and peak sample memory.
-   The [ground shader](audit.md#ground-coverage-after-a-flight) now keeps
-   fine paint where the middle page has no coverage. At 30 Hz, trace the
-   roughly ten seconds before even the fine page reaches the observer.
-   Compare the first usable paint against the first source revision with
-   grass and paths. Check why the coarse page still reads zero. Test the
-   far side of the park, thin paths and page boundaries on a reversal.
-   Keep stale paint excluded and verify support independently of colour.
+   [Ground paint](audit.md#ground-paint-at-different-display-scales) now
+   lands in the intended texture blocks at every tested display scale.
+   The first fine page arrived earlier at both rates, with up to 61% more
+   paint submissions. Count copies, clears and draws for pages replaced
+   before use. Measure how long a source transaction holds the spare
+   layer and test reserving it closer to publication. Match descent
+   height and speed. Check thin paths and page boundaries on a reversal
+   using screen pixels and texture reads. Keep stale paint excluded and
+   verify support independently of colour.
 2. Measure allocations per segment pair in terrain cutout intersection
    checks. Try replacing per-pair generator delegation with a cheap clock
    check. Preserve cancellation, precision, operation limits, support and
@@ -220,7 +222,9 @@ the visible crowns unchanged.
    road formation queries and landmark walk-index scratch arrays on the
    main thread.
 3. Check why seven tree group replacements still occur during the park
-   flight. Measure the overlap of each changed terrain or corridor footprint
+   flight. Trace the pause during decor work in the capped paint run
+   and check whether fewer resident crowns at landing left a visible gap.
+   Measure the overlap of each changed terrain or corridor footprint
    with visible tree bases. Reuse unchanged placement only after proving
    ground height, rail exclusion and overhead clearance still agree.
 
