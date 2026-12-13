@@ -44,6 +44,7 @@ import {
 import {
     belongsInBuildingLayer,
     buildingPipelineForFeature,
+    buildingFootprintShape,
     canValidateBuildingGround,
     PIPELINE_MESH,
 } from '../core/building-pipeline.js';
@@ -2485,7 +2486,7 @@ function getCurtainWallMaterial(objectId) {
 // tan extrusion wall streaked through the glass. The overlay is now pushed
 // physically clear of the wall it covers, which does not care about range.
 const CURTAIN_WALL_CLEARANCE_M = 0.03;
-function addCurtainWallMesh(polygon, height, objectId, aLat, aLon) {
+function addCurtainWallMesh(polygon, height, objectId, aLat, aLon, foundationY) {
     const wallData = buildFootprintWallGeometry(
         offsetPolygonOutward(polygon, CURTAIN_WALL_CLEARANCE_M, aLat),
         height,
@@ -2499,10 +2500,7 @@ function addCurtainWallMesh(polygon, height, objectId, aLat, aLon) {
     geometry.computeVertexNormals();
     const material = getCurtainWallMaterial(objectId);
     const mesh = new THREE.Mesh(geometry, material);
-    const ring = polygon.coordinates?.[0];
-    mesh.position.y = terrainReference && ring
-        ? terrainReference.evidenceFoundationSceneY(ring)
-        : 0;
+    mesh.position.y = foundationY;
     mesh.name = 'VgMassiveCurtainWall';
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -4851,7 +4849,7 @@ function registerWallFace(faceRegistry, face) {
     faceRegistry.add(face.signature);
 }
 
-function createBuildingMesh(polygon, zDelta, centerLon, centerLat, objectId = null) {
+function createBuildingMesh(polygon, zDelta, centerLon, centerLat, objectId = null, foundationY = undefined) {
     const ring = polygon.coordinates[0];
     const SCALE_LON = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(centerLat * DEG_TO_RAD);
     const SCALE_LAT = DEG_TO_RAD * EARTH_RADIUS_M;
@@ -4885,7 +4883,7 @@ function createBuildingMesh(polygon, zDelta, centerLon, centerLat, objectId = nu
     // beige remains the id-less fallback (bus imports and degenerate data).
     const wallMaterial = objectId != null ? getOvertureWallMaterial(objectId) : buildingMaterial;
     const mesh = new THREE.Mesh(geometry, wallMaterial);
-    if (terrainReference) mesh.position.y = terrainReference.evidenceFoundationSceneY(ring);
+    if (terrainReference) mesh.position.y = foundationY ?? terrainReference.evidenceFoundationSceneY(ring);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     setPassageAwareMaterial(mesh, wallMaterial);
@@ -5013,12 +5011,13 @@ function createFoundationSkirtMesh(segments, topSceneY, tileKey, objectId, {
     positionYOffsetY = 0,
     geometryData = null,
     bufferData = null,
+    dependencies = null,
 } = {}) {
     let skirtData = bufferData;
     if (!skirtData) {
         let sampledData = geometryData;
         if (!sampledData) {
-            const iterator = createFoundationSkirtPositionsIterator(segments, topSceneY);
+            const iterator = createFoundationSkirtPositionsIterator(segments, topSceneY, dependencies);
             if (!iterator) return null;
             let outcome;
             do {
@@ -5057,12 +5056,12 @@ function createFoundationSkirtMesh(segments, topSceneY, tileKey, objectId, {
     return mesh;
 }
 
-function addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId) {
+function addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId, foundationY, dependencies) {
     if (!terrainReference || !buildingsGroup) return;
     const ring = polygon && polygon.coordinates && polygon.coordinates[0];
     if (!Array.isArray(ring) || ring.length < 4) return;
     // Same base the building mesh is lifted to, so the top edge has no seam.
-    const topSceneY = terrainReference.evidenceFoundationSceneY(ring);
+    const topSceneY = foundationY ?? terrainReference.evidenceFoundationSceneY(ring);
     if (!Number.isFinite(topSceneY)) return;
     const footprint = localizeFootprintGeometry(objectId, polygon, tileKey, aLat, aLon);
     if (!footprint || !Array.isArray(footprint.segments) || footprint.segments.length < 3) return;
@@ -5071,6 +5070,7 @@ function addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId) {
         topSceneY,
         tileKey,
         objectId,
+        { dependencies },
     );
     if (!mesh) return;
     buildingsGroup.add(mesh);
@@ -5079,7 +5079,10 @@ function addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId) {
 function addBuildingFeatureFootprint(feature, aLat, aLon, tileKey) {
     const objectId = feature.properties && feature.properties.object_id;
     if (objectId != null) {
-        if (loadedBuildingIds.has(objectId)) return 0;
+        if (loadedBuildingIds.has(objectId)) {
+            noteSkippedBuilding(tileKey, objectId);
+            return 0;
+        }
         loadedBuildingIds.add(objectId);
         recordTileBuilding(tileKey, objectId);
     }
@@ -6018,7 +6021,10 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null, featu
                 && reservedBuildingIds.get(objectId) !== reservation) {
                 yield { phase: 'reservation-wait', objectId };
             }
-            if (loadedBuildingIds.has(objectId)) return 0;
+            if (loadedBuildingIds.has(objectId)) {
+                noteSkippedBuilding(tileKey, objectId);
+                return 0;
+            }
             reservedBuildingIds.set(objectId, reservation);
             reserved = true;
         }
@@ -6126,8 +6132,7 @@ function runBuildingBuildTaskToCompletion(task) {
     return outcome.result || 0;
 }
 
-function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey) {
-    const ring = polygon.coordinates?.[0];
+function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY = 0) {
     const batches = buildOvertureFacadeBatches(
         polygon,
         height,
@@ -6137,9 +6142,6 @@ function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey)
     );
     if (batches.length === 0) return;
     const floors = floorsForHeight(height);
-    const foundationY = terrainReference && ring
-        ? terrainReference.evidenceFoundationSceneY(ring)
-        : 0;
     for (const batch of batches) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
@@ -6169,7 +6171,7 @@ function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey)
     }
 }
 
-function addLowRiseStoneFacadeMesh(polygon, height, objectId, aLat, aLon, material) {
+function addLowRiseStoneFacadeMesh(polygon, height, objectId, aLat, aLon, material, foundationY) {
     if (!material) return;
     const wallData = buildFootprintWallGeometry(polygon, height, aLon, aLat);
     if (!wallData) return;
@@ -6178,10 +6180,7 @@ function addLowRiseStoneFacadeMesh(polygon, height, objectId, aLat, aLon, materi
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(wallData.uvs, 2));
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, material);
-    const ring = polygon.coordinates?.[0];
-    mesh.position.y = terrainReference && ring
-        ? terrainReference.evidenceFoundationSceneY(ring)
-        : 0;
+    mesh.position.y = foundationY;
     mesh.name = 'SplitLowRiseDalmatianStoneFacade';
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -8121,16 +8120,13 @@ function getGreenhouseMaterial(kind) {
     return material;
 }
 
-function addGreenhouseRows(polygon, objectId, aLat, aLon) {
+function addGreenhouseRows(polygon, objectId, aLat, aLon, baseY) {
     const data = buildGreenhouseRowsGeometry(polygon, aLon, aLat);
     if (!data) return false;
-    const ring = polygon.coordinates?.[0];
     // The real complexes sit slightly below the roadside. Terrain remains the
     // authority; this small seating offset only buries the glass/frame toes so
     // a large level agricultural pad never reads as a floating building slab.
-    const foundationY = (terrainReference && ring
-        ? terrainReference.evidenceFoundationSceneY(ring)
-        : 0) - 0.18;
+    const foundationY = baseY - 0.18;
     const addBatch = (positions, material, name, receiveShadow) => {
         if (!positions.length) return;
         const geometry = new THREE.BufferGeometry();
@@ -8157,10 +8153,13 @@ function addGreenhouseRows(polygon, objectId, aLat, aLon) {
     return true;
 }
 
-function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
+function addBuildingFeatureOverture(feature, aLat, aLon, tileKey, dependencies, featureIndex) {
     const objectId = feature.properties && feature.properties.object_id;
     if (objectId != null) {
-        if (loadedBuildingIds.has(objectId)) return 0;
+        if (loadedBuildingIds.has(objectId)) {
+            noteSkippedBuilding(tileKey, objectId);
+            return 0;
+        }
         loadedBuildingIds.add(objectId);
         recordTileBuilding(tileKey, objectId);
     }
@@ -8178,15 +8177,7 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
         : estimateOvertureBuildingHeight(geom, objectId, aLat);
     const before = buildingsGroup.children.length;
     let added = 0;
-    // A mesh feature routed here (a greenhouse — see buildingPipelineForFeature)
-    // carries its ground OUTLINE separately, because its geometry is a soup of
-    // faces and extruding those would make no sense. Prefer the outline whenever
-    // the server sent one; an Overture footprint has none and its geometry IS
-    // the outline.
-    const outline = feature.properties && feature.properties.footprint;
-    const shape = outline && (outline.type === 'Polygon' || outline.type === 'MultiPolygon')
-        ? outline
-        : geom;
+    const shape = buildingFootprintShape(feature);
     const polygons = shape.type === 'Polygon'
         ? [shape]
         : shape.type === 'MultiPolygon'
@@ -8198,11 +8189,12 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
     // fit draws NOTHING — the wrong fallback is exactly the house.
     const shelter = !greenhouse && feature.properties && feature.properties.shelter === true;
     for (const [polygonIndex, polygon] of polygons.entries()) {
+        // All pieces of the extrusion share this one rigid lift. Record the
+        // indices, never the source ring, for a later ground publication.
+        const ring = polygon.coordinates?.[0];
+        const foundationY = terrainReference && ring ? terrainReference.evidenceFoundationSceneY(ring) : 0;
+        dependencies?.recordFootprint(featureIndex, polygonIndex, foundationY);
         if (shelter) {
-            const ring = polygon.coordinates && polygon.coordinates[0];
-            const foundationY = terrainReference && ring
-                ? terrainReference.evidenceFoundationSceneY(ring)
-                : 0;
             const shelterGroup = createStopShelterGroup(polygon, aLat, aLon, foundationY);
             if (shelterGroup) {
                 if (objectId != null) shelterGroup.userData.objectId = objectId;
@@ -8212,11 +8204,11 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
             continue;
         }
         if (greenhouse) {
-            if (addGreenhouseRows(polygon, objectId, aLat, aLon)) added++;
+            if (addGreenhouseRows(polygon, objectId, aLat, aLon, foundationY)) added++;
             continue;
         }
-        buildingsGroup.add(createBuildingMesh(polygon, height, aLon, aLat, objectId));
-        addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId);
+        buildingsGroup.add(createBuildingMesh(polygon, height, aLon, aLat, objectId, foundationY));
+        addFoundationSkirt(polygon, aLat, aLon, tileKey, objectId, foundationY, dependencies);
         const floors = floorsForHeight(height);
         const lowRiseFacadeMaterial = getLowRiseFacadeMaterial(objectId, floors);
         addLowRiseStoneFacadeMesh(
@@ -8226,8 +8218,8 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
             aLat,
             aLon,
             lowRiseFacadeMaterial,
+            foundationY,
         );
-        const ring = polygon.coordinates?.[0];
         // Massive-volume halls in the VG band wear large glass panels and a
         // flat membrane roof; never house windows or a pitched roof. The
         // baked airport top-3 always qualify regardless of the lat gate.
@@ -8254,9 +8246,6 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
             }
         }
         if (roofData) {
-            const foundationY = terrainReference
-                ? terrainReference.evidenceFoundationSceneY(ring)
-                : 0;
             const geometry = new THREE.BufferGeometry();
             geometry.setAttribute('position', new THREE.Float32BufferAttribute(roofData.positions, 3));
             geometry.setAttribute('uv', new THREE.Float32BufferAttribute(roofData.uvs, 2));
@@ -8295,9 +8284,6 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
             }
         }
         if (!roofData) {
-            const foundationY = terrainReference && ring
-                ? terrainReference.evidenceFoundationSceneY(ring)
-                : 0;
             addOvertureFlatRoofCap(
                 polygon,
                 height,
@@ -8309,13 +8295,13 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
             );
         }
         if (massiveVg) {
-            addCurtainWallMesh(polygon, height, objectId, aLat, aLon);
+            addCurtainWallMesh(polygon, height, objectId, aLat, aLon, foundationY);
         } else {
             // The old branch emitted one mesh per wall. Group equal-width
             // faces by bay count so a typical rectangle needs two facade draw
             // calls while retaining correct window density and the current
             // terrain foundation.
-            addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey);
+            addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY);
         }
         // A perimeter block's courtyard is a footprint HOLE, and nothing was
         // ever drawn inside it — the block enclosed bare ground. New-build
@@ -8330,9 +8316,7 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey) {
                 feature?.properties?.__proposalCourtyardRings || null,
             );
             if (courtyard) {
-                courtyard.position.y = terrainReference && ring
-                    ? terrainReference.evidenceFoundationSceneY(ring)
-                    : 0;
+                courtyard.position.y = foundationY;
                 courtyard.userData.objectId = objectId;
                 buildingsGroup.add(courtyard);
             }
@@ -8631,7 +8615,10 @@ function createStatedBuildingTask(feature, tileKey) {
         // cancelled owner lets the next tile resume without a hole.
         if (key != null) {
             while (reservedBuildingIds.has(key)) yield 'reservation-wait';
-            if (loadedBuildingIds.has(key)) return null;
+            if (loadedBuildingIds.has(key)) {
+                noteSkippedBuilding(tileKey, key);
+                return null;
+            }
             reservedBuildingIds.set(key, reservation);
         }
         const { material, color } = statedMaterialFamily(properties.material);
@@ -8710,7 +8697,7 @@ export function getLandmarkSupportYNear(localX, localZ, maxY) {
     return best;
 }
 
-function addBuildingFeature(feature, tileKey, buildContext = null) {
+function addBuildingFeature(feature, tileKey, buildContext = null, featureIndex = null) {
     if (!belongsInBuildingLayer(feature?.properties)) return 0;
     if (isBlockedBuildingObjectId(feature?.properties?.object_id)) return 0;
     const demolishedByTrack = !!feature?.properties?.__proposalTrackDemolished;
@@ -8742,7 +8729,8 @@ function addBuildingFeature(feature, tileKey, buildContext = null) {
     const before = buildingsGroup ? buildingsGroup.children.length : 0;
     let added;
     if (demolishedByTrack)                   added = addProposalTrackDemolitionGhost(feature, anchorLat, anchorLon, tileKey);
-    else if (BUILDING_SOURCE === 'overture') added = addBuildingFeatureOverture(feature, anchorLat, anchorLon, tileKey);
+    else if (BUILDING_SOURCE === 'overture') added = addBuildingFeatureOverture(
+        feature, anchorLat, anchorLon, tileKey, buildContext?.groundDependencies, featureIndex);
     else                                     added = addBuildingFeatureFootprint(feature, anchorLat, anchorLon, tileKey);
     // GDI meshes are authored with their base at local y=0 (the gdi z_min is
     // subtracted off in localizeGdiFace), i.e. they sit on the scene anchor plane
@@ -8797,10 +8785,7 @@ function buildingFeatureNeedsTerrainEvidence(feature) {
 }
 
 function buildingTerrainFootprintOuterRings(feature) {
-    const explicit = feature?.properties?.footprint;
-    const geometry = explicit?.type === 'Polygon' || explicit?.type === 'MultiPolygon'
-        ? explicit
-        : feature?.geometry;
+    const geometry = buildingFootprintShape(feature);
     if (geometry?.type === 'Polygon') {
         return Array.isArray(geometry.coordinates?.[0])
             ? [geometry.coordinates[0]]
@@ -8875,6 +8860,9 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                 if (terrainEvidenceState !== 'ready') {
                     inProgress = false;
                     if (terrainEvidenceState === 'no-data') {
+                        // This shape did not publish. If evidence later becomes
+                        // available, a full rebuild must be able to admit it.
+                        buildContext?.groundDependencies?.discard();
                         lastPhase = 'terrain-no-data';
                         done = true;
                         return 'done';
@@ -8943,7 +8931,7 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                 inProgress = dependencyStatus === 'repeat';
                 return dependencyStatus;
             }
-            addBuildingFeature(feature, tileKey, buildContext);
+            addBuildingFeature(feature, tileKey, buildContext, featureIndex);
             lastPhase = 'footprint-sync';
             done = true;
             inProgress = false;
@@ -9339,6 +9327,9 @@ function removeTile(tileKey) {
     const key = String(tileKey);
     cancelTileBuildJob(key);
     buildingGroundDependencies.delete(key);
+    // Admission pauses during movement. Drop the old payload immediately,
+    // even on long flights that never give the stationary drain a turn.
+    terrainBuildingRebuildQueue = terrainBuildingRebuildQueue.filter(task => task.tileKey !== key);
     if (terrainBuildingRebuildCheck?.task.tileKey === key) {
         buildQueue.cancel(terrainBuildingRebuildCheck.job);
     }
@@ -9355,8 +9346,12 @@ function removeTile(tileKey) {
     // overlap-only handoff and can never expose a blank frame.
     const releasedIds = releaseTileBuildingRecords(key, { releaseDetailedLod: true });
     for (const id of replacement?.retainedDetailedIds || []) {
-        if (!releasedIds.has(id)) setDetailed(id, false);
+        if (!releasedIds.has(id) && !loadedBuildingIds.has(id)) {
+            setDetailed(id, false);
+            releasedIds.add(id);
+        }
     }
+    queueReleasedBuildingClaims(releasedIds);
     setDetailedTile(key, false);
     if (!buildingsGroup) return;
     const survivors = [];
@@ -9533,6 +9528,11 @@ function checkTerrainBuildingDependencies(task) {
                     return groundAt(x, z);
                 },
                 sampleRoof: buildingFoundationMinimumBottomYAtLocal,
+                sampleFootprint(index, polygon) {
+                    const shape = buildingFootprintShape(task.payload.preparedBuildingInput?.safeFeatures[index]);
+                    const face = shape?.type === 'Polygon' ? shape.coordinates : shape?.coordinates?.[polygon];
+                    return face?.[0] ? terrain.evidenceFoundationSceneY(face[0]) : null;
+                },
                 prepareFoundation: (index, previous, recorder) =>
                     prepareChangedFoundation(task, index, previous, recorder),
                 commitFoundations: updates => commitChangedFoundations(task.tileKey, updates),
@@ -9567,6 +9567,32 @@ function checkTerrainBuildingDependencies(task) {
     });
 }
 
+// A feature spanning several tiles is built exactly once. Remember only
+// duplicates actually skipped, after filtering, for this source generation.
+function noteSkippedBuilding(tileKey, id) {
+    const tile = streamedBuildingTiles.get(String(tileKey));
+    if (tile) (tile.skippedBuildingIds ??= new Set()).add(id);
+}
+
+// Only eviction releases a claim permanently. A visual replacement releases
+// its IDs temporarily and must never start a cascade of neighbour rebuilds.
+// Coalesce with ground work and recheck ownership at stationary admission.
+function queueReleasedBuildingClaims(released) {
+    if (!released.size) return;
+    for (const [tileKey, payload] of streamedBuildingTiles) {
+        if (!payload.skippedBuildingIds) continue;
+        const alreadyPending = !!payload.releasedBuildingIds;
+        for (const id of payload.skippedBuildingIds) {
+            if (!released.has(id)) continue;
+            (payload.releasedBuildingIds ??= new Set()).add(id);
+        }
+        if (!alreadyPending && payload.releasedBuildingIds
+            && !terrainBuildingRebuildQueue.some(task => task.payload === payload)) {
+            terrainBuildingRebuildQueue.push({ tileKey, payload, claimOnly: true });
+        }
+    }
+}
+
 // At most one admission per frame AND two live replacement generations across
 // terrain and regional rebuilds. One-per-frame alone is not a residency cap:
 // a slow tile can otherwise overlap every retained tile before one publishes.
@@ -9587,7 +9613,15 @@ function drainTerrainBuildingRebuild() {
         focusZ: currentBuildLocalZ,
     });
     if (!task) return false;
-    if (!task.skipDependencyCheck && buildingGroundDependencies.has(task.tileKey)) {
+    let lostOwner = false;
+    if (task.payload.releasedBuildingIds) {
+        for (const id of task.payload.releasedBuildingIds) {
+            if (!loadedBuildingIds.has(id)) { lostOwner = true; break; }
+        }
+        task.payload.releasedBuildingIds = null;
+    }
+    if (task.claimOnly && !lostOwner) return true;
+    if (!lostOwner && !task.skipDependencyCheck && buildingGroundDependencies.has(task.tileKey)) {
         checkTerrainBuildingDependencies(task);
         return true;
     }
@@ -9987,6 +10021,10 @@ function enqueueTileFeatures(
         if (preparationCache) preparationCache.preparedBuildingInput = prepared;
     }
     const { safeFeatures, contextTemplate } = prepared;
+    if (preparationCache) {
+        preparationCache.skippedBuildingIds = null;
+        preparationCache.releasedBuildingIds = null;
+    }
     const buildContext = createBuildingBuildContext(
         [],
         anchorLat,
@@ -10231,9 +10269,9 @@ export const buildingsLayer = {
         clearFacadePhotoTextureCache();
         terrainChangeSubscription?.();
         terrainChangeSubscription = null;
-        terrainBuildingRebuildQueue = [];
         if (tileSubscription) tileSubscription();
         tileSubscription = null;
+        terrainBuildingRebuildQueue = [];
         tileSource = null;
         if (streetFacingFetchController) {
             streetFacingFetchController.abort();

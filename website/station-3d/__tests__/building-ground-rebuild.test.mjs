@@ -6,10 +6,11 @@ import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
 import { buildingEntityMetadata } from '../core/entity-metadata.js';
 import { createBuildingGroundDependencyCache } from '../core/building-ground-dependencies.js';
+import { buildingFootprintShape } from '../core/building-pipeline.js';
 import { takeNextTileRebuild } from '../core/regional-tile-rebuild.js';
 import {
     composeFoundationGroundSampler, buildFoundationSkirtPositionsCooperative,
-    foundationSegmentsForMeshFeatureCooperative, prepareFoundationSkirtBuffersCooperative,
+    foundationSegmentsForMeshFeatureCooperative, foundationSegmentsFromFootprint, prepareFoundationSkirtBuffersCooperative,
 } from '../core/foundation-skirt.js';
 import {
     foundationFormationWaitAllowanceMs, pendingRoadFormationChangeTouches, roadFormationWaitExpired,
@@ -47,7 +48,7 @@ function fixture({ tracked = true, samples = 4, formationChanges = null } = {}) 
         terrainReference: terrain,
         terrainBuildingRebuildCheck: null,
         terrainBuildingRebuildQueue: [{ tileKey: '0_0', payload }],
-        streamedBuildingTiles: new Map([['0_0', payload]]),
+        streamedBuildingTiles: new Map([['0_0', payload]]), loadedBuildingIds: new Set(),
         tileVisualReplacements: new Map(), tileBuildJobs: new Map(),
         buildingGroundDependencies: dependencies,
         MAX_ACTIVE_BUILDING_REPLACEMENTS: 2, DETAILED_BUILDING_TILE_M: 100,
@@ -101,6 +102,79 @@ test('a terrain publication with identical foundation inputs retains the existin
     assert.equal(f.context.terrainBuildingRebuildQueue.length, 0);
     assert.equal(f.dependencies.snapshot().retainedChecks, 1);
     assert.deepEqual(f.replacements, []);
+});
+
+test('a skipped cross-tile building is reclaimed on eviction even without a ground publication', () => {
+    const f = fixture();
+    const c = f.context;
+    c.terrainBuildingRebuildQueue.length = 0;
+    c.streamedBuildingTiles.set('1_0', { skippedBuildingIds: new Set(['other']) });
+    c.loadedBuildingIds.add('landmark:7');
+    c.loadedBuildingIds.add('survey');
+    c.noteSkippedBuilding('0_0', 'landmark:7');
+    c.noteSkippedBuilding('0_0', 'survey');
+    c.loadedBuildingIds.clear();
+    c.queueReleasedBuildingClaims(new Set(['landmark:7']));
+    c.queueReleasedBuildingClaims(new Set(['survey']));
+    assert.deepEqual(Array.from(c.terrainBuildingRebuildQueue, task => task.tileKey), ['0_0']);
+    c.tileBuildJobs.set('0_0', {});
+    assert.equal(f.drain(), false, 'wait for current construction');
+    c.tileBuildJobs.clear();
+    assert.equal(f.drain(), true);
+    assert.deepEqual(f.replacements, ['0_0'], 'identical heights cannot stand in for the missing owner');
+});
+
+test('ownership recovery coalesces with ground checks and skips an already recovered claim', () => {
+    const f = fixture();
+    const c = f.context;
+    c.noteSkippedBuilding('0_0', 'survey');
+    c.queueReleasedBuildingClaims(new Set(['survey']));
+    assert.equal(c.terrainBuildingRebuildQueue.length, 1);
+    c.loadedBuildingIds.add('survey');
+    f.drain(); f.finish();
+    assert.equal(f.dependencies.snapshot().retainedChecks, 1, 'keep the original ground obligation');
+    c.queueReleasedBuildingClaims(new Set(['survey']));
+    f.drain(); f.finish();
+    assert.equal(f.dependencies.snapshot().retainedChecks, 1);
+    assert.deepEqual(f.replacements, []);
+    c.loadedBuildingIds.clear();
+    c.queueReleasedBuildingClaims(new Set(['survey']));
+    c.streamedBuildingTiles.delete('0_0');
+    assert.equal(f.drain(), false, 'an evicted claimant must never be rebuilt');
+});
+
+test('evicting a replacement transfers skipped footprints and keeps a new owner detailed', () => {
+    const f = fixture();
+    const c = f.context;
+    const demoted = [];
+    Object.assign(c, {
+        buildingsGroup: null, cancelTileBuildJob() {}, releaseTileReplacementResources() {},
+        aggregateGate: { forget() {} }, dropOvertureTileState() {}, setDetailedTile() {},
+        setDetailed(id, value) { if (!value) demoted.push(id); },
+        tileBuildings: new Map([['1_0', new Set([7])]]),
+        buildingEntrances: new Map(), buildingEntranceIndex: new Map(),
+        buildingFootprints: new Map(), buildingFootprintIndex: new Map(),
+        unregisterRoofActivityOwner() {}, roofActivityOwnerId: id => id,
+    });
+    for (const name of ['addBuildingFeatureOverture', 'releaseTileBuildingRecords', 'removeTile']) {
+        const start = source.indexOf('function ' + name + '(');
+        vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), c);
+    }
+    c.terrainBuildingRebuildQueue.length = 0;
+    for (const id of [7, 8, 9]) {
+        c.loadedBuildingIds.add(id);
+        assert.equal(c.addBuildingFeatureOverture({ properties: { object_id: id } }, 0, 0, '0_0'), 0);
+    }
+    // The old generation of 1_0 also had 8 and 9. Another tile now owns 9.
+    c.loadedBuildingIds.delete(8);
+    c.tileVisualReplacements.set('1_0', { retainedDetailedIds: new Set([7, 8, 9]) });
+    c.terrainBuildingRebuildQueue.push({ tileKey: '1_0', payload: {} });
+    c.removeTile('1_0');
+    assert.deepEqual(demoted, [7, 8]);
+    assert.deepEqual([...f.payload.releasedBuildingIds], [7, 8]);
+    assert.deepEqual(Array.from(c.terrainBuildingRebuildQueue, task => task.tileKey), ['0_0']);
+    f.drain();
+    assert.deepEqual(f.replacements, ['0_0']);
 });
 
 test('the actual world skirt records both ground and an initially absent tunnel roof', () => {
@@ -235,6 +309,60 @@ test('a changing slope updates only the surveyed skirt and preserves neighbourin
     assert.deepEqual(refresh(top).attributes, before.attributes);
     assert.equal(f.dependencies.snapshot().refreshedFoundations, 3);
     assert.deepEqual(queued, [bucket, bucket, bucket]);
+    material.dispose();
+});
+
+test('a mixed tile replays the actual lifts and skirts of both parts of an extrusion', () => {
+    const f = fixture({ tracked: false });
+    const { context: c, payload, terrain, dependencies } = f;
+    const rings = [0, 10].map(x => [[x, 0], [x + 4, 0], [x + 4, -4], [x, -4], [x, 0]]);
+    const feature = { properties: { object_id: 7, height: 8, geometry_kind: 'footprint' },
+        geometry: { type: 'MultiPolygon', coordinates: rings.map(ring => [ring]) } };
+    payload.preparedBuildingInput = { safeFeatures: [{ properties: { geometry_kind: 'mesh' } }, feature] };
+    const material = new THREE.MeshStandardMaterial();
+    const lifts = [6, 8], roofs = [], facades = [];
+    let queries = 0;
+    terrain.evidenceFoundationSceneY = ring => { queries++; return lifts[rings.indexOf(ring)]; };
+    Object.assign(c, {
+        THREE, buildingFootprintShape, foundationSegmentsFromFootprint, prepareFoundationSkirtBuffersCooperative,
+        DEG_TO_RAD: 1, EARTH_RADIUS_M: 1, buildingsGroup: new THREE.Group(), loadedBuildingIds: new Set(),
+        recordTileBuilding() {}, tagNewChildren() {}, isGreenhouseBuilding: () => false,
+        getOvertureWallMaterial: () => material, getFoundationSkirtMaterial: () => material,
+        setPassageAwareMaterial() {}, floorsForHeight: () => 2, getLowRiseFacadeMaterial: () => null,
+        isMassiveVolumeOverture: () => false, VG_XL_CURTAIN_IDS: new Set(), architecturalLocationId: () => '',
+        activePitchedRoofStyle: () => ({}), hasFlatRoof: () => true, isProposalBuildingObjectId: () => false,
+        addOvertureFlatRoofCap: (...args) => roofs.push(args[5]),
+        addOvertureFacadeMeshes: (...args) => facades.push(args[6]), captureBuildingMeshesForBatching() {},
+    });
+    for (const name of ['createBuildingMesh', 'localizeFootprintGeometry', 'createFoundationSkirtMesh',
+        'addFoundationSkirt', 'addLowRiseStoneFacadeMesh', 'addBuildingFeatureOverture']) {
+        const start = source.indexOf('function ' + name + '(');
+        vm.runInContext(source.slice(start, source.indexOf('\n}', source.indexOf(') {', start)) + 2), c);
+    }
+    const capture = dependencies.begin('0_0');
+    assert.equal(c.addBuildingFeatureOverture(feature, 0, 0, '0_0', capture, 1), 2);
+    capture.seal();
+    assert.equal(queries, 2, 'one rigid base read per polygon during construction');
+    assert.deepEqual(roofs, lifts);
+    assert.deepEqual(facades, lifts);
+    const bodies = c.buildingsGroup.children.filter(m => !m.userData.buildingFoundationSkirt);
+    assert.deepEqual(bodies.map(m => m.position.y), lifts);
+    assert.equal(c.buildingsGroup.children.length, 4);
+    f.drain(); f.finish();
+    assert.equal(queries, 4);
+    assert.equal(dependencies.snapshot().retainedMixedTiles, 1);
+    assert.deepEqual(f.replacements, []);
+    f.setHeight(1);
+    c.terrainBuildingRebuildQueue.push({ tileKey: '0_0', payload });
+    f.drain(); f.finish();
+    assert.equal(dependencies.snapshot().mixedSharedChanges, 1, 'a changed skirt invalidates a fixed lift too');
+    f.setHeight(2);
+    lifts[1] = 9;
+    c.terrainBuildingRebuildQueue[0].skipDependencyCheck = false;
+    f.drain(); f.finish(); f.drain();
+    assert.equal(dependencies.snapshot().mixedSharedChanges, 2);
+    assert.deepEqual(f.replacements, ['0_0']);
+    for (const mesh of c.buildingsGroup.children) mesh.geometry.dispose();
     material.dispose();
 });
 

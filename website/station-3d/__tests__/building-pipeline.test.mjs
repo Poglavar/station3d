@@ -7,7 +7,7 @@ import {
     PIPELINE_MESH, PIPELINE_FOOTPRINT, PIPELINE_STATED,
 } from '../core/building-pipeline.js';
 
-test('a stated model can share survey foundation checks while relative geometry forces a rebuild', () => {
+test('survey checks reject demolition, unknown sources and footprints without replayable rings', () => {
     const survey = { properties: { geometry_kind: 'mesh' } };
     const model = { properties: { source: 'landmark', material: { kind: 'solid' } } };
     assert.ok(canValidateBuildingGround([survey, model]));
@@ -19,6 +19,23 @@ test('a stated model can share survey foundation checks while relative geometry 
         { geometry_kind: 'mesh', __proposalTrackDemolished: true },
         { ...model.properties, __proposalTrackDemolished: true },
     ]) assert.equal(canValidateBuildingGround([survey, model, { properties }]), false);
+});
+
+test('mixed tiles can recheck every polygon, including a greenhouse with a separate outline', () => {
+    const fixed = { properties: { geometry_kind: 'mesh' } };
+    const ring = [[0, 0], [1, 0], [1, 1], [0, 0]];
+    const geometry = { type: 'MultiPolygon', coordinates: [[ring], [ring]] };
+    const relative = { geometry, properties: { geometry_kind: 'footprint' } };
+    assert.ok(canValidateBuildingGround([fixed, relative]));
+    assert.ok(canValidateBuildingGround([relative, { properties: { material: {} } }]));
+    assert.ok(canValidateBuildingGround([fixed, { properties: {
+        geometry_kind: 'mesh', class: 'greenhouse', footprint: geometry,
+    } }]));
+    assert.equal(canValidateBuildingGround([relative]), false, 'pure extrusion sessions keep their own cache budget');
+    assert.equal(canValidateBuildingGround([fixed, { ...relative, geometry: {
+        ...geometry, coordinates: [[ring], []],
+    } }]), false);
+    assert.equal(canValidateBuildingGround([fixed, { geometry, properties: { source: 'other' } }]), false);
 });
 
 test('road survey solids yield to the transport layer', () => {

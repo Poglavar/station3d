@@ -140,8 +140,9 @@ test('cancelling a staged part releases its ID for a neighbour without publishin
     const start = world.indexOf('function createStatedBuildingTask(');
     const reservedBuildingIds = new Map(), loadedBuildingIds = new Set();
     const buildingsGroup = new THREE.Group(), publications = [];
+    const streamedBuildingTiles = new Map([['1_0', {}], ['2_0', {}]]);
     const context = vm.createContext({
-        THREE, reservedBuildingIds, loadedBuildingIds, buildingsGroup, anchorLat, anchorLon,
+        THREE, reservedBuildingIds, loadedBuildingIds, buildingsGroup, anchorLat, anchorLon, streamedBuildingTiles,
         createCooperativeBuildTask, statedBuildingSteps, terrainReference: null, statedMaterialsDrawn: 0,
         noteBuildingBuildPhase() {}, isBlockedBuildingObjectId: () => false,
         statedMaterialFamily: () => ({ color: new THREE.Color(), material: new THREE.MeshBasicMaterial() }),
@@ -149,6 +150,8 @@ test('cancelling a staged part releases its ID for a neighbour without publishin
         registerLandmarkWalkSurfaces(key, index, tile) { publications.push([key, index.walls.count, tile]); },
         captureBuildingMeshesForBatching() {}, tagNewChildren() {}, registerBuildingEntityTree() {},
     });
+    const skip = world.indexOf('function noteSkippedBuilding(');
+    vm.runInContext(world.slice(skip, world.indexOf('\n}\n', skip) + 2), context);
     vm.runInContext(world.slice(start, world.indexOf('\n}\n', start) + 2), context);
     const owner = context.createStatedBuildingTask(model(), '0_0');
     const neighbour = context.createStatedBuildingTask(model(), '1_0');
@@ -165,6 +168,8 @@ test('cancelling a staged part releases its ID for a neighbour without publishin
     assert.equal(duplicate.step().result, 0);
     assert.equal(buildingsGroup.children.length, 1);
     assert.deepEqual(publications, [['stated:14', 2, '1_0']]);
+    assert.equal(streamedBuildingTiles.get('1_0').skippedBuildingIds, undefined);
+    assert.deepEqual([...streamedBuildingTiles.get('2_0').skippedBuildingIds], ['stated:14']);
     assert.equal(reservedBuildingIds.size, 0);
 });
 

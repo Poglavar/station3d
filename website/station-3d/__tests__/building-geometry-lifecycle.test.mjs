@@ -43,6 +43,7 @@ function fixture() {
         statedBuildingCollisions: new Map(), statedBuildingCollisionIndex: new Map(),
         unregisterRoofActivityOwner: noop, roofActivityOwnerId: id => id, setDetailed: noop,
         cancelTileBuildJob: noop, buildingGroundDependencies: new Map(), terrainBuildingRebuildCheck: null,
+        terrainBuildingRebuildQueue: [{ tileKey: 'old' }, { tileKey: 'other' }], streamedBuildingTiles: new Map(),
         tileVisualReplacements: new Map(), releaseTileReplacementResources: noop,
         aggregateGate: { forget: noop }, dropOvertureTileState: noop,
         releaseTileBuildingRecords: () => new Set(), setDetailedTile: noop,
@@ -51,7 +52,7 @@ function fixture() {
         STATION3D_QUALITY_PROFILES: { high: {} }, getRenderQualityContext: () => ({ profileId: 'high' }),
         resetBuildingBuildPhaseStats: noop, resetDetailed: noop,
     });
-    for (const name of ['disposeBuildingGeometry', 'clearBuildings', 'removeTile',
+    for (const name of ['disposeBuildingGeometry', 'clearBuildings', 'removeTile', 'queueReleasedBuildingClaims',
         'finishTileVisualReplacement', 'pruneBuildingsByMask']) {
         const start = source.indexOf(`function ${name}(`);
         assert.ok(start >= 0, `Missing production function ${name}`);
@@ -68,7 +69,10 @@ for (const operation of ['close', 'evict', 'replace', 'mask']) {
         const f = fixture();
         try {
             if (operation === 'close') f.context.clearBuildings();
-            if (operation === 'evict') f.context.removeTile('old');
+            if (operation === 'evict') {
+                f.context.removeTile('old');
+                assert.deepEqual(f.context.terrainBuildingRebuildQueue, [{ tileKey: 'other' }]);
+            }
             if (operation === 'replace') {
                 f.retained.visible = false;
                 f.context.tileVisualReplacements.set('old', {

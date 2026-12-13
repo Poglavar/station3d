@@ -29,6 +29,75 @@ const samples = [
     [1, 10, 0, 1, 8],
 ];
 
+test('rigid footprint bases precede selective survey updates and distinguish absent evidence from zero', () => {
+    const cache = createBuildingGroundDependencyCache({ checksPerStep: 1 });
+    const tile = cache.begin('mixed');
+    const survey = tile.foundation(0);
+    survey.record(0, 10, 5, 0, 1);
+    survey.binding = null;
+    tile.recordFootprint(4, 0, 1.25);
+    tile.recordFootprint(4, 1, 0);
+    tile.record(0, 0, 9, 8, -2);
+    tile.record(1, 0, 9, 8, NaN);
+    tile.seal();
+    const options = {
+        sampleFootprint: (i, p) => { assert.equal(i, 4); return p === 0 ? 1.25 : 0; },
+        sampleGround: x => x === 9 ? -2 : 1,
+        sampleRoof: () => NaN,
+    };
+    assert.equal(collect(cache.checkSteps('mixed', options)).result, true);
+    for (const change of [
+        { sampleFootprint: (_, p) => p === 0 ? 1.25 : null },
+        { sampleFootprint: (_, p) => p === 0 ? 1.250000001 : 0 },
+        { sampleGround: () => -3 },
+        { sampleRoof: () => -1 },
+    ]) {
+        assert.equal(collect(cache.checkSteps('mixed', { ...options, ...change,
+            prepareFoundation: () => assert.fail('survey editing started before checking all rigid parts'),
+            commitFoundations: () => assert.fail('partial commit'),
+        })).result, false);
+    }
+    const pending = cache.checkSteps('mixed', options);
+    assert.equal(pending.next().done, false);
+    cache.delete('mixed');
+    assert.equal(pending.next().value, null);
+    assert.equal(cache.snapshot().bytes, 0);
+});
+
+test('a changing survey strip can publish beside a stable extrusion within the shared cap', () => {
+    const cache = createBuildingGroundDependencyCache({ chunkSamples: 1, maxSamples: 3 });
+    const tile = cache.begin('mixed');
+    const survey = tile.foundation(0);
+    survey.record(0, 10, 4, 5, 6);
+    survey.binding = 'observed';
+    tile.recordFootprint(1, 0, 7);
+    tile.seal();
+    const committed = [];
+    const options = {
+        sampleFootprint: () => 7, sampleGround: () => 5,
+        *prepareFoundation(index, binding, next) {
+            assert.equal(binding, 'observed');
+            next.record(0, 10, 4, 5, 5);
+            next.binding = 'updated';
+            return index;
+        },
+        commitFoundations: updates => { committed.push(...updates); return true; },
+    };
+    assert.equal(collect(cache.checkSteps('mixed', options)).result, true);
+    assert.equal(collect(cache.checkSteps('mixed', options)).result, true);
+    assert.deepEqual(committed, [0]);
+    assert.equal(cache.snapshot().retainedMixedTiles, 2);
+    assert.equal(cache.snapshot().peakBytes, cache.snapshot().maxBytes);
+    const other = cache.begin('overflow');
+    other.recordFootprint(0, 0, 4);
+    other.recordFootprint(0, 1, 4);
+    other.seal();
+    assert.equal(cache.has('overflow'), false);
+    assert.equal(cache.has('mixed'), true);
+    cache.clear();
+    assert.equal(cache.snapshot().bytes, 0);
+});
+
 function trackedFoundations(cache) {
     const tile = cache.begin('tile');
     const a = tile.foundation(0), b = tile.foundation(1);

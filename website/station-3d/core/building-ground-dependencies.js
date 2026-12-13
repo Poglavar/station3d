@@ -3,6 +3,7 @@
 // Typed chunks have a session-wide ceiling; an incomplete capture never proves
 // reuse. No terrain snapshots, meshes or source payloads are retained here.
 const STRIDE = 5; // query kind, foundation top, x, z, result
+const FOOTPRINT_BASE = 2; // x and z hold the feature and polygon indices
 // Match the skirt builder's Number()/finite guard, including null versus NaN.
 const canonical = value => Number.isFinite(Number(value)) ? Number(value) : NaN;
 
@@ -15,6 +16,7 @@ export function createBuildingGroundDependencyCache({
     const entries = new Map();
     let allocatedSamples = 0, peakSamples = 0, retainedChecks = 0, changedChecks = 0;
     let refreshedFoundations = 0, refreshedTiles = 0, verifiedFoundations = 0;
+    let retainedMixedTiles = 0, mixedSharedChanges = 0;
 
     // Independent chains let interleaved jobs append without assuming that
     // their samples are contiguous. Small chains share the same session cap.
@@ -76,6 +78,15 @@ export function createBuildingGroundDependencyCache({
             const chunk = samples.chunks[Math.floor(index / samples.size)];
             const offset = (index % samples.size) * STRIDE;
             const x = chunk[offset + 2], z = chunk[offset + 3];
+            if (chunk[offset] === FOOTPRINT_BASE) {
+                // A missing datum must never compare equal to sea level.
+                const height = options.sampleFootprint?.(x, z);
+                if (!Object.is(height, chunk[offset + 4])) return false;
+                // Each query walks a ring, unlike a point sample.
+                yield { phase: 'building-footprint-base', checked: progress.checked };
+                if (!current()) return null;
+                continue;
+            }
             const value = chunk[offset] === 0
                 ? options.sampleGround(x, z, chunk[offset + 1]) : options.sampleRoof(x, z);
             if (!Object.is(canonical(value), chunk[offset + 4])) return false;
@@ -90,6 +101,13 @@ export function createBuildingGroundDependencyCache({
             const shared = recorder(entry, entry);
             return {
                 record: shared.record,
+                recordFootprint(index, polygon, height) {
+                    if (entry.sealed || !entry.valid) return;
+                    if (!Number.isSafeInteger(index) || !Number.isSafeInteger(polygon)
+                        || !Number.isFinite(height)) return release(entry);
+                    entry.hasFootprint = true;
+                    shared.record(FOOTPRINT_BASE, 0, index, polygon, height);
+                },
                 foundation(index) {
                     if (!entry.valid || entry.sealed) return shared;
                     if (entry.foundations.has(index)) {
@@ -121,7 +139,11 @@ export function createBuildingGroundDependencyCache({
             const progress = { checked: 0 };
             const same = yield* matches(entry, options, current, progress);
             if (!current()) return null;
-            if (!same) { changedChecks++; return false; }
+            if (!same) {
+                changedChecks++;
+                if (entry.hasFootprint) mixedSharedChanges++;
+                return false;
+            }
             const changes = [], updates = [];
             try {
                 for (const [index, owner] of entry.foundations) {
@@ -162,6 +184,7 @@ export function createBuildingGroundDependencyCache({
                     refreshedFoundations += changes.length;
                     changes.length = 0;
                 } else retainedChecks++;
+                if (entry.hasFootprint) retainedMixedTiles++;
                 verifiedFoundations += entry.foundations.size - updates.length;
                 return true;
             } finally {
@@ -174,10 +197,11 @@ export function createBuildingGroundDependencyCache({
             entries.clear();
             peakSamples = 0; retainedChecks = 0; changedChecks = 0;
             refreshedTiles = 0; refreshedFoundations = 0; verifiedFoundations = 0;
+            retainedMixedTiles = 0; mixedSharedChanges = 0;
         },
         snapshot: () => ({ tiles: entries.size, bytes: allocatedSamples * STRIDE * 8,
             peakBytes: peakSamples * STRIDE * 8, maxBytes: maxSamples * STRIDE * 8,
-            refreshedTiles, refreshedFoundations, verifiedFoundations,
+            refreshedTiles, refreshedFoundations, verifiedFoundations, retainedMixedTiles, mixedSharedChanges,
             retainedChecks, changedChecks }),
     };
 }

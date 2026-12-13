@@ -69,15 +69,34 @@ export function buildingPipelineForFeature(properties, tileSourceKind = null) {
     return properties?.source || tileSourceKind || null;
 }
 
-// A modelled part has a fixed elevation and no terrain skirt. Survey meshes
-// have the same fixed datum but record their foundation samples. Those
-// samples can therefore validate the whole tile, even with both kinds present.
+// A greenhouse delivered as a mesh has a separate ground outline. The
+// evidence gate, construction and replay must index the same polygons.
+export function buildingFootprintShape(feature) {
+    const outline = feature?.properties?.footprint;
+    return outline?.type === 'Polygon' || outline?.type === 'MultiPolygon' ? outline : feature?.geometry;
+}
+
+// Keep the sample budget for tiles with fixed survey or modelled bodies.
+// A mixed tile can retain those bodies if every relative base and every
+// sample used for its skirts still agrees with the published ground.
 export function canValidateBuildingGround(features, tileSourceKind) {
-    return features.every(feature => {
+    let fixed = false;
+    for (const feature of features) {
         const properties = feature?.properties;
         if (properties?.__proposalTrackDemolished) return false;
-        return !!properties?.material || buildingPipelineForFeature(properties, tileSourceKind) === PIPELINE_MESH;
-    });
+        const pipeline = buildingPipelineForFeature(properties, tileSourceKind);
+        if (pipeline === PIPELINE_MESH || properties?.material) {
+            fixed = true;
+            continue;
+        }
+        if (pipeline !== PIPELINE_FOOTPRINT) return false;
+        const shape = buildingFootprintShape(feature);
+        const polygons = shape?.type === 'Polygon' ? [shape.coordinates]
+            : shape?.type === 'MultiPolygon' ? shape.coordinates : null;
+        if (!Array.isArray(polygons) || !polygons.length
+            || !polygons.every(p => Array.isArray(p?.[0]) && p[0].length >= 4)) return false;
+    }
+    return fixed || !features.length;
 }
 
 // Endpoint suffix for a location whose buildings come from the resolved,

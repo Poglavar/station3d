@@ -693,6 +693,84 @@ by the final frame. A resident fine page at the camera does not mean the
 whole visible ground is ready. Live cross-mode appearance, selection
 and support still need separate checks.
 
+#### Mixed building tiles and shared ownership
+
+The [mixed-tile comparison](../../performance/station3d/flight-mixed-tiles-2026-12-13.summary.json)
+follows the same park flight. One relative extrusion used to force every
+surveyed building and modelled part on its tile through reconstruction.
+The engine now computes a single base elevation for each polygon during
+construction. Its walls, doors, roof and foundation use the same height.
+At the next ground publication the engine checks the same outline by
+feature and polygon index, then the ground and tunnel samples used by
+the strips. If they agree, the surveyed strips can still update
+independently. Changed shared inputs, missing evidence and incomplete
+captures keep the full replacement path. Pure extrusion tiles still
+use that path. The shared sample ceiling remains 10 MiB.
+
+**A faster first attempt lost buildings.** A neighbour could skip a
+building that already had an owner. Evicting that owner left a gap
+until an unrelated reconstruction happened to pick up the building.
+In a paired repeat the first attempt lacked 29 IDs present in the
+control, including 26 modelled parts. Every one also appeared in a
+departed tile. The receipt preserves all six flights from this
+investigation.
+
+Each resident tile now remembers which IDs it actually skipped.
+Eviction queues an ownership check for the affected tiles. Temporary
+changes during a visual replacement leave neighbours alone. At rest
+the engine verifies the released IDs again and combines outstanding
+claims with any queued ground work. A missing owner requires the normal
+retained replacement. This can add work at the edge of the window.
+Eviction also drops obsolete queued payloads immediately during flight.
+
+| Park landing, seconds after touchdown | Native control | Native change | 30 Hz control | 30 Hz change |
+| --- | ---: | ---: | ---: | ---: |
+| Last unfinished building job classified visible | 32.04 | 23.88 | 50.90 | 39.46 |
+| Last building source tile finished | 20.61 | 23.88 | 51.93 | 42.04 |
+| Last building work including assembly | 33.53 | 31.99 | 57.53 | 43.62 |
+| Last greenery replacement | 34.50 | 36.67 | 49.84 | 44.92 |
+| All monitored queues settled | 35.24 | 37.16 | 57.53 | 45.95 |
+
+Across each final pair the changed build kept all 2,449 control IDs
+and recovered nine additional IDs shared with departed tiles. Three
+flights ended with 5,518 broadleaf crowns. The capped control ended
+with 5,507. There were 15 successful mixed
+checks at native refresh and 13 at 30 Hz. These can include repeats.
+Time spent occupying the two replacement slots fell from 47.45 to
+11.55 tile-seconds and from 71.16 to 15.68 tile-seconds respectively.
+Each active tile counts once per second. Peak reserved sample buffers
+rose from 2.96 to 3.26 MB at native refresh, excluding object overhead.
+
+Visible job completion measures queue state. Mesh publication and
+visible pixels need separate checks. In the native pair, decor kept
+working for about five seconds after building work ended on the
+changed build. Total settling was 1.92 s slower. At 30 Hz the
+changed build had one fewer ground publication. These are individual
+flights with variable system load, dynamic resolution and source timing.
+All 412 final host samples passed the in-page contention check.
+
+Mean native frame intervals during flight, the first 12 s on the ground
+and final idle were 15.69, 20.17 and 17.47 ms before and 16.03, 21.39
+and 17.49 ms after. The changed native landing included a 475 ms pause.
+The capped pair stayed within 0.4 ms on those means. Its changed run
+already showed one 157 ms surveyed skirt item in the first sample,
+which includes startup. The four final flights had
+no observed HTTP errors, retries, failed ground publications or missed
+ground support. Live appearance, selection and support checks in other
+modes remain open.
+
+**Ground between the trees.** In a separate uncapped walk, all eight
+CPU probes reported grass at touchdown. A screenshot showed pale
+patches beyond the nearest path. At 1.71 s, five camera rays into
+grass hit the same terrain tile and read material ID 8 in all four
+fine texels. The middle page still covered the origin and missed the
+landing. The coarse page returned zero at those points. At 34.27 s
+the middle page covered all five points with ID 8, the coarse reads
+were still zero and the patches were green. The shader fades the
+fine page with pixel footprint even when the next page cannot cover
+the point. At 30 Hz both final flights also lacked the fine page at
+the observer for about ten seconds after landing.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

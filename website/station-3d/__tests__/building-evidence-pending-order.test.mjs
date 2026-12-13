@@ -65,8 +65,8 @@ function realm() {
         evidence,
         built,
         stepped,
-        createItem: (id, score) => fn('createBuildingFeatureWorkItem')(
-            { properties: { id, score }, bounds: { minX: 0, maxX: 1, minZ: 0, maxZ: 1 } }, '0_0', {}, 'gdi'),
+        createItem: (id, score, context = {}) => fn('createBuildingFeatureWorkItem')(
+            { properties: { id, score }, bounds: { minX: 0, maxX: 1, minZ: 0, maxZ: 1 } }, '0_0', context, 'gdi'),
         itemPriority: fn('buildingWorkItemPriority'),
         advance: fn('advanceBuildingFeatureWorkItem'),
         describe: fn('describeBuildingFeatureWorkItem'),
@@ -140,7 +140,8 @@ test('a tile job builds its runnable features before revisiting one whose terrai
 test('a feature with permanent no-data completes without pinning the tile', () => {
     const { evidence, built, createItem, itemPriority, advance } = realm();
     evidence.set('A', 'no-data');
-    const a = createItem('A', 100);
+    let discarded = 0;
+    const a = createItem('A', 100, { groundDependencies: { discard() { discarded++; } } });
     const b = createItem('B', 10);
     const queue = createFrameChunkQueue({ label: 'evidence-no-data' });
     withIdleFlushes(flush => {
@@ -148,6 +149,7 @@ test('a feature with permanent no-data completes without pinning the tile', () =
         flush();
         assert.equal(a.isDone(), true);
         assert.equal(a.lastPhase(), 'terrain-no-data');
+        assert.equal(discarded, 1, 'a skipped footprint must not seal a reusable mixed tile');
         assert.equal(a.dependencyPending(), false, 'a finished item is not pending');
         assert.deepEqual(built, ['B']);
     });

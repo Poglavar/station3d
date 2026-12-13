@@ -84,7 +84,7 @@ test('a footprint building advances road formation before live construction', ()
     );
     assert.ok(
         advance.indexOf("BUILDING_SOURCE === 'overture'")
-            < advance.indexOf('addBuildingFeature(feature, tileKey, buildContext)'),
+            < advance.indexOf('addBuildingFeature(feature, tileKey, buildContext, featureIndex)'),
         'the footprint path must wait before reserving ids or exposing partial geometry',
     );
 });
