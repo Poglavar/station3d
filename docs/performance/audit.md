@@ -529,6 +529,102 @@ from 191 to 315 ms. The updated flight had fewer buildings at touchdown
 results provide no evidence for a speedup at native refresh. An earlier
 control overlapped packaging and is retained separately in the receipt.
 
+#### Road uploads during ground replacement
+
+The [road upload receipt](../../performance/station3d/flight-road-uploads-2026-12-13.summary.json)
+compares the packed walk at `370ed8c` with the same park flight after
+grouping small road meshes. Each ground replacement already publishes
+its meshes together. Previously each mesh took a separate offscreen
+render and yielded a frame, even when its shader was ready and most of
+the 256 KiB allowance was unused.
+
+The receiver now sends up to four adjacent meshes to the existing
+uploader. It splits the group at the byte limit and still submits an
+indivisible oversized mesh alone. Other road updates keep their own
+publication boundaries. The interactive path still yields after each
+pass. Each mesh keeps its own draw, material, geometry and owner.
+
+In two instrumented flights the first road replacement handled 63
+meshes and 5,083,976 bytes each time. It took 63 passes before and 27
+after. Replaying the control sizes with fixed groups of two, four and
+eight predicts 35, 26 and 25 passes respectively. Four keeps the scan
+small and captures most of the available saving. Across the full route,
+359 meshes took 359 passes before and 366 took 172 after. Neither run
+showed a road shader wait, a grouped upload above the cap or two road
+passes at one frame timestamp. These runs include tracing overhead and
+elevated machine load, so only the uninstrumented flights below inform
+the timing comparison.
+
+| First 30 Hz pair | Previous | Grouped |
+|---|---:|---:|
+| Road upload generator visits | 646 | 262 |
+| CPU time in those visits | 210 ms | 92 ms |
+| Total time between visits within the upload phase | 12.01 s | 5.75 s |
+| Longest road upload step | 2.8 ms | 1.2 ms |
+| Flight mean / p95 interval | 33.66 / 42.1 ms | 33.56 / 42.0 ms |
+| Frames ≥50 ms in first 12 s on ground | 4 | 6 |
+| Final 3.5 s idle mean interval | 33.35 ms | 33.32 ms |
+| Last ground publication | +44.42 s | +44.08 s |
+| Building queues quiet | +74.15 s | +74.80 s |
+
+All 261 host windows passed in this pair. Time between visits includes
+other work and waiting for the next frame. It cannot be subtracted
+directly from the player's wait.
+
+The first capped pair took 53.63 and 53.76 s in the air. In the first
+road replacement the gap between upload steps fell from 2.20 to 0.79 s
+in total. The updated engine published the third ground update 10.3 s
+before landing, versus 5.4 s before in the control. The fine page 11 m
+ahead was ready 1.2 s before landing, versus 1.5 s after. But the
+updated flight also had fewer resident buildings at touchdown (481
+versus 667), and the last ground update was only 0.34 s earlier.
+
+The two engines prepared different work as they crossed the same
+neighbourhood. Over eight ground updates each, the updated run rebuilt
+107 terrain tiles versus 99 and recompiled 523 road owners with changed
+physical dependencies versus 396. Both counts include repeat visits.
+Road geometry grew from 27.3 to 33.5 MB. No update rebuilt every road
+owner. A faster preparation step can change which inputs are ready when
+the next ground update starts. This pair cannot isolate that effect
+from differences in source delivery or host load.
+
+At native refresh the first road replacement spent 0.70 s between
+upload steps in the control and 0.33 s after grouping. Flight mean
+intervals were 15.25 and 14.90 ms, idle means 21.40 and 17.31 ms.
+Building work finished at +66.3 and +38.7 s, but the control encountered
+a busy host sample, a 63.5 ms landmark item and substantially higher
+system load towards the end. Treat the settling difference as inconclusive.
+Both flights had a 261–265 ms gap in the first five seconds on the ground.
+Samples on both sides showed terrain geometry prewarming. The overlapping
+browser tasks lasted 260 and 263 ms. The samples do not identify their
+cause.
+
+The repeat ran the updated build first at 30 Hz. It reproduced the
+same geometry byte totals and terrain tile counts per build. The gaps
+between road upload steps fell from 11.07 to 6.13 s, but building work
+finished at +84.1 s versus +71.3 s previously. System load rose sharply,
+the flight lengths differed by 4.3 s and the updated run recorded an
+82.5 ms landmark item. The previous build reported a 388 ms facade item
+in its first window. Keep this pair for work counts. Across all three
+timing pairs, fewer building IDs were resident at touchdown after
+grouping. Counts can fall during a replacement while the previous mesh
+remains visible. There is no demonstrated overall landing speedup.
+
+The repeat added building counters to the existing samples. After the
+last source tile finished, the previous and updated builds spent another
+9.0 and 13.9 s respectively finishing replacements. Every sample in
+those intervals had an active replacement. Both slots were occupied in
+30 of 35 and 43 of 54 samples. Four and five additional terrain checks
+respectively found changed support. Neither run showed a queued regional
+rebuild in that interval.
+
+All eight flights ended with empty queues, 5,518 broadleaf crowns and
+2,449–2,458 resident building IDs. There were no observed failed requests,
+retries, missed ground support or failed ground publications. In a separate
+real-GPU fixture four independent meshes drew in one pass, matched an
+independent renderer pixel for pixel and needed no new shader links on
+first display. Full-world visual and cross-mode checks remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

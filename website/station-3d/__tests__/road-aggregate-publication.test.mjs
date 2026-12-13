@@ -670,6 +670,59 @@ test('road receiver bucket budget counts geometry buckets separately from paint 
     } finally { material.dispose(); f.close(); }
 });
 
+test('receiver batches bounded sets of road meshes and discards all private roots on cancellation', () => {
+    const f = fixture(), r = f.runtime;
+    const material = new THREE.MeshBasicMaterial(), root = new THREE.Group();
+    r.roadBucketKeyForMesh = mesh => mesh.userData.bucketKey;
+    const batches = [], disposed = new Set();
+    r.prewarmDetachedObject = function* (input, options) {
+        assert.equal(options.maxUploadBytes, 256 * 1024);
+        const meshes = Array.isArray(input) ? input : [input];
+        batches.push(meshes.length);
+        for (const mesh of meshes) {
+            assert.equal(mesh.parent, null);
+            mesh.geometry.addEventListener('dispose', () => disposed.add(mesh));
+        }
+        yield { phase: 'controlled-upload', deferFrame: true };
+    };
+    try {
+        for (let i = 0; i < 6; i++) {
+            const geometry = new THREE.PlaneGeometry(4, 4);
+            geometry.rotateX(-Math.PI / 2); geometry.translate(i * 5, 2, 0);
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.userData = { bucketKey: 'group-' + i, surfaceType: 'road',
+                surfaceClaim: compileSurfaceClaim({ surfaceClass: SURFACE_CLASS.ROAD_CARRIAGEWAY,
+                    ownerId: 'owner', verticalBand: 'ground', supportReady: true }) };
+            root.add(mesh);
+        }
+        const collected = drain(r.collectRoadFeatureGroupSteps(root, 'owner', 'owner'));
+        const nextEntry = { ...collected, featureKey: 'owner' };
+        const prepare = () => r.prepareRoadReceiverReplacementSteps([
+            { featureKey: 'owner', previousEntry: null, nextEntry, collected },
+        ], { generation: 1, isCurrent: () => true, maxBuckets: 32, maxSourceTiles: 1 });
+        const steps = prepare();
+        try {
+            for (let i = 0; i < 1000 && !batches.length; i++) {
+                f.nextFrame();
+                assert.equal(steps.next().done, false);
+            }
+            assert.deepEqual(batches, [4]);
+        } finally { steps.return(); }
+        assert.equal(disposed.size, 4);
+        assert.equal(f.root('group-0'), undefined);
+        batches.length = 0;
+        const successor = drain(prepare(), () => f.nextFrame());
+        assert.deepEqual(batches, [4, 2]);
+        assert.equal(successor.usage.geometryBuckets, 6);
+        successor.discard();
+        assert.equal(disposed.size, 10);
+        assert.deepEqual(f.errors, []);
+    } finally {
+        root.traverse(object => object.geometry?.dispose());
+        material.dispose(); f.close();
+    }
+});
+
 test('road receiver cancellation and source supersession release preparation; an older pending group must publish before admission', () => {
     const f = fixture(), r = f.runtime;
     const material = new THREE.MeshBasicMaterial(), root = new THREE.Group();

@@ -483,6 +483,33 @@ test('small geometry shares bounded upload batches while a large geometry upload
     geometries.forEach(geometry => geometry.dispose()); material.dispose();
 });
 
+test('adjacent detached roots share the byte limit without reparenting or re-uploading geometry', () => {
+    const { renderer, calls } = uploadContractRenderer();
+    const material = new THREE.MeshStandardMaterial();
+    const boxes = Array.from({ length: 4 }, () => new THREE.BoxGeometry());
+    const large = new THREE.PlaneGeometry(1, 1, 64, 64);
+    const roots = [boxes[0], boxes[1], large, boxes[2], boxes[3], boxes[0]]
+        .map(geometry => new THREE.Mesh(geometry, material));
+    const parent = new THREE.Group();
+    parent.add(...roots);
+    const options = { renderer, camera: new THREE.PerspectiveCamera(), targetScene: new THREE.Scene(),
+        asyncShaders: false, uploadBatch: 8, maxUploadBytes: 1680 };
+    const warm = () => [...prewarmDetachedObject(roots, options)].filter(s => s.phase.endsWith(':geometry'));
+    try {
+        const uploads = warm();
+        assert.deepEqual(uploads.map(s => s.uploaded), [2, 3, 5]);
+        assert.deepEqual(uploads.map(s => s.uploadBytes > 1680), [false, true, false]);
+        assert.ok(uploads.every(s => s.deferFrame));
+        assert.equal(calls.uploads.length, 5);
+        assert.deepEqual(warm(), []);
+        assert.deepEqual(parent.children, roots);
+        assert.ok(roots.every(mesh => mesh.parent === parent && mesh.material === material));
+    } finally {
+        for (const geometry of [...boxes, large]) geometry.dispose();
+        material.dispose();
+    }
+});
+
 test('geometry upload uses a prepared neutral variant and restores the visible material', () => {
     const { renderer, calls } = uploadContractRenderer();
     const scene = new THREE.Scene();

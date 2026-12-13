@@ -2667,6 +2667,10 @@ const roadPendingBucketOwners = new Map();
 const roadDependencyRevisions = new Map();
 const ROAD_PUBLICATION_MAX_BUCKETS = 32;
 const ROAD_PUBLICATION_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+// A receiver publishes all its buckets together. Scan a few neighbouring
+// meshes per prewarm so tiny buckets can share one offscreen pass. The
+// existing byte cap still splits large groups and each pass still yields.
+const ROAD_RECEIVER_UPLOAD_ROOTS = 4;
 let lastRoadAggregateGpuFrame = -1;
 let roadAggregatePublicationSequence = 0;
 
@@ -2866,6 +2870,7 @@ function* prepareRoadReceiverReplacementSteps(replacements, {
             paint = yield* groundPaint.prepareReplacementsSteps(Object.freeze(paintRows), current);
             if (!paint || !current()) return null;
         }
+        const uploadRoots = [];
         for (const key of geometry?.bucketKeys || []) {
             const assembly = geometry.beginAssembly(key, { includeBounds: true });
             while (!assembly.step(.5)) {
@@ -2877,8 +2882,13 @@ function* prepareRoadReceiverReplacementSteps(replacements, {
                 });
             if (!member || !current()) { member?.discard(); return null; }
             members.push(member);
-            if (!(yield* prewarmRoadAggregateSteps(member.entry.root, current))) return null;
+            if (member.entry.root) uploadRoots.push(member.entry.root);
+            if (uploadRoots.length === ROAD_RECEIVER_UPLOAD_ROOTS) {
+                if (!(yield* prewarmRoadAggregateSteps(uploadRoots, current))) return null;
+                uploadRoots.length = 0;
+            }
         }
+        if (uploadRoots.length && !(yield* prewarmRoadAggregateSteps(uploadRoots, current))) return null;
         if (!current()) return null;
         ticket = surfacePublications.begin({ key: 'roads:receiver-inputs', generation });
         const entry = { ticket, clear: true, isCurrent: current,

@@ -91,8 +91,10 @@ function watchLinks(gl, result) {
         return linkProgram(program);
     };
 }
+const cases = ['mesh', 'instance-color', 'batch-color', 'vertex-alpha', 'morph', 'double-transparent', 'local-clipping', 'local-intersection', 'global-clipping', 'points', 'line-segments'];
+if (!baseline) cases.push('four-roots');
 try {
-    for (const kind of ['mesh', 'instance-color', 'batch-color', 'vertex-alpha', 'morph', 'double-transparent', 'local-clipping', 'local-intersection', 'global-clipping', 'points', 'line-segments']) {
+    for (const kind of cases) {
         const result = { kind, phase: 'setup', links: [], steps: [] };
         evidence.cases.push(result);
         const renderer = makeRenderer(), gl = renderer.getContext();
@@ -121,9 +123,19 @@ try {
             result.phase = 'prior-clipped-frame'; renderer.render(scene, camera);
             result.previous = previous;
         }
-        const root = new THREE.Group(), object = makeObject(kind), originalMaterial = object.material;
-        root.add(object);
-        const iterator = prewarmDetachedObject(root, { renderer, camera, targetScene: scene, label: kind, uploadBatchedGeometry: true });
+        const root = new THREE.Group(), grouped = kind === 'four-roots';
+        const objects = Array.from({ length: grouped ? 4 : 1 }, () => makeObject(kind));
+        if (grouped) objects.forEach((mesh, i) => {
+            mesh.position.set(i % 2 - 0.5, Math.floor(i / 2) - 0.5, 0);
+            mesh.scale.setScalar(0.6);
+            mesh.material.color.setHSL(i / 4, 0.6, 0.5);
+        });
+        const materials = objects.map(object => object.material);
+        root.add(...objects);
+        const iterator = prewarmDetachedObject(grouped ? objects : root, {
+            renderer, camera, targetScene: scene, label: kind, uploadBatchedGeometry: true,
+            uploadBatch: grouped ? 8 : 1,
+        });
         for (let visit = 0; visit < 100; visit++) {
             result.phase = 'visit-' + visit;
             const first = result.links.length;
@@ -131,7 +143,14 @@ try {
             const phase = next.value?.phase || 'done';
             for (const link of result.links.slice(first)) link.phase = phase;
             result.steps.push({ phase, links: result.links.length - first });
-            if (renderer.getRenderTarget() !== null || !renderer.shadowMap.enabled || object.material !== originalMaterial || object.parent !== root) throw new Error(kind + ' changed live state across a yield');
+            if (renderer.getRenderTarget() !== null || !renderer.shadowMap.enabled ||
+                objects.some((object, i) => object.material !== materials[i] || object.parent !== root)) {
+                throw new Error(kind + ' changed live state across a yield');
+            }
+            if (grouped && phase.endsWith(':geometry')) {
+                if (result.batchDraws !== undefined) throw new Error('Expected one geometry pass');
+                result.batchDraws = renderer.info.render.calls;
+            }
             if (next.done) break;
             if (next.value?.ready) await next.value.ready;
             await nextFrame();
@@ -156,13 +175,15 @@ try {
         for (let i = 0; i < actual.length; i += 4) if (actual[i] !== actual[0] || actual[i + 1] !== actual[1] || actual[i + 2] !== actual[2]) result.foregroundPixels++;
         const image = new Image(); image.src = renderer.domElement.toDataURL(); image.title = kind; image.alt = kind; document.querySelector('#views').append(image);
         renderer.dispose(); renderer.forceContextLoss(); reference.dispose(); reference.forceContextLoss();
-        object.geometry.dispose(); originalMaterial.dispose(); object.dispose?.(); sun.shadow.dispose();
+        for (const object of objects) { object.geometry.dispose(); object.material.dispose(); object.dispose?.(); }
+        sun.shadow.dispose();
         delete result.phase;
         document.querySelector('#result').textContent = JSON.stringify(evidence, null, 2);
     }
 } catch (error) { evidence.errors.push(String(error.stack || error)); }
 evidence.done = true;
-evidence.passed = evidence.errors.length === 0 && evidence.cases.length === 11 && evidence.cases.every(result =>
+evidence.passed = evidence.errors.length === 0 && evidence.cases.length === cases.length && evidence.cases.every(result =>
+    (result.kind !== 'four-roots' || result.batchDraws === 4) &&
     result.geometryLinks === 0 && result.primerLinks === 0 && result.firstVisibleLinks === 0 && result.pixelDifference === 0 && result.foregroundPixels > 0 && result.glError === 0);
 document.querySelector('#result').textContent = JSON.stringify(evidence, null, 2);
 </script>

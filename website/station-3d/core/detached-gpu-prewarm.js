@@ -437,7 +437,9 @@ function geometryUploadBytes(geometry) {
 }
 
 /**
- * Cooperative generator. When GPU work returns deferFrame, wait for a new
+ * Accept a detached root or an ordered list of roots that will publish together.
+ * Scan them together without reparenting them or changing their ownership.
+ * When GPU work returns deferFrame, wait for a new
  * frame before advancing again. Loading may upload several small batches
  * within a renderer-wide byte/time/count allowance. CPU scans use the caller's
  * time budget, and ready promises must settle before resuming shader work.
@@ -465,7 +467,7 @@ export function* prewarmDetachedObject(root, {
     const materialRepresentatives = new Map();
     const geometryRepresentatives = new Map();
     const textures = new Set();
-    const pending = [root];
+    const pending = Array.isArray(root) ? root.slice() : [root];
     let cursor = 0;
     let scanned = 0;
     let sliceStartedAt = nowMs();

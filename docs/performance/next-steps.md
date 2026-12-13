@@ -192,24 +192,27 @@ a heading reversal and a cold start. Track actual tree pixels alongside
 the current counts and replacement times. A group replacement can leave
 the visible crowns unchanged.
 
-1. The [controlled 30 Hz flights](audit.md#streaming-during-a-30-hz-flight)
-   still needed about 70 s for all building work to finish after landing.
-   In the two updated runs, road aggregate uploads used 207–215 ms of CPU
-   time and accumulated 11.2–11.9 s between steps. Separate explicit
-   next-frame yields from exhausted budgets and dependency waits. Count
-   the bytes, draw submissions and shader waits per turn before testing a
-   second small, already compiled upload within the existing byte and time
-   limits. Preserve cancellation and check render p95 and support at the
-   same poses. Trace the isolated 1.99 s and 1.58 s startup pauses and the
-   remaining landing stalls alongside worker and garbage collection events.
-   Record the numbers of building faces, terrain windows and road segments
-   processed per interval. Compare equal work before assigning a cost to a
-   layer. Check the road formation queries and landmark walk-index scratch
-   arrays first on the main thread.
+1. The [road upload comparison](audit.md#road-uploads-during-ground-replacement)
+   halved the time between road upload steps on the first capped pair.
+   The last building replacements still ran for seconds after source
+   delivery finished. Trace which terrain samples changed for each
+   replacement tile, how many buildings actually moved and how many
+   unchanged meshes were rebuilt alongside them. Try retaining unchanged
+   buildings within a tile. Keep the two-tile residency limit and the
+   previous complete generation visible until geometry, facade detail,
+   support and picking all agree. Check near pixels and stable IDs during
+   the handoff. Compare identical input revisions as well as a moving
+   flight, since earlier ground publication can change subsequent work.
 2. Measure allocations per segment pair in terrain cutout intersection
    checks. Try replacing per-pair generator delegation with a cheap clock
    check. Preserve cancellation, precision, operation limits, support and
    topology validation. Compare worker timings and total memory separately.
+   Trace the 261–265 ms pauses seen during both native landings alongside
+   worker, GPU and garbage collection events. Keep the isolated 1.99 s
+   and 1.58 s startup pauses separate. Record the numbers of building
+   faces, terrain windows and road segments processed per interval. Check
+   road formation queries and landmark walk-index scratch arrays on the
+   main thread.
 3. Check why seven tree group replacements still occur during the park
    flight. Measure the overlap of each changed terrain or corridor footprint
    with visible tree bases. Reuse unchanged placement only after proving
