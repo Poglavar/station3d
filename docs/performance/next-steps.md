@@ -239,21 +239,26 @@ the visible crowns unchanged.
    off scene and publish the complete vehicle grid, passage cuts and track
    patches together. Exercise duplicate ownership, eviction, proposal
    changes and session disposal before allowing delayed publication.
-5. **Measure repeated façade generation and time between tile visits (medium).**
-   The [tile traces](audit.md#building-tile-slots-after-landing) found
-   over 3,100 source materials created and as many evicted on each flight.
-   Record distinct keys, canvas and texture bytes, time since eviction and
-   regeneration cost per key. Separate atlas lookups from first draws.
-   If enough keys repeat, try protecting frequently reused entries within
-   the existing 32 MiB idle limit. Check close windows, doors, shutters,
-   passage openings, colour and night lighting against the current build.
+5. **Test façade reuse on return journeys and time between tile visits (medium).**
+   Repeat the [source replay](audit.md#repeated-windows-and-doors-across-regions)
+   through a reversal and a district with mostly wide walls. Check whether
+   the extra hits on small designs outweigh earlier eviction of larger
+   sources. Keep the 32 MiB idle limit. Compare time to the first complete
+   street, peak bytes, the number of page refreshes and actual upload
+   bytes. Check close windows, doors, shutters and passage openings in
+   the rendered scene by day and night, including a late passage repair.
    For each prepared tile, separate time waiting on another layer from
    time passed over by the scheduler. Compare the same tiles through a
    reversal. Keep the four pending slots and replacement memory bounded
    until earlier visible coverage, ownership, cancellation and support
    have been checked.
 6. **Locate the long render calls (medium).** Timed geometry submissions
-   leave the largest stalls unexplained. Sample texture transfers, shader
+   leave the largest stalls unexplained. In the
+   [cross-region flights](audit.md#repeated-windows-and-doors-across-regions)
+   fewer source draws coexisted with worse landing p99 in all three pairs.
+   Capture a timeline for the slowest frames during and after settlement.
+   Count native browser callbacks separately from engine updates to catch
+   changes in display cadence. Sample texture transfers, shader
    binding, main and shadow draws, GPU completion and garbage collection
    separately on a fixed landing. Include the first fine ground page and
    nearby tree pixels. Pair runs by actual display cadence and callback

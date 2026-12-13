@@ -1173,10 +1173,9 @@ Façade source materials stand out in both traces. The control spent
 1.17 s across 4,137 lookups including generation. The decoder package
 spent 1.22 s across 4,121. Between the first and last cache samples,
 the control created 3,174 entries and evicted 3,164. The decoder build
-created 3,159 and evicted 3,147. The idle budget was 32 MiB. Count
-distinct keys and measure reuse before changing this limit. Creation
-and eviction totals alone cannot distinguish necessary new materials
-from repeated generation of identical ones.
+created 3,159 and evicted 3,147. The idle budget was 32 MiB.
+The [source replay](#repeated-windows-and-doors-across-regions)
+separates first visits from repeated generation after eviction.
 
 **Packed walking consumer.** The intermediate package has the wall,
 priority and diagnostic changes. The decoder package adds the parser
@@ -1295,6 +1294,127 @@ instrumentation and are excluded from the timing table. One additional
 flight stopped at the 234 s limit after an incorrect probe argument
 caused retries. Its failure is preserved in the receipt. Pixel coverage,
 selection, live delivery, static, road and rail acceptance remain open.
+
+### Repeated windows and doors across regions
+
+The [façade replay](../../performance/station3d/flight-facades-2026-12-13.summary.json)
+follows the same 1.09 km park flight. A live slot on a regional texture
+page already skips source creation. A different region can still need
+the same window design to paint its own page. The source cache holds
+the colour and night lighting textures for this second case.
+
+**What repeated.** In a separate instrumented control, 4,249 source
+lookups between takeoff and rest used 1,337 distinct keys. Of the 3,223
+creations, 2,460 redrew a design already evicted during this session,
+including designs first seen at startup. The median time between eviction
+and redraw was 9.55 s. Repeated creation took 997 ms out of 1,309 ms
+of total lookup time. A single design was drawn as many as 18 times.
+Small designs up to 320 KiB accounted for 1,239 of those repeats.
+
+**Same request order.** Replaying requests, ownership changes and
+retirement opportunities through the cache reproduced every original
+hit and miss. The table changes only which idle source goes first.
+The last column sums the measured mean creation cost for each missed
+key. This estimates work under a fixed schedule. It cannot predict how
+the browser will redistribute time between frames.
+
+| Protection under pressure | Entry limit | Creations | Cumulative estimated MB | Estimated creation ms |
+| --- | ---: | ---: | ---: | ---: |
+| None | — | 3,223 | 1,908 | 1,291 |
+| 24 MiB | 24 MiB | 3,047 | 1,871 | 1,220 |
+| 24 MiB | 256 KiB | 2,615 | 1,837 | 1,050 |
+| **24 MiB** | **320 KiB** | **2,399** | **1,775** | **966** |
+| 24 MiB | 384 KiB | 2,464 | 1,782 | 993 |
+| 24 MiB | 512 KiB | 2,599 | 1,785 | 1,044 |
+| 16 MiB | 320 KiB | 2,615 | 1,813 | 1,052 |
+
+A second trace collected with the change in place reproduced all its
+own hits and misses too. Replaying those 5,094 lookups under the old
+policy produced 3,353 creations against 2,491 with the change. Both
+request orders cut creations by about 26% and cumulative estimated
+canvas and texture allocations by about 7%. Peak memory varied. The
+second replay's peak source estimate grew from 109 to 111 MB.
+
+The engine gives priority to a small design on its second lookup while
+resident. Each group retires its least recently used entry first. Either
+group can use spare space. When the combined idle estimate exceeds
+32 MiB, repeated designs above their 24 MiB target yield first. Otherwise
+the other group yields. Large walls can lose their place sooner. Live
+meshes and queued paints keep their sources, and the frame deadline can
+defer retirement. The limit covers idle sources after trimming. It excludes
+active pages, close detail and transient peaks.
+
+**Full-world walk.** Each row uses a fresh browser and a packed
+consumer. The uncapped pair ran first, then the 30 Hz pair, then the
+uncapped repeat. Rows are in run order. Creations and hits count source
+lookups from takeoff, excluding reuse on a live texture page. IDs count
+resident buildings at touchdown. Visible, buildings and idle give seconds
+after landing until visible jobs clear, building work settles and all work
+stays quiet. Motion and rest are mean frame intervals during forward
+flight and the last 3.5 s. Landing p99 covers the first 12 s on the ground.
+Long counts intervals of at least 50 ms from takeoff until quiet.
+
+| Walk | Creates | Hits | IDs | Visible, s | Buildings, s | Idle, s | Motion, ms | Rest, ms | Landing p99, ms | Long |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 3,324 | 795 | 1,563 | 26.39 | 27.12 | 31.49 | 14.41 | 17.41 | 47.0 | 18 |
+| Changed | 2,579 | 2,114 | 1,773 | 26.23 | 27.03 | 33.82 | 14.75 | 33.34 | 51.8 | 20 |
+| Changed, 30 cap | 2,211 | 1,854 | 884 | 41.27 | 44.39 | 48.56 | 33.72 | 33.66 | 64.5 | 38 |
+| Control, 30 cap | 2,897 | 790 | 280 | 47.29 | 52.49 | 52.49 | 33.71 | 33.32 | 51.8 | 78 |
+| Changed repeat | 2,251 | 2,100 | 537 | 42.58 | 50.08 | 50.08 | 33.58 | 33.38 | 57.2 | 55 |
+| Control repeat | 3,000 | 1,230 | 431 | 45.49 | 52.79 | 52.79 | 33.72 | 33.24 | 55.0 | 52 |
+
+In the first pair the changed build reached 2,400 resident IDs 1.18 s
+earlier. Building settlement barely moved and full idle came 2.33 s
+later. About 17 s after touchdown the changed walk fell to nearly
+exactly 30 fps with the cap off. The final five windows still spent
+11–14 ms rendering but 19–21 ms outside rendering and hooks. Keep the
+idle rates separate. The cause of the cadence change is unknown.
+
+The capped pair cleared visible jobs 6.02 s earlier, building work
+8.10 s earlier and all work 3.93 s earlier. Takeoff followed 59 s of
+startup and observation in the changed run and 93 s in the control,
+with 79 and 98 source references left respectively. Native callbacks
+were also different. The frame gate skipped 367 callbacks in the
+changed run and only 13 in the control. Pixel ratio fell to 1.3 in
+the control and stayed at 1.5 in the changed run. The changed walk
+had fewer long intervals but a worse extreme. The 324 ms gap about
+32 s after landing overlapped a 341 ms engine frame with 241 ms in
+rendering. The longest control interval was 208 ms.
+
+**Closest match.** Both uncapped repeats ran around 30 fps. Both
+paused near X 790 m for about 2 s and landed 32 ms apart in elapsed
+time. The changed walk used 25% fewer source creations and spent
+959 ms in façade overlay mesh work against 1,157 ms. Existing texture
+pages handled 1,487 lookups against 1,540. The engine painted 2,973
+new rectangles against 2,974. At rest both walks held 50 pages. Peak
+estimated source bytes fell from 130 to 120 MB while peak pinned page
+bytes rose from 587 to 607 MB. The pages still dominate memory.
+
+Visible work cleared 2.91 s sooner and full idle came 2.72 s sooner.
+Takeoff to idle went from 110.53 to 107.85 s. The biggest interval rose
+from 278 to 310 ms, with 308 ms of stall in the longest engine frame.
+Pixel ratio ranged from 1.1 to 1.5 in the control and 1.2 to 1.5 in
+the changed walk. Fewer creations held across all three pairs. A faster
+settled scene depended on the run, and landing p99 rose in every pair.
+The timing differences exceed the isolated saving in the painter.
+Do not attribute the entire change to caching.
+
+**Appearance and limits.** In separate browser checks all 150 pairs of
+colour and night-light canvases matched byte for byte across packages.
+They cover two architecture profiles, street entrances, plain walls,
+shutters, masked openings and glass, at scales 1, 2.375 and 4. A discarded
+experiment requesting frequent readback for both canvases changed 30
+of 75 night masks in the default profile and made painting slower.
+The cache change keeps both canvas settings and the close-detail path
+intact. The traces also sampled 224 source pairs across the same 24
+designs. Every repeat matched its original pixels across both builds.
+
+All six timed walks reached the same 2,458 building IDs and retained
+green ground at the sampled landing point. Final scene counts ranged
+from 5,507 to 5,518 tree crowns. There were no reported support misses,
+network failures, retries or queue items over 50 ms. Source pixels and
+resident counts leave rendered appearance, selection, the cause of the
+movement stop and live, static, road and rail checks open.
 
 ### Startup and nearby building publication
 

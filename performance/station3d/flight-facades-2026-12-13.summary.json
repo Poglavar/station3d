@@ -1,0 +1,7802 @@
+{
+  "scope": "Cross-region facade source reuse during a full-world walk flight. Counters and cache replay measure repeated work. Frame measurements and readiness refer only to this path.",
+  "date": "2026-12-13",
+  "baseline": "ecfb9a93eaac43cb32518739ec92b9b289ce9754",
+  "packages": {
+    "method": "Same version, separate packed consumers. Reuse the previous final tarball, build and pack the change, install offline in a clean consumer and run station3d-vendor. Each host loads loader.js, configures world and host, then calls openWalk. Lockfiles differ only by tarball integrity.",
+    "baselineTarballSha256": "70e9d198d64ba58dc360491f5043161911ea2882009186e248bc349fe56ed5e5",
+    "changedTarballSha256": "d3687fad9c445043233693666889762887a7dadc80a00c88866b419e32c3fc0e",
+    "baselineBundle": {
+      "js": 61,
+      "bytes": 7152334,
+      "assets": 59,
+      "reviewRequired": 0
+    },
+    "changedBundle": {
+      "js": 61,
+      "bytes": 7152717,
+      "assets": 59,
+      "reviewRequired": 0
+    },
+    "changedRuntimeSha256": {
+      "core/owned-resource-cache.js": "6aeb46ded32a22100b5510914c26d1932ec6354f29c16b38fbadffc172814098",
+      "world/buildings.js": "f12e605835b02f1613fabfb70937c4e4d6fa978d9239fd10f959b7abc9efc4b1"
+    }
+  },
+  "configuration": {
+    "query": "?telemetry=0&profile=full&stats=1",
+    "sameLoopbackUrl": true,
+    "cache": "no-store",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+    "three": "184",
+    "initial": [
+      45.8105,
+      15.96916
+    ],
+    "initialHeadingDeg": 7.78,
+    "time": 14,
+    "weather": "clear",
+    "traffic": true,
+    "farBuildings": true,
+    "streetFacing": true,
+    "buildingMeshFormat": "indexed-v1",
+    "decor": true,
+    "water": true,
+    "terrain": "dgu-dtm-20m",
+    "start": "Five polls 260 ms apart with no reported pending work, fetching, building, retries or failures.",
+    "motion": "Rise with Space for 5.2 s, yaw atan2(954,532), W with Space pulsed between y 58 and 62, release both at x >= 954 and turn west. Stop on first grounded frame. Hold view until 20 consecutive idle samples. Final idle also requires no pending terrain or regional checks, no active visual replacements, no pending buckets and no active assembly.",
+    "data": "Replay of recorded local tiles and indexed geometry with successful live cache fills counted per run. After discovery align water and decor bboxes to the recorded route within 0.00006 degrees. Tile edges and dynamic content can differ. This is not a sealed-source comparison.",
+    "gate": "Diagnostic page wraps requestAnimationFrame in both variants before loading the engine. After initial idle the capped runs forward native timestamps at a target 30 Hz, with no catch-up burst. The same browser and wrapper forward every native frame in uncapped runs. No CPU throttling, allocation profiling or screenshots. This simulates fewer update opportunities on a fast machine. It cannot reproduce the GPU or memory pressure of a low-end device.",
+    "gateSha256": "c6235de85cbb1c180ea0a5effc081cf3be5c72ed17ef2ca14a73bc0ca30363a0",
+    "capTiming": "For a period P = 1000/30 ms, skip native timestamps earlier than target minus 1 ms or within 0.65 P of the last pass. After a pass advance the target by P if less than 0.55 P late, otherwise use the current timestamp plus P. One callback batch per accepted timestamp.",
+    "policy": "During shared flight or arrival, require six consecutive intervals from 28 through 42 ms, measured scene time at most 13 ms and the scene plus previous queue charge at most 25 ms. Near gets 12 ms including a 9 ms maximum for ground generation. Delivery gets 1 ms. The total still respects the scene limit.",
+    "graphics": "Each run records initial pixel ratio, drawing buffer and visibility in topLevelGraphics. Dynamic resolution remains on.",
+    "browser": "One fresh headed Chrome process per run. Both control and changed builds use the recorded walk and the same route. Cap null passes every frame. Capture starts after initial idle.",
+    "change": "Only facade source materials opt in to a second idle LRU after another lookup while resident. Protect up to 24 MiB under pressure for entries of at most 320 KiB within the existing 32 MiB idle allowance. Other caches, paint code and detail settings unchanged.",
+    "diagnostics": "The two trace walks log material ownership and hash both canvases of the first 24 distinct sources up to 120 creations. They do not enter the timing pairs. The pixel fixtures run in separate fresh pages."
+  },
+  "definitions": {
+    "samplePeriodMs": 235,
+    "timing": "Intervals between animation frames. Flight includes ascent and descent. Horizontal covers W down to release. Landing covers 12 s. Idle covers the final 3.5 s. Exclude profiler and screenshot runs. Work figures are sampled from reported engine windows, including only nonempty windows for phase means. Stutter entries are engine measurements and may span different boundaries from frame intervals.",
+    "offsets": "Negative milliseconds precede touchdown. Fine page means cascade 0 at local (943,-532). Last replacements use scene group identity, last building work uses active builds, unfinished source tiles or aggregate wait. Quiet is the start of the final idle streak.",
+    "loadedBuildings": "Resident ID counts sampled at -10, 0, 10, 20, 30, 45, 60 and 90 seconds from touchdown. Null means the run ended before the sample. The moving window evicts buildings, so this can decrease. Counts do not establish which buildings are visible.",
+    "work": "One-second engine samples grouped by capture time. near12 counts windows showing a 12 ms near allowance at sample time. Work per second uses total class time divided by the sum of window frame counts times mean interval. The first and last windows can straddle phase boundaries.",
+    "host": "clean and known count sampled engine host windows. load1m gives the system load average before navigation and after the walk. startDelayMs is page age when observation began, including five idle polls. peakHeapMB is the largest reported browser usedJSHeapSize in decimal MB. It is not retained memory.",
+    "ownership": "SHA-256 of sorted settled building IDs as a JSON array.",
+    "touchedDown": "Time zero is the first grounded animation frame. lastAllWork includes every readiness condition in the route description. Landing counts use the first sample after touchdown. visibleWorkQuiet counts pending jobs tagged visible. This does not measure rendered pixel coverage. afterSourceMs runs from the last unfinished source clearing to the start of the final idle streak.",
+    "firstResidentCountMs": "First sample meeting at least 1000, 1500, 2000 and 2400 resident IDs, in ms from landing. Counts can fall after that sample and include offscreen and staged work. Crowns are scene instance counts at landing and rest.",
+    "source": "Successful mesh response timestamps use Resource Timing. Ongoing source slots include tiles preparing and building. No assembly means no dirty buckets, active assembly or waiting tiles. Durations use sample-and-hold from landing while work is pending.",
+    "longIntervals": "[ms from touchdown, interval ms] for all animation intervals of at least 50 ms through the end of observation.",
+    "totalToIdle": "Interval statistics from takeoff to the beginning of the first uninterrupted idle period through the end of observation. Frame means weight each frame equally.",
+    "buildingsSettled": "Latest of lastBuildingWork, lastAssembly (active phase or pending buckets), lastReplacement and lastTerrainCheck. lastAllWork includes non-building queues too.",
+    "phases": "[phase, count, elapsed ms] per construction stage since takeoff, including motion. Include landmarks and stages taking at least 80 ms.",
+    "contendedSamples": "[ms from takeoff, contention ratio] for each sample flagged by the engine.",
+    "movement": "pauses are [ms from takeoff, X, Z, duration ms] when sampled horizontal displacement stayed below 0.1 m between consecutive samples for 500 ms or more with forward input. untilX700 measures the shared portion from forward input to the first sample with X >= 700 m, before any observed pauses. Selected after inspecting the paths.",
+    "sourceCache": "Source pairs of diffuse and emissive canvases and their textures. Start and end are cumulative session snapshots, including startup. Deltas are takeoff to capture after the last quiet sample. Live borrowers and time-limited retirement can push transient peaks above the idle limit. Texture bytes include estimated mipmaps and are not measurements of GPU allocation.",
+    "atlas": "Per-flight changes to cumulative atlas counters, except activePages and pinnedBytes at rest. sourceReuses bypass a source lookup via a live atlas slot. entries counts new rectangles. pageUpdates counts requests to refresh a texture, not verified GPU transfers. Null for the exploratory control, which recorded only page occupancy.",
+    "trace": "Instrumented copies of the packed consumers. Record getOrCreate, retain, release, eviction and trim events in order from startup. Report from takeoff. Key is style, architecture, floors, bays, mask, shops and glass. repeatCreates includes any creation after an earlier eviction in the same session, including evictions before takeoff. Time is main-thread elapsed time in getOrCreate. Timing resolution is about 0.1 ms. Cost excludes the sampled pixel readbacks. Bytes are cumulative, including repeats. msSinceEviction gives min, p25, p50, p75, p95 and max of the interval from eviction to subsequent creation in ms.",
+    "mostRegenerated": [
+      "first 12 hex digits of key SHA-256 as JSON string",
+      "canvas + texture bytes",
+      "creates",
+      "hits",
+      "repeat creates",
+      "repeat create ms",
+      "median ms since eviction"
+    ],
+    "comparisons": "Replay the full event order from startup in the actual cache with empty disposers. Preserve the observed eviction count when a trim finished above budget, otherwise permit up to 32. Compare exact lookup outcomes and final idle bytes with the original policy, then vary only the protection targets. Metrics count from takeoff. bytes is the sum of canvas and texture estimates for misses. weightedCreateMs sums per-key mean creation times from the whole trace for the misses each replay predicts. This is a fixed work estimate, not time saved in a frame. Peak bytes count source resources only.",
+    "renderWindows": [
+      "ms since touchdown",
+      "fps",
+      "hook ms",
+      "render ms",
+      "stall ms"
+    ],
+    "gateCounters": "Page counter active only in capped runs. display counts native callbacks including the ones skipped by the gate. passes counts forwarded animation updates. The counters stay at zero in uncapped runs."
+  },
+  "order": [
+    "aFcTrace",
+    "fcPixels0",
+    "aNativeFc",
+    "bNativeFc",
+    "b30Fc",
+    "a30Fc",
+    "bNativeFcRepeat",
+    "aNativeFcRepeat",
+    "fcPixelsControl",
+    "fcPixels1",
+    "bFcTrace"
+  ],
+  "pairs": [
+    {
+      "control": "aNativeFc",
+      "changed": "bNativeFc",
+      "cap": null,
+      "deltaPercent": {
+        "sourceCreates": -22.4,
+        "sourceEvictions": -22.2,
+        "movementMeanMs": 2.4,
+        "landingMeanMs": 4.4,
+        "idleMeanMs": 91.5
+      },
+      "sameSettledIds": true
+    },
+    {
+      "control": "a30Fc",
+      "changed": "b30Fc",
+      "cap": 30,
+      "deltaPercent": {
+        "sourceCreates": -23.7,
+        "sourceEvictions": -23.8,
+        "movementMeanMs": 0,
+        "landingMeanMs": 0.4,
+        "idleMeanMs": 1
+      },
+      "sameSettledIds": true
+    },
+    {
+      "control": "aNativeFcRepeat",
+      "changed": "bNativeFcRepeat",
+      "cap": null,
+      "deltaPercent": {
+        "sourceCreates": -25,
+        "sourceEvictions": -25,
+        "movementMeanMs": -0.4,
+        "landingMeanMs": 0.3,
+        "idleMeanMs": 0.4
+      },
+      "sameSettledIds": true
+    }
+  ],
+  "runs": [
+    {
+      "label": "aFcTrace",
+      "build": "baseline",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 10156,
+        "passes": 3084
+      },
+      "renderWindows": [
+        [
+          442.9,
+          29.3,
+          3.2,
+          6.6,
+          24.4
+        ],
+        [
+          1486.7,
+          30,
+          1.1,
+          6.7,
+          25.4
+        ],
+        [
+          2481.5,
+          30,
+          1.9,
+          7.3,
+          24
+        ],
+        [
+          3513.7,
+          29.9,
+          2.2,
+          7,
+          24
+        ],
+        [
+          4636.2,
+          29.6,
+          1.9,
+          7.2,
+          24.6
+        ],
+        [
+          5690.2,
+          28.3,
+          2.6,
+          8.5,
+          24.3
+        ],
+        [
+          6660.3,
+          30,
+          1.1,
+          7,
+          25.2
+        ],
+        [
+          7727.3,
+          30,
+          1,
+          6.8,
+          25.5
+        ],
+        [
+          8783.7,
+          30,
+          1,
+          6.7,
+          25.6
+        ],
+        [
+          9825.7,
+          30,
+          1.1,
+          6.4,
+          25.8
+        ],
+        [
+          10822.6,
+          29.9,
+          1.3,
+          6.9,
+          25.1
+        ],
+        [
+          11845.2,
+          29.9,
+          2.5,
+          8,
+          22.8
+        ],
+        [
+          12866.2,
+          27.7,
+          2.8,
+          8.1,
+          25
+        ],
+        [
+          13871.9,
+          30.1,
+          2.1,
+          8.5,
+          22.6
+        ],
+        [
+          14932.1,
+          30.1,
+          2.8,
+          9.9,
+          20.6
+        ],
+        [
+          15994.9,
+          30,
+          1.5,
+          8.2,
+          23.6
+        ],
+        [
+          16999.3,
+          30.1,
+          1.1,
+          8.8,
+          23.3
+        ],
+        [
+          17993.8,
+          30,
+          1,
+          8.7,
+          23.6
+        ],
+        [
+          18999,
+          29.9,
+          2.4,
+          9.3,
+          21.6
+        ],
+        [
+          20035.1,
+          30,
+          1.8,
+          9.7,
+          21.7
+        ],
+        [
+          21092.6,
+          29.9,
+          2,
+          10.3,
+          21
+        ],
+        [
+          22123.7,
+          29.2,
+          3.2,
+          12.6,
+          18.3
+        ],
+        [
+          23162.3,
+          30.2,
+          1.6,
+          13.4,
+          18.2
+        ],
+        [
+          24195.5,
+          29.8,
+          1.2,
+          11.1,
+          21.2
+        ],
+        [
+          24730.4,
+          30.2,
+          1.8,
+          9.5,
+          21.7
+        ],
+        [
+          25756.9,
+          30,
+          1.1,
+          12.3,
+          19.8
+        ],
+        [
+          26764.4,
+          30,
+          1,
+          12.4,
+          19.8
+        ],
+        [
+          28293.4,
+          29.9,
+          0.9,
+          11.1,
+          21.3
+        ],
+        [
+          29294.8,
+          30,
+          0.9,
+          10.7,
+          21.6
+        ],
+        [
+          30292.6,
+          30,
+          0.9,
+          11.1,
+          21.2
+        ],
+        [
+          31296.1,
+          30,
+          1.6,
+          12,
+          19.6
+        ],
+        [
+          32347.4,
+          28.3,
+          4.2,
+          12.7,
+          18.1
+        ],
+        [
+          33349.4,
+          30.1,
+          5.4,
+          11.8,
+          16
+        ],
+        [
+          34380,
+          29.8,
+          5.6,
+          10.6,
+          17.2
+        ],
+        [
+          35413.4,
+          30,
+          5.7,
+          10.4,
+          17.2
+        ],
+        [
+          36406.9,
+          24.7,
+          6.8,
+          16.8,
+          13.6
+        ],
+        [
+          37420.3,
+          28.9,
+          4.8,
+          12,
+          21
+        ],
+        [
+          38451.7,
+          29.9,
+          3.2,
+          10.6,
+          19.5
+        ],
+        [
+          39512.5,
+          30,
+          1.6,
+          11.1,
+          20.5
+        ],
+        [
+          40512.7,
+          30,
+          1.7,
+          11,
+          20.7
+        ],
+        [
+          41551.2,
+          30,
+          2,
+          11.2,
+          20
+        ],
+        [
+          42578.5,
+          30,
+          2.2,
+          12.1,
+          18.9
+        ],
+        [
+          43612.4,
+          30,
+          2,
+          12.7,
+          18.6
+        ],
+        [
+          44147.6,
+          30.2,
+          1.4,
+          10.6,
+          21.2
+        ],
+        [
+          45212,
+          29.9,
+          1.2,
+          10.1,
+          22
+        ],
+        [
+          46278.2,
+          30,
+          0.7,
+          10.1,
+          22.4
+        ],
+        [
+          47310.9,
+          30,
+          0.8,
+          10.6,
+          21.9
+        ],
+        [
+          48377,
+          30,
+          0.7,
+          10.1,
+          22.4
+        ],
+        [
+          49445.3,
+          30,
+          0.8,
+          10.7,
+          21.8
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 100,
+        "known": 101,
+        "admitted": true,
+        "load1m": [
+          4.37,
+          14.05
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.287,
+        5.449,
+        -532.268
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32194,
+          "count": 959,
+          "meanMs": 33.61,
+          "p95Ms": 42.1,
+          "p99Ms": 49.1,
+          "resident": 894
+        }
+      },
+      "contendedSamples": [
+        [
+          75771.2,
+          1.6
+        ]
+      ],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 37449,
+      "airborneMs": 53648,
+      "turnHeight": 54.8,
+      "turnAtMs": 49321,
+      "requests": {
+        "asset": 107,
+        "replayed": 645,
+        "parts": 73
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1599,
+        "mean": 33.5,
+        "p50": 33.3,
+        "p95": 40.7,
+        "p99": 46,
+        "max": 121.4,
+        "atLeast50": 10,
+        "medianCalls": 254,
+        "medianTriangles": 1218476,
+        "meanRenderMs": 4.59
+      },
+      "horizontalMs": {
+        "frames": 1316,
+        "mean": 33.52,
+        "p50": 33.3,
+        "p95": 41.1,
+        "p99": 46,
+        "max": 121.4,
+        "atLeast50": 9,
+        "medianCalls": 237,
+        "medianTriangles": 1196737,
+        "meanRenderMs": 4.36
+      },
+      "landingMs": {
+        "frames": 357,
+        "mean": 33.66,
+        "p50": 33.3,
+        "p95": 42.8,
+        "p99": 65.5,
+        "max": 78.3,
+        "atLeast50": 7,
+        "medianCalls": 730,
+        "medianTriangles": 2269626,
+        "meanRenderMs": 7.08
+      },
+      "idleMs": {
+        "frames": 106,
+        "mean": 33.35,
+        "p50": 33.3,
+        "p95": 36.6,
+        "p99": 37.7,
+        "max": 37.9,
+        "atLeast50": 0,
+        "medianCalls": 1175,
+        "medianTriangles": 4431265,
+        "meanRenderMs": 10.36
+      },
+      "longestIntervalMs": 184.4,
+      "reportedStutters": 20,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -44181.2,
+          51.2
+        ],
+        [
+          -41478,
+          55
+        ],
+        [
+          -31943.7,
+          73.3
+        ],
+        [
+          -26415.8,
+          57.7
+        ],
+        [
+          -25432.7,
+          77.8
+        ],
+        [
+          -24750.3,
+          62.8
+        ],
+        [
+          -20889.7,
+          121.4
+        ],
+        [
+          -20732.6,
+          83.9
+        ],
+        [
+          -19811.1,
+          51
+        ],
+        [
+          -3132.2,
+          58.7
+        ],
+        [
+          0,
+          74.5
+        ],
+        [
+          4334.9,
+          53.6
+        ],
+        [
+          4636.2,
+          78
+        ],
+        [
+          4980,
+          78.3
+        ],
+        [
+          5190.3,
+          63.8
+        ],
+        [
+          11073.7,
+          54.1
+        ],
+        [
+          11654,
+          65.5
+        ],
+        [
+          12043.7,
+          100.6
+        ],
+        [
+          23682.7,
+          51.6
+        ],
+        [
+          31351.1,
+          55
+        ],
+        [
+          32498.1,
+          54.9
+        ],
+        [
+          33799.8,
+          54.3
+        ],
+        [
+          34901.4,
+          52.3
+        ],
+        [
+          35920.3,
+          136.7
+        ],
+        [
+          36104.7,
+          184.4
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": 35937,
+        "frame": 171.1,
+        "hooks": 17.8,
+        "render": 85.9,
+        "stall": 67.3,
+        "layers": "controller:foot:6 foot:ground:6 cars:update:6 cars:6 carsUpd:drive:5 laneMk:receiver:5 laneMarkings:5",
+        "outside": "perf:windowUpdate:49 q:buildings:9 perf:frameEvidence:5 decor:greenery:receiver-marking-project:2"
+      },
+      "groundPublicationOffsetsMs": [
+        -46036,
+        -32208,
+        -16997,
+        -2676,
+        12102,
+        20833,
+        31563,
+        33088
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 39,
+          "nearCpuMsPerSecond": 187.5,
+          "deliveryCpuMsPerSecond": 19.9
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 8,
+          "nearCpuMsPerSecond": 178.4,
+          "deliveryCpuMsPerSecond": 14.2
+        },
+        "later": {
+          "windows": 26,
+          "near12": 0,
+          "nearCpuMsPerSecond": 104.9,
+          "deliveryCpuMsPerSecond": 3.1
+        }
+      },
+      "peakHeapMB": 2519.7,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        769,
+        964,
+        1498,
+        1923,
+        2014,
+        2458,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        951,
+        10351,
+        23929,
+        39252
+      ],
+      "crowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -1343,
+        "lastGroundPublication": 33088,
+        "lastTreeReplacement": 32348,
+        "lastGreeneryReplacement": 41285,
+        "lastBuildingWork": 44679,
+        "quiet": 44679,
+        "buildingsSettled": 44679,
+        "visibleWorkQuiet": 40254,
+        "lastTerrainCheck": 41812,
+        "lastReplacement": 44679,
+        "lastMeshResponse": 38326,
+        "sourcesQuiet": 39513,
+        "lastAssembly": 44679,
+        "lastAllWork": 44679
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 98327,
+        "visibleWorkQuiet": 93902,
+        "lastBuildingWork": 98327,
+        "lastAllWork": 98327
+      },
+      "totalToIdle": {
+        "frames": 2927,
+        "meanMs": 33.59,
+        "p95Ms": 40.9,
+        "p99Ms": 48.1,
+        "atLeast50": 25
+      },
+      "pending": {
+        "meshResponses": 74,
+        "arrivedAtTouchdown": 50,
+        "sourceTilesAtTouchdown": 28,
+        "peakBuckets": 209,
+        "peakReplacements": 2,
+        "withSources": 153,
+        "noAssembly": 86,
+        "unfinishedSourceAndNoAssemblyMs": 21957,
+        "visibleWorkAndNoAssemblyMs": 20398
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 35,
+          "changedChecks": 16,
+          "refreshedTiles": 15,
+          "refreshedFoundations": 108,
+          "verifiedFoundations": 918,
+          "retainedMixedTiles": 9,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4766,
+          1817.1
+        ],
+        [
+          "geometry-triangles",
+          5262,
+          869.5
+        ],
+        [
+          "publish",
+          4868,
+          688.7
+        ],
+        [
+          "facade-surface",
+          28385,
+          322.1
+        ],
+        [
+          "landmark-attributes",
+          34767,
+          317.8
+        ],
+        [
+          "landmark-walk-faces",
+          34767,
+          273.9
+        ],
+        [
+          "foundation-skirt-geometry",
+          32320,
+          273.3
+        ],
+        [
+          "geometry-finalize",
+          1863,
+          223.8
+        ],
+        [
+          "landmark-walk-classify",
+          34767,
+          192
+        ],
+        [
+          "landmark-project",
+          8179,
+          142.6
+        ],
+        [
+          "base-wall-mesh",
+          1862,
+          97.3
+        ],
+        [
+          "foundation-skirt-segments",
+          883,
+          82.4
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 55,
+          "idleEntries": 50,
+          "references": 5,
+          "owners": {
+            "mesh": 5
+          },
+          "estimatedCanvasBytes": 15156544,
+          "estimatedTextureBytes": 20208750,
+          "estimatedBytes": 35365294,
+          "pinnedBytes": 3028482,
+          "idleBytes": 32336812,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2574,
+          "evicted": 2519,
+          "hits": 1182,
+          "peakEstimatedBytes": 92437599,
+          "peakIdleBytes": 89409117,
+          "peakPinnedBytes": 30947774
+        },
+        "end": {
+          "entries": 69,
+          "idleEntries": 68,
+          "references": 1,
+          "owners": {
+            "mesh": 1
+          },
+          "estimatedCanvasBytes": 14477216,
+          "estimatedTextureBytes": 19302979,
+          "estimatedBytes": 33780195,
+          "pinnedBytes": 349440,
+          "idleBytes": 33430755,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 5797,
+          "evicted": 5728,
+          "hits": 2208,
+          "peakEstimatedBytes": 92437599,
+          "peakIdleBytes": 89409117,
+          "peakPinnedBytes": 30947774
+        },
+        "created": 3223,
+        "hits": 1026,
+        "evicted": 3209
+      },
+      "atlas": null
+    },
+    {
+      "label": "aNativeFc",
+      "build": "baseline",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "renderWindows": [
+        [
+          0,
+          48.1,
+          2.7,
+          8.5,
+          9.4
+        ],
+        [
+          1494.2,
+          52.9,
+          1.8,
+          8.8,
+          8.3
+        ],
+        [
+          2473.5,
+          48.6,
+          2.1,
+          8.3,
+          10.1
+        ],
+        [
+          3449.8,
+          58.9,
+          1.6,
+          8,
+          7.2
+        ],
+        [
+          4426.4,
+          49.6,
+          2.2,
+          9,
+          9
+        ],
+        [
+          5403.3,
+          54,
+          1.3,
+          9.5,
+          7.7
+        ],
+        [
+          6397.4,
+          54.1,
+          1.2,
+          9.5,
+          7.7
+        ],
+        [
+          7389.4,
+          45.3,
+          2.3,
+          9.5,
+          10.3
+        ],
+        [
+          8379.3,
+          41.9,
+          1.9,
+          10.5,
+          11.4
+        ],
+        [
+          9364.8,
+          51.8,
+          1.1,
+          11,
+          7.1
+        ],
+        [
+          10350.7,
+          47.9,
+          1.7,
+          11.8,
+          7.3
+        ],
+        [
+          11322,
+          47.2,
+          1.9,
+          12.1,
+          7.1
+        ],
+        [
+          12319.3,
+          41.9,
+          3,
+          13.8,
+          7
+        ],
+        [
+          13308.5,
+          39.9,
+          2,
+          12.4,
+          10.5
+        ],
+        [
+          14291.9,
+          42.7,
+          2.3,
+          11.7,
+          9.5
+        ],
+        [
+          15261,
+          49.8,
+          1.1,
+          11.9,
+          6.9
+        ],
+        [
+          16222,
+          36.4,
+          2.2,
+          16.5,
+          7.8
+        ],
+        [
+          17202.9,
+          42.4,
+          1.6,
+          12,
+          10.8
+        ],
+        [
+          18180.4,
+          56.6,
+          0.8,
+          13.2,
+          3.6
+        ],
+        [
+          19172.8,
+          48.8,
+          0.9,
+          11.8,
+          7.9
+        ],
+        [
+          20663.4,
+          46.1,
+          1.2,
+          12.1,
+          8.3
+        ],
+        [
+          21673.8,
+          43.5,
+          1.1,
+          13.1,
+          8.7
+        ],
+        [
+          22646.1,
+          48.2,
+          1.4,
+          13.4,
+          6
+        ],
+        [
+          23641.4,
+          56.5,
+          0.8,
+          12.5,
+          4.2
+        ],
+        [
+          24643.2,
+          57.1,
+          0.6,
+          11.7,
+          5.2
+        ],
+        [
+          25647.8,
+          31.4,
+          5.7,
+          12.1,
+          13.9
+        ],
+        [
+          26634.2,
+          38.5,
+          5.8,
+          11.8,
+          8.2
+        ],
+        [
+          27597.8,
+          38.2,
+          5.3,
+          12.1,
+          8.6
+        ],
+        [
+          28588.3,
+          46.6,
+          4.9,
+          12.3,
+          4.2
+        ],
+        [
+          29557.7,
+          56.3,
+          1.6,
+          11.8,
+          4.4
+        ],
+        [
+          30526.7,
+          55.2,
+          0.7,
+          13,
+          4.3
+        ],
+        [
+          31493.3,
+          57.5,
+          0.7,
+          13.1,
+          3.6
+        ],
+        [
+          32461,
+          57.4,
+          0.7,
+          12.3,
+          4.4
+        ],
+        [
+          33426.1,
+          58,
+          0.6,
+          11.9,
+          4.6
+        ],
+        [
+          34383.5,
+          58.6,
+          0.6,
+          11.8,
+          4.6
+        ],
+        [
+          35851.4,
+          56.6,
+          0.6,
+          12.3,
+          4.7
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 88,
+        "known": 88,
+        "admitted": true,
+        "load1m": [
+          5.78,
+          9.29
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.121,
+        5.449,
+        -532.227
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32193,
+          "count": 2266,
+          "meanMs": 14.21,
+          "p95Ms": 20.4,
+          "p99Ms": 29,
+          "resident": 1025
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 36684,
+      "airborneMs": 53533,
+      "turnHeight": 55.7,
+      "turnAtMs": 49201,
+      "requests": {
+        "asset": 107,
+        "replayed": 672,
+        "parts": 73
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 3598,
+        "mean": 14.87,
+        "p50": 14.2,
+        "p95": 22.2,
+        "p99": 31.8,
+        "max": 124.8,
+        "atLeast50": 11,
+        "medianCalls": 370,
+        "medianTriangles": 1397084,
+        "meanRenderMs": 5.32
+      },
+      "horizontalMs": {
+        "frames": 3053,
+        "mean": 14.41,
+        "p50": 13.9,
+        "p95": 21,
+        "p99": 29.6,
+        "max": 68.1,
+        "atLeast50": 5,
+        "medianCalls": 364,
+        "medianTriangles": 1338634,
+        "meanRenderMs": 5.02
+      },
+      "landingMs": {
+        "frames": 596,
+        "mean": 20.13,
+        "p50": 19.8,
+        "p95": 26.7,
+        "p99": 47,
+        "max": 99.5,
+        "atLeast50": 5,
+        "medianCalls": 861,
+        "medianTriangles": 3042011,
+        "meanRenderMs": 9.71
+      },
+      "idleMs": {
+        "frames": 202,
+        "mean": 17.41,
+        "p50": 17.3,
+        "p95": 19.2,
+        "p99": 19.8,
+        "max": 27.1,
+        "atLeast50": 0,
+        "medianCalls": 1173,
+        "medianTriangles": 4415425,
+        "meanRenderMs": 12.03
+      },
+      "longestIntervalMs": 124.8,
+      "reportedStutters": 18,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -42506.8,
+          51.6
+        ],
+        [
+          -33270.1,
+          50.6
+        ],
+        [
+          -28335.4,
+          56.3
+        ],
+        [
+          -14155.7,
+          50.8
+        ],
+        [
+          -11809.6,
+          68.1
+        ],
+        [
+          -2479.1,
+          98.5
+        ],
+        [
+          -2360.1,
+          119
+        ],
+        [
+          -2247.3,
+          112.8
+        ],
+        [
+          -2122.5,
+          124.8
+        ],
+        [
+          -1081.5,
+          62.1
+        ],
+        [
+          -258.2,
+          54.2
+        ],
+        [
+          492.6,
+          53.7
+        ],
+        [
+          1239.7,
+          71.1
+        ],
+        [
+          3190.2,
+          50
+        ],
+        [
+          6703.2,
+          62.8
+        ],
+        [
+          7308.5,
+          99.5
+        ],
+        [
+          15843,
+          77.1
+        ],
+        [
+          16143,
+          64.3
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": -2356,
+        "frame": 131.3,
+        "hooks": 47,
+        "render": 56.4,
+        "stall": 27.8,
+        "layers": "cars:update:27 cars:27 carsUpd:drive:21 controller:foot:6 foot:ground:6 carsUpd:bin:5 rails:5 buildings:3 bld:ovAssemble",
+        "outside": "perf:frameEvidence:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46949,
+        -37295,
+        -25624,
+        -12261,
+        1751,
+        12083,
+        24376,
+        25648
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 0,
+          "nearCpuMsPerSecond": 263.2,
+          "deliveryCpuMsPerSecond": 29.5
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 0,
+          "nearCpuMsPerSecond": 245.9,
+          "deliveryCpuMsPerSecond": 20.2
+        },
+        "later": {
+          "windows": 12,
+          "near12": 0,
+          "nearCpuMsPerSecond": 32.5,
+          "deliveryCpuMsPerSecond": 0.1
+        }
+      },
+      "peakHeapMB": 2739.2,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        1088,
+        1563,
+        2359,
+        2381,
+        2458,
+        null,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        0,
+        0,
+        5655,
+        9617
+      ],
+      "crowns": [
+        5381,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -7419,
+        "lastGroundPublication": 25648,
+        "lastTreeReplacement": 25147,
+        "lastGreeneryReplacement": 30766,
+        "lastBuildingWork": 26880,
+        "quiet": 31493,
+        "buildingsSettled": 27121,
+        "visibleWorkQuiet": 26389,
+        "lastTerrainCheck": 27121,
+        "lastReplacement": 26880,
+        "lastMeshResponse": 14758,
+        "sourcesQuiet": 21915,
+        "lastAssembly": 26880,
+        "lastAllWork": 31493
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 80654,
+        "visibleWorkQuiet": 79922,
+        "lastBuildingWork": 80413,
+        "lastAllWork": 85026
+      },
+      "totalToIdle": {
+        "frames": 5108,
+        "meanMs": 16.64,
+        "p95Ms": 25.9,
+        "p99Ms": 36.1,
+        "atLeast50": 18
+      },
+      "pending": {
+        "meshResponses": 80,
+        "arrivedAtTouchdown": 66,
+        "sourceTilesAtTouchdown": 18,
+        "peakBuckets": 145,
+        "peakReplacements": 2,
+        "withSources": 89,
+        "noAssembly": 39,
+        "unfinishedSourceAndNoAssemblyMs": 9603,
+        "visibleWorkAndNoAssemblyMs": 6133
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 63,
+          "changedChecks": 31,
+          "refreshedTiles": 31,
+          "refreshedFoundations": 268,
+          "verifiedFoundations": 1779,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4982,
+          1547.4
+        ],
+        [
+          "publish",
+          5010,
+          735.9
+        ],
+        [
+          "geometry-triangles",
+          3565,
+          687.7
+        ],
+        [
+          "landmark-attributes",
+          34767,
+          350.8
+        ],
+        [
+          "facade-surface",
+          25648,
+          343.9
+        ],
+        [
+          "landmark-walk-faces",
+          34767,
+          329.9
+        ],
+        [
+          "foundation-skirt-geometry",
+          30186,
+          307.2
+        ],
+        [
+          "geometry-finalize",
+          1979,
+          243.7
+        ],
+        [
+          "landmark-walk-classify",
+          34767,
+          208.9
+        ],
+        [
+          "landmark-project",
+          8179,
+          148.2
+        ],
+        [
+          "base-wall-mesh",
+          1978,
+          115.6
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 55,
+          "idleEntries": 50,
+          "references": 5,
+          "owners": {
+            "mesh": 5
+          },
+          "estimatedCanvasBytes": 15156544,
+          "estimatedTextureBytes": 20208750,
+          "estimatedBytes": 35365294,
+          "pinnedBytes": 3028482,
+          "idleBytes": 32336812,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2586,
+          "evicted": 2531,
+          "hits": 1198,
+          "peakEstimatedBytes": 116943076,
+          "peakIdleBytes": 113914594,
+          "peakPinnedBytes": 30947774
+        },
+        "end": {
+          "entries": 82,
+          "idleEntries": 79,
+          "references": 3,
+          "owners": {
+            "mesh": 3
+          },
+          "estimatedCanvasBytes": 15572544,
+          "estimatedTextureBytes": 20763420,
+          "estimatedBytes": 36335964,
+          "pinnedBytes": 2922678,
+          "idleBytes": 33413286,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 5910,
+          "evicted": 5828,
+          "hits": 1993,
+          "peakEstimatedBytes": 116943076,
+          "peakIdleBytes": 113914594,
+          "peakPinnedBytes": 30947774
+        },
+        "created": 3324,
+        "hits": 795,
+        "evicted": 3297
+      },
+      "atlas": {
+        "sourceReuses": 1668,
+        "entries": 3328,
+        "pagesCreated": 76,
+        "pagesDisposed": 81,
+        "pageUpdates": 1131,
+        "sourcePixels": 96393492,
+        "atlasEntryPixels": 48558664,
+        "peakPinnedBytes": 616562730,
+        "activePages": 50,
+        "pinnedBytes": 489335500
+      }
+    },
+    {
+      "label": "bNativeFc",
+      "build": "changed",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "renderWindows": [
+        [
+          875,
+          47.9,
+          2.4,
+          8.4,
+          10
+        ],
+        [
+          1862.7,
+          55.4,
+          1.3,
+          9.2,
+          7.5
+        ],
+        [
+          3327.6,
+          50,
+          1.6,
+          8.6,
+          9.6
+        ],
+        [
+          4286.4,
+          58,
+          1.1,
+          9.2,
+          6.9
+        ],
+        [
+          5247.1,
+          54.3,
+          0.8,
+          8.5,
+          9
+        ],
+        [
+          6247.8,
+          49.7,
+          0.9,
+          9.7,
+          9.4
+        ],
+        [
+          7227.5,
+          50.3,
+          2.5,
+          11.1,
+          6.2
+        ],
+        [
+          8190.7,
+          44.3,
+          2,
+          10.1,
+          10.3
+        ],
+        [
+          9183.3,
+          49,
+          2,
+          11,
+          7.2
+        ],
+        [
+          10172.2,
+          43,
+          2.6,
+          12.3,
+          8.5
+        ],
+        [
+          11231.8,
+          29.5,
+          3.5,
+          13.3,
+          17
+        ],
+        [
+          12244.6,
+          38.9,
+          2.8,
+          11.4,
+          11.4
+        ],
+        [
+          13226,
+          48.9,
+          1.8,
+          11.7,
+          7
+        ],
+        [
+          14197.1,
+          47.6,
+          1.2,
+          12.2,
+          7.6
+        ],
+        [
+          15152.9,
+          50.5,
+          0.7,
+          11.8,
+          7.2
+        ],
+        [
+          16135.2,
+          55.5,
+          0.8,
+          12.7,
+          4.4
+        ],
+        [
+          17166.6,
+          30.2,
+          1.1,
+          11.5,
+          20.6
+        ],
+        [
+          18201.6,
+          30,
+          2,
+          10.7,
+          20.5
+        ],
+        [
+          19231.7,
+          30.1,
+          1.6,
+          11.1,
+          20.5
+        ],
+        [
+          20236.3,
+          29.9,
+          2,
+          11.8,
+          19.5
+        ],
+        [
+          21299,
+          30.1,
+          1.1,
+          12.9,
+          19.3
+        ],
+        [
+          22360.1,
+          30.1,
+          1.1,
+          11.6,
+          20.5
+        ],
+        [
+          23393.9,
+          30,
+          0.9,
+          11.5,
+          20.8
+        ],
+        [
+          24376.7,
+          27.2,
+          4.5,
+          12.1,
+          20
+        ],
+        [
+          25434.2,
+          30.7,
+          5.5,
+          12.2,
+          14.7
+        ],
+        [
+          26501.9,
+          29.9,
+          6.1,
+          11.4,
+          15.8
+        ],
+        [
+          27562.1,
+          30.1,
+          5.4,
+          10.6,
+          17.3
+        ],
+        [
+          28596,
+          30,
+          5.3,
+          10.6,
+          17.4
+        ],
+        [
+          29659.2,
+          30.1,
+          4.5,
+          10.4,
+          18.3
+        ],
+        [
+          30725,
+          30,
+          0.9,
+          11.2,
+          21.1
+        ],
+        [
+          31791.4,
+          30,
+          0.8,
+          11.6,
+          20.8
+        ],
+        [
+          32794.9,
+          30,
+          0.9,
+          11.6,
+          20.8
+        ],
+        [
+          33823.7,
+          30,
+          0.8,
+          11.7,
+          20.8
+        ],
+        [
+          34858.1,
+          30,
+          0.8,
+          10.9,
+          21.5
+        ],
+        [
+          35863.3,
+          29.9,
+          0.9,
+          12.1,
+          20.3
+        ],
+        [
+          36927.6,
+          30,
+          0.9,
+          13.2,
+          19.2
+        ],
+        [
+          37992.5,
+          30,
+          0.9,
+          13.5,
+          18.7
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 90,
+        "known": 90,
+        "admitted": true,
+        "load1m": [
+          8.63,
+          7.77
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.197,
+        5.449,
+        -531.8
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32254,
+          "count": 2244,
+          "meanMs": 14.37,
+          "p95Ms": 20.4,
+          "p99Ms": 30.7,
+          "resident": 1146
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 36030,
+      "airborneMs": 53697,
+      "turnHeight": 55.4,
+      "turnAtMs": 49392,
+      "requests": {
+        "asset": 107,
+        "replayed": 671,
+        "parts": 71
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 3560,
+        "mean": 15.07,
+        "p50": 14.4,
+        "p95": 21.5,
+        "p99": 32.2,
+        "max": 130.4,
+        "atLeast50": 11,
+        "medianCalls": 410,
+        "medianTriangles": 1468702,
+        "meanRenderMs": 5.48
+      },
+      "horizontalMs": {
+        "frames": 2996,
+        "mean": 14.75,
+        "p50": 14.1,
+        "p95": 21.2,
+        "p99": 30.7,
+        "max": 130.4,
+        "atLeast50": 6,
+        "medianCalls": 390,
+        "medianTriangles": 1428469,
+        "meanRenderMs": 5.25
+      },
+      "landingMs": {
+        "frames": 572,
+        "mean": 21.01,
+        "p50": 19.6,
+        "p95": 29.8,
+        "p99": 51.8,
+        "max": 123.7,
+        "atLeast50": 7,
+        "medianCalls": 833,
+        "medianTriangles": 2811106,
+        "meanRenderMs": 10.13
+      },
+      "idleMs": {
+        "frames": 105,
+        "mean": 33.34,
+        "p50": 33.4,
+        "p95": 36.9,
+        "p99": 38.4,
+        "max": 52.2,
+        "atLeast50": 1,
+        "medianCalls": 1176,
+        "medianTriangles": 4420388,
+        "meanRenderMs": 12.93
+      },
+      "longestIntervalMs": 130.4,
+      "reportedStutters": 18,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -42892.6,
+          52.8
+        ],
+        [
+          -29848.5,
+          64.3
+        ],
+        [
+          -14336.8,
+          53.4
+        ],
+        [
+          -6334.5,
+          101.4
+        ],
+        [
+          -6204.1,
+          130.4
+        ],
+        [
+          -6100.2,
+          103.9
+        ],
+        [
+          -2165.6,
+          65.9
+        ],
+        [
+          -1835.9,
+          54.3
+        ],
+        [
+          -663.1,
+          72.9
+        ],
+        [
+          -337.4,
+          56.5
+        ],
+        [
+          -214.2,
+          60.8
+        ],
+        [
+          3055.7,
+          60.4
+        ],
+        [
+          6118.9,
+          51.8
+        ],
+        [
+          7772.6,
+          65.1
+        ],
+        [
+          7835,
+          62.4
+        ],
+        [
+          9365.7,
+          50.9
+        ],
+        [
+          10672.9,
+          123.7
+        ],
+        [
+          10981.9,
+          105.8
+        ],
+        [
+          16071.6,
+          50.1
+        ],
+        [
+          23683.8,
+          50.8
+        ],
+        [
+          37246,
+          52.2
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": -6333,
+        "frame": 141.9,
+        "hooks": 45,
+        "render": 52.8,
+        "stall": 44,
+        "layers": "cars:update:32 cars:32 carsUpd:drive:27 foot:ground:6 controller:foot:6 roads:ctrAround:5 roads:5 carsUpd:bin:5",
+        "outside": "perf:windowUpdate:25 perf:frameEvidence:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46893,
+        -37450,
+        -26688,
+        -13572,
+        -95,
+        10409,
+        23894,
+        25168
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 0,
+          "nearCpuMsPerSecond": 261.7,
+          "deliveryCpuMsPerSecond": 29.7
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 0,
+          "nearCpuMsPerSecond": 220.6,
+          "deliveryCpuMsPerSecond": 17.3
+        },
+        "later": {
+          "windows": 14,
+          "near12": 0,
+          "nearCpuMsPerSecond": 26.1,
+          "deliveryCpuMsPerSecond": 0.1
+        }
+      },
+      "peakHeapMB": 2646.6,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        1230,
+        1773,
+        2521,
+        2458,
+        2458,
+        null,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        148,
+        148,
+        3808,
+        8437
+      ],
+      "crowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": 630,
+        "lastGroundPublication": 25168,
+        "lastTreeReplacement": 24638,
+        "lastGreeneryReplacement": 32795,
+        "lastBuildingWork": 26502,
+        "quiet": 33824,
+        "buildingsSettled": 27030,
+        "visibleWorkQuiet": 26233,
+        "lastTerrainCheck": 27030,
+        "lastReplacement": 26502,
+        "lastMeshResponse": 12462,
+        "sourcesQuiet": 19232,
+        "lastAssembly": 26502,
+        "lastAllWork": 33824
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 80727,
+        "visibleWorkQuiet": 79930,
+        "lastBuildingWork": 80199,
+        "lastAllWork": 87521
+      },
+      "totalToIdle": {
+        "frames": 4870,
+        "meanMs": 17.97,
+        "p95Ms": 33.9,
+        "p99Ms": 39.6,
+        "atLeast50": 20
+      },
+      "pending": {
+        "meshResponses": 78,
+        "arrivedAtTouchdown": 66,
+        "sourceTilesAtTouchdown": 16,
+        "peakBuckets": 203,
+        "peakReplacements": 2,
+        "withSources": 77,
+        "noAssembly": 31,
+        "unfinishedSourceAndNoAssemblyMs": 7597,
+        "visibleWorkAndNoAssemblyMs": 5459
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 65,
+          "changedChecks": 32,
+          "refreshedTiles": 32,
+          "refreshedFoundations": 283,
+          "verifiedFoundations": 1797,
+          "retainedMixedTiles": 11,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4910,
+          1182.7
+        ],
+        [
+          "publish",
+          4989,
+          709.9
+        ],
+        [
+          "geometry-triangles",
+          3555,
+          680.2
+        ],
+        [
+          "facade-surface",
+          25423,
+          338.1
+        ],
+        [
+          "landmark-attributes",
+          34767,
+          333.2
+        ],
+        [
+          "foundation-skirt-geometry",
+          29898,
+          301.4
+        ],
+        [
+          "landmark-walk-faces",
+          34767,
+          292.9
+        ],
+        [
+          "geometry-finalize",
+          1955,
+          231.4
+        ],
+        [
+          "landmark-walk-classify",
+          34767,
+          202.3
+        ],
+        [
+          "landmark-project",
+          8179,
+          146.1
+        ],
+        [
+          "base-wall-mesh",
+          1954,
+          105.8
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 118,
+          "idleEntries": 113,
+          "references": 5,
+          "owners": {
+            "mesh": 5
+          },
+          "estimatedCanvasBytes": 15647840,
+          "estimatedTextureBytes": 20863832,
+          "estimatedBytes": 36511672,
+          "pinnedBytes": 3028482,
+          "idleBytes": 33483190,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2293,
+          "evicted": 2175,
+          "hits": 1702,
+          "peakEstimatedBytes": 93002547,
+          "peakIdleBytes": 89974065,
+          "peakPinnedBytes": 30947774
+        },
+        "end": {
+          "entries": 132,
+          "idleEntries": 123,
+          "references": 9,
+          "owners": {
+            "mesh": 9
+          },
+          "estimatedCanvasBytes": 17741984,
+          "estimatedTextureBytes": 23656022,
+          "estimatedBytes": 41398006,
+          "pinnedBytes": 8351619,
+          "idleBytes": 33046387,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 4872,
+          "evicted": 4740,
+          "hits": 3816,
+          "peakEstimatedBytes": 93002547,
+          "peakIdleBytes": 89974065,
+          "peakPinnedBytes": 30947774
+        },
+        "created": 2579,
+        "hits": 2114,
+        "evicted": 2565
+      },
+      "atlas": {
+        "sourceReuses": 1649,
+        "entries": 3275,
+        "pagesCreated": 72,
+        "pagesDisposed": 77,
+        "pageUpdates": 1078,
+        "sourcePixels": 94893344,
+        "atlasEntryPixels": 47640368,
+        "peakPinnedBytes": 606776020,
+        "activePages": 49,
+        "pinnedBytes": 479548790
+      }
+    },
+    {
+      "label": "b30Fc",
+      "build": "changed",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 3537,
+        "passes": 3170
+      },
+      "renderWindows": [
+        [
+          270.2,
+          29.9,
+          1.7,
+          6.9,
+          24.6
+        ],
+        [
+          1301.2,
+          30.1,
+          2.4,
+          7.1,
+          23.7
+        ],
+        [
+          2327.2,
+          29.3,
+          2.1,
+          6.8,
+          25.2
+        ],
+        [
+          3335,
+          30.7,
+          1.9,
+          7.1,
+          23.4
+        ],
+        [
+          4369.3,
+          29,
+          1.9,
+          7.5,
+          25.1
+        ],
+        [
+          5399.7,
+          28.3,
+          1.3,
+          7.2,
+          26.7
+        ],
+        [
+          6432.8,
+          29.1,
+          1.1,
+          7.2,
+          26.1
+        ],
+        [
+          7491,
+          30,
+          1.1,
+          7.5,
+          24.7
+        ],
+        [
+          8562.4,
+          29.9,
+          2,
+          8.4,
+          22.8
+        ],
+        [
+          9568.2,
+          29,
+          2,
+          8.7,
+          23.6
+        ],
+        [
+          10596.1,
+          29.1,
+          2.1,
+          8.2,
+          24.1
+        ],
+        [
+          11623.3,
+          30,
+          1.7,
+          7.8,
+          23.8
+        ],
+        [
+          12656.4,
+          30,
+          1.2,
+          8.1,
+          23.9
+        ],
+        [
+          13723.1,
+          30,
+          1.2,
+          8.5,
+          23.6
+        ],
+        [
+          14726.5,
+          30,
+          1.7,
+          8.5,
+          23
+        ],
+        [
+          15734.1,
+          28.1,
+          2.9,
+          8.9,
+          23.7
+        ],
+        [
+          16730.1,
+          30,
+          2.5,
+          9.6,
+          21.2
+        ],
+        [
+          17759.4,
+          30,
+          2.2,
+          9.5,
+          21.6
+        ],
+        [
+          18797.1,
+          30,
+          2,
+          10,
+          21.2
+        ],
+        [
+          19863.7,
+          30.1,
+          1.8,
+          9.9,
+          21.6
+        ],
+        [
+          20898,
+          30,
+          1.1,
+          9.6,
+          22.6
+        ],
+        [
+          21905.8,
+          27.6,
+          1.5,
+          11.9,
+          19.9
+        ],
+        [
+          22960.4,
+          24.6,
+          3,
+          15.4,
+          25.5
+        ],
+        [
+          23965.9,
+          30,
+          2,
+          10.6,
+          20.6
+        ],
+        [
+          25030.6,
+          30,
+          1.6,
+          10.1,
+          21.6
+        ],
+        [
+          26064.4,
+          30,
+          0.8,
+          10.5,
+          21.9
+        ],
+        [
+          27093.2,
+          30,
+          0.9,
+          10,
+          22.4
+        ],
+        [
+          28127.7,
+          30,
+          1,
+          10.7,
+          21.5
+        ],
+        [
+          29159.6,
+          30,
+          2.1,
+          11.6,
+          19.5
+        ],
+        [
+          30191.6,
+          29,
+          1.4,
+          12.1,
+          20.9
+        ],
+        [
+          31184.3,
+          30.1,
+          1,
+          11.3,
+          21
+        ],
+        [
+          32329.4,
+          22.2,
+          3.2,
+          20.9,
+          10.4
+        ],
+        [
+          33327.5,
+          27.8,
+          2.5,
+          12.8,
+          29.8
+        ],
+        [
+          34299.2,
+          30,
+          1,
+          12.1,
+          20.2
+        ],
+        [
+          35365.8,
+          30,
+          0.8,
+          11.4,
+          21.1
+        ],
+        [
+          36398.3,
+          29,
+          0.8,
+          11.3,
+          22.2
+        ],
+        [
+          37431.2,
+          30,
+          1.2,
+          11.7,
+          20.4
+        ],
+        [
+          38473.2,
+          30,
+          4.3,
+          11.7,
+          17.2
+        ],
+        [
+          39496.8,
+          29,
+          5.6,
+          11.9,
+          16.8
+        ],
+        [
+          40500.2,
+          29.6,
+          5.8,
+          10.9,
+          16.9
+        ],
+        [
+          41530.6,
+          29.3,
+          6,
+          11.1,
+          16.9
+        ],
+        [
+          42532,
+          30,
+          6.3,
+          11.2,
+          15.8
+        ],
+        [
+          43594.8,
+          30.1,
+          4.5,
+          11.6,
+          17.1
+        ],
+        [
+          44658.2,
+          30,
+          1.6,
+          11.6,
+          20.2
+        ],
+        [
+          45693.7,
+          30,
+          0.8,
+          11.2,
+          21.3
+        ],
+        [
+          46727.4,
+          30.1,
+          0.7,
+          11.2,
+          21.3
+        ],
+        [
+          47792.6,
+          29.8,
+          0.8,
+          12.1,
+          20.4
+        ],
+        [
+          48825.9,
+          30.1,
+          0.7,
+          11.4,
+          21.1
+        ],
+        [
+          49363.3,
+          30,
+          0.8,
+          11.4,
+          21.1
+        ],
+        [
+          50395.7,
+          30,
+          0.8,
+          11.7,
+          20.8
+        ],
+        [
+          51431,
+          29,
+          0.8,
+          11.1,
+          22.5
+        ],
+        [
+          52462.1,
+          30,
+          0.8,
+          10.9,
+          21.6
+        ],
+        [
+          53527.2,
+          30,
+          0.7,
+          11.2,
+          21.3
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 105,
+        "known": 105,
+        "admitted": true,
+        "load1m": [
+          7.35,
+          5.27
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.259,
+        5.449,
+        -532.302
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32217,
+          "count": 952,
+          "meanMs": 33.88,
+          "p95Ms": 41.3,
+          "p99Ms": 55,
+          "resident": 851
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.5,
+        1.5
+      ],
+      "startDelayMs": 59354,
+      "airborneMs": 53774,
+      "turnHeight": 54.4,
+      "turnAtMs": 49406,
+      "requests": {
+        "asset": 107,
+        "replayed": 641,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1589,
+        "mean": 33.82,
+        "p50": 33.3,
+        "p95": 40.3,
+        "p99": 51.2,
+        "max": 185.7,
+        "atLeast50": 16,
+        "medianCalls": 251,
+        "medianTriangles": 1231547,
+        "meanRenderMs": 4.67
+      },
+      "horizontalMs": {
+        "frames": 1311,
+        "mean": 33.72,
+        "p50": 33.3,
+        "p95": 40.8,
+        "p99": 48.3,
+        "max": 185.7,
+        "atLeast50": 11,
+        "medianCalls": 240,
+        "medianTriangles": 1206661,
+        "meanRenderMs": 4.37
+      },
+      "landingMs": {
+        "frames": 355,
+        "mean": 33.87,
+        "p50": 33.3,
+        "p95": 39.8,
+        "p99": 64.5,
+        "max": 94.7,
+        "atLeast50": 9,
+        "medianCalls": 730,
+        "medianTriangles": 2233575,
+        "meanRenderMs": 7.54
+      },
+      "idleMs": {
+        "frames": 104,
+        "mean": 33.66,
+        "p50": 33.3,
+        "p95": 36.5,
+        "p99": 39.2,
+        "max": 65.8,
+        "atLeast50": 1,
+        "medianCalls": 1158,
+        "medianTriangles": 4428354,
+        "meanRenderMs": 11.21
+      },
+      "longestIntervalMs": 323.5,
+      "reportedStutters": 38,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -49634.7,
+          58.1
+        ],
+        [
+          -44754.6,
+          68.9
+        ],
+        [
+          -40733.9,
+          66.8
+        ],
+        [
+          -40667.1,
+          66.8
+        ],
+        [
+          -38663.3,
+          163.6
+        ],
+        [
+          -38563.4,
+          99.9
+        ],
+        [
+          -30441.1,
+          85
+        ],
+        [
+          -30111.4,
+          185.7
+        ],
+        [
+          -30056.4,
+          55
+        ],
+        [
+          -23553.9,
+          75.1
+        ],
+        [
+          -19795.1,
+          67.4
+        ],
+        [
+          -16351.1,
+          51.2
+        ],
+        [
+          -3711,
+          149.9
+        ],
+        [
+          -3592.2,
+          118.8
+        ],
+        [
+          -3529.9,
+          62.3
+        ],
+        [
+          -2398.4,
+          69.4
+        ],
+        [
+          2327.2,
+          62.9
+        ],
+        [
+          3765,
+          65.1
+        ],
+        [
+          5133,
+          59.2
+        ],
+        [
+          5197.5,
+          64.5
+        ],
+        [
+          5861.2,
+          64.5
+        ],
+        [
+          8562.4,
+          64.5
+        ],
+        [
+          9061.6,
+          94.7
+        ],
+        [
+          9218.2,
+          57.3
+        ],
+        [
+          9568.2,
+          77.7
+        ],
+        [
+          15086,
+          88.6
+        ],
+        [
+          15425,
+          66.8
+        ],
+        [
+          21799.4,
+          138.6
+        ],
+        [
+          21905.8,
+          106.4
+        ],
+        [
+          22032.7,
+          126.9
+        ],
+        [
+          22084.6,
+          51.9
+        ],
+        [
+          29860,
+          65.8
+        ],
+        [
+          32087.4,
+          323.5
+        ],
+        [
+          32205.4,
+          118
+        ],
+        [
+          36137.4,
+          68.1
+        ],
+        [
+          38303,
+          63.9
+        ],
+        [
+          40316.5,
+          52
+        ],
+        [
+          40500.2,
+          69.4
+        ],
+        [
+          51025.4,
+          65.8
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": 31780,
+        "frame": 341,
+        "hooks": 31.8,
+        "render": 240.6,
+        "stall": 68.5,
+        "layers": "streetLamps:21 cars:update:11 cars:11 carsUpd:drive:10",
+        "outside": "perf:windowUpdate:19 perf:frameEvidence:5 q:far-building-packet-upload:5 q:ground-generation:5 decor:trees:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46729,
+        -31868,
+        -14289,
+        773,
+        15981,
+        31184,
+        37695,
+        38976
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 32,
+          "nearCpuMsPerSecond": 193.4,
+          "deliveryCpuMsPerSecond": 19.7
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 10,
+          "nearCpuMsPerSecond": 176.7,
+          "deliveryCpuMsPerSecond": 15.7
+        },
+        "later": {
+          "windows": 29,
+          "near12": 0,
+          "nearCpuMsPerSecond": 90.4,
+          "deliveryCpuMsPerSecond": 4.4
+        }
+      },
+      "peakHeapMB": 2417.5,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        770,
+        884,
+        1360,
+        1847,
+        2112,
+        2458,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        1036,
+        12924,
+        27625,
+        42265
+      ],
+      "crowns": [
+        4748,
+        5507
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5507,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": 2065,
+        "lastGroundPublication": 38976,
+        "lastTreeReplacement": 38205,
+        "lastGreeneryReplacement": 47526,
+        "lastBuildingWork": 44392,
+        "quiet": 48561,
+        "buildingsSettled": 44392,
+        "visibleWorkQuiet": 41268,
+        "lastTerrainCheck": 42265,
+        "lastReplacement": 43062,
+        "lastMeshResponse": 39990,
+        "sourcesQuiet": 42532,
+        "lastAssembly": 44392,
+        "lastAllWork": 48561
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 98166,
+        "visibleWorkQuiet": 95042,
+        "lastBuildingWork": 98166,
+        "lastAllWork": 102335
+      },
+      "totalToIdle": {
+        "frames": 3015,
+        "meanMs": 33.93,
+        "p95Ms": 39.4,
+        "p99Ms": 62.3,
+        "atLeast50": 38
+      },
+      "pending": {
+        "meshResponses": 70,
+        "arrivedAtTouchdown": 46,
+        "sourceTilesAtTouchdown": 28,
+        "peakBuckets": 204,
+        "peakReplacements": 2,
+        "withSources": 165,
+        "noAssembly": 87,
+        "unfinishedSourceAndNoAssemblyMs": 22570,
+        "visibleWorkAndNoAssemblyMs": 13789
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 51,
+          "changedChecks": 18,
+          "refreshedTiles": 18,
+          "refreshedFoundations": 109,
+          "verifiedFoundations": 1420,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4475,
+          970.5
+        ],
+        [
+          "publish",
+          4690,
+          831.4
+        ],
+        [
+          "geometry-triangles",
+          3297,
+          641.4
+        ],
+        [
+          "landmark-walk-classify",
+          34404,
+          425.2
+        ],
+        [
+          "landmark-walk-faces",
+          34404,
+          361.9
+        ],
+        [
+          "landmark-attributes",
+          34404,
+          353.6
+        ],
+        [
+          "facade-surface",
+          23324,
+          331.2
+        ],
+        [
+          "foundation-skirt-geometry",
+          27621,
+          264.2
+        ],
+        [
+          "geometry-finalize",
+          1730,
+          217.9
+        ],
+        [
+          "landmark-project",
+          8092,
+          162.2
+        ],
+        [
+          "facade-describe",
+          5392,
+          96.7
+        ],
+        [
+          "base-wall-mesh",
+          1729,
+          95.1
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 176,
+          "idleEntries": 99,
+          "references": 79,
+          "owners": {
+            "mesh": 79
+          },
+          "estimatedCanvasBytes": 39755872,
+          "estimatedTextureBytes": 53007893,
+          "estimatedBytes": 92763765,
+          "pinnedBytes": 59291259,
+          "idleBytes": 33472506,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2182,
+          "evicted": 2006,
+          "hits": 1880,
+          "peakEstimatedBytes": 119606591,
+          "peakIdleBytes": 105894947,
+          "peakPinnedBytes": 75742131
+        },
+        "end": {
+          "entries": 119,
+          "idleEntries": 118,
+          "references": 1,
+          "owners": {
+            "mesh": 1
+          },
+          "estimatedCanvasBytes": 14339936,
+          "estimatedTextureBytes": 19119955,
+          "estimatedBytes": 33459891,
+          "pinnedBytes": 349440,
+          "idleBytes": 33110451,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 4393,
+          "evicted": 4274,
+          "hits": 3734,
+          "peakEstimatedBytes": 119606591,
+          "peakIdleBytes": 105894947,
+          "peakPinnedBytes": 75742131
+        },
+        "created": 2211,
+        "hits": 1854,
+        "evicted": 2268
+      },
+      "atlas": {
+        "sourceReuses": 1476,
+        "entries": 3013,
+        "pagesCreated": 68,
+        "pagesDisposed": 72,
+        "pageUpdates": 830,
+        "sourcePixels": 89443172,
+        "atlasEntryPixels": 43627880,
+        "peakPinnedBytes": 596989310,
+        "activePages": 51,
+        "pinnedBytes": 499122210
+      }
+    },
+    {
+      "label": "a30Fc",
+      "build": "baseline",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 3294,
+        "passes": 3281
+      },
+      "renderWindows": [
+        [
+          956.8,
+          30,
+          1.6,
+          6.4,
+          25.2
+        ],
+        [
+          1997.3,
+          30,
+          1.6,
+          6.3,
+          25.4
+        ],
+        [
+          2508.3,
+          29.9,
+          2.6,
+          6.1,
+          24.5
+        ],
+        [
+          3544.6,
+          29.9,
+          2.2,
+          6.3,
+          24.9
+        ],
+        [
+          4576.7,
+          29.2,
+          2.1,
+          6.3,
+          26
+        ],
+        [
+          5574.5,
+          29.9,
+          1.9,
+          6.3,
+          25.1
+        ],
+        [
+          6606.4,
+          30,
+          2.2,
+          6.2,
+          24.8
+        ],
+        [
+          7639.4,
+          30,
+          1.8,
+          6.6,
+          24.9
+        ],
+        [
+          8673.3,
+          29.1,
+          1.5,
+          6.6,
+          26.3
+        ],
+        [
+          9722.1,
+          29,
+          1.2,
+          7.2,
+          26
+        ],
+        [
+          10756.1,
+          29,
+          2,
+          6.9,
+          25.5
+        ],
+        [
+          11829.9,
+          30,
+          1.8,
+          6.4,
+          25.1
+        ],
+        [
+          12857,
+          30,
+          1.5,
+          6.7,
+          25.1
+        ],
+        [
+          13956.8,
+          24.2,
+          7,
+          9.8,
+          24.4
+        ],
+        [
+          14960.8,
+          29,
+          2.1,
+          6.6,
+          25.7
+        ],
+        [
+          15997.3,
+          29.1,
+          1.3,
+          6.1,
+          26.9
+        ],
+        [
+          17023.2,
+          30,
+          1,
+          6.2,
+          26.1
+        ],
+        [
+          18065.1,
+          30,
+          1.1,
+          6.3,
+          25.9
+        ],
+        [
+          19099.8,
+          30,
+          1.1,
+          6.3,
+          25.9
+        ],
+        [
+          20134,
+          30,
+          1,
+          6.3,
+          26
+        ],
+        [
+          21156.8,
+          29.9,
+          1.5,
+          6.7,
+          25
+        ],
+        [
+          22196.1,
+          30,
+          2.4,
+          6.9,
+          24
+        ],
+        [
+          23158.7,
+          26.6,
+          4.3,
+          7.3,
+          25.6
+        ],
+        [
+          24162.2,
+          30.4,
+          2.6,
+          7.3,
+          23
+        ],
+        [
+          25229.9,
+          30,
+          1.1,
+          7.3,
+          24.9
+        ],
+        [
+          26227.9,
+          30,
+          1,
+          8,
+          24.3
+        ],
+        [
+          27262.1,
+          30,
+          1,
+          7.8,
+          24.4
+        ],
+        [
+          28291,
+          30,
+          1,
+          7.8,
+          24.5
+        ],
+        [
+          29323.6,
+          30,
+          1.1,
+          8.3,
+          23.8
+        ],
+        [
+          30434.6,
+          29,
+          1.1,
+          7.6,
+          25.7
+        ],
+        [
+          31428,
+          30,
+          1.7,
+          8.2,
+          23.3
+        ],
+        [
+          32457.4,
+          30,
+          1.1,
+          7.7,
+          24.5
+        ],
+        [
+          33495.5,
+          30,
+          0.9,
+          8,
+          24.3
+        ],
+        [
+          34562.6,
+          30,
+          0.9,
+          7.6,
+          24.7
+        ],
+        [
+          35076.8,
+          30,
+          0.9,
+          7.8,
+          24.6
+        ],
+        [
+          36092.1,
+          30,
+          0.9,
+          8,
+          24.4
+        ],
+        [
+          37077.4,
+          26.9,
+          6,
+          8.4,
+          22.3
+        ],
+        [
+          38108.3,
+          26.9,
+          7.2,
+          8.8,
+          21.2
+        ],
+        [
+          39113.8,
+          30,
+          6.4,
+          8.1,
+          18.8
+        ],
+        [
+          40147.5,
+          30,
+          6.8,
+          9,
+          17.4
+        ],
+        [
+          41179.2,
+          28.2,
+          5.7,
+          9.2,
+          20.4
+        ],
+        [
+          42375.7,
+          24.2,
+          9.5,
+          14.3,
+          13.3
+        ],
+        [
+          43420.9,
+          24.8,
+          8.6,
+          11.5,
+          24.9
+        ],
+        [
+          44423.3,
+          30,
+          2.2,
+          9.7,
+          21.3
+        ],
+        [
+          45455.1,
+          30.1,
+          2.5,
+          11.3,
+          19.5
+        ],
+        [
+          46489.3,
+          29.9,
+          3.1,
+          11,
+          19.2
+        ],
+        [
+          47556.4,
+          30,
+          2.5,
+          10.9,
+          19.8
+        ],
+        [
+          48590.7,
+          30,
+          2.5,
+          10.9,
+          19.9
+        ],
+        [
+          49625,
+          30,
+          2.1,
+          10.9,
+          20.3
+        ],
+        [
+          50656.2,
+          30,
+          2.2,
+          11.6,
+          19.5
+        ],
+        [
+          51689.7,
+          30,
+          2.3,
+          11,
+          19.9
+        ],
+        [
+          52755.6,
+          30.1,
+          1.5,
+          11,
+          20.7
+        ],
+        [
+          53787.4,
+          29.9,
+          0.9,
+          10.9,
+          21.5
+        ],
+        [
+          54821.7,
+          30,
+          0.8,
+          10.9,
+          21.6
+        ],
+        [
+          55854.7,
+          30,
+          0.8,
+          11.1,
+          21.3
+        ],
+        [
+          56889.2,
+          30,
+          0.8,
+          10.6,
+          21.9
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 108,
+        "known": 108,
+        "admitted": true,
+        "load1m": [
+          5.57,
+          5.73
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.03
+      },
+      "position": [
+        954.524,
+        5.448,
+        -532.269
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32159,
+          "count": 956,
+          "meanMs": 33.64,
+          "p95Ms": 43.4,
+          "p99Ms": 59.1,
+          "resident": 657
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.3,
+        1.5
+      ],
+      "startDelayMs": 93070,
+      "airborneMs": 53532,
+      "turnHeight": 56.3,
+      "turnAtMs": 49020,
+      "requests": {
+        "asset": 107,
+        "replayed": 627,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1590,
+        "mean": 33.64,
+        "p50": 33.3,
+        "p95": 43,
+        "p99": 51.7,
+        "max": 143.4,
+        "atLeast50": 33,
+        "medianCalls": 181,
+        "medianTriangles": 1057582,
+        "meanRenderMs": 4.17
+      },
+      "horizontalMs": {
+        "frames": 1299,
+        "mean": 33.71,
+        "p50": 33.3,
+        "p95": 43.8,
+        "p99": 63.6,
+        "max": 143.4,
+        "atLeast50": 30,
+        "medianCalls": 177,
+        "medianTriangles": 995668,
+        "meanRenderMs": 3.93
+      },
+      "landingMs": {
+        "frames": 357,
+        "mean": 33.72,
+        "p50": 33.4,
+        "p95": 43.6,
+        "p99": 51.8,
+        "max": 74,
+        "atLeast50": 8,
+        "medianCalls": 694,
+        "medianTriangles": 2040713,
+        "meanRenderMs": 6.46
+      },
+      "idleMs": {
+        "frames": 106,
+        "mean": 33.32,
+        "p50": 33.1,
+        "p95": 35.1,
+        "p99": 50,
+        "max": 50.3,
+        "atLeast50": 2,
+        "medianCalls": 1148,
+        "medianTriangles": 4460813,
+        "meanRenderMs": 10.86
+      },
+      "longestIntervalMs": 208.2,
+      "reportedStutters": 40,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -52480.5,
+          51.6
+        ],
+        [
+          -51480.6,
+          51.5
+        ],
+        [
+          -49446.5,
+          51.7
+        ],
+        [
+          -47413.9,
+          50.7
+        ],
+        [
+          -44553.5,
+          143.4
+        ],
+        [
+          -44469.6,
+          83.9
+        ],
+        [
+          -44313.7,
+          51.6
+        ],
+        [
+          -43314.8,
+          50.2
+        ],
+        [
+          -42313.7,
+          51.2
+        ],
+        [
+          -40993.6,
+          63.6
+        ],
+        [
+          -39327.4,
+          71.8
+        ],
+        [
+          -39214.6,
+          51.3
+        ],
+        [
+          -38214.5,
+          51.2
+        ],
+        [
+          -37181,
+          50.9
+        ],
+        [
+          -30020.3,
+          78.7
+        ],
+        [
+          -29015.2,
+          50.6
+        ],
+        [
+          -28397.6,
+          67.5
+        ],
+        [
+          -28195.1,
+          70.2
+        ],
+        [
+          -27041.8,
+          59.1
+        ],
+        [
+          -23468.7,
+          66.5
+        ],
+        [
+          -19823.8,
+          50.3
+        ],
+        [
+          -16913,
+          64.4
+        ],
+        [
+          -15968.5,
+          72
+        ],
+        [
+          -15698,
+          52.7
+        ],
+        [
+          -11858.1,
+          111.3
+        ],
+        [
+          -11723,
+          135.1
+        ],
+        [
+          -9812.3,
+          66.8
+        ],
+        [
+          -9628.9,
+          51.3
+        ],
+        [
+          -9028.5,
+          50.4
+        ],
+        [
+          -8629.5,
+          50.1
+        ],
+        [
+          -7628.7,
+          50.1
+        ],
+        [
+          -6596.7,
+          50.3
+        ],
+        [
+          -4561.6,
+          50.3
+        ],
+        [
+          4230,
+          74
+        ],
+        [
+          5772.7,
+          50.6
+        ],
+        [
+          7639.4,
+          50.3
+        ],
+        [
+          7872.9,
+          50.1
+        ],
+        [
+          8091.3,
+          68.6
+        ],
+        [
+          9557.2,
+          66.2
+        ],
+        [
+          9673.7,
+          50.5
+        ],
+        [
+          10673.2,
+          51.8
+        ],
+        [
+          12706.8,
+          50.3
+        ],
+        [
+          13065.7,
+          141.9
+        ],
+        [
+          13168.8,
+          103.1
+        ],
+        [
+          13252.9,
+          84.1
+        ],
+        [
+          13739.9,
+          50.4
+        ],
+        [
+          14535.5,
+          70.2
+        ],
+        [
+          14960.8,
+          65.2
+        ],
+        [
+          17806,
+          50.1
+        ],
+        [
+          20840,
+          50
+        ],
+        [
+          22042.4,
+          86.7
+        ],
+        [
+          22350.7,
+          59.2
+        ],
+        [
+          22513.9,
+          71.8
+        ],
+        [
+          22854.7,
+          55.7
+        ],
+        [
+          28940.2,
+          50
+        ],
+        [
+          29891,
+          66.3
+        ],
+        [
+          29943.4,
+          52.4
+        ],
+        [
+          36073.9,
+          50
+        ],
+        [
+          37077.4,
+          109.5
+        ],
+        [
+          37362.1,
+          88.7
+        ],
+        [
+          37442.7,
+          80.6
+        ],
+        [
+          39113.8,
+          51.2
+        ],
+        [
+          40147.5,
+          50.4
+        ],
+        [
+          40857.4,
+          60.7
+        ],
+        [
+          40923.7,
+          66.3
+        ],
+        [
+          41179.2,
+          55.3
+        ],
+        [
+          41918.1,
+          55
+        ],
+        [
+          42167.5,
+          128.8
+        ],
+        [
+          42375.7,
+          208.2
+        ],
+        [
+          42545,
+          169.3
+        ],
+        [
+          43342.7,
+          53.2
+        ],
+        [
+          44374.4,
+          50.9
+        ],
+        [
+          45405.7,
+          50.1
+        ],
+        [
+          46783.4,
+          60.9
+        ],
+        [
+          47442.5,
+          52.8
+        ],
+        [
+          48474.5,
+          52
+        ],
+        [
+          49475.3,
+          53.1
+        ],
+        [
+          50515.2,
+          58.2
+        ],
+        [
+          53539.3,
+          51.1
+        ],
+        [
+          54572.5,
+          50
+        ],
+        [
+          55604.7,
+          50.3
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": 42184,
+        "frame": 241.4,
+        "hooks": 52.1,
+        "render": 79.3,
+        "stall": 109.9,
+        "layers": "buildings:30 bld:ovAssemble:copy-position:30 bld:ovAssemble:30 buildings:aggregate:30 cars:update:16 cars:16 carsUpd:dri",
+        "outside": "perf:windowUpdate:55 q:buildings:16 perf:frameEvidence:5 decor:greenery:receiver-marking-project:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46127,
+        -29015,
+        -6880,
+        10492,
+        22686,
+        30690,
+        36578,
+        38360
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 43,
+          "near12": 36,
+          "nearCpuMsPerSecond": 178.6,
+          "deliveryCpuMsPerSecond": 17.2
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 10,
+          "nearCpuMsPerSecond": 186.4,
+          "deliveryCpuMsPerSecond": 18.2
+        },
+        "later": {
+          "windows": 33,
+          "near12": 1,
+          "nearCpuMsPerSecond": 121.6,
+          "deliveryCpuMsPerSecond": 4.8
+        }
+      },
+      "peakHeapMB": 2289.6,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        486,
+        280,
+        648,
+        1039,
+        1335,
+        1960,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        19622,
+        38864,
+        45693,
+        50657
+      ],
+      "crowns": [
+        5380,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -5541,
+        "lastGroundPublication": 38360,
+        "lastTreeReplacement": 37602,
+        "lastGreeneryReplacement": 47026,
+        "lastBuildingWork": 52489,
+        "quiet": 52489,
+        "buildingsSettled": 52489,
+        "visibleWorkQuiet": 47291,
+        "lastTerrainCheck": 47026,
+        "lastReplacement": 49124,
+        "lastMeshResponse": 50519,
+        "sourcesQuiet": 51191,
+        "lastAssembly": 52489,
+        "lastAllWork": 52489
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 106021,
+        "visibleWorkQuiet": 100823,
+        "lastBuildingWork": 106021,
+        "lastAllWork": 106021
+      },
+      "totalToIdle": {
+        "frames": 3129,
+        "meanMs": 33.87,
+        "p95Ms": 43.4,
+        "p99Ms": 60.9,
+        "atLeast50": 78
+      },
+      "pending": {
+        "meshResponses": 67,
+        "arrivedAtTouchdown": 27,
+        "sourceTilesAtTouchdown": 44,
+        "peakBuckets": 143,
+        "peakReplacements": 2,
+        "withSources": 197,
+        "noAssembly": 101,
+        "unfinishedSourceAndNoAssemblyMs": 26107,
+        "visibleWorkAndNoAssemblyMs": 26107
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 37,
+          "changedChecks": 12,
+          "refreshedTiles": 11,
+          "refreshedFoundations": 109,
+          "verifiedFoundations": 1017,
+          "retainedMixedTiles": 10,
+          "mixedSharedChanges": 1
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4229,
+          1207.3
+        ],
+        [
+          "publish",
+          4532,
+          806.7
+        ],
+        [
+          "geometry-triangles",
+          3020,
+          637.9
+        ],
+        [
+          "landmark-walk-classify",
+          33347,
+          420.4
+        ],
+        [
+          "landmark-walk-faces",
+          33347,
+          359.8
+        ],
+        [
+          "facade-surface",
+          21755,
+          355.7
+        ],
+        [
+          "landmark-attributes",
+          33347,
+          334.9
+        ],
+        [
+          "foundation-skirt-geometry",
+          26079,
+          309.1
+        ],
+        [
+          "geometry-finalize",
+          1618,
+          226.4
+        ],
+        [
+          "landmark-project",
+          7841,
+          150.3
+        ],
+        [
+          "base-wall-mesh",
+          1617,
+          91.8
+        ],
+        [
+          "facade-describe",
+          4961,
+          88
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 147,
+          "idleEntries": 54,
+          "references": 98,
+          "owners": {
+            "mesh": 98
+          },
+          "estimatedCanvasBytes": 47017984,
+          "estimatedTextureBytes": 62690700,
+          "estimatedBytes": 109708684,
+          "pinnedBytes": 76219692,
+          "idleBytes": 33488992,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2224,
+          "evicted": 2077,
+          "hits": 760,
+          "peakEstimatedBytes": 124736540,
+          "peakIdleBytes": 92839444,
+          "peakPinnedBytes": 76673964
+        },
+        "end": {
+          "entries": 68,
+          "idleEntries": 66,
+          "references": 2,
+          "owners": {
+            "mesh": 2
+          },
+          "estimatedCanvasBytes": 14478880,
+          "estimatedTextureBytes": 19305197,
+          "estimatedBytes": 33784077,
+          "pinnedBytes": 832832,
+          "idleBytes": 32951245,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 5121,
+          "evicted": 5053,
+          "hits": 1550,
+          "peakEstimatedBytes": 129282185,
+          "peakIdleBytes": 92839444,
+          "peakPinnedBytes": 90361340
+        },
+        "created": 2897,
+        "hits": 790,
+        "evicted": 2976
+      },
+      "atlas": {
+        "sourceReuses": 1285,
+        "entries": 2961,
+        "pagesCreated": 64,
+        "pagesDisposed": 72,
+        "pageUpdates": 841,
+        "sourcePixels": 89414884,
+        "atlasEntryPixels": 43073296,
+        "peakPinnedBytes": 606776020,
+        "activePages": 49,
+        "pinnedBytes": 479548790
+      }
+    },
+    {
+      "label": "bNativeFcRepeat",
+      "build": "changed",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "renderWindows": [
+        [
+          627.2,
+          30,
+          2.8,
+          6.9,
+          23.4
+        ],
+        [
+          1656.4,
+          30.1,
+          2.1,
+          7.2,
+          23.8
+        ],
+        [
+          2656.5,
+          29.9,
+          2.2,
+          7.6,
+          23.5
+        ],
+        [
+          3738.2,
+          30.1,
+          2.3,
+          7.8,
+          23.2
+        ],
+        [
+          4754.8,
+          29.1,
+          1.4,
+          7.1,
+          25.8
+        ],
+        [
+          5750.7,
+          30.1,
+          1.3,
+          7.9,
+          23.9
+        ],
+        [
+          6782,
+          30,
+          2.7,
+          6.9,
+          23.7
+        ],
+        [
+          7855.3,
+          30.1,
+          2,
+          6.7,
+          24.6
+        ],
+        [
+          8883.7,
+          30,
+          1.9,
+          7.1,
+          24.3
+        ],
+        [
+          9958.2,
+          23.7,
+          6.7,
+          11.1,
+          23.9
+        ],
+        [
+          10991.2,
+          30.3,
+          1.1,
+          6.6,
+          25.5
+        ],
+        [
+          12026.4,
+          30,
+          1.1,
+          6.3,
+          25.9
+        ],
+        [
+          13018.1,
+          30,
+          1.1,
+          6.2,
+          25.9
+        ],
+        [
+          14020.6,
+          30,
+          1.1,
+          6.9,
+          25.2
+        ],
+        [
+          15026.5,
+          29.9,
+          1.9,
+          6.6,
+          24.7
+        ],
+        [
+          16060.9,
+          29.1,
+          1.9,
+          6.7,
+          25.8
+        ],
+        [
+          17090.2,
+          30,
+          1.8,
+          7.1,
+          24.4
+        ],
+        [
+          18119.6,
+          30,
+          1,
+          7.2,
+          25.1
+        ],
+        [
+          19186.9,
+          30,
+          1,
+          7.4,
+          24.9
+        ],
+        [
+          20232.7,
+          29.9,
+          1.8,
+          7.4,
+          24
+        ],
+        [
+          21284.6,
+          29.1,
+          3,
+          7.3,
+          24.1
+        ],
+        [
+          22316.6,
+          29.4,
+          2.8,
+          7.3,
+          23.7
+        ],
+        [
+          23324.5,
+          29.6,
+          3.8,
+          8.2,
+          21.8
+        ],
+        [
+          24354.5,
+          30,
+          2.3,
+          9,
+          21.9
+        ],
+        [
+          25417.4,
+          30.1,
+          1.4,
+          8.1,
+          23.7
+        ],
+        [
+          26422.2,
+          30,
+          0.8,
+          8.4,
+          24.1
+        ],
+        [
+          27455.1,
+          30,
+          0.8,
+          8.3,
+          24.2
+        ],
+        [
+          28484.6,
+          30,
+          1,
+          8.8,
+          23.5
+        ],
+        [
+          29029.7,
+          30.1,
+          2,
+          9.4,
+          21.7
+        ],
+        [
+          30188.3,
+          19.4,
+          3,
+          12.2,
+          36.2
+        ],
+        [
+          31215.8,
+          30,
+          2.7,
+          9.7,
+          20.8
+        ],
+        [
+          32248.6,
+          29.9,
+          2.4,
+          9.5,
+          21.4
+        ],
+        [
+          33281.6,
+          30,
+          2.1,
+          9.5,
+          21.7
+        ],
+        [
+          34279,
+          30,
+          0.9,
+          9.7,
+          22.6
+        ],
+        [
+          35314.3,
+          30,
+          0.8,
+          9.2,
+          23.3
+        ],
+        [
+          36374.2,
+          30.1,
+          0.8,
+          9.5,
+          22.9
+        ],
+        [
+          37418.3,
+          29.9,
+          3.9,
+          9.6,
+          19.8
+        ],
+        [
+          38480.4,
+          29.9,
+          5.5,
+          9.7,
+          18.1
+        ],
+        [
+          39511.7,
+          30,
+          5.5,
+          10,
+          17.7
+        ],
+        [
+          40516.1,
+          29.9,
+          5.2,
+          9.3,
+          18.7
+        ],
+        [
+          41548.4,
+          30,
+          7.2,
+          10,
+          16.1
+        ],
+        [
+          42577.3,
+          29.7,
+          6.6,
+          10.1,
+          17
+        ],
+        [
+          43610.6,
+          30.4,
+          2.6,
+          11.6,
+          18.7
+        ],
+        [
+          44645.6,
+          30,
+          2.4,
+          12.3,
+          18.6
+        ],
+        [
+          45679,
+          30,
+          1.6,
+          11.5,
+          20.2
+        ],
+        [
+          46707.7,
+          29.9,
+          2.2,
+          11.7,
+          19.3
+        ],
+        [
+          47709.4,
+          29.4,
+          1.9,
+          11.4,
+          20.7
+        ],
+        [
+          48742.4,
+          30.7,
+          1.4,
+          11.9,
+          19.3
+        ],
+        [
+          49808.9,
+          30.1,
+          1.9,
+          11.3,
+          20
+        ],
+        [
+          50876.1,
+          30,
+          1.1,
+          10.5,
+          21.7
+        ],
+        [
+          51942,
+          30,
+          0.7,
+          10.6,
+          21.9
+        ],
+        [
+          53010.7,
+          30,
+          0.7,
+          10.9,
+          21.7
+        ],
+        [
+          53558.9,
+          30,
+          0.7,
+          11.5,
+          21
+        ],
+        [
+          54592.5,
+          30,
+          0.7,
+          11.3,
+          21.2
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 110,
+        "known": 110,
+        "admitted": true,
+        "load1m": [
+          9.63,
+          9.29
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.03
+      },
+      "position": [
+        954.068,
+        5.449,
+        -532.423
+      ],
+      "movement": {
+        "pauses": [
+          [
+            41669,
+            790,
+            -441,
+            2036
+          ]
+        ],
+        "untilX700": {
+          "elapsedMs": 32407,
+          "count": 963,
+          "meanMs": 33.66,
+          "p95Ms": 42.6,
+          "p99Ms": 54.4,
+          "resident": 756
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.2,
+        1.5
+      ],
+      "startDelayMs": 90397,
+      "airborneMs": 57772,
+      "turnHeight": 64.5,
+      "turnAtMs": 51438,
+      "requests": {
+        "asset": 107,
+        "replayed": 629,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1716,
+        "mean": 33.65,
+        "p50": 33.4,
+        "p95": 42.8,
+        "p99": 53.5,
+        "max": 174.1,
+        "atLeast50": 27,
+        "medianCalls": 209,
+        "medianTriangles": 1081469,
+        "meanRenderMs": 4.54
+      },
+      "horizontalMs": {
+        "frames": 1376,
+        "mean": 33.58,
+        "p50": 33.4,
+        "p95": 42.9,
+        "p99": 54.1,
+        "max": 165.5,
+        "atLeast50": 23,
+        "medianCalls": 204,
+        "medianTriangles": 1036998,
+        "meanRenderMs": 4.09
+      },
+      "landingMs": {
+        "frames": 354,
+        "mean": 33.98,
+        "p50": 33.5,
+        "p95": 41.9,
+        "p99": 57.2,
+        "max": 160.4,
+        "atLeast50": 7,
+        "medianCalls": 802,
+        "medianTriangles": 2213323,
+        "meanRenderMs": 7.53
+      },
+      "idleMs": {
+        "frames": 105,
+        "mean": 33.38,
+        "p50": 33.3,
+        "p95": 35.1,
+        "p99": 50.1,
+        "max": 50.5,
+        "atLeast50": 2,
+        "medianCalls": 1137,
+        "medianTriangles": 4452709,
+        "meanRenderMs": 11.08
+      },
+      "longestIntervalMs": 309.7,
+      "reportedStutters": 24,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -55690.8,
+          50.3
+        ],
+        [
+          -53625.2,
+          50.4
+        ],
+        [
+          -51539.7,
+          165.5
+        ],
+        [
+          -51485.3,
+          54.4
+        ],
+        [
+          -49515.8,
+          58.2
+        ],
+        [
+          -47490,
+          50.3
+        ],
+        [
+          -44101.6,
+          63.1
+        ],
+        [
+          -43421.4,
+          51
+        ],
+        [
+          -36254.8,
+          53.9
+        ],
+        [
+          -35220.6,
+          55
+        ],
+        [
+          -35046.5,
+          57.1
+        ],
+        [
+          -34780.4,
+          159.5
+        ],
+        [
+          -34699.1,
+          81.3
+        ],
+        [
+          -32155.6,
+          51.5
+        ],
+        [
+          -28083.2,
+          57.8
+        ],
+        [
+          -24020.1,
+          50.6
+        ],
+        [
+          -22881.8,
+          55.3
+        ],
+        [
+          -19751.1,
+          52.4
+        ],
+        [
+          -16553.7,
+          54.5
+        ],
+        [
+          -15847.8,
+          54.1
+        ],
+        [
+          -15217.6,
+          69.1
+        ],
+        [
+          -14232.9,
+          61.3
+        ],
+        [
+          -11784,
+          53.5
+        ],
+        [
+          -9727.2,
+          51.3
+        ],
+        [
+          -8693.7,
+          50
+        ],
+        [
+          -4264.7,
+          174.1
+        ],
+        [
+          -4146.4,
+          118.3
+        ],
+        [
+          2573.3,
+          51.5
+        ],
+        [
+          3738.2,
+          79.9
+        ],
+        [
+          6667.6,
+          52.3
+        ],
+        [
+          9215.8,
+          132.3
+        ],
+        [
+          9376.2,
+          160.4
+        ],
+        [
+          9568,
+          51.2
+        ],
+        [
+          9709.3,
+          57.2
+        ],
+        [
+          15246.7,
+          52.1
+        ],
+        [
+          15411.8,
+          86.1
+        ],
+        [
+          20232.7,
+          50.6
+        ],
+        [
+          20494.2,
+          73.7
+        ],
+        [
+          29428.6,
+          83.5
+        ],
+        [
+          29596,
+          118.7
+        ],
+        [
+          29905.7,
+          309.7
+        ],
+        [
+          30059.3,
+          50
+        ],
+        [
+          38229.8,
+          50.9
+        ],
+        [
+          40263.2,
+          51.8
+        ],
+        [
+          41296.9,
+          50.1
+        ],
+        [
+          42339.8,
+          59.4
+        ],
+        [
+          43196.4,
+          53.7
+        ],
+        [
+          43375.5,
+          65.5
+        ],
+        [
+          43840.6,
+          63.3
+        ],
+        [
+          44394.2,
+          51.1
+        ],
+        [
+          45394.8,
+          51.5
+        ],
+        [
+          46406.6,
+          58.6
+        ],
+        [
+          47377.5,
+          66.8
+        ],
+        [
+          48428,
+          50
+        ],
+        [
+          49466.6,
+          58
+        ],
+        [
+          51524.9,
+          51
+        ],
+        [
+          52526.3,
+          50.5
+        ],
+        [
+          54592.5,
+          50.1
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": 29501,
+        "frame": 392.6,
+        "hooks": 16.3,
+        "render": 67.8,
+        "stall": 308.4,
+        "layers": "cars:update:16 cars:16 carsUpd:drive:16",
+        "outside": "perf:frameEvidence:10 q:tile-delivery:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -50268,
+        -34273,
+        -13091,
+        6254,
+        21808,
+        30694,
+        36889,
+        38230
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 46,
+          "near12": 39,
+          "nearCpuMsPerSecond": 179.8,
+          "deliveryCpuMsPerSecond": 18.8
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 13,
+          "nearCpuMsPerSecond": 177.5,
+          "deliveryCpuMsPerSecond": 16.8
+        },
+        "later": {
+          "windows": 31,
+          "near12": 1,
+          "nearCpuMsPerSecond": 115.8,
+          "deliveryCpuMsPerSecond": 5.2
+        }
+      },
+      "peakHeapMB": 2453.2,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        620,
+        537,
+        759,
+        1306,
+        1593,
+        2065,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        15299,
+        28485,
+        44646,
+        48743
+      ],
+      "crowns": [
+        5376,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -7936,
+        "lastGroundPublication": 38230,
+        "lastTreeReplacement": 37419,
+        "lastGreeneryReplacement": 46946,
+        "lastBuildingWork": 50075,
+        "quiet": 50075,
+        "buildingsSettled": 50075,
+        "visibleWorkQuiet": 42578,
+        "lastTerrainCheck": 39012,
+        "lastReplacement": 40781,
+        "lastMeshResponse": 48655,
+        "sourcesQuiet": 49012,
+        "lastAssembly": 50075,
+        "lastAllWork": 50075
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 107847,
+        "visibleWorkQuiet": 100350,
+        "lastBuildingWork": 107847,
+        "lastAllWork": 107847
+      },
+      "totalToIdle": {
+        "frames": 3198,
+        "meanMs": 33.71,
+        "p95Ms": 42.4,
+        "p99Ms": 53.9,
+        "atLeast50": 55
+      },
+      "pending": {
+        "meshResponses": 68,
+        "arrivedAtTouchdown": 27,
+        "sourceTilesAtTouchdown": 45,
+        "peakBuckets": 194,
+        "peakReplacements": 2,
+        "withSources": 189,
+        "noAssembly": 89,
+        "unfinishedSourceAndNoAssemblyMs": 22783,
+        "visibleWorkAndNoAssemblyMs": 21271
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 38,
+          "changedChecks": 13,
+          "refreshedTiles": 13,
+          "refreshedFoundations": 76,
+          "verifiedFoundations": 1047,
+          "retainedMixedTiles": 13,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4446,
+          958.7
+        ],
+        [
+          "publish",
+          4671,
+          846.4
+        ],
+        [
+          "geometry-triangles",
+          3465,
+          748.2
+        ],
+        [
+          "landmark-walk-classify",
+          34767,
+          422
+        ],
+        [
+          "landmark-walk-faces",
+          34767,
+          383
+        ],
+        [
+          "facade-surface",
+          23833,
+          369.9
+        ],
+        [
+          "landmark-attributes",
+          34767,
+          351.5
+        ],
+        [
+          "foundation-skirt-geometry",
+          27840,
+          339
+        ],
+        [
+          "geometry-finalize",
+          1699,
+          235.1
+        ],
+        [
+          "landmark-project",
+          8179,
+          158.9
+        ],
+        [
+          "facade-describe",
+          5658,
+          108.9
+        ],
+        [
+          "base-wall-mesh",
+          1698,
+          95.1
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 179,
+          "idleEntries": 102,
+          "references": 79,
+          "owners": {
+            "mesh": 79
+          },
+          "estimatedCanvasBytes": 39760032,
+          "estimatedTextureBytes": 53013441,
+          "estimatedBytes": 92773473,
+          "pinnedBytes": 59291259,
+          "idleBytes": 33482214,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2099,
+          "evicted": 1920,
+          "hits": 1382,
+          "peakEstimatedBytes": 119978333,
+          "peakIdleBytes": 72619496,
+          "peakPinnedBytes": 64732814
+        },
+        "end": {
+          "entries": 121,
+          "idleEntries": 120,
+          "references": 1,
+          "owners": {
+            "mesh": 1
+          },
+          "estimatedCanvasBytes": 14332448,
+          "estimatedTextureBytes": 19109970,
+          "estimatedBytes": 33442418,
+          "pinnedBytes": 349440,
+          "idleBytes": 33092978,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 4350,
+          "evicted": 4229,
+          "hits": 3482,
+          "peakEstimatedBytes": 119978333,
+          "peakIdleBytes": 72619496,
+          "peakPinnedBytes": 72437973
+        },
+        "created": 2251,
+        "hits": 2100,
+        "evicted": 2309
+      },
+      "atlas": {
+        "sourceReuses": 1487,
+        "entries": 2973,
+        "pagesCreated": 67,
+        "pagesDisposed": 73,
+        "pageUpdates": 809,
+        "sourcePixels": 89602656,
+        "atlasEntryPixels": 43173256,
+        "peakPinnedBytes": 606776020,
+        "activePages": 50,
+        "pinnedBytes": 489335500
+      }
+    },
+    {
+      "label": "aNativeFcRepeat",
+      "build": "baseline",
+      "cap": null,
+      "gateCounters": {
+        "active": false,
+        "display": 0,
+        "passes": 0
+      },
+      "renderWindows": [
+        [
+          896.9,
+          30,
+          2.9,
+          6.8,
+          23.5
+        ],
+        [
+          1956.4,
+          30,
+          1.9,
+          6.6,
+          24.7
+        ],
+        [
+          2990.9,
+          30,
+          1.7,
+          6.5,
+          25.1
+        ],
+        [
+          3958.6,
+          30,
+          2.6,
+          7,
+          23.6
+        ],
+        [
+          4957.2,
+          30,
+          2,
+          7.4,
+          23.9
+        ],
+        [
+          5954.3,
+          30,
+          2,
+          7.2,
+          24
+        ],
+        [
+          6997,
+          30,
+          1.1,
+          7.4,
+          24.8
+        ],
+        [
+          8025.6,
+          30,
+          2.1,
+          6.8,
+          24.3
+        ],
+        [
+          9020.3,
+          30,
+          1.7,
+          6.5,
+          25.1
+        ],
+        [
+          10053.2,
+          30,
+          2.2,
+          6.6,
+          24.5
+        ],
+        [
+          11096.5,
+          30,
+          1.1,
+          6.2,
+          26
+        ],
+        [
+          12129.5,
+          24.2,
+          5.6,
+          10.2,
+          25.4
+        ],
+        [
+          13185.6,
+          30,
+          1.5,
+          6.2,
+          25.5
+        ],
+        [
+          14243.7,
+          30,
+          1,
+          6.9,
+          25.4
+        ],
+        [
+          15261.2,
+          29,
+          1,
+          6.6,
+          26.8
+        ],
+        [
+          16262.8,
+          30,
+          1,
+          6.3,
+          26
+        ],
+        [
+          17261.6,
+          30,
+          0.9,
+          6.3,
+          26
+        ],
+        [
+          18256.5,
+          30,
+          1,
+          6.5,
+          25.8
+        ],
+        [
+          19289.2,
+          30,
+          1.1,
+          6.8,
+          25.3
+        ],
+        [
+          20326.7,
+          30,
+          1.1,
+          6.6,
+          25.6
+        ],
+        [
+          21355.7,
+          30,
+          3,
+          6.7,
+          23.5
+        ],
+        [
+          22353.6,
+          28.5,
+          3.3,
+          7,
+          24.6
+        ],
+        [
+          23388.8,
+          29.7,
+          2.6,
+          7.4,
+          23.8
+        ],
+        [
+          24409.7,
+          30.1,
+          1.8,
+          8.3,
+          23
+        ],
+        [
+          25449.2,
+          30,
+          0.8,
+          7.9,
+          24.5
+        ],
+        [
+          26515.2,
+          30,
+          0.8,
+          7.5,
+          24.9
+        ],
+        [
+          27581.2,
+          30,
+          0.8,
+          7.3,
+          25.2
+        ],
+        [
+          28128.1,
+          30,
+          0.8,
+          7.5,
+          25
+        ],
+        [
+          29160.4,
+          30,
+          0.8,
+          8.1,
+          24.3
+        ],
+        [
+          30194.7,
+          30,
+          0.8,
+          7.9,
+          24.6
+        ],
+        [
+          31715.4,
+          30,
+          0.7,
+          7.6,
+          25
+        ],
+        [
+          32259,
+          30,
+          0.7,
+          7.5,
+          25.1
+        ],
+        [
+          33260,
+          30,
+          0.7,
+          7.7,
+          24.9
+        ],
+        [
+          34293.2,
+          30,
+          0.7,
+          7.6,
+          24.9
+        ],
+        [
+          35350.6,
+          25,
+          3.2,
+          13.7,
+          23.1
+        ],
+        [
+          36415.4,
+          30,
+          0.9,
+          7.8,
+          24.5
+        ],
+        [
+          37426.7,
+          30,
+          2.5,
+          8.1,
+          22.7
+        ],
+        [
+          38435.4,
+          28.4,
+          5.6,
+          8.8,
+          20.4
+        ],
+        [
+          39498.4,
+          30.2,
+          7.4,
+          9.4,
+          16.3
+        ],
+        [
+          40564.9,
+          30,
+          6.4,
+          8.5,
+          18.3
+        ],
+        [
+          41597.7,
+          30,
+          6.8,
+          9,
+          17.5
+        ],
+        [
+          42663.5,
+          29.9,
+          6.3,
+          8.9,
+          18
+        ],
+        [
+          43697,
+          30,
+          6.9,
+          10.1,
+          16.2
+        ],
+        [
+          44726.2,
+          30.2,
+          3.1,
+          10,
+          20.1
+        ],
+        [
+          45727.3,
+          30,
+          2.1,
+          10,
+          21.1
+        ],
+        [
+          46788.9,
+          30,
+          2.4,
+          10.6,
+          20.2
+        ],
+        [
+          47822.5,
+          30.1,
+          1.7,
+          11.3,
+          20.3
+        ],
+        [
+          48876.6,
+          29.9,
+          1.8,
+          10.8,
+          20.7
+        ],
+        [
+          49956.2,
+          21,
+          6.6,
+          18.8,
+          22.1
+        ],
+        [
+          50511.7,
+          30,
+          1.8,
+          10.9,
+          20.6
+        ],
+        [
+          51513.7,
+          29.8,
+          1.8,
+          12.8,
+          18.6
+        ],
+        [
+          52538.6,
+          30.2,
+          2.1,
+          12.9,
+          18.2
+        ],
+        [
+          53563,
+          29.9,
+          0.9,
+          13.3,
+          19.1
+        ],
+        [
+          54620.5,
+          30.1,
+          0.9,
+          12.9,
+          19.5
+        ],
+        [
+          55686.5,
+          30,
+          0.7,
+          11,
+          21.5
+        ],
+        [
+          56744.9,
+          30.3,
+          0.7,
+          10.6,
+          21.7
+        ],
+        [
+          57779,
+          30,
+          0.7,
+          10.7,
+          21.8
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 113,
+        "known": 113,
+        "admitted": true,
+        "load1m": [
+          11.91,
+          8.93
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.02
+      },
+      "position": [
+        954.545,
+        5.448,
+        -532.727
+      ],
+      "movement": {
+        "pauses": [
+          [
+            41834,
+            790,
+            -441,
+            2010
+          ]
+        ],
+        "untilX700": {
+          "elapsedMs": 32444,
+          "count": 962,
+          "meanMs": 33.76,
+          "p95Ms": 42.5,
+          "p99Ms": 51.2,
+          "resident": 726
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.1,
+        1.5
+      ],
+      "startDelayMs": 91412,
+      "airborneMs": 57741,
+      "turnHeight": 64.7,
+      "turnAtMs": 51535,
+      "requests": {
+        "asset": 107,
+        "replayed": 635,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1715,
+        "mean": 33.65,
+        "p50": 33.3,
+        "p95": 42.5,
+        "p99": 51.1,
+        "max": 278.2,
+        "atLeast50": 22,
+        "medianCalls": 200,
+        "medianTriangles": 1081834,
+        "meanRenderMs": 4.33
+      },
+      "horizontalMs": {
+        "frames": 1373,
+        "mean": 33.72,
+        "p50": 33.3,
+        "p95": 42.7,
+        "p99": 52.7,
+        "max": 278.2,
+        "atLeast50": 22,
+        "medianCalls": 193,
+        "medianTriangles": 1038771,
+        "meanRenderMs": 3.98
+      },
+      "landingMs": {
+        "frames": 355,
+        "mean": 33.88,
+        "p50": 33.3,
+        "p95": 41.3,
+        "p99": 55,
+        "max": 143.4,
+        "atLeast50": 7,
+        "medianCalls": 804,
+        "medianTriangles": 2209596,
+        "meanRenderMs": 6.81
+      },
+      "idleMs": {
+        "frames": 106,
+        "mean": 33.24,
+        "p50": 33,
+        "p95": 35.4,
+        "p99": 49.9,
+        "max": 50,
+        "atLeast50": 1,
+        "medianCalls": 1144,
+        "medianTriangles": 4450048,
+        "meanRenderMs": 11.3
+      },
+      "longestIntervalMs": 278.2,
+      "reportedStutters": 27,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -51656.6,
+          50.6
+        ],
+        [
+          -51517.5,
+          139.1
+        ],
+        [
+          -51445.3,
+          72.2
+        ],
+        [
+          -49624.2,
+          51.5
+        ],
+        [
+          -44600.1,
+          65.8
+        ],
+        [
+          -42490.1,
+          50.3
+        ],
+        [
+          -36389.6,
+          51.2
+        ],
+        [
+          -34324.1,
+          50.2
+        ],
+        [
+          -28484.9,
+          56.6
+        ],
+        [
+          -28246,
+          53.9
+        ],
+        [
+          -28156.9,
+          51.5
+        ],
+        [
+          -23918.2,
+          278.2
+        ],
+        [
+          -21385.8,
+          79.2
+        ],
+        [
+          -17764.7,
+          178.1
+        ],
+        [
+          -17687.7,
+          77
+        ],
+        [
+          -16778.1,
+          64.7
+        ],
+        [
+          -15956.4,
+          52.7
+        ],
+        [
+          -15790.7,
+          51.1
+        ],
+        [
+          -13810.6,
+          55
+        ],
+        [
+          -13539.6,
+          60.1
+        ],
+        [
+          -11716.9,
+          50.8
+        ],
+        [
+          -10398.5,
+          63.9
+        ],
+        [
+          2636.4,
+          50.1
+        ],
+        [
+          3670.1,
+          51.6
+        ],
+        [
+          5711.6,
+          55
+        ],
+        [
+          7767.9,
+          50.3
+        ],
+        [
+          11540.1,
+          143.4
+        ],
+        [
+          11646.2,
+          106.1
+        ],
+        [
+          11707.6,
+          61.4
+        ],
+        [
+          12867.7,
+          50.8
+        ],
+        [
+          13668.8,
+          50.8
+        ],
+        [
+          13957.5,
+          72.8
+        ],
+        [
+          14243.7,
+          89.3
+        ],
+        [
+          20945.8,
+          52.7
+        ],
+        [
+          21117.1,
+          58.3
+        ],
+        [
+          21333.6,
+          76.7
+        ],
+        [
+          28128.1,
+          50
+        ],
+        [
+          34980.3,
+          131.5
+        ],
+        [
+          35082.6,
+          102.3
+        ],
+        [
+          35164.7,
+          82.1
+        ],
+        [
+          37426.7,
+          82.9
+        ],
+        [
+          37602,
+          56.9
+        ],
+        [
+          46343.4,
+          54.6
+        ],
+        [
+          46439.5,
+          50
+        ],
+        [
+          47478.4,
+          56.3
+        ],
+        [
+          48876.6,
+          150.3
+        ],
+        [
+          49062.4,
+          185.8
+        ],
+        [
+          49158.1,
+          95.7
+        ],
+        [
+          49474.6,
+          51.4
+        ],
+        [
+          50511.7,
+          57.3
+        ],
+        [
+          51513.7,
+          53.8
+        ],
+        [
+          52538.6,
+          50.2
+        ],
+        [
+          53542.3,
+          50.8
+        ],
+        [
+          56628.2,
+          50
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": -24177,
+        "frame": 261.5,
+        "hooks": 235.7,
+        "render": 4.5,
+        "stall": 21.2,
+        "layers": "controller:foot:193 foot:ground:177 foot:collision:16 buildings:8 bld:ovAssemble:8 buildings:aggregate:8",
+        "outside": "perf:windowUpdate:17"
+      },
+      "groundPublicationOffsetsMs": [
+        -50403,
+        -34506,
+        -13130,
+        7257,
+        22089,
+        37943,
+        39498
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 46,
+          "near12": 40,
+          "nearCpuMsPerSecond": 184.4,
+          "deliveryCpuMsPerSecond": 18.2
+        },
+        "first24s": {
+          "windows": 23,
+          "near12": 12,
+          "nearCpuMsPerSecond": 183.6,
+          "deliveryCpuMsPerSecond": 16.4
+        },
+        "later": {
+          "windows": 34,
+          "near12": 0,
+          "nearCpuMsPerSecond": 120.7,
+          "deliveryCpuMsPerSecond": 4.2
+        }
+      },
+      "peakHeapMB": 2380.5,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        583,
+        431,
+        762,
+        1244,
+        1425,
+        1934,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        18256,
+        36150,
+        46789,
+        51259
+      ],
+      "crowns": [
+        5377,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 459
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -8807,
+        "lastGroundPublication": 39498,
+        "lastTreeReplacement": 38699,
+        "lastGreeneryReplacement": 47291,
+        "lastBuildingWork": 52790,
+        "quiet": 52790,
+        "buildingsSettled": 52790,
+        "visibleWorkQuiet": 45490,
+        "lastTerrainCheck": 43431,
+        "lastReplacement": 46789,
+        "lastMeshResponse": 51216,
+        "sourcesQuiet": 51764,
+        "lastAssembly": 52790,
+        "lastAllWork": 52790
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 110531,
+        "visibleWorkQuiet": 103231,
+        "lastBuildingWork": 110531,
+        "lastAllWork": 110531
+      },
+      "totalToIdle": {
+        "frames": 3275,
+        "meanMs": 33.74,
+        "p95Ms": 42.4,
+        "p99Ms": 53.8,
+        "atLeast50": 52
+      },
+      "pending": {
+        "meshResponses": 67,
+        "arrivedAtTouchdown": 27,
+        "sourceTilesAtTouchdown": 44,
+        "peakBuckets": 211,
+        "peakReplacements": 2,
+        "withSources": 200,
+        "noAssembly": 102,
+        "unfinishedSourceAndNoAssemblyMs": 26426,
+        "visibleWorkAndNoAssemblyMs": 23820
+      },
+      "ground": {
+        "publications": 7,
+        "changedWork": {
+          "retainedChecks": 39,
+          "changedChecks": 9,
+          "refreshedTiles": 9,
+          "refreshedFoundations": 42,
+          "verifiedFoundations": 1046,
+          "retainedMixedTiles": 12,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4500,
+          1157.4
+        ],
+        [
+          "publish",
+          4712,
+          825
+        ],
+        [
+          "geometry-triangles",
+          3506,
+          734
+        ],
+        [
+          "landmark-walk-classify",
+          35251,
+          435.8
+        ],
+        [
+          "facade-surface",
+          24048,
+          373.2
+        ],
+        [
+          "landmark-walk-faces",
+          35251,
+          362.5
+        ],
+        [
+          "landmark-attributes",
+          35251,
+          341.7
+        ],
+        [
+          "foundation-skirt-geometry",
+          28146,
+          323.2
+        ],
+        [
+          "geometry-finalize",
+          1715,
+          226
+        ],
+        [
+          "landmark-project",
+          8295,
+          155.9
+        ],
+        [
+          "facade-describe",
+          5716,
+          108.5
+        ],
+        [
+          "base-wall-mesh",
+          1714,
+          94
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 147,
+          "idleEntries": 53,
+          "references": 99,
+          "owners": {
+            "mesh": 99
+          },
+          "estimatedCanvasBytes": 47156096,
+          "estimatedTextureBytes": 62874849,
+          "estimatedBytes": 110030945,
+          "pinnedBytes": 76541954,
+          "idleBytes": 33488991,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2214,
+          "evicted": 2067,
+          "hits": 761,
+          "peakEstimatedBytes": 111241369,
+          "peakIdleBytes": 76283747,
+          "peakPinnedBytes": 76996226
+        },
+        "end": {
+          "entries": 68,
+          "idleEntries": 67,
+          "references": 1,
+          "owners": {
+            "mesh": 1
+          },
+          "estimatedCanvasBytes": 14521728,
+          "estimatedTextureBytes": 19362327,
+          "estimatedBytes": 33884055,
+          "pinnedBytes": 349440,
+          "idleBytes": 33534615,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 5214,
+          "evicted": 5146,
+          "hits": 1991,
+          "peakEstimatedBytes": 130470283,
+          "peakIdleBytes": 76283747,
+          "peakPinnedBytes": 89071324
+        },
+        "created": 3000,
+        "hits": 1230,
+        "evicted": 3079
+      },
+      "atlas": {
+        "sourceReuses": 1540,
+        "entries": 2974,
+        "pagesCreated": 66,
+        "pagesDisposed": 71,
+        "pageUpdates": 835,
+        "sourcePixels": 89766404,
+        "atlasEntryPixels": 43232936,
+        "peakPinnedBytes": 587202600,
+        "activePages": 50,
+        "pinnedBytes": 489335500
+      }
+    },
+    {
+      "label": "bFcTrace",
+      "build": "changed",
+      "cap": 30,
+      "gateCounters": {
+        "active": true,
+        "display": 9753,
+        "passes": 2868
+      },
+      "renderWindows": [
+        [
+          705.3,
+          30.1,
+          1.5,
+          6.2,
+          25.6
+        ],
+        [
+          1707.9,
+          29.9,
+          1.1,
+          6.2,
+          26
+        ],
+        [
+          2767.5,
+          30,
+          1.8,
+          6.4,
+          25
+        ],
+        [
+          3782.8,
+          30,
+          2.3,
+          7.4,
+          23.5
+        ],
+        [
+          4817.8,
+          28.8,
+          1.9,
+          6.6,
+          26.1
+        ],
+        [
+          5884.3,
+          30,
+          1.1,
+          6.4,
+          25.8
+        ],
+        [
+          6912.5,
+          28.8,
+          1.8,
+          8.1,
+          24.7
+        ],
+        [
+          7993.1,
+          29.3,
+          1.3,
+          6.6,
+          26.1
+        ],
+        [
+          8515.2,
+          30,
+          1.2,
+          6.7,
+          25.4
+        ],
+        [
+          9524.4,
+          29.9,
+          1.6,
+          6.6,
+          25.1
+        ],
+        [
+          10515.1,
+          30,
+          2.4,
+          7,
+          23.9
+        ],
+        [
+          11526.9,
+          27.8,
+          2.3,
+          7.6,
+          26.1
+        ],
+        [
+          13028.1,
+          30,
+          2,
+          7.5,
+          23.8
+        ],
+        [
+          13555.4,
+          30.1,
+          1.9,
+          8.4,
+          23
+        ],
+        [
+          14588.6,
+          30,
+          0.9,
+          7.9,
+          24.4
+        ],
+        [
+          15594.7,
+          30,
+          0.9,
+          7.9,
+          24.5
+        ],
+        [
+          16653.6,
+          29.9,
+          2.2,
+          8.7,
+          22.3
+        ],
+        [
+          17725.8,
+          30,
+          1.6,
+          8.8,
+          22.8
+        ],
+        [
+          18789,
+          30,
+          2.1,
+          10.5,
+          20.7
+        ],
+        [
+          19825.4,
+          29.9,
+          2.7,
+          10.3,
+          20.4
+        ],
+        [
+          20855.2,
+          30.1,
+          2.1,
+          10.2,
+          20.9
+        ],
+        [
+          21891.6,
+          30,
+          1.5,
+          10.1,
+          21.7
+        ],
+        [
+          22894.5,
+          30.1,
+          1.8,
+          10.1,
+          21.4
+        ],
+        [
+          23892.2,
+          29.9,
+          1.8,
+          10.4,
+          21.2
+        ],
+        [
+          24956.7,
+          30,
+          1.3,
+          9.5,
+          22.4
+        ],
+        [
+          25951.7,
+          30,
+          0.7,
+          9.6,
+          23
+        ],
+        [
+          26957.1,
+          30,
+          0.7,
+          9.7,
+          22.9
+        ],
+        [
+          27995.2,
+          29.8,
+          2.7,
+          10.3,
+          20.3
+        ],
+        [
+          29059.4,
+          30.2,
+          5.2,
+          10.9,
+          17.1
+        ],
+        [
+          30127.2,
+          29.9,
+          5.8,
+          10,
+          17.4
+        ],
+        [
+          31159.6,
+          30,
+          6.1,
+          10.1,
+          17.1
+        ],
+        [
+          32160,
+          30,
+          6,
+          10.1,
+          17.1
+        ],
+        [
+          33196.9,
+          30.2,
+          3.1,
+          10.5,
+          19.7
+        ],
+        [
+          34329.4,
+          24.7,
+          4.2,
+          18.2,
+          18.1
+        ],
+        [
+          35394.9,
+          29.8,
+          1.5,
+          10.3,
+          21.5
+        ],
+        [
+          36430.7,
+          30.2,
+          0.8,
+          9.6,
+          22.8
+        ],
+        [
+          36966.5,
+          30,
+          0.7,
+          9.9,
+          22.7
+        ],
+        [
+          38031.6,
+          30,
+          0.8,
+          10,
+          22.5
+        ],
+        [
+          39063.9,
+          30,
+          0.8,
+          10.2,
+          22.4
+        ],
+        [
+          40128.2,
+          30.1,
+          0.7,
+          9.6,
+          22.9
+        ],
+        [
+          41164.2,
+          30,
+          0.7,
+          9.4,
+          23.1
+        ],
+        [
+          42228.9,
+          30,
+          0.7,
+          9.7,
+          22.8
+        ]
+      ],
+      "stopped": false,
+      "host": {
+        "clean": 94,
+        "known": 94,
+        "admitted": true,
+        "load1m": [
+          10.65,
+          11.92
+        ],
+        "focusAtEnd": true,
+        "visibleAtStart": "visible",
+        "ratioMedian": 1.06
+      },
+      "position": [
+        954.263,
+        5.449,
+        -532.305
+      ],
+      "movement": {
+        "pauses": [],
+        "untilX700": {
+          "elapsedMs": 32118,
+          "count": 961,
+          "meanMs": 33.42,
+          "p95Ms": 40.5,
+          "p99Ms": 46.3,
+          "resident": 859
+        }
+      },
+      "contendedSamples": [],
+      "topLevelGraphics": [
+        1.5,
+        {
+          "width": 1800,
+          "height": 1146
+        },
+        "visible"
+      ],
+      "dprRange": [
+        1.4,
+        1.5
+      ],
+      "startDelayMs": 81916,
+      "airborneMs": 53655,
+      "turnHeight": 54.8,
+      "turnAtMs": 49393,
+      "requests": {
+        "asset": 107,
+        "replayed": 654,
+        "parts": 72
+      },
+      "errors": {
+        "network": 0,
+        "page": 0,
+        "console": 0,
+        "failed": 0,
+        "retrying": 0,
+        "groundMissSecondsMax": 0,
+        "groundFailures": 0,
+        "pendingAtRest": 0,
+        "queueItemsOver50ms": {}
+      },
+      "idleSamples": 20,
+      "flightMs": {
+        "frames": 1606,
+        "mean": 33.39,
+        "p50": 33.3,
+        "p95": 40,
+        "p99": 45.5,
+        "max": 93,
+        "atLeast50": 8,
+        "medianCalls": 287,
+        "medianTriangles": 1283870,
+        "meanRenderMs": 4.34
+      },
+      "horizontalMs": {
+        "frames": 1323,
+        "mean": 33.39,
+        "p50": 33.3,
+        "p95": 40.5,
+        "p99": 45.5,
+        "max": 93,
+        "atLeast50": 6,
+        "medianCalls": 269,
+        "medianTriangles": 1276343,
+        "meanRenderMs": 4.19
+      },
+      "landingMs": {
+        "frames": 355,
+        "mean": 33.87,
+        "p50": 33.3,
+        "p95": 42,
+        "p99": 72.3,
+        "max": 103.8,
+        "atLeast50": 8,
+        "medianCalls": 719,
+        "medianTriangles": 2273269,
+        "meanRenderMs": 6.82
+      },
+      "idleMs": {
+        "frames": 105,
+        "mean": 33.34,
+        "p50": 33.4,
+        "p95": 35.3,
+        "p99": 37.6,
+        "max": 39,
+        "atLeast50": 0,
+        "medianCalls": 1161,
+        "medianTriangles": 4421397,
+        "meanRenderMs": 9.72
+      },
+      "longestIntervalMs": 130,
+      "reportedStutters": 13,
+      "groundAlwaysGreenAfterLanding": true,
+      "longIntervals": [
+        [
+          -44039.1,
+          60
+        ],
+        [
+          -32261.3,
+          50
+        ],
+        [
+          -21989.5,
+          56.3
+        ],
+        [
+          -21830.9,
+          93
+        ],
+        [
+          -21683.5,
+          76.1
+        ],
+        [
+          -9176.6,
+          50.7
+        ],
+        [
+          -2477.5,
+          50.3
+        ],
+        [
+          -1960.1,
+          67.8
+        ],
+        [
+          3961.5,
+          51.2
+        ],
+        [
+          4282.3,
+          72.3
+        ],
+        [
+          6408.7,
+          90.3
+        ],
+        [
+          6597.8,
+          74
+        ],
+        [
+          9524.4,
+          52
+        ],
+        [
+          10201,
+          52.2
+        ],
+        [
+          10628.5,
+          51.1
+        ],
+        [
+          10754.6,
+          103.8
+        ],
+        [
+          33552.5,
+          130
+        ],
+        [
+          33678.5,
+          126
+        ],
+        [
+          33733.7,
+          55.2
+        ]
+      ],
+      "longestEngineFrame": {
+        "offsetMs": 33444,
+        "frame": 125.8,
+        "hooks": 11.6,
+        "render": 86.5,
+        "stall": 27.5,
+        "layers": "cars:update:11 cars:11 carsUpd:drive:10",
+        "outside": "decor:greenery:shader-prewarm:6 perf:frameEvidence:5"
+      },
+      "groundPublicationOffsetsMs": [
+        -46336,
+        -32611,
+        -19394,
+        -3425,
+        11527,
+        19304,
+        27746,
+        28794
+      ],
+      "work": {
+        "horizontal": {
+          "windows": 44,
+          "near12": 36,
+          "nearCpuMsPerSecond": 182.8,
+          "deliveryCpuMsPerSecond": 19
+        },
+        "first24s": {
+          "windows": 24,
+          "near12": 10,
+          "nearCpuMsPerSecond": 194.1,
+          "deliveryCpuMsPerSecond": 12.2
+        },
+        "later": {
+          "windows": 18,
+          "near12": 0,
+          "nearCpuMsPerSecond": 77.3,
+          "deliveryCpuMsPerSecond": 1.5
+        }
+      },
+      "peakHeapMB": 2709.9,
+      "ownership": {
+        "count": 2458,
+        "sortedBuildingIdsSha256": "efd158132d3d88e8f74330f84fc9f651566a41fde481609e09d02b72a0c1b02c"
+      },
+      "loadedBuildings": [
+        820,
+        1119,
+        1658,
+        2064,
+        2177,
+        null,
+        null,
+        null
+      ],
+      "firstResidentCountMs": [
+        174,
+        7994,
+        18525,
+        31429
+      ],
+      "crowns": [
+        5382,
+        5518
+      ],
+      "finalVisibleInstances": {
+        "CloseFacadeDetail": 1,
+        "MappedWaterWorld": 1,
+        "DecorHedgeBodies": 4472,
+        "BroadleafTreeCrowns": 5518,
+        "DecorBenchSeats": 458
+      },
+      "firstAndFinalMaterial": [
+        "decor-green",
+        "decor-green"
+      ],
+      "finePageSustained": true,
+      "afterTouchdownMs": {
+        "firstFinePage": -1861,
+        "lastGroundPublication": 28794,
+        "lastTreeReplacement": 28263,
+        "lastGreeneryReplacement": 36165,
+        "lastBuildingWork": 35129,
+        "quiet": 37229,
+        "buildingsSettled": 35129,
+        "visibleWorkQuiet": 30898,
+        "lastTerrainCheck": 31924,
+        "lastReplacement": 33197,
+        "lastMeshResponse": 31074,
+        "sourcesQuiet": 31924,
+        "lastAssembly": 35129,
+        "lastAllWork": 37229
+      },
+      "fromTakeoffMs": {
+        "buildingsSettled": 88784,
+        "visibleWorkQuiet": 84553,
+        "lastBuildingWork": 88784,
+        "lastAllWork": 90884
+      },
+      "totalToIdle": {
+        "frames": 2713,
+        "meanMs": 33.5,
+        "p95Ms": 40.1,
+        "p99Ms": 46.6,
+        "atLeast50": 19
+      },
+      "pending": {
+        "meshResponses": 79,
+        "arrivedAtTouchdown": 56,
+        "sourceTilesAtTouchdown": 27,
+        "peakBuckets": 254,
+        "peakReplacements": 2,
+        "withSources": 123,
+        "noAssembly": 50,
+        "unfinishedSourceAndNoAssemblyMs": 12999,
+        "visibleWorkAndNoAssemblyMs": 8894
+      },
+      "ground": {
+        "publications": 8,
+        "changedWork": {
+          "retainedChecks": 40,
+          "changedChecks": 23,
+          "refreshedTiles": 21,
+          "refreshedFoundations": 131,
+          "verifiedFoundations": 1138,
+          "retainedMixedTiles": 8,
+          "mixedSharedChanges": 0
+        }
+      },
+      "phases": [
+        [
+          "facade-overlay-mesh",
+          4946,
+          1363.8
+        ],
+        [
+          "publish",
+          4981,
+          757.1
+        ],
+        [
+          "geometry-triangles",
+          3542,
+          605.5
+        ],
+        [
+          "landmark-attributes",
+          34767,
+          308.4
+        ],
+        [
+          "facade-surface",
+          25562,
+          306.1
+        ],
+        [
+          "landmark-walk-faces",
+          34767,
+          276.1
+        ],
+        [
+          "foundation-skirt-geometry",
+          30148,
+          252
+        ],
+        [
+          "geometry-finalize",
+          1966,
+          218.8
+        ],
+        [
+          "landmark-walk-classify",
+          34767,
+          191.9
+        ],
+        [
+          "landmark-project",
+          8179,
+          137.1
+        ],
+        [
+          "base-wall-mesh",
+          1965,
+          97.9
+        ]
+      ],
+      "sourceCache": {
+        "start": {
+          "entries": 177,
+          "idleEntries": 99,
+          "references": 80,
+          "owners": {
+            "mesh": 80
+          },
+          "estimatedCanvasBytes": 39817856,
+          "estimatedTextureBytes": 53090540,
+          "estimatedBytes": 92908396,
+          "pinnedBytes": 60813265,
+          "idleBytes": 32095131,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 2117,
+          "evicted": 1940,
+          "hits": 1378,
+          "peakEstimatedBytes": 123868771,
+          "peakIdleBytes": 80235336,
+          "peakPinnedBytes": 68921244
+        },
+        "end": {
+          "entries": 120,
+          "idleEntries": 119,
+          "references": 1,
+          "owners": {
+            "mesh": 1
+          },
+          "estimatedCanvasBytes": 14517152,
+          "estimatedTextureBytes": 19356243,
+          "estimatedBytes": 33873395,
+          "pinnedBytes": 349440,
+          "idleBytes": 33523955,
+          "maxIdleBytes": 33554432,
+          "evictionPendingBytes": 0,
+          "created": 4608,
+          "evicted": 4488,
+          "hits": 3981,
+          "peakEstimatedBytes": 123868771,
+          "peakIdleBytes": 80235336,
+          "peakPinnedBytes": 73443585
+        },
+        "created": 2491,
+        "hits": 2603,
+        "evicted": 2548
+      },
+      "atlas": {
+        "sourceReuses": 1668,
+        "entries": 3291,
+        "pagesCreated": 74,
+        "pagesDisposed": 79,
+        "pageUpdates": 862,
+        "sourcePixels": 96206916,
+        "atlasEntryPixels": 48124144,
+        "peakPinnedBytes": 606776020,
+        "activePages": 50,
+        "pinnedBytes": 489335500
+      }
+    }
+  ],
+  "traces": {
+    "aFcTrace": {
+      "events": 45411,
+      "eventStart": 20285,
+      "streamHash": "6a7912aeff756641260c23cb1a8e46a2e4710a5ec9f3cb241b5fd0bb7a618872",
+      "all": {
+        "distinct": 1337,
+        "distinctCreated": 1334,
+        "created": 3223,
+        "hits": 1026,
+        "lookupMs": 1308.9,
+        "generatedCanvasBytes": 817874720,
+        "generatedTextureBytes": 1090500565,
+        "repeatCreates": 2460,
+        "repeatMs": 996.8,
+        "repeatBytes": 1200298988,
+        "msSinceEviction": [
+          7,
+          3229,
+          9546,
+          21920,
+          70645,
+          118629
+        ],
+        "mostCreates": 18
+      },
+      "atMost320KiB": {
+        "distinct": 269,
+        "distinctCreated": 269,
+        "created": 1309,
+        "hits": 600,
+        "lookupMs": 521.7,
+        "generatedCanvasBytes": 124984288,
+        "generatedTextureBytes": 166646120,
+        "repeatCreates": 1239,
+        "repeatMs": 492.2,
+        "repeatBytes": 271878284,
+        "msSinceEviction": [
+          11,
+          2075,
+          6688,
+          14182,
+          49950,
+          113469
+        ],
+        "mostCreates": 18
+      },
+      "above320KiB": {
+        "distinct": 1068,
+        "distinctCreated": 1065,
+        "created": 1914,
+        "hits": 426,
+        "lookupMs": 787.2,
+        "generatedCanvasBytes": 692890432,
+        "generatedTextureBytes": 923854445,
+        "repeatCreates": 1221,
+        "repeatMs": 504.6,
+        "repeatBytes": 928420704,
+        "msSinceEviction": [
+          7,
+          5921,
+          13555,
+          31280,
+          83196,
+          118629
+        ],
+        "mostCreates": 12
+      },
+      "deadlineOrCountLimitedTrims": 742,
+      "canvasAndTextureMiB": 1820,
+      "mostRegenerated": [
+        [
+          "0cdfcff29005",
+          87360,
+          18,
+          7,
+          18,
+          7.2,
+          3282
+        ],
+        [
+          "7e166c552f48",
+          233931,
+          16,
+          7,
+          16,
+          7.1,
+          2213
+        ],
+        [
+          "c10168b24855",
+          161131,
+          17,
+          9,
+          17,
+          6.9,
+          1708
+        ],
+        [
+          "bc61c883997e",
+          87360,
+          16,
+          21,
+          16,
+          6.8,
+          3148
+        ],
+        [
+          "be65a47352fc",
+          87360,
+          16,
+          5,
+          16,
+          6.7,
+          2178
+        ],
+        [
+          "53d742ec5828",
+          233931,
+          16,
+          19,
+          16,
+          6.6,
+          2582
+        ],
+        [
+          "4bab767d1b5d",
+          161131,
+          16,
+          4,
+          16,
+          6.4,
+          2169
+        ],
+        [
+          "1248e245453e",
+          87360,
+          14,
+          6,
+          14,
+          6.1,
+          3300
+        ]
+      ],
+      "comparisons": [
+        {
+          "options": {},
+          "miss": 3223,
+          "hit": 1026,
+          "bytes": 1908375285,
+          "weightedCreateMs": 1290.7,
+          "peakBytes": 69341545,
+          "peakIdle": 66313063,
+          "peakPinned": 28853078,
+          "finalIdle": 33430755,
+          "differsFromTraceAtLookups": 0
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824
+          },
+          "miss": 3047,
+          "hit": 1202,
+          "bytes": 1871237548,
+          "weightedCreateMs": 1219.5,
+          "peakBytes": 64779418,
+          "peakIdle": 63036103,
+          "peakPinned": 28853078,
+          "finalIdle": 33226908,
+          "differsFromTraceAtLookups": 724
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 262144
+          },
+          "miss": 2615,
+          "hit": 1634,
+          "bytes": 1836560422,
+          "weightedCreateMs": 1049.7,
+          "peakBytes": 67936026,
+          "peakIdle": 64907544,
+          "peakPinned": 28853078,
+          "finalIdle": 33433667,
+          "differsFromTraceAtLookups": 1006
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 327680
+          },
+          "miss": 2399,
+          "hit": 1850,
+          "bytes": 1774910301,
+          "weightedCreateMs": 965.7,
+          "peakBytes": 68240830,
+          "peakIdle": 65212348,
+          "peakPinned": 28853078,
+          "finalIdle": 33023091,
+          "differsFromTraceAtLookups": 1398
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 393216
+          },
+          "miss": 2464,
+          "hit": 1785,
+          "bytes": 1781523442,
+          "weightedCreateMs": 993,
+          "peakBytes": 68082613,
+          "peakIdle": 65054131,
+          "peakPinned": 28853078,
+          "finalIdle": 32673651,
+          "differsFromTraceAtLookups": 1399
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 524288
+          },
+          "miss": 2599,
+          "hit": 1650,
+          "bytes": 1784880046,
+          "weightedCreateMs": 1044.2,
+          "peakBytes": 67370140,
+          "peakIdle": 64341658,
+          "peakPinned": 28853078,
+          "finalIdle": 32661027,
+          "differsFromTraceAtLookups": 1258
+        },
+        {
+          "options": {
+            "protectedBytes": 16777216,
+            "maxProtectedEntryBytes": 327680
+          },
+          "miss": 2615,
+          "hit": 1634,
+          "bytes": 1812768296,
+          "weightedCreateMs": 1052.1,
+          "peakBytes": 67331312,
+          "peakIdle": 64298944,
+          "peakPinned": 28853078,
+          "finalIdle": 33148298,
+          "differsFromTraceAtLookups": 1124
+        }
+      ]
+    },
+    "bFcTrace": {
+      "events": 46127,
+      "eventStart": 19278,
+      "streamHash": "17413dc270f8f24d79c46790150dc24fd739a77bd007015bee37ce9f31b09be3",
+      "all": {
+        "distinct": 1395,
+        "distinctCreated": 1267,
+        "created": 2491,
+        "hits": 2603,
+        "lookupMs": 974.2,
+        "generatedCanvasBytes": 780332800,
+        "generatedTextureBytes": 1040444433,
+        "repeatCreates": 1699,
+        "repeatMs": 661.1,
+        "repeatBytes": 1100666599,
+        "msSinceEviction": [
+          8,
+          5054,
+          13129,
+          52454,
+          120276,
+          148280
+        ],
+        "mostCreates": 14
+      },
+      "atMost320KiB": {
+        "distinct": 279,
+        "distinctCreated": 189,
+        "created": 428,
+        "hits": 1851,
+        "lookupMs": 172.1,
+        "generatedCanvasBytes": 46054528,
+        "generatedTextureBytes": 61406165,
+        "repeatCreates": 349,
+        "repeatMs": 140.4,
+        "repeatBytes": 85117855,
+        "msSinceEviction": [
+          8,
+          6169,
+          17311,
+          64798,
+          113970,
+          142889
+        ],
+        "mostCreates": 11
+      },
+      "above320KiB": {
+        "distinct": 1116,
+        "distinctCreated": 1078,
+        "created": 2063,
+        "hits": 752,
+        "lookupMs": 802.1,
+        "generatedCanvasBytes": 734278272,
+        "generatedTextureBytes": 979038268,
+        "repeatCreates": 1350,
+        "repeatMs": 520.7,
+        "repeatBytes": 1015548744,
+        "msSinceEviction": [
+          10,
+          4744,
+          12461,
+          50177,
+          124590,
+          148280
+        ],
+        "mostCreates": 14
+      },
+      "deadlineOrCountLimitedTrims": 246,
+      "canvasAndTextureMiB": 1736,
+      "mostRegenerated": [
+        [
+          "1272d254e1fd",
+          483392,
+          13,
+          1,
+          13,
+          5.8,
+          4555
+        ],
+        [
+          "3f9a98a67eea",
+          467862,
+          14,
+          1,
+          14,
+          5.4,
+          2441
+        ],
+        [
+          "dc30e19bb585",
+          483392,
+          12,
+          0,
+          12,
+          5.4,
+          4640
+        ],
+        [
+          "eddb3bc3a33d",
+          467862,
+          12,
+          5,
+          12,
+          5.3,
+          7245
+        ],
+        [
+          "5d65f5f44330",
+          380502,
+          10,
+          21,
+          10,
+          5,
+          2542
+        ],
+        [
+          "d3dd07f2c416",
+          262080,
+          11,
+          0,
+          11,
+          4.9,
+          4985
+        ],
+        [
+          "2f8a847d9876",
+          467862,
+          10,
+          3,
+          10,
+          4.8,
+          6710
+        ],
+        [
+          "e15260a8e41b",
+          483392,
+          12,
+          2,
+          12,
+          4.8,
+          3695
+        ]
+      ],
+      "comparisons": [
+        {
+          "options": {},
+          "miss": 3353,
+          "hit": 1741,
+          "bytes": 1952831860,
+          "weightedCreateMs": 1181.9,
+          "peakBytes": 108806932,
+          "peakIdle": 81372003,
+          "peakPinned": 73443585,
+          "finalIdle": 33430755,
+          "differsFromTraceAtLookups": 1469
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824
+          },
+          "miss": 3154,
+          "hit": 1940,
+          "bytes": 1883925145,
+          "weightedCreateMs": 1120.6,
+          "peakBytes": 109939709,
+          "peakIdle": 71809963,
+          "peakPinned": 73443585,
+          "finalIdle": 33346300,
+          "differsFromTraceAtLookups": 1335
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 262144
+          },
+          "miss": 2716,
+          "hit": 2378,
+          "bytes": 1868839014,
+          "weightedCreateMs": 999.4,
+          "peakBytes": 108370135,
+          "peakIdle": 73865840,
+          "peakPinned": 73443585,
+          "finalIdle": 31087564,
+          "differsFromTraceAtLookups": 566
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 327680
+          },
+          "miss": 2491,
+          "hit": 2603,
+          "bytes": 1820777233,
+          "weightedCreateMs": 929.2,
+          "peakBytes": 111034634,
+          "peakIdle": 72331223,
+          "peakPinned": 73443585,
+          "finalIdle": 33523955,
+          "differsFromTraceAtLookups": 0
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 393216
+          },
+          "miss": 2538,
+          "hit": 2556,
+          "bytes": 1828995858,
+          "weightedCreateMs": 942.2,
+          "peakBytes": 109958169,
+          "peakIdle": 72478765,
+          "peakPinned": 73443585,
+          "finalIdle": 33333704,
+          "differsFromTraceAtLookups": 194
+        },
+        {
+          "options": {
+            "protectedBytes": 25165824,
+            "maxProtectedEntryBytes": 524288
+          },
+          "miss": 2640,
+          "hit": 2454,
+          "bytes": 1829414261,
+          "weightedCreateMs": 971.6,
+          "peakBytes": 109983403,
+          "peakIdle": 73788190,
+          "peakPinned": 73443585,
+          "finalIdle": 33158979,
+          "differsFromTraceAtLookups": 568
+        },
+        {
+          "options": {
+            "protectedBytes": 16777216,
+            "maxProtectedEntryBytes": 327680
+          },
+          "miss": 2665,
+          "hit": 2429,
+          "bytes": 1842257183,
+          "weightedCreateMs": 976.6,
+          "peakBytes": 109676669,
+          "peakIdle": 76048869,
+          "peakPinned": 73443585,
+          "finalIdle": 33336607,
+          "differsFromTraceAtLookups": 264
+        }
+      ]
+    }
+  },
+  "pixelFixtures": {
+    "method": "In a separate headed page call the packed paintFacade exposed by a scratch copy. Hash unmodified RGBA bytes for diffuse and emissive maps independently. The 25 combinations use base styles 0 to 5 and proposal indices 100 to 104, each with a 3 floor, 4 bay street treatment and a 101111010011 masked plain wall. Add 3 glass styles with 8 floors and 2 bays. Repeat at scales 1, 2.375 and 4 under default and shuttered architectural profiles. The rejected canvas experiment used only the default profile and compared 75 pairs to its own defaults. Each digest includes input arguments, output dimensions and both SHA-256 hashes. Compare the same inputs in the changed package and in a rejected experiment forcing willReadFrequently on both canvases in the original implementation.",
+    "pairs": 150,
+    "controlSha256": "5f5ca650406583566474940dca8559bb61fbe5773df88dfa7d8a2abd4fc5458e",
+    "changedSha256": "5f5ca650406583566474940dca8559bb61fbe5773df88dfa7d8a2abd4fc5458e",
+    "rejectedReferenceSha256": "9d26cd7a2b255a28e19fdb8505b862272a9142da7966aeaf7d612d6170ff55c9",
+    "rejectedSha256": "882311931e273edc3adef2df1216b707c9636725c28bb51d7a2b815a2e120bb9",
+    "mismatchOrder": [
+      "diffuse",
+      "emissive"
+    ],
+    "changedMismatches": [
+      0,
+      0
+    ],
+    "rejectedMismatches": [
+      0,
+      30
+    ],
+    "batchColumns": [
+      "force willReadFrequently",
+      "paint ms",
+      "paint plus immediate canvas retirement ms"
+    ],
+    "batchInputs": "12 warmups, then 200 calls per batch at scale 1. Style i mod 6, floors 1 + i mod 5, bays 1 + (3i mod 7), shops on even i, no mask. The helper is identical on the two default paths. This microbenchmark only screens the alternative canvas flag.",
+    "runs": [
+      {
+        "label": "fcPixels0",
+        "stopped": false,
+        "fixtures": 150,
+        "pageErrors": 0,
+        "load1m": [
+          10.07,
+          9.66
+        ],
+        "batches": [
+          [
+            false,
+            42.4,
+            46.9
+          ],
+          [
+            true,
+            51.2,
+            55.9
+          ],
+          [
+            true,
+            54.3,
+            59.9
+          ],
+          [
+            false,
+            38.6,
+            41.9
+          ],
+          [
+            false,
+            38.7,
+            43.4
+          ],
+          [
+            true,
+            51.2,
+            56.2
+          ],
+          [
+            true,
+            52.5,
+            57.3
+          ],
+          [
+            false,
+            39.6,
+            43.4
+          ]
+        ]
+      },
+      {
+        "label": "fcPixelsControl",
+        "stopped": false,
+        "fixtures": 150,
+        "pageErrors": 0,
+        "load1m": [
+          8.6,
+          8.39
+        ],
+        "batches": [
+          [
+            false,
+            40.3,
+            44.7
+          ],
+          [
+            false,
+            38.8,
+            44.2
+          ]
+        ]
+      },
+      {
+        "label": "fcPixels1",
+        "stopped": false,
+        "fixtures": 150,
+        "pageErrors": 0,
+        "load1m": [
+          8.68,
+          10.65
+        ],
+        "batches": [
+          [
+            false,
+            47.5,
+            52.6
+          ],
+          [
+            false,
+            41,
+            46.6
+          ]
+        ]
+      }
+    ]
+  },
+  "samplePixels": {
+    "sampledPairs": [
+      120,
+      104
+    ],
+    "distinctSampled": [
+      24,
+      24
+    ],
+    "sharedKeys": 24,
+    "sharedKeyAndHashDigest": "221319eba0e3686354ac6f53fa4afef796c28b1de2a314b651261d0434f722d4",
+    "differentOnRepeat": 0,
+    "differentAcrossVersions": 0
+  },
+  "tests": [
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/owned-resource-cache.test.mjs"
+      ],
+      "total": 15,
+      "passed": 12,
+      "failed": 3,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "New tests against control. Three expected failures."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/owned-resource-cache.test.mjs"
+      ],
+      "total": 15,
+      "passed": 14,
+      "failed": 1,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "Fixture error. A scan reached exactly 112 bytes and expected an eviction. Make the next arrival one byte larger to cause pressure."
+    },
+    {
+      "kind": "targeted headless Node unit tests",
+      "files": [
+        "website/station-3d/__tests__/owned-resource-cache.test.mjs",
+        "website/station-3d/__tests__/building-lazy-facade.test.mjs",
+        "website/station-3d/__tests__/building-facade-resource-ownership.test.mjs",
+        "website/station-3d/__tests__/building-atlas-resource-ownership.test.mjs",
+        "website/station-3d/__tests__/building-visual-quality.test.mjs",
+        "website/station-3d/__tests__/facade-atlas-layout.test.mjs",
+        "website/station-3d/__tests__/facade-close-lod.test.mjs",
+        "website/station-3d/__tests__/facade-window-lights.test.mjs",
+        "website/station-3d/__tests__/building-facade-coverage-staging.test.mjs",
+        "website/station-3d/__tests__/building-geometry-lifecycle.test.mjs",
+        "website/station-3d/__tests__/courtyard-passage-publication.test.mjs",
+        "website/station-3d/__tests__/facade-surfaces.test.mjs",
+        "website/station-3d/__tests__/building-pipeline.test.mjs",
+        "website/station-3d/__tests__/mode-opening-lifecycle.test.mjs"
+      ],
+      "total": 118,
+      "passed": 118,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "stopped": false,
+      "notes": "After correcting the fixture."
+    }
+  ],
+  "caveats": [
+    "All changed builds had worse first 12 s p99 and a longer worst interval than their paired controls. The first uncapped changed walk moved to almost exactly 30 fps around 17 s after touchdown. There was no page cap. Render stayed around 12 ms while time outside rendering and hooks increased. Retain the run but exclude its idle mean from same-cadence comparisons. The uncapped repeats ran at about 30 fps, changed first, with roughly two second movement pauses. Compare matched paths separately. The capped control and change also had unequal native callback counts, dynamic resolution and startup times.",
+    "An allocation estimate sums all new source pairs. Even textures never submitted to the GPU count. Cost attribution overlaps the facade mesh phase. The trace comparison varies only eviction priority. A changed schedule can affect page reuse, source lookups, visible jobs, active ownership, startup and the longest frames.",
+    "Packed browser runs cover the full recorded walk. No full suite, live delivery, static, road or rail session qualification. Equality of sampled source RGBA and final building IDs does not establish close scene, support, pixel coverage, night rendering or picking equivalence."
+  ]
+}

@@ -1829,7 +1829,14 @@ const _facadeEmissiveTextures = new Map();   // matching fit-mask → emissive t
 // Warm reuse is bounded independently from live borrowers. These are estimates
 // for RGBA canvases plus mipmapped texture storage, NOT total browser/GPU memory.
 // Active meshes/builds/paints may exceed this idle allowance and stay protected.
-const facadeResources = createOwnedResourceCache({ maxIdleBytes: 32 * 1024 * 1024 });
+// A stream of wide, unique walls would otherwise flush the small repeated
+// windows and doors between regions. Prefer reused designs up to about four
+// openings (both maps included), leaving room for first visits under pressure.
+const facadeResources = createOwnedResourceCache({
+    maxIdleBytes: 32 * 1024 * 1024,
+    protectedBytes: 24 * 1024 * 1024,
+    maxProtectedEntryBytes: 320 * 1024,
+});
 const bindFacadeMeshResource = createMeshResourceBindings({ retain: retainBuildingFacadeMaterial });
 
 function retainBuildingFacadeMaterial(material, owner) {
