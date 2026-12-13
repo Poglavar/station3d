@@ -164,11 +164,14 @@ The [live pages](audit.md#nearby-detail-has-its-own-critical-path) deserve
 a separate peak-memory budget. The 32 MiB idle allowance cannot evict pinned
 pages. Trace canvas bytes, mip chains, staging, retained source images and
 individual texture updates. Separate wasted space from necessary borders.
-Measure how often adding one facade causes an entire live page to upload.
+The [partial upload check](audit.md#uploading-changes-to-live-façade-pages)
+counts WebGL submissions and checks the mip chain. Repeat the pixel
+comparison on other browsers and after context restoration. Measure GPU
+time including canvas snapshots and mip generation separately from the
+bytes requested by WebGL. Keep one mip refresh per batch.
 
-Try deduplication by appearance first. Group similarly sized, similarly lived
-pieces and seal pages after a bounded paint interval. Compare dirty-region
-updates including mip and gutter correctness against rebuilding a page.
+Group similarly sized, similarly lived pieces and seal pages after a
+bounded paint interval. Check how often the changed area spans shelves.
 Test a lower initial texel density based on projected size, followed by
 refinement without changing facade identity. A cache entry must account for
 openings, day/night variations, authored materials and edits. Measure peak
@@ -252,18 +255,24 @@ the visible crowns unchanged.
    reversal. Keep the four pending slots and replacement memory bounded
    until earlier visible coverage, ownership, cancellation and support
    have been checked.
-6. **Locate the long render calls (medium).** Timed geometry submissions
-   leave the largest stalls unexplained. In the
-   [cross-region flights](audit.md#repeated-windows-and-doors-across-regions)
-   fewer source draws coexisted with worse landing p99 in all three pairs.
-   Capture a timeline for the slowest frames during and after settlement.
-   Count native browser callbacks separately from engine updates to catch
-   changes in display cadence. Sample texture transfers, shader
-   binding, main and shadow draws, GPU completion and garbage collection
-   separately on a fixed landing. Include the first fine ground page and
-   nearby tree pixels. Pair runs by actual display cadence and callback
-   rate, record the warm-up interval and repeat in reverse order. Verify
-   the first 12 s and worst frame before raising any upload budget.
+6. **Bound the first draw of large building batches (medium).** The
+   [transfer traces](audit.md#uploading-changes-to-live-façade-pages)
+   found large position, normal and colour arrays reaching the main draw
+   together. The aggregate path prepares the shader with geometry upload
+   disabled. Record bucket, revision, attribute, byte count and time to
+   first visible draw. Check whether a repeated upload carries identical
+   data. Compare reusing unchanged buffers against preparing the largest
+   attributes in separate frames before publication. Keep the old mesh,
+   passage openings, support and selection valid through replacement.
+   Count transient bytes, wasted work after a turn and time to settlement.
+   Reject moving a stall to a different queue or hiding it in startup.
+
+   Capture browser task and garbage collection stacks for the longer
+   intervals without expensive submissions. Isolate the ground check and
+   the stop near X 790 m. Keep native callbacks separate from engine
+   updates. Include the first fine ground page and nearby tree pixels.
+   Match cadence and warm-up, then repeat in reverse order. Check the
+   first 12 s and worst frame before raising any upload budget.
 
 For a fixed landing, inject
 [`createStreetSampler`](../../tools/lib/perf-street-appearance.mjs) in

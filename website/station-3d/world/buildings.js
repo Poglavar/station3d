@@ -31,6 +31,7 @@ import { offsetPolygonOutward } from '../core/ring-offset.js';
 import { groundCoverNoteBuildingRect } from './ground-cover.js';
 import { disposeGroup, registerShared, unregisterShared, isShared } from '../core/dispose.js';
 import { brickTextureData } from '../core/brick-texture.js';
+import { createFacadeAtlasUpload } from './facade-atlas-upload.js';
 import { getApiBase } from '../core/api.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -6708,6 +6709,7 @@ function advanceFacadeAtlasPaintPage(page) {
         const pending = page.pendingPaints[page.paintCursor];
         if (!pending) break;
         paintFacadeAtlasGutter(page.context, pending.image, pending.slot);
+        page.upload.include(pending.slot);
         pending.releaseSource?.();
         pending.releaseSource = null;
         pending.image = null;
@@ -6715,11 +6717,10 @@ function advanceFacadeAtlasPaintPage(page) {
     } while (buildingNowMs() - startedMs < 0.75);
     if (page.paintCursor < page.pendingPaints.length) return FRAME_CHUNK_REPEAT_ITEM;
 
-    page.texture.needsUpdate = true;
     // Upload while this work is still named and governed by the delivery
     // queue. Publishing first would make the next ordinary render pay the
     // whole texture transfer as an unattributed render/stall frame.
-    renderer?.initTexture?.(page.texture);
+    page.upload.flush(renderer);
     page.pendingPaints = [];
     page.paintCursor = 0;
     page.paintQueued = false;
@@ -6822,6 +6823,7 @@ function createFacadeAtlasPage(group, base, region, family, pageIndex) {
             context,
             texture,
             material,
+            upload: createFacadeAtlasUpload(texture),
             pendingPaints: [],
             paintCursor: 0,
             paintQueued: false,
@@ -6904,6 +6906,7 @@ function disposeFacadeAtlasPage(group, pageIndex) {
     page.canvas.width = 0;
     page.canvas.height = 0;
     page.texture.image = null;
+    page.upload = null;
     page.context = null;
     facadeAtlasStats.pagesDisposed += 1;
     facadeAtlasStats.retiredEntries += retirement.entries;

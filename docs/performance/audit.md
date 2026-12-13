@@ -16,7 +16,12 @@ using spare time in flight cut about 19–20 s from the wait for building
 work to finish. Distant trees, buildings and ground continued to change.
 Long frames remain.
 
-**The [latest walking check](#startup-and-nearby-building-publication) found
+**[Live façade pages](#uploading-changes-to-live-façade-pages) now send
+about 80% fewer level-zero bytes to WebGL** in two flight traces with the
+same paint batches priced at full size. The landed textures matched fresh
+uploads at every mip level. The largest pauses still need investigation.
+
+**The [startup check](#startup-and-nearby-building-publication) found
 a startup timeout on slower frames.** Registering street lamps alongside
 roads removed that wait. In a separate building-only replay, sharing a
 frame between small meshes and shortening loading slices roughly halved
@@ -1415,6 +1420,108 @@ from 5,507 to 5,518 tree crowns. There were no reported support misses,
 network failures, retries or queue items over 50 ms. Source pixels and
 resident counts leave rendered appearance, selection, the cause of the
 movement stop and live, static, road and rail checks open.
+
+### Uploading changes to live façade pages
+
+The [transfer traces](../../performance/station3d/flight-uploads-2026-12-13.summary.json)
+start at takeoff on the same 1.09 km park flight. The first control sent
+866 full 1024 × 1024 RGBA pages to WebGL. Of these, 785 refreshed textures
+already seen in the trace. The median bounding rectangle of the changes
+covered only 64,600 of the 1,048,576 pixels. Counting even the first
+observation of each page as a full upload, replaying those same batches
+with rectangles would cut level-zero submissions from 3,464 to 812 MiB.
+
+The engine initializes the full page once. It then tracks the smallest
+rectangle covering all new entries and their repeated edge pixels, even
+when painting yields between entries. One copy from the original canvas
+refreshes this region and regenerates the mip chain before publication.
+The source view has no GPU allocation. The destination keeps its resolution,
+filtering and UVs. Scattered changes can include unchanged pixels between
+them. Each batch still pays for a full mip chain and each live page still
+occupies the same space.
+
+**Coordinate check.** Using the canvas row directly produced 861,856
+different channel bytes at level zero with no WebGL error. Both the row
+skip and destination need the rectangle's bottom edge measured from the
+bottom of the flipped texture. The production uploader matched a fresh
+upload at all 11 levels, including transparent pixels, edges and corners.
+
+**WebGL calls.** In a separate changed walk at a target 30 Hz, 66
+full and 771 partial updates submitted 716 MiB, down 78.6% from the
+3,348 MiB required by the same batches at full size. The observed copy
+bounds matched the canvas draws for every partial update. Each submission
+generated one mip chain. These are bytes requested at the WebGL interface.
+The browser can still snapshot a canvas or move more bytes internally.
+
+The two instrumented walks bracketed the timing runs. They had different
+paint counts, host load and pixel ratio. Median submission time was 0.2 ms
+and p95 was 0.8 ms in each. The largest changed submission took 7.2 ms.
+Only 2 of 15 long intervals in the control and 4 of 21 in the changed
+walk included a façade upload. Neither longest gap included one. A
+59.4 ms building ground check on tile `7_-4` in the changed trace
+deserves a separate follow-up.
+
+**Timing without WebGL tracing.** Each pair used fresh packed consumers.
+The columns use the [same definitions as the source
+comparison](#repeated-windows-and-doors-across-regions). ID counts at
+touchdown depend on streaming order. The last column covers the entire
+observation.
+
+| Walk | IDs | Visible, s | Buildings, s | Idle, s | Motion, ms | Rest, ms | Landing p99, ms | Long | Worst, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 1,174 | 37.39 | 39.84 | 42.80 | 14.78 | 17.79 | 38.4 | 25 | 132.1 |
+| Changed | 1,523 | 29.00 | 29.26 | 34.20 | 14.46 | 17.94 | 50.1 | 17 | 93.8 |
+| Changed, 30 cap | 935 | 33.08 | 36.23 | 41.31 | 33.39 | 33.37 | 48.2 | 19 | 124.3 |
+| Control, 30 cap | 1,156 | 33.65 | 37.07 | 40.77 | 33.43 | 33.34 | 52.0 | 18 | 128.9 |
+
+The browser marked all four timing runs clean. System load rose from
+5.39 to 87.93 during the first control and fell from 81.37 to 27.45
+during the changed walk. The last building response arrived 19.35 s
+earlier in the change. The 10.59 s improvement in building settlement
+cannot be attributed to the texture change alone. At a target 30 Hz
+building work ended 0.84 s earlier but all work ended 0.54 s later.
+The landing p99 moved in opposite directions between pairs.
+
+**Reverse order with GPU timing.** An uncapped diagnostic walk submitted
+777 MiB across 1,036 updates, 81.2% below the 4,144 MiB for that schedule
+at full size. After settling, all 12 sampled live pages last updated by
+partial copy matched fresh full uploads byte for byte at every mip level.
+All 12 control pages passed the same comparison. The samples covered the
+punched façade material. The readbacks ran after the timing window.
+
+Render GPU p99 was 15.3 ms in the changed walk and 16.0 ms in the
+control, with peaks of 72.2 and 61.9 ms. These timer queries bracket
+rendering and exclude separate upload work. The changed walk landed
+3.96 s sooner. The control stopped for 2.24 s near X 790 m while
+forward input was still held. From touchdown, building work finished
+in 23.38 s with the change and 20.22 s in the control. From takeoff,
+all work settled in 80.61 and 82.39 s respectively. The changed run's
+157 ms gap overlapped a 153 ms browser task, 57 ms of main render
+wall time and 0.3 ms of façade upload. The longest control gap
+was 118 ms and included no façade upload. These scopes overlap.
+
+**Geometry at first draw.** The changed GPU trace included a 28.3 ms
+`bufferData` call for 5,259,420 bytes, 8.82 s after landing. The frame
+interval was 44.3 ms. Calls for 5,656,032 bytes took 6.6 ms in the
+change and 9.3 ms in the control. To identify likely owners, separate
+diagnostic walks matched typed arrays of at least 3 MB to attributes
+in the scene. The changed walk identified all 20 large uploads. Both
+sizes above belonged to building aggregates, each with separate
+position, normal and colour arrays. Their combined sizes per batch
+were 15.78 and 16.97 MB. The largest single call in that walk took
+only 2.5 ms. Sizes connect the runs but cannot prove which object
+caused the earlier pause. The client timed out on the first attempt at
+the corresponding control after 539 requests. The receipt retains that
+failure separately. A fresh control identified all 20 uploads, matched
+both sizes to those same building attributes and also peaked at 2.5 ms.
+It paused near X 790 m for 2.18 s.
+
+All ten completed walks settled with the same 2,458 building IDs,
+5,507–5,518 tree crowns and green ground at the landing sample. No
+network failures, retries, ground misses or pending work remained in
+those runs. The byte reduction held at both cadences. Landing time and
+long frames varied. Rendered coverage, passage repair, selection, night
+appearance, live delivery and static, road and rail checks remain open.
 
 ### Startup and nearby building publication
 

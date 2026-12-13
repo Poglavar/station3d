@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
+import { createFacadeAtlasUpload } from '../world/facade-atlas-upload.js';
 import { createOwnedResourceCache, createMeshResourceBindings } from '../core/owned-resource-cache.js';
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
 import { sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
@@ -61,7 +62,9 @@ function paints({ throwOnPaint = false, throwOnUpload = false } = {}) {
         },
     });
     const page = () => {
-        const entry = { pendingPaints: [], paintCursor: 0, paintQueued: false, paintFailed: false, texture: {}, material: {} };
+        const texture = new THREE.CanvasTexture({ width: 64, height: 64 });
+        const entry = { pendingPaints: [], paintCursor: 0, paintQueued: false, paintFailed: false, texture, material: {} };
+        entry.upload = createFacadeAtlasUpload(texture);
         context.facadeAtlasPageByMaterial.set(entry.material, entry);
         context.overtureBucketDescriptors.set(entry, { material: entry.material });
         return entry;
@@ -86,6 +89,68 @@ test('a real atlas paint releases its source immediately after drawing, before G
     p.queued[0].callbacks.onComplete();
     assert.equal(p.context.facadeAtlasPaintJob, null);
     assert.equal(p.cache.trim(), 1);
+});
+
+test('a live atlas uploads one flipped, gutter-inclusive rectangle across paint slices and late additions', () => {
+    const p = paints();
+    const page = p.page();
+    const { context: c } = p;
+    const queue = (x, y, width, height) => c.queueFacadeAtlasPaint(page, {}, { x, y, width, height, padding: 2 }, p.material);
+    const patches = [];
+    c.renderer.copyTextureToTexture = (src, dst, box, position) => {
+        assert.equal(c.aggregatePriority(page), null, 'still parked while uploading');
+        assert.equal(p.cache.snapshot().references, 0);
+        assert.notEqual(src, dst);
+        assert.equal(src.image, page.texture.image);
+        assert.equal(dst, page.texture);
+        assert.equal(dst.generateMipmaps, true);
+        patches.push([box.min.toArray(), box.max.toArray(), position.toArray()]);
+    };
+    queue(2, 2, 60, 8);
+    p.queued[0].step(page);
+    assert.deepEqual(p.uploaded, [page.texture]);
+    const version = page.texture.version;
+    let tick = 0;
+    c.buildingNowMs = () => ++tick;
+    queue(8, 24, 10, 5);
+    queue(21, 15, 5, 6);
+    assert.equal(p.queued[0].step(page), c.FRAME_CHUNK_REPEAT_ITEM);
+    queue(30, 18, 12, 4);
+    assert.equal(p.queued[0].step(page), c.FRAME_CHUNK_REPEAT_ITEM);
+    assert.deepEqual(patches, []);
+    assert.equal(c.aggregatePriority(page), null);
+    p.queued[0].step(page);
+    assert.equal(c.aggregatePriority(page), 0);
+    queue(59, 57, 3, 5);
+    p.queued[0].step(page);
+    assert.deepEqual(patches, [
+        [[6, 33], [44, 51], [6, 33]],
+        [[57, 0], [64, 9], [57, 0]],
+    ]);
+    assert.equal(page.texture.version, version, 'no second full upload on first draw');
+    assert.equal(p.uploaded.length, 1);
+    assert.equal(c.facadeAtlasStats.pageUpdates, 3);
+    p.queued[0].callbacks.onComplete();
+});
+
+test('a failed live atlas copy blocks publication and releases paint ownership', () => {
+    const p = paints();
+    const page = p.page();
+    const paint = x => {
+        p.context.queueFacadeAtlasPaint(page, {}, { x, y: 1, width: 6, height: 6, padding: 1 }, p.material);
+        p.queued[0].step(page);
+    };
+    paint(1);
+    paint(9);
+    assert.equal(p.uploaded.length, 2, 'renderer without a copy method still uploads the canvas');
+    p.context.renderer.copyTextureToTexture = () => { throw Error('copy failed'); };
+    assert.throws(() => paint(17), /copy failed/);
+    p.queued[0].callbacks.onError();
+    assert.equal(page.paintFailed, true);
+    assert.equal(p.context.aggregatePriority(page), null);
+    assert.equal(page.releasePaint, null);
+    assert.equal(p.cache.snapshot().references, 0);
+    assert.equal(p.context.facadeAtlasStats.pageUpdates, 2);
 });
 
 test('a later cancelled page cannot poison a page that already uploaded successfully', () => {

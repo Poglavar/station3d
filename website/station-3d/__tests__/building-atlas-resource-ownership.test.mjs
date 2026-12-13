@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
+import { createFacadeAtlasUpload } from '../world/facade-atlas-upload.js';
 import { createOwnedResourceCache, createMeshResourceBindings } from '../core/owned-resource-cache.js';
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
@@ -14,7 +15,7 @@ function world({ failUpload = false } = {}) {
     const facadeResources = createOwnedResourceCache({ maxIdleBytes: 0 });
     const facadeAtlasResources = createOwnedResourceCache({ maxIdleBytes: 0 });
     const context = vm.createContext({
-        THREE, facadeResources, facadeAtlasResources, createFacadeAtlasLayout, remapFacadeAtlasUvs,
+        THREE, facadeResources, facadeAtlasResources, createFacadeAtlasLayout, remapFacadeAtlasUvs, createFacadeAtlasUpload,
         FACADE_ATLAS_PAGE_SIZE: 16, FACADE_ATLAS_PADDING: 1,
         buildingQualityProfile: { buildings: { facadeAtlasMaxEntrySize: 14 } },
         facadeAtlasGroups: new Map(), facadeAtlasMaterials: new Set(), facadeAtlasPageByMaterial: new WeakMap(),
