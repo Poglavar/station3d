@@ -192,17 +192,23 @@ a heading reversal and a cold start. Track actual tree pixels alongside
 the current counts and replacement times. A group replacement can leave
 the visible crowns unchanged.
 
-1. The [road upload comparison](audit.md#road-uploads-during-ground-replacement)
-   halved the time between road upload steps on the first capped pair.
-   The last building replacements still ran for seconds after source
-   delivery finished. Trace which terrain samples changed for each
-   replacement tile, how many buildings actually moved and how many
-   unchanged meshes were rebuilt alongside them. Try retaining unchanged
-   buildings within a tile. Keep the two-tile residency limit and the
-   previous complete generation visible until geometry, facade detail,
-   support and picking all agree. Check near pixels and stable IDs during
-   the handoff. Compare identical input revisions as well as a moving
-   flight, since earlier ground publication can change subsequent work.
+1. [Selective foundation updates](audit.md#surveyed-foundations-after-landing)
+   now retain surveyed bodies when a road or terrain change reaches a
+   wall. The next target is mixed tiles. Seven tiles at the park landing
+   each had a single footprint extrusion. Trace which mixed tiles
+   actually rebuild, the contributing features after filtering, and the
+   remaining CPU and upload time by pipeline. Try recording the extrusion's
+   elevation and support inputs alongside the surveyed strips. Retain the
+   fixed bodies when those inputs agree. Preserve the two-tile replacement
+   limit, collision, picking, facades and the last complete view through
+   handoff. Check near pixels and stable IDs. Compare fixed revisions and
+   a moving replay. Measure first visible completion, source completion
+   and total settling separately. A shorter wait after source delivery
+   can hide slower delivery. Investigate the first 12 s of frame times
+   on landing and the extra space in the per-building sample buffers.
+   Sample the visible grass between the trees farther down the path too.
+   The latest uncapped walk showed late paint there even with the near
+   path fully drawn.
 2. Measure allocations per segment pair in terrain cutout intersection
    checks. Try replacing per-pair generator delegation with a cheap clock
    check. Preserve cancellation, precision, operation limits, support and

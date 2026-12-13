@@ -29,6 +29,106 @@ const samples = [
     [1, 10, 0, 1, 8],
 ];
 
+function trackedFoundations(cache) {
+    const tile = cache.begin('tile');
+    const a = tile.foundation(0), b = tile.foundation(1);
+    // Feature jobs can interleave while they are being constructed.
+    a.record(0, 10, 0, 0, 5);
+    b.record(0, 10, 1, 0, 5);
+    a.record(1, 10, 0, 0, NaN);
+    a.binding = 'first';
+    b.binding = null; // previously flat
+    tile.seal();
+}
+
+test('only changed foundations are prepared, and follow-up checks use the new samples', () => {
+    const cache = createBuildingGroundDependencyCache({ chunkSamples: 2, checksPerStep: 1 });
+    trackedFoundations(cache);
+    const prepared = [], commits = [];
+    const options = {
+        sampleGround: x => x ? 3 : 5,
+        sampleRoof: () => NaN,
+        *prepareFoundation(index, binding, next) {
+            prepared.push([index, binding]);
+            next.record(0, 10, index, 0, 3);
+            next.record(1, 10, index, 0, NaN);
+            next.binding = 'second';
+            yield 'prepared';
+            return index;
+        },
+        commitFoundations: updates => { commits.push(updates); return true; },
+    };
+    const bytes = cache.snapshot().bytes;
+    assert.equal(collect(cache.checkSteps('tile', options)).result, true);
+    assert.equal(collect(cache.checkSteps('tile', options)).result, true);
+    assert.deepEqual(prepared, [[1, null]]);
+    assert.deepEqual(commits, [[1]]);
+    assert.equal(cache.snapshot().bytes, bytes);
+    assert.equal(cache.snapshot().refreshedFoundations, 1);
+    cache.clear();
+    assert.equal(cache.snapshot().bytes, 0);
+});
+
+test('a large terrain change falls back without committing a partial batch or dropping old evidence', () => {
+    const cache = createBuildingGroundDependencyCache();
+    const tile = cache.begin('many');
+    for (let i = 0; i < 65; i++) {
+        const owner = tile.foundation(i);
+        owner.record(0, 10, i, 0, 5);
+        owner.binding = null;
+    }
+    tile.seal();
+    const before = cache.snapshot().bytes;
+    let prepared = 0;
+    const check = cache.checkSteps('many', {
+        sampleGround: () => 3,
+        *prepareFoundation(index, binding, next) {
+            prepared++;
+            next.record(0, 10, index, 0, 3);
+            next.binding = index;
+            yield index;
+            return index;
+        },
+        commitFoundations: () => assert.fail('an oversized batch cannot commit'),
+    });
+    assert.equal(collect(check).result, false);
+    assert.equal(prepared, 64);
+    assert.equal(cache.snapshot().bytes, before);
+    assert.equal(collect(cache.checkSteps('many', { sampleGround: () => 5 })).result, true);
+});
+
+test('stale, cancelled, over-budget and rejected foundation updates leave the old samples intact', () => {
+    for (const reason of ['stale', 'cancel', 'budget', 'reject', 'evict']) {
+        const cache = createBuildingGroundDependencyCache({ chunkSamples: 2, maxSamples: reason === 'budget' ? 5 : 12 });
+        trackedFoundations(cache);
+        const bytes = cache.snapshot().bytes;
+        let current = true, commits = 0;
+        const check = cache.checkSteps('tile', {
+            isCurrent: () => current, sampleGround: () => 4, sampleRoof: () => NaN,
+            *prepareFoundation(index, binding, next) {
+                next.record(0, 10, index, 0, 4);
+                next.binding = binding;
+                yield 'pending';
+                return index;
+            },
+            commitFoundations: () => { commits++; return false; },
+        });
+        const step = check.next();
+        if (reason === 'cancel') check.return();
+        else {
+            if (reason === 'stale') current = false;
+            if (reason === 'evict') cache.delete('tile');
+            assert.equal(step.done ? step.value : collect(check).result,
+                ['stale', 'evict'].includes(reason) ? null : false, reason);
+        }
+        assert.equal(commits, Number(reason === 'reject'), reason);
+        assert.equal(cache.snapshot().bytes, reason === 'evict' ? 0 : bytes, reason);
+        if (reason !== 'evict') assert.equal(collect(cache.checkSteps('tile', {
+            sampleGround: () => 5, sampleRoof: () => NaN,
+        })).result, true, reason);
+    }
+});
+
 test('equal inputs retain, while exact and null changes reject', () => {
     const cache = createBuildingGroundDependencyCache({ chunkSamples: 2, checksPerStep: 1 });
     recordCapture(cache, 'tile', samples);

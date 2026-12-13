@@ -2,16 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import * as THREE from 'three';
+import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { buildingEntityMetadata } from '../core/entity-metadata.js';
 import { createBuildingGroundDependencyCache } from '../core/building-ground-dependencies.js';
 import { takeNextTileRebuild } from '../core/regional-tile-rebuild.js';
-import { composeFoundationGroundSampler, buildFoundationSkirtPositionsCooperative } from '../core/foundation-skirt.js';
+import {
+    composeFoundationGroundSampler, buildFoundationSkirtPositionsCooperative,
+    foundationSegmentsForMeshFeatureCooperative, prepareFoundationSkirtBuffersCooperative,
+} from '../core/foundation-skirt.js';
 import {
     foundationFormationWaitAllowanceMs, pendingRoadFormationChangeTouches, roadFormationWaitExpired,
 } from '../core/road-formation-dependency.js';
 
 // Exercise the real world adapter without constructing a renderer or scene.
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
-const adapter = source.slice(source.indexOf('function checkTerrainBuildingDependencies('),
+const adapter = source.slice(source.indexOf('function* prepareChangedFoundation('),
     source.indexOf('// One tile per frame keeps a border crossing'));
 const samplers = source.slice(source.indexOf('function createBuildingFoundationGroundSampler('),
     source.indexOf('function createFoundationSkirtMesh('));
@@ -130,6 +136,106 @@ test('a changed foundation enters the existing complete replacement path', () =>
     f.drain();
     assert.deepEqual(f.replacements, ['0_0']);
     assert.equal(f.jobs.length, 0, 'the differing input needs no second validation');
+});
+
+test('a changing slope updates only the surveyed skirt and preserves neighbouring picking ranges', () => {
+    const f = fixture({ tracked: false });
+    const { context: c, terrain, payload } = f;
+    const material = new THREE.MeshStandardMaterial(), queued = [];
+    const top = 10.123456, tileKey = '0_0';
+    const features = [0, 10].map((x, i) => ({ properties: {
+        object_id: i + 1, source: 'gdi', z_min: top,
+        footprint: { type: 'Polygon', coordinates: [[[x, 0], [x + 4, 0], [x + 4, -4], [x, -4], [x, 0]]] },
+    } }));
+    payload.preparedBuildingInput = { safeFeatures: features };
+    const ids = new Set([1, 2]);
+    Object.assign(c, {
+        THREE, buildingEntityMetadata, anchorLat: 0, anchorLon: 0, DEG_TO_RAD: 1, EARTH_RADIUS_M: 1,
+        foundationSegmentsForMeshFeatureCooperative, prepareFoundationSkirtBuffersCooperative,
+        tileBuildings: new Map([[tileKey, ids]]), buildingsGroup: new THREE.Group(),
+        isBlockedBuildingObjectId: () => false, isFeatureMaskedByProposalBuildings: () => false,
+        getFoundationSkirtMaterial: () => material, isShared: () => false,
+        overtureBatcher: createGeometryBatcher(), overtureScopeOwners: new Map(),
+        overtureBucketDescriptors: new Map(), overtureTileBuckets: new Map(), overtureDirtyTiles: new Set(),
+        overtureMaterialIds: new WeakMap(), nextOvertureMaterialId: 0, overtureTileScope: key => key,
+        overtureRegionForScope: () => tileKey, passageBaseMaterialByMesh: new WeakMap(),
+        facadeOverlayBindings: new WeakMap(), overtureMaterialExcluded: () => false,
+        facadeAtlasPart: () => null, overtureColorFamilyFor: () => null, retainBuildingFacadeMaterial: () => null,
+        queueOvertureBuckets: keys => queued.push(...keys),
+    });
+    for (const name of ['createFoundationSkirtMesh', 'captureBuildingMeshesForBatching', 'publishBuildingAggregatePart']) {
+        const start = source.indexOf('function ' + name + '(');
+        vm.runInContext(source.slice(start, source.indexOf('\n}', source.indexOf(') {', start)) + 2), c);
+    }
+    let height = top;
+    terrain.absoluteToSceneY = y => y;
+    terrain.evidenceSceneYAtLocal = x => x >= 10 ? 6 : height;
+    const drain = iterator => {
+        let step;
+        do { step = iterator.next(); } while (!step.done);
+        return step.value;
+    };
+    const capture = f.dependencies.begin(tileKey);
+    for (const [index, feature] of features.entries()) {
+        const recorder = capture.foundation(index);
+        const segments = drain(foundationSegmentsForMeshFeatureCooperative(feature, (x, y) => ({ x, z: -y })));
+        const data = drain(c.createFoundationSkirtPositionsIterator(segments, top, recorder));
+        const mesh = c.createFoundationSkirtMesh(segments, top, tileKey, index + 1, {
+            geometryData: data, positionYOffsetY: -top,
+        });
+        if (mesh) {
+            mesh.position.y += top;
+            c.buildingsGroup.add(mesh);
+            recorder.binding = c.captureBuildingMeshesForBatching(feature, tileKey, 0, 'gdi');
+        } else recorder.binding = null;
+    }
+    capture.seal();
+    const [bucket] = c.overtureBatcher.takeDirtyBuckets();
+    const before = c.overtureBatcher.assemble(bucket);
+    const refresh = y => {
+        height = y;
+        terrain.revision++;
+        if (!c.terrainBuildingRebuildQueue.length) c.terrainBuildingRebuildQueue.push({ tileKey, payload });
+        f.drain(); f.finish();
+        assert.deepEqual(f.replacements, []);
+        assert.equal(c.tileBuildings.get(tileKey), ids);
+        assert.equal(c.buildingsGroup.children.length, 0);
+        return c.overtureBatcher.assemble(bucket);
+    };
+    const sloping = refresh(5.1234);
+    assert.deepEqual(queued, [bucket]);
+    assert.equal(sloping.ranges.length, 2);
+    assert.equal(sloping.ranges[0].entity.key, before.ranges[0].entity.key);
+    assert.equal(sloping.ranges[1].entity.key, buildingEntityMetadata(features[0]).key);
+    const outline = drain(foundationSegmentsForMeshFeatureCooperative(features[0], (x, y) => ({ x, z: -y })));
+    const rebuilt = c.createFoundationSkirtMesh(outline, top, tileKey, 1, { positionYOffsetY: -top });
+    rebuilt.geometry.translate(0, top, 0);
+    for (const name of ['position', 'normal', 'uv']) {
+        const offset = before.attributes[name].length;
+        assert.deepEqual(sloping.attributes[name].slice(0, offset), before.attributes[name]);
+        assert.deepEqual(sloping.attributes[name].slice(offset), rebuilt.geometry.getAttribute(name).array,
+            'the changed part must match a fresh build down to float precision');
+    }
+    rebuilt.geometry.dispose();
+    const [first, second] = [...c.overtureScopeOwners.get(tileKey).get(bucket)];
+    c.overtureScopeOwners.get(tileKey).get(bucket).delete(second);
+    assert.equal(c.commitChangedFoundations(tileKey, [first, second].map(ownerKey => ({
+        previous: { ownerKey, bucketKey: bucket }, record: null,
+    }))), false, 'a stale second owner must block the whole commit');
+    assert.equal(c.overtureBatcher.hasOwner(bucket, first), true);
+    assert.deepEqual(c.overtureBatcher.assemble(bucket).attributes, sloping.attributes);
+    c.overtureScopeOwners.get(tileKey).get(bucket).add(second);
+    const lower = refresh(3);
+    // At ground 3 the buried edge is at zero. The normal pipeline stores
+    // that edge in local Float32 space before baking the surveyed lift.
+    const bakedZero = Math.fround(Math.fround(-top) + top);
+    assert.equal(Math.min(...lower.attributes.position.filter((_, i) => i % 3 === 1)), bakedZero);
+    assert.deepEqual(refresh(3).attributes, lower.attributes);
+    assert.deepEqual(queued, [bucket, bucket], 'unchanged samples must not queue any assembly');
+    assert.deepEqual(refresh(top).attributes, before.attributes);
+    assert.equal(f.dependencies.snapshot().refreshedFoundations, 3);
+    assert.deepEqual(queued, [bucket, bucket, bucket]);
+    material.dispose();
 });
 
 test('a publication between check slices rechecks and cannot retire the new obligation', () => {

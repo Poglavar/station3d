@@ -625,6 +625,74 @@ real-GPU fixture four independent meshes drew in one pass, matched an
 independent renderer pixel for pixel and needed no new shader links on
 first display. Full-world visual and cross-mode checks remain open.
 
+#### Surveyed foundations after landing
+
+The [foundation comparison](../../performance/station3d/flight-foundations-2026-12-13.summary.json)
+follows the same 1.09 km park flight. A surveyed building has an absolute
+base height. The strip below the wall follows terrain, road formations and
+tunnel roofs. Previously one changed sample could reconstruct a whole
+tile, including windows and roofs whose inputs had stayed fixed.
+
+The engine now records those samples per eligible building. It checks
+exact values, prepares changed strips off scene and verifies the whole
+set of owners before replacing any. Only affected geometry buckets
+need assembly. Their previous meshes and picking ranges remain live
+through upload. A stale check restarts. An unsupported change, incomplete
+capture or more than 64 changed strips uses ordinary tile replacement.
+The cap of two simultaneous tile replacements still applies.
+
+At native refresh the time from the last building source tile to
+settled queues fell from 13.58 to 5.89 s. The last source finished
+1.34 s later, so the overall wait from touchdown fell from 43.84 to
+37.50 s. The updated build refreshed 118 strips across 15 tile updates.
+It verified 945 unchanged foundations, including tiles that would already
+have been retained. Four intervals isolated the selective path with
+34 changed strips and 72 matching neighbours. At rest both builds had
+2,449 building IDs and 5,518 broadleaf crowns.
+
+All 203 native host windows passed the contention check. Mean frame
+intervals were 17.16 vs 17.06 ms in flight and 20.21 vs 21.35 ms at
+rest. In the first 12 s after landing they were 18.98 vs 20.79 ms,
+with 5 vs 10 intervals of at least 50 ms. The control had an 869 ms
+gap in flight with 842 ms attributed to ground preparation. The updated
+build already showed an 80 ms survey construction item and two long
+ground items in its first window. Both runs saw a gap over 200 ms
+during terrain receiver compilation about 16 s after touchdown.
+
+The first 30 Hz pair had different resolution histories and two
+contended samples on the updated build. The time after source delivery
+fell from 12.93 to 1.34 s, but the last source finished 17.15 s later.
+Total settling time rose from 70.38 to 75.94 s. Keep this as a mixed
+result. Source completion includes subscriber construction.
+
+With the updated build first at 30 Hz, the same comparison went from
+21.17 to 6.93 s after source delivery and from 79.79 to 59.67 s after
+landing. Mean flight intervals were 33.59 and 33.57 ms. All 254 host
+windows passed, but the updated flight spent 3.72 s longer airborne
+and observed seven ground publications instead of eight. System load
+varied. The control reported a 269 ms contact shadow construction item
+in its first window. All three pairs spent less time settling after
+source delivery. Overall arrival time varies.
+
+All six flights reached 20 consecutive idle samples without request
+failures, retries, missed ground support or failed ground publications.
+The new sample buffers used 2.27–2.31 MB at rest versus 1.78–1.81 MB.
+The largest reservation in the timing runs was 2.90 MB under a 10 MiB ceiling.
+This excludes object overhead. In both repeats 45 of 54 resident source
+tiles qualified. The other nine included 14 footprint extrusions,
+237 surveyed features and 533 modelled parts before deduplication.
+Seven had just one extrusion. These counts describe the opportunity,
+not the number of buildings rebuilt or visible. The geometry fixture
+compares position, normal and UV buffers against a fresh build and checks
+neighbouring picking identity.
+
+A separate uncapped consumer walk showed trees, textured foreground
+grass and the path at the first screenshot after touchdown. Farther
+between the trees there were pale and brown patches that became grass
+by the final frame. A resident fine page at the camera does not mean the
+whole visible ground is ready. Live cross-mode appearance, selection
+and support still need separate checks.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

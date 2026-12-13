@@ -5981,7 +5981,7 @@ function mergeTransactionalBuildContext(buildContext, transactionalContext) {
     }
 }
 
-function createGdiBuildingBuildTask(feature, tileKey, buildContext = null) {
+function createGdiBuildingBuildTask(feature, tileKey, buildContext = null, featureIndex = null) {
     const objectId = feature?.properties?.object_id;
     const reservation = {};
     const group = new THREE.Group();
@@ -6021,6 +6021,13 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null) {
             if (loadedBuildingIds.has(objectId)) return 0;
             reservedBuildingIds.set(objectId, reservation);
             reserved = true;
+        }
+        // The prepared feature array is stable for the life of this source
+        // tile. Index only winners of the cross-tile reservation. Older
+        // meshes without a replayable footprint keep the tile-wide recorder.
+        if (featureIndex != null && objectId != null && feature.properties.footprint
+            && transactionalContext?.groundDependencies) {
+            transactionalContext.groundDependencies = transactionalContext.groundDependencies.foundation(featureIndex);
         }
         return yield* stageBuildingFeatureGdi(
             feature,
@@ -6080,7 +6087,10 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null) {
         // Merge the base surfaces (walls, pitched and flat roofs) into the
         // shared regional aggregates; window overlays and anything else that
         // cannot share a bucket stay behind as individual meshes.
-        captureBuildingMeshesForBatching(feature, tileKey, mergeStartIndex, 'gdi');
+        const foundation = captureBuildingMeshesForBatching(feature, tileKey, mergeStartIndex, 'gdi');
+        if (transactionalContext?.groundDependencies && 'binding' in transactionalContext.groundDependencies) {
+            transactionalContext.groundDependencies.binding = foundation;
+        }
         hideTileReplacementChildren(tileKey, mergeStartIndex);
         // Register entities AFTER the merge, over the survivors only — exactly
         // the order the Overture path uses. Registering first would leave the
@@ -7373,8 +7383,9 @@ function publishBuildingAggregatePart(record) {
     }
 }
 
-function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source = 'overture') {
-    if (!buildingsGroup || buildingsGroup.children.length <= startIndex) return;
+function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source = 'overture', staging = null) {
+    const children = staging?.children || buildingsGroup?.children;
+    if (!children || children.length <= startIndex) return;
     const scope = overtureTileScope(tileKey);
     const region = overtureRegionForScope(scope);
     // The scope prefix makes eviction possible: removeTile knows only its own
@@ -7382,11 +7393,14 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     // recoverable from this set.
     const metadata = buildingEntityMetadata(feature, source);
     const buildingOwner = `${scope}|${metadata?.key || `i${startIndex}`}`;
-    const replacement = tileVisualReplacements.get(scope);
-    const children = buildingsGroup.children;
+    const replacement = staging || tileVisualReplacements.get(scope);
+    // null means flat. An unmerged skirt has no replaceable owner, so its
+    // binding stays undefined and a change takes the full rebuild path.
+    let foundation = null;
     const kept = [];
     for (let i = startIndex; i < children.length; i++) {
         const mesh = children[i];
+        if (mesh?.userData?.buildingFoundationSkirt) foundation = undefined;
         const geometry = mesh?.geometry;
         const position = geometry?.getAttribute?.('position');
         // Only translation-only, childless meshes merge; anything fancier
@@ -7532,6 +7546,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
                 receiveShadow: !!mesh.receiveShadow,
             },
         };
+        if (mesh.userData?.buildingFoundationSkirt && metadata) foundation = { bucketKey, ownerKey };
         if (replacement) replacement.stagedAggregateParts.push(record);
         else publishBuildingAggregatePart(record);
         // The arrays now belong to the batcher/staged record; the discarded
@@ -7540,6 +7555,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     }
     children.length = startIndex;
     for (const mesh of kept) children.push(mesh);
+    return foundation;
 }
 
 // Buckets released for assembly but not yet rebuilt into a merged mesh. A region
@@ -8831,7 +8847,7 @@ function advanceBuildingRoadFormationDependency() {
     return advanceRoadFormationDependency(terrainReference?.roadFormation);
 }
 
-function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = null) {
+function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = null, featureIndex = null) {
     let task = null;
     let done = false;
     let inProgress = false;
@@ -8875,7 +8891,7 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
             if ((stated || BUILDING_SOURCE === 'gdi') && !feature?.properties?.__proposalTrackDemolished) {
                 if (!task) task = stated
                     ? createStatedBuildingTask(feature, tileKey)
-                    : createGdiBuildingBuildTask(feature, tileKey, buildContext);
+                    : createGdiBuildingBuildTask(feature, tileKey, buildContext, featureIndex);
                 // The formation can become dirty AFTER the generator's first
                 // foundation readiness check: road tiles keep streaming while
                 // this detached building advances one skirt sample per frame.
@@ -9409,6 +9425,79 @@ function queueTerrainBuildingRebuild(change) {
     terrainBuildingRebuildQueue.push(...nextTasks);
 }
 
+// A surveyed body, its picking ranges, footprint and entrance use the
+// absolute datum. Only its concrete skirt samples the changing ground.
+// Reuse the original projection, sampler, float rounding and material
+// capture. Nothing here attaches a mesh to the visible group.
+function* prepareChangedFoundation(task, index, previous, recorder) {
+    const feature = task.payload.preparedBuildingInput?.safeFeatures[index];
+    const id = feature?.properties?.object_id;
+    const top = Number.isFinite(Number(feature?.properties?.z_min))
+        ? terrainReference.absoluteToSceneY(Number(feature.properties.z_min)) : NaN;
+    if (!Number.isFinite(top) || !tileBuildings.get(task.tileKey)?.has(id)
+        || !buildingEntityMetadata(feature, 'gdi') || isFeatureMaskedByProposalBuildings(feature)
+        || isBlockedBuildingObjectId(id)) return null;
+    const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(anchorLat * DEG_TO_RAD);
+    const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
+    const segments = yield* foundationSegmentsForMeshFeatureCooperative(feature,
+        (lon, lat) => ({ x: (lon - anchorLon) * scaleLon, z: -(lat - anchorLat) * scaleLat }),
+        null, null);
+    const positions = createFoundationSkirtPositionsIterator(segments, top, recorder);
+    if (!positions) return null;
+    const data = yield* positions;
+    const bufferData = yield* prepareFoundationSkirtBuffersCooperative(data,
+        { positionYOffsetY: -top, consumeSource: true });
+    const mesh = createFoundationSkirtMesh(segments, top, task.tileKey, id, { bufferData });
+    if (!mesh) {
+        recorder.binding = null;
+        return { previous, record: null };
+    }
+    mesh.position.y += top;
+    const staging = { children: [mesh], stagedAggregateParts: [] };
+    const binding = captureBuildingMeshesForBatching(feature, task.tileKey, 0, 'gdi', staging);
+    const [record] = staging.stagedAggregateParts;
+    if (!binding || !record || record.releaseFacadeMaterial) {
+        if (staging.children.length) mesh.geometry.dispose();
+        record?.releaseFacadeMaterial?.();
+        return null;
+    }
+    recorder.binding = binding;
+    return { previous, record };
+}
+
+function commitChangedFoundations(tileKey, updates) {
+    const owners = overtureScopeOwners.get(tileKey);
+    const touched = new Set();
+    // Validate every old part before changing any. A flat skirt may appear
+    // for the first time, or a previously sloping one may disappear.
+    for (const { previous, record } of updates) {
+        const part = previous || record;
+        if (!part) continue;
+        if (previous && record && (previous.bucketKey !== record.bucketKey
+            || previous.ownerKey !== record.ownerKey)) return false;
+        if (!!owners?.get(part.bucketKey)?.has(part.ownerKey) !== !!previous
+            || overtureBatcher.hasOwner(part.bucketKey, part.ownerKey) !== !!previous
+            || touched.has(part.ownerKey)) return false;
+        touched.add(part.ownerKey);
+    }
+    const dirty = new Set();
+    for (const { previous, record } of updates) {
+        if (previous) {
+            overtureBatcher.removeOwner(previous.bucketKey, previous.ownerKey);
+            owners.get(previous.bucketKey).delete(previous.ownerKey);
+            dirty.add(previous.bucketKey);
+        }
+        if (record) {
+            publishBuildingAggregatePart(record);
+            dirty.add(record.bucketKey);
+        }
+    }
+    // Ordinary revision-checked assembly keeps the old aggregate and its
+    // entity ranges live through upload. Leave unrelated tile dirt alone.
+    queueOvertureBuckets(overtureBatcher.takeDirtyBuckets(dirty));
+    return true;
+}
+
 function checkTerrainBuildingDependencies(task) {
     const check = { task, job: null };
     terrainBuildingRebuildCheck = check;
@@ -9444,6 +9533,9 @@ function checkTerrainBuildingDependencies(task) {
                     return groundAt(x, z);
                 },
                 sampleRoof: buildingFoundationMinimumBottomYAtLocal,
+                prepareFoundation: (index, previous, recorder) =>
+                    prepareChangedFoundation(task, index, previous, recorder),
+                commitFoundations: updates => commitChangedFoundations(task.tileKey, updates),
                 isCurrent: () => terrainReference === terrain && terrain?.revision === revision
                     && terrain?.roadFormation === road && road?.revision === roadRevision
                     && road?.surfacePublicationRevision === roadPublication
@@ -9462,8 +9554,8 @@ function checkTerrainBuildingDependencies(task) {
         onComplete() {
             if (terrainBuildingRebuildCheck === check) terrainBuildingRebuildCheck = null;
             if (streamedBuildingTiles.get(task.tileKey) !== task.payload || result === true) return;
-            // A differing input requires the normal complete replacement. A
-            // publication during the check requires a fresh check, not reuse.
+            // An unsupported change requires the normal complete replacement.
+            // A publication during the check requires a fresh check.
             task.skipDependencyCheck = result === false;
             terrainBuildingRebuildQueue = terrainBuildingRebuildQueue.filter(next => next.tileKey !== task.tileKey);
             terrainBuildingRebuildQueue.push(task);
@@ -9912,7 +10004,7 @@ function enqueueTileFeatures(
         featureSourceCounts[key] = (featureSourceCounts[key] || 0) + 1;
         if (feature?.properties?.material) featureSourceCounts.__withMaterial += 1;
     }
-    const featureWorkItems = safeFeatures.map(feature => createBuildingFeatureWorkItem(
+    const featureWorkItems = safeFeatures.map((feature, index) => createBuildingFeatureWorkItem(
         feature,
         tileKey,
         buildContext,
@@ -9921,6 +10013,7 @@ function enqueueTileFeatures(
         // change here. Legacy endpoints without geometry_kind still resolve by
         // source, so Zagreb is untouched.
         buildingPipelineForFeature(feature?.properties, tileSourceKind),
+        index,
     ));
     const workItems = [
         ...featureWorkItems,
