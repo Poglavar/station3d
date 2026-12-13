@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { createMutableBoundsGrid } from '../core/bounds-grid.js';
+import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
+import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
 import { buildingEntityMetadata } from '../core/entity-metadata.js';
 import { createBuildingGroundDependencyCache } from '../core/building-ground-dependencies.js';
 import { buildingFootprintShape } from '../core/building-pipeline.js';
@@ -141,6 +144,76 @@ test('ownership recovery coalesces with ground checks and skips an already recov
     c.queueReleasedBuildingClaims(new Set(['survey']));
     c.streamedBuildingTiles.delete('0_0');
     assert.equal(f.drain(), false, 'an evicted claimant must never be rebuilt');
+});
+
+function replacingTile() {
+    const c = fixture().context;
+    const grid = () => createMutableBoundsGrid({ cellM: 64, boundsOf: footprint => footprint });
+    Object.assign(c, {
+        buildingsGroup: null, cancelTileBuildJob() {}, aggregateGate: { forget() {} },
+        dropOvertureTileState() {}, setDetailed() {}, setDetailedTile() {},
+        buildingEntrances: new Map(), buildingEntranceIndex: new Map(),
+        buildingFootprints: new Map(), buildingFootprintIndex: grid(), authoritativeBuildingFootprintIndex: grid(),
+        unregisterRoofActivityOwner() {}, roofActivityOwnerId: id => id,
+        tileBuildings: new Map([['0_0', new Set(['part', 'removed'])]]),
+        landmarkSupportY, landmarkWallFootprint,
+    });
+    for (const name of ['registerLandmarkWalkSurfaces', 'getLandmarkSupportYNear', 'getBuildingFootprintsNear',
+        'releaseTileBuildingRecords', 'beginTileVisualReplacement', 'finishTileVisualReplacement',
+        'releaseTileReplacementResources', 'clearTileVisualReplacements', 'removeTile']) {
+        const start = source.indexOf('function ' + name + '(');
+        vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), c);
+    }
+    const index = buildLandmarkWalkIndex(new Float32Array([
+        0, 4, -2, 0, 4, 2, 0, 12, 2, 0, 4, -2, 0, 12, 2, 0, 12, -2,
+        -3, 4, -2, -3, 4, 2, 1, 4, 2, -3, 4, -2, 1, 4, 2, 1, 4, -2,
+    ]));
+    c.registerLandmarkWalkSurfaces('part', index, '0_0');
+    const wall = { objectId: 'removed', tileKey: '0_0', minX: 8, maxX: 9, minZ: 0, maxZ: 1, segments: [] };
+    c.buildingFootprints.set('removed', wall);
+    c.buildingFootprintIndex.set('removed', wall);
+    c.loadedBuildingIds.add('part');
+    c.loadedBuildingIds.add('removed');
+    return c;
+}
+
+test('a visual rebuild releases construction IDs but keeps the visible wall and floor until handoff', () => {
+    const c = replacingTile();
+    const blocked = () => resolveWalkAgainstBuildingWalls(-1, 0, 1, 0, 4,
+        c.getBuildingFootprintsNear(-1, 0, 3, { minY: 3, maxY: 7 })).blocked;
+    assert.equal(blocked(), true);
+    assert.equal(c.getLandmarkSupportYNear(-1, 0, 5), 4);
+    assert.equal(c.beginTileVisualReplacement('0_0'), true);
+    assert.equal(c.loadedBuildingIds.size, 0);
+    assert.equal(blocked(), true);
+    assert.equal(c.getLandmarkSupportYNear(-1, 0, 5), 4);
+    assert.equal(c.getBuildingFootprintsNear(8, 0, 1).length, 1);
+    const old = c.buildingFootprints.get('part');
+    c.registerLandmarkWalkSurfaces('part', old.landmarkWalk, '0_0');
+    const fresh = c.buildingFootprints.get('part');
+    assert.notEqual(fresh, old);
+    c.finishTileVisualReplacement('0_0');
+    assert.equal(c.buildingFootprints.get('part'), fresh);
+    assert.equal(blocked(), true);
+    assert.equal(c.getBuildingFootprintsNear(8, 0, 1).length, 0);
+    assert.equal(c.buildingFootprints.has('removed'), false);
+});
+
+test('eviction and session cleanup retire only the old footprints, preserving a neighbour takeover', () => {
+    for (const evict of [true, false]) {
+        const c = replacingTile();
+        c.beginTileVisualReplacement('0_0');
+        const part = c.buildingFootprints.get('part');
+        assert.ok(part);
+        c.registerLandmarkWalkSurfaces('part', part.landmarkWalk, '1_0');
+        c.loadedBuildingIds.add('part');
+        if (evict) c.removeTile('0_0');
+        else c.clearTileVisualReplacements();
+        assert.equal(c.buildingFootprints.get('part').tileKey, '1_0');
+        assert.equal(c.getLandmarkSupportYNear(-1, 0, 5), 4);
+        assert.equal(c.buildingFootprints.size, 1);
+        assert.equal(c.getBuildingFootprintsNear(8, 0, 1).length, 0);
+    }
 });
 
 test('evicting a replacement transfers skipped footprints and keeps a new owner detailed', () => {

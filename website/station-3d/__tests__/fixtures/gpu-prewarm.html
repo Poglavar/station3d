@@ -92,7 +92,7 @@ function watchLinks(gl, result) {
     };
 }
 const cases = ['mesh', 'instance-color', 'batch-color', 'vertex-alpha', 'morph', 'double-transparent', 'local-clipping', 'local-intersection', 'global-clipping', 'points', 'line-segments'];
-if (!baseline) cases.push('four-roots');
+if (!baseline) cases.push('four-roots', 'staged-attributes');
 try {
     for (const kind of cases) {
         const result = { kind, phase: 'setup', links: [], steps: [] };
@@ -132,15 +132,49 @@ try {
         });
         const materials = objects.map(object => object.material);
         root.add(...objects);
-        const iterator = prewarmDetachedObject(grouped ? objects : root, {
+        const staged = kind === 'staged-attributes';
+        const stageAttributeBytes = staged ? objects[0].geometry.attributes.position.array.byteLength : Infinity;
+        if (staged) {
+            // Exercise the real renderer's buffer ownership, including a
+            // replacement cancelled before it ever reaches the visible scene.
+            const submit = gl.bufferData.bind(gl);
+            const buffers = [];
+            result.uploads = [];
+            gl.bufferData = (target, array, ...rest) => {
+                if (target === gl.ARRAY_BUFFER && array.byteLength >= stageAttributeBytes) {
+                    buffers.push(gl.getParameter(gl.ARRAY_BUFFER_BINDING));
+                    result.uploads.push(result.phase);
+                }
+                return submit(target, array, ...rest);
+            };
+            const stale = makeObject('mesh');
+            const cancel = prewarmDetachedObject(stale, {
+                renderer, camera, targetScene: scene, prewarmShaders: false, uploadGeometry: false, stageAttributeBytes,
+            });
+            result.phase = 'cancel';
+            cancel.next();
+            cancel.return();
+            if (buffers.length !== 1 || !gl.isBuffer(buffers[0])) throw new Error('Expected one staged buffer');
+            stale.geometry.dispose();
+            stale.material.dispose();
+            if (gl.isBuffer(buffers[0])) throw new Error('Leaked cancelled buffer');
+            await nextFrame();
+        }
+        const iterator = prewarmDetachedObject(staged ? objects[0] : grouped ? objects : root, {
             renderer, camera, targetScene: scene, label: kind, uploadBatchedGeometry: true,
             uploadBatch: grouped ? 8 : 1,
+            uploadGeometry: !staged, stageAttributeBytes,
         });
         for (let visit = 0; visit < 100; visit++) {
             result.phase = 'visit-' + visit;
             const first = result.links.length;
             const next = iterator.next();
             const phase = next.value?.phase || 'done';
+            if (staged && phase.includes(':attribute-')) {
+                if (renderer.info.render.calls !== 0 || result.uploads.at(-1) !== result.phase) {
+                    throw new Error('Expected a separate buffer upload with no draw');
+                }
+            }
             for (const link of result.links.slice(first)) link.phase = phase;
             result.steps.push({ phase, links: result.links.length - first });
             if (renderer.getRenderTarget() !== null || !renderer.shadowMap.enabled ||
@@ -161,6 +195,7 @@ try {
             scene.remove(result.previous); result.previous.geometry.dispose(); result.previous.material.dispose(); delete result.previous;
         }
         result.phase = 'first-visible'; scene.add(root); renderer.render(scene, camera);
+        if (staged && result.uploads.length !== 3) throw new Error('Expected only the cancelled buffer, position and normal');
         const actual = readPixels(renderer);
         result.geometryLinks = result.links.filter(x => x.phase.endsWith(':geometry')).length;
         result.primerLinks = result.links.filter(x => x.drawScene === 'Station3DGpuUploadStatePrimer').length;

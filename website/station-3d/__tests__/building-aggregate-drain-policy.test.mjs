@@ -63,6 +63,7 @@ test('building drain uses a deduplicated queue without per-frame backlog copies'
     assert.match(assemble, /prewarmDetachedObject\(mesh/);
     assert.match(assemble, /asyncShaders: frameBudgetMs !== Infinity/);
     assert.match(assemble, /uploadGeometry: false/);
+    assert.match(assemble, /stageAttributeBytes: 3_000_000/);
     assert.match(assemble, /prewarmShaders: true/);
     assert.match(SOURCE, /import \{[\s\S]*?camera,[\s\S]*?\} from '\.\.\/scene\/setup\.js'/);
 });

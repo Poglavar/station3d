@@ -289,6 +289,13 @@ function createOffscreenScene() {
     return prewarmScene;
 }
 
+function uploadTargetFor(state) {
+    return state.renderTarget ??= new THREE.WebGLRenderTarget(1, 1, {
+        depthBuffer: true,
+        stencilBuffer: true,
+    });
+}
+
 function createOffscreenCamera(camera) {
     const prewarmCamera = camera?.clone?.() || new THREE.PerspectiveCamera(60, 1, 0.01, 1e7);
     prewarmCamera.layers.set(PREWARM_LAYER);
@@ -451,6 +458,46 @@ function geometryUploadBytes(geometry) {
     return bytes;
 }
 
+// Three r184 updates vertex buffers before testing material visibility. A
+// non-drawing mesh can therefore submit one attribute without compiling a
+// partial shader variant. Use the actual detached geometry so its dispose
+// listener owns the buffers even if publication is cancelled between visits.
+function* stageMeshAttributes(mesh, renderer, camera, state, minimumBytes, label) {
+    const { geometry } = mesh;
+    const { attributes } = geometry;
+    const large = Object.entries(attributes).filter(([, attribute]) =>
+        attribute.isBufferAttribute && attribute.array.byteLength >= minimumBytes);
+    if (!large.length) return;
+
+    const scene = createOffscreenScene();
+    const proxy = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ visible: false }));
+    proxy.layers.set(PREWARM_LAYER);
+    proxy.frustumCulled = false;
+    proxy.boundingSphere = new THREE.Sphere(); // Sorting must never compute partial bounds.
+    scene.add(proxy);
+    try {
+        for (const [name, attribute] of large) {
+            const started = nowMs();
+            const bytes = attribute.array.byteLength;
+            withOffscreenTarget(renderer, uploadTargetFor(state), () => {
+                try {
+                    geometry.attributes = { [name]: attribute };
+                    renderer.render(scene, camera);
+                } finally {
+                    geometry.attributes = attributes;
+                }
+            });
+            const budget = interactiveUploadBudget(state);
+            budget.bytes += bytes;
+            budget.ms += nowMs() - started;
+            yield { phase: `${label}:attribute-${name}`, deferFrame: true, uploadBytes: bytes };
+        }
+    } finally {
+        scene.remove(proxy);
+        proxy.material.dispose();
+    }
+}
+
 /**
  * Accept a detached root or an ordered list of roots that will publish together.
  * Scan them together without reparenting them or changing their ownership.
@@ -471,6 +518,7 @@ export function* prewarmDetachedObject(root, {
     maxUploadBytes = 256 * 1024,
     sliceMs = DEFAULT_SLICE_MS,
     uploadGeometry = true,
+    stageAttributeBytes = Infinity,
     uploadBatchedGeometry = false,
     backgroundUpload = false,
     prewarmShaders = true,
@@ -577,15 +625,15 @@ export function* prewarmDetachedObject(root, {
     let prewarmScene = null;
     const prewarmCamera = createOffscreenCamera(camera);
     try {
+        // Opt-in partial preparation of one detached mesh. The index and
+        // small attributes stay on first draw, so this is never a full hit.
+        if (!uploadGeometry && asyncShaders && Number.isFinite(stageAttributeBytes)
+            && root.isMesh && !prewarmed.geometries.has(root.geometry)) {
+            yield* stageMeshAttributes(root, renderer, prewarmCamera, prewarmed, stageAttributeBytes, label);
+        }
         if (representatives.length > 0) {
             prewarmScene = createOffscreenScene();
-            if (!prewarmed.renderTarget) {
-                prewarmed.renderTarget = new THREE.WebGLRenderTarget(1, 1, {
-                    depthBuffer: true,
-                    stencilBuffer: true,
-                });
-            }
-            renderTarget = prewarmed.renderTarget;
+            renderTarget = uploadTargetFor(prewarmed);
         }
         for (const { representative, variant } of representatives) {
             if (variant.ready) continue;

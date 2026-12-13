@@ -87,6 +87,86 @@ test('material-only prewarm compiles shaders without forcing an offscreen draw',
     material.dispose();
 });
 
+test('a detached mesh can stage large vertex arrays individually without drawing or claiming the whole geometry', () => {
+    const { renderer, calls } = uploadContractRenderer();
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const attributes = geometry.attributes;
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    const parent = new THREE.Group().add(mesh);
+    const options = {
+        renderer, camera: new THREE.PerspectiveCamera(), targetScene: new THREE.Scene(),
+        prewarmShaders: false, uploadGeometry: false, stageAttributeBytes: 48,
+    };
+    const renders = [];
+    const draw = renderer.render;
+    renderer.render = (scene, camera) => {
+        const [proxy] = scene.children;
+        assert.ok(proxy.layers.test(camera.layers));
+        assert.equal(proxy.frustumCulled, false);
+        assert.equal(proxy.material.visible, false);
+        assert.equal(proxy.geometry, geometry, 'the real geometry must own GPU disposal');
+        assert.equal(renderer.getRenderTarget().width, 1);
+        assert.equal(renderer.shadowMap.enabled, false);
+        assert.equal(mesh.parent, parent);
+        assert.equal(mesh.material.visible, true);
+        assert.equal(Object.values(geometry.attributes)[0], attributes[renders.length ? 'normal' : 'position']);
+        renders.push(Object.keys(geometry.attributes));
+    };
+    const task = prewarmDetachedObject(mesh, options);
+    try {
+        for (const name of ['position', 'normal']) {
+            const step = task.next().value;
+            assert.equal(step.phase, 'gpu-prewarm:attribute-' + name);
+            assert.equal(step.uploadBytes, 48);
+            assert.equal(step.deferFrame, true);
+            assert.equal(geometry.attributes, attributes);
+            assert.equal(renderer.getRenderTarget(), null);
+            assert.equal(renderer.shadowMap.enabled, true);
+        }
+        assert.equal(task.next().done, true);
+        assert.deepEqual(renders, [['position'], ['normal']]);
+        assert.equal(geometry.boundingSphere, null, 'never measure a partial geometry');
+        assert.equal(geometry.index.count, 6);
+        renderer.render = draw;
+        Array.from(prewarmDetachedObject(mesh, { ...options, uploadGeometry: true }));
+        assert.equal(calls.uploads.length, 1, 'a later full upload still covers UVs and the index');
+    } finally {
+        task.return();
+        geometry.dispose();
+        mesh.material.dispose();
+    }
+});
+
+test('staged attributes restore ownership on cancellation and renderer failure and skip synchronous work', () => {
+    const { renderer } = uploadContractRenderer();
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial());
+    const { geometry } = mesh;
+    const attributes = geometry.attributes;
+    let disposed = 0, renders = 0;
+    geometry.addEventListener('dispose', () => disposed++);
+    const options = {
+        renderer, camera: new THREE.PerspectiveCamera(), targetScene: new THREE.Scene(),
+        prewarmShaders: false, uploadGeometry: false, stageAttributeBytes: 48,
+    };
+    renderer.render = () => { if (++renders > 1) throw new Error('upload interrupted'); };
+    assert.deepEqual([...prewarmDetachedObject(mesh, { ...options, asyncShaders: false })], []);
+    assert.deepEqual([...prewarmDetachedObject(mesh, { ...options, stageAttributeBytes: 49 })], []);
+    const task = prewarmDetachedObject(mesh, options);
+    assert.equal(task.next().done, false);
+    task.return();
+    assert.equal(geometry.attributes, attributes);
+    assert.equal(disposed, 0);
+    assert.throws(() => prewarmDetachedObject(mesh, options).next(), /upload interrupted/);
+    assert.equal(geometry.attributes, attributes);
+    assert.equal(renderer.getRenderTarget(), null);
+    assert.equal(renderer.localClippingEnabled, true);
+    assert.equal(renderer.shadowMap.enabled, true);
+    assert.equal(disposed, 0);
+    geometry.dispose();
+    mesh.material.dispose();
+    assert.equal(disposed, 1);
+});
+
 test('a fresh aggregate can publish immediately only for fully initialized renderer programs', async () => {
     const camera = new THREE.PerspectiveCamera(), targetScene = new THREE.Scene();
     const geometry = new THREE.PlaneGeometry(1, 1);
@@ -731,6 +811,41 @@ test('cancelling an upload shader wait keeps the shared material alive and retri
     assert.equal(calls.uploads.length, 1, 'cancelled work does not mark source buffers as uploaded');
     geometry.dispose();
     material.dispose();
+});
+
+test('a staged vertex buffer consumes the background allowance for this frame only', () => {
+    const { renderer } = uploadContractRenderer();
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    mesh.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(72000), 3));
+    const far = new THREE.Mesh(new THREE.PlaneGeometry(), mesh.material);
+    const options = { renderer, camera: new THREE.PerspectiveCamera(), targetScene: new THREE.Scene() };
+    const staged = prewarmDetachedObject(mesh, {
+        ...options, prewarmShaders: false, uploadGeometry: false, stageAttributeBytes: 256 * 1024,
+    });
+    const background = prewarmDetachedObject(far, { ...options, backgroundUpload: true });
+    const draw = renderer.render;
+    try {
+        noteFrameChunkObserver(0, 0);
+        renderer.render = () => {};
+        assert.equal(staged.next().value.uploadBytes, 288000);
+        renderer.render = draw;
+        const phases = [];
+        for (let i = 0; i < 12; i++) {
+            const step = background.next();
+            if (step.done) break;
+            phases.push(step.value.phase);
+            if (step.value.phase.endsWith(':geometry-budget')) break;
+        }
+        assert.match(phases.at(-1), /:geometry-budget$/);
+        noteFrameChunkObserver(1, 0);
+        assert.match(background.next().value.phase, /:geometry$/);
+    } finally {
+        staged.return();
+        background.return();
+        mesh.geometry.dispose();
+        far.geometry.dispose();
+        mesh.material.dispose();
+    }
 });
 
 test('background roots share one interactive upload and yield to prior foreground bytes', () => {

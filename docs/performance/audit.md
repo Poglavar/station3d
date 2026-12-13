@@ -1523,6 +1523,156 @@ those runs. The byte reduction held at both cadences. Landing time and
 long frames varied. Rendered coverage, passage repair, selection, night
 appearance, live delivery and static, road and rail checks remain open.
 
+### Large building uploads and walk support
+
+The [geometry replay](../../performance/station3d/flight-geometry-2026-12-13.summary.json)
+follows the same 1.09 km route. It separates three questions. How many
+bytes reach WebGL together, when does the new mesh first draw, and when
+does the whole street settle?
+
+**First draw.** The first control and the staging experiment each sent
+79,079,004 bytes in 18 large building arrays. The control submitted three
+arrays together in each of six frames. The largest batch sent 16,968,096
+bytes. Staging sent at most 5,656,032 bytes per frame for these arrays.
+The six meshes first drew 61–71 ms after the end of their first staged
+submission. All three arrays were reused on first draw for each mesh.
+Two replaced meshes released all six of their observed buffers. The
+largest individual call took 2.5 ms in this control and 1.2 ms with
+staging. Neither reproduced the earlier 28.3 ms call.
+
+Interactive batches prepare vertex arrays of at least 3,000,000 bytes
+on separate turns. The previous mesh stays visible. Three r184 updates
+the real detached geometry before testing material visibility, so a
+hidden material can submit one array without a draw or an extra shader.
+The complete attribute map is restored before returning to the caller.
+The geometry owns disposal even if a new revision cancels the work.
+The [GPU fixture](../../website/station-3d/__tests__/fixtures/gpu-prewarm.html)
+checks buffer deletion on cancellation, separate submissions and pixel
+parity against a fresh renderer. All 13 cases passed.
+
+This adds a frame per staged array. Small attributes and indices still
+upload on first draw. Including building arrays down to 1 MB, two
+smaller batches together sent 10.14 MB in one frame in the staging
+experiment. The two 5.26 MB position arrays came from different
+generations of one bucket. Their hashes differed, as did their normals
+and colours. Some smaller arrays did repeat exactly. Hashes were collected
+during diagnostic flights only.
+
+**The pause during flight.** At X 790 m, Z −441 m the walker requested
+forward movement while facing landmark walls about 0.35 m away.
+The resolver blocked 103 steps over 2.23 s in the staging experiment.
+The player climbed to 64.89 m, within the 1.75 m step allowance of the
+last blocking edge at 66.64 m. Horizontal rays against the settled
+triangles confirmed geometry along the flight path. A separate control
+passed through at 54.21 m after only 0.48 s as a tile replacement began.
+The unit reproduction showed that the rebuild released walls and floors
+immediately even though the old mesh stayed visible.
+
+A replacement now releases construction ownership while leaving the
+existing footprint in the spatial index. A new registration supersedes
+it. At publication, cancellation or eviction the retiring tile removes
+only records that still match the old generation by identity. This keeps
+the index queryable and lets superseded landmark arrays be collected.
+The original collision radius, height checks and passage rules remain
+in force.
+
+The repeat low flight with both changes stopped at the wall for 99
+steps over 2.28 s and cleared at 64.91 m. No replacement was active at
+the sampled crossing. The earlier, heavily loaded final run had only
+202 buildings at touchdown and no blocking edge during the crossing.
+The headless wall and floor tests exercise the precise replacement
+overlap. Neither browser run alone demonstrates that case.
+
+The final diagnostic flights tracked 24 and 15 large building arrays
+respectively. Each went to an offscreen render on its own frame, then
+reappeared on the same geometry without a second upload. All 13
+tracked meshes reached a visible draw call 47–129 ms after their first
+staged submission. No cancellation was observed for those meshes.
+
+**Flight and landing.** The timing runs raised the target height by
+36 m at the crossing and kept collision enabled. The first pair
+of uncapped flights had very different host conditions. The staging
+experiment took 126.12 s for buildings to settle. System load rose from
+88 to 389. The engine flagged 11 busy samples and up to eight concurrent
+retries. Two road deliveries exceeded 50 ms, the longest at 119 ms.
+During 111.06 s, building tiles were unfinished with no active assembly.
+Requests for building tiles, parts or façades occupied 122.23 s in total
+after merging overlapping intervals. The control had one 69.5 ms landmark
+attribute item and a 364 ms frame interval during a ground check. Keep
+both observations separate from the repeats.
+
+| Higher crossing | Moving mean ms | Idle mean ms | Landing p99 ms | ≥50 ms intervals | Buildings s | All quiet s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native control | 15.21 | 18.34 | 52.5 | 19 | 25.19 | 30.15 |
+| Native staging, overloaded | 15.26 | 19.81 | 43.7 | 80 | 126.12 | 126.12 |
+| Native final | 14.65 | 19.31 | 71.1 | 23 | 20.55 | 25.24 |
+| Native repeat control | 14.56 | 17.63 | 42.6 | 11 | 23.47 | 28.08 |
+| Native repeat final | 14.44 | 22.59 | 43.1 | 11 | 19.67 | 24.76 |
+| Native longer idle control | 15.01 | 18.32 | 70.2 | 13 | 22.99 | 27.41 |
+| Native longer idle final | 14.89 | 18.04 | 46.0 | 17 | 24.19 | 26.39 |
+| 30 Hz control | 33.37 | 33.35 | 75.8 | 23 | 39.03 | 41.17 |
+| 30 Hz staging | 33.71 | 33.39 | 46.8 | 20 | 41.24 | 48.57 |
+| 30 Hz final | 33.38 | 33.34 | 90.7 | 20 | 36.48 | 39.67 |
+
+Moving means cover forward input. Idle means cover the last 3.5 s.
+The landing percentile covers the first 12 s on the ground. Long
+intervals count animation callbacks from takeoff to the final quiet
+streak. Settlement times start at touchdown. The 30 Hz final capture
+started at pixel ratio 1.4 and reached 1.5. Both earlier 30 Hz captures
+held 1.5. The receipt includes startup, request counts, frame costs,
+layer timings, queue peaks, pressure and retries for each flight.
+
+A smaller peak transfer did not consistently improve landing frames.
+For example, the first uncapped final run already had 1,810 buildings
+at touchdown. Its median frame in the first 12 s drew 3.26 million
+triangles against 2.33 million in the repeat control with 1,608 buildings
+at touchdown. Median calls were 823 and 832. The mean interval rose
+from 18.29 to 21.07 ms. Different tile arrival times change how much is
+visible at once. The figures do not isolate the cost of staging.
+
+The 22.59 ms short idle sample prompted the final two flights with a
+longer stationary view. Over 20 s at rest, mean intervals were 17.98 ms
+in the control and 18.02 ms in the final build. Both medians were
+17.8 ms. Neither had a 50 ms interval at rest. The two flights started
+with similar host load, but the final one ended at 115 versus 31.
+The engine marked all samples clean. During forward motion the mean
+render time was 5.23 ms in both, hooks averaged 3.19 and 3.37 ms, and
+tile delivery averaged 0.48 and 0.47 ms per frame. The worst interval
+from takeoff through settling rose from 95 to 129 ms. The last manifest
+arrived at 11.31 and 22.09 s respectively. Only the diagnostic flights
+measure peak bytes. The timing flights show no consistent reduction in
+settlement time.
+
+All 15 flights finished with the same 2,458 building IDs, empty queues,
+no failed builds and green ground samples after landing. Two heavily
+loaded flights ended with 5,507 tree crowns, the others with 5,518.
+These checks do not establish matched pixels, passage openings or
+selection. Live sources, sparse tree cover, reversals, day and night,
+static, road and rail sessions remain open checks.
+
+**What kept buildings waiting.** The last tile manifest to finish on
+the first uncapped final flight started 11.38 s after landing. It took
+about 3 ms. In the 30 Hz final run it started at 31.85 s and took 14 ms.
+Building manifests, geometry parts and façade lookups together had
+requests in flight for only 2.60 s from touchdown to all quiet in that
+run. The browser timings include queuing. Internal preparation, scheduling
+and publication can all contribute to the remaining time.
+
+The repeat low flight also sampled the building source. At the first
+sample after landing, 13 tiles were queued and all four available slots
+held parsed tiles. During an estimated 14.43 s with queued tiles, every
+sample showed all four slots occupied. In 10.12 s of that interval all
+four held parsed features. Of those 10.12 s, 8.40 s overlapped a visual
+replacement somewhere in the world. The overlap does not establish
+which subscriber held each slot.
+
+[SharedTileSession](../../website/station-3d/core/shared-tile-session.js)
+returns a network slot after decoding, but keeps the tile's place in
+the source until subscriber delivery finishes. No explicit delivery
+hold was active in these samples. Measure time waiting for dependencies
+and time ready to run per tile before changing admission. A wider queue
+could retain more geometry and leave the same work in front of the player.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

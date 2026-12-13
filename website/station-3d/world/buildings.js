@@ -7954,6 +7954,9 @@ function assembleOvertureBuckets({
                     label: 'building-aggregate-shader',
                     reuseLinkedPrograms: true,
                     uploadGeometry: false,
+                    // The largest surveyed batches sent three 3–6 MB arrays
+                    // together on first draw. Keep smaller swaps immediate.
+                    stageAttributeBytes: 3_000_000,
                     prewarmShaders: true,
                     prewarmTextures: false,
                 }),
@@ -9257,7 +9260,7 @@ export function pruneBuildingsByMask(maskFn) {
 
 // ─── Eviction (when the shared tile source drops a tile) ───────────────────
 
-function releaseTileBuildingRecords(tileKey, { releaseDetailedLod = false } = {}) {
+function releaseTileBuildingRecords(tileKey, { releaseDetailedLod = false, retainedFootprints = null } = {}) {
     const key = String(tileKey);
     const ids = tileBuildings.get(key);
     if (!ids) return new Set();
@@ -9266,8 +9269,14 @@ function releaseTileBuildingRecords(tileKey, { releaseDetailedLod = false } = {}
         loadedBuildingIds.delete(id);
         buildingEntrances.delete(id);
         buildingEntranceIndex.delete(id);
-        buildingFootprints.delete(id);
-        buildingFootprintIndex.delete(id);
+        const footprint = buildingFootprints.get(id);
+        if (footprint && String(footprint.tileKey) === key) {
+            if (retainedFootprints) retainedFootprints.add(footprint);
+            else {
+                buildingFootprints.delete(id);
+                buildingFootprintIndex.delete(id);
+            }
+        }
         unregisterRoofActivityOwner(roofActivityOwnerId(id));
         if (releaseDetailedLod) setDetailed(id, false);
     }
@@ -9286,17 +9295,19 @@ function beginTileVisualReplacement(tileKey) {
         for (const child of buildingsGroup.children) {
             if (String(child?.userData?.tileKey) !== key) continue;
             retainedChildren.add(child);
-            // The retained generation is visual fallback only. New geometry
-            // owns picking/collision metadata as it publishes beside it.
+            // New geometry owns picking as it publishes beside the old mesh.
             unregisterEntityTree(child);
         }
     }
-    // Release only construction ownership. Detailed LOD remains claimed and
-    // the old scene generation stays visible until finishTileVisualReplacement.
-    const retainedDetailedIds = releaseTileBuildingRecords(key);
+    // Keep walls and floors queryable while their old meshes remain visible.
+    // A new registration replaces the entry in both indexes. Weak membership
+    // lets the retired landmark triangles go as soon as that happens.
+    const retainedFootprints = new WeakSet();
+    const retainedDetailedIds = releaseTileBuildingRecords(key, { retainedFootprints });
     tileVisualReplacements.set(key, {
         retainedChildren,
         retainedDetailedIds,
+        retainedFootprints,
         newChildVisibility: new Map(),
         stagedAggregateParts: [],
     });
@@ -9322,6 +9333,7 @@ function finishTileVisualReplacement(tileKey) {
     const replacement = tileVisualReplacements.get(key);
     if (!replacement) return null;
     tileVisualReplacements.delete(key);
+    releaseTileReplacementResources(replacement);
     if (!buildingsGroup) return replacement;
     const survivors = [];
     for (const child of buildingsGroup.children) {
@@ -9340,6 +9352,15 @@ function finishTileVisualReplacement(tileKey) {
 }
 
 function releaseTileReplacementResources(replacement) {
+    // The same ID can already belong to a newer generation or another tile.
+    // Only retire entries still owned by the original visual generation.
+    if (replacement?.retainedFootprints) {
+        for (const id of replacement.retainedDetailedIds) {
+            if (!replacement.retainedFootprints.has(buildingFootprints.get(id))) continue;
+            buildingFootprints.delete(id);
+            buildingFootprintIndex.delete(id);
+        }
+    }
     for (const record of replacement?.stagedAggregateParts || []) record.releaseFacadeMaterial?.();
     if (replacement) replacement.stagedAggregateParts = [];
 }

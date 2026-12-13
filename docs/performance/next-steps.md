@@ -180,6 +180,17 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
+**Next landing experiment.** Find what keeps an already parsed tile in
+one of the four building slots. In the [park replay](audit.md#large-building-uploads-and-walk-support)
+all four held parsed tiles for about 10 s while other requests waited.
+Sample each tile's visibility, subscriber wait, runnable time, dependency,
+terrain replacement and last progress. Check whether a nearby runnable
+tile can finish and release a slot sooner within the existing limits.
+Measure first visible detail, time to the last request, frame intervals,
+idle cost and retained bytes on a reversal. Preserve support, selection,
+eviction and cancellation. The observed wait is an upper bound on the
+opportunity in that flight.
+
 Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.
 Their tile windows are unchanged. Test this on curves and reversals.
@@ -223,11 +234,13 @@ the visible crowns unchanged.
    and 1.58 s startup pauses separate. Record the numbers of building
    faces, terrain windows and road segments processed per interval. Check
    road formation queries and landmark walk-index scratch arrays on the
-   main thread. In the [park flight](audit.md#building-tile-slots-after-landing),
-   log requested motion, resolved motion and the blocking surface near
-   local X 790–802 m. Distinguish intentional collision from missing
-   support or a late obstruction. Compare time to the same point before
-   that stretch as well as time from touchdown. Keep collision enabled.
+   main thread. The [park collision trace](audit.md#large-building-uploads-and-walk-support)
+   identified a real landmark wall and a gap in support during tile
+   replacement. Keep the low route for collision checks. Use the higher
+   crossing for timing with the same controls and collision enabled.
+   Check a reversal while standing on a landmark floor and a handoff
+   between two tiles at a passage. Match visible depth, step clearance
+   and the footprint owner through eviction and replacement.
 3. [Tree and hedge updates](audit.md#tree-and-hedge-updates-after-landing)
    now retain identical groups. The park view kept all 218 nearby trees
    by count, even when the wider group grew by 759. Check a sparse landing
@@ -242,7 +255,7 @@ the visible crowns unchanged.
    off scene and publish the complete vehicle grid, passage cuts and track
    patches together. Exercise duplicate ownership, eviction, proposal
    changes and session disposal before allowing delayed publication.
-5. **Test façade reuse on return journeys and time between tile visits (medium).**
+5. **Test façade reuse on return journeys (medium).**
    Repeat the [source replay](audit.md#repeated-windows-and-doors-across-regions)
    through a reversal and a district with mostly wide walls. Check whether
    the extra hits on small designs outweigh earlier eviction of larger
@@ -250,27 +263,24 @@ the visible crowns unchanged.
    street, peak bytes, the number of page refreshes and actual upload
    bytes. Check close windows, doors, shutters and passage openings in
    the rendered scene by day and night, including a late passage repair.
-   For each prepared tile, separate time waiting on another layer from
-   time passed over by the scheduler. Compare the same tiles through a
-   reversal. Keep the four pending slots and replacement memory bounded
-   until earlier visible coverage, ownership, cancellation and support
-   have been checked.
-6. **Bound the first draw of large building batches (medium).** The
-   [transfer traces](audit.md#uploading-changes-to-live-façade-pages)
-   found large position, normal and colour arrays reaching the main draw
-   together. The aggregate path prepares the shader with geometry upload
-   disabled. Record bucket, revision, attribute, byte count and time to
-   first visible draw. Check whether a repeated upload carries identical
-   data. Compare reusing unchanged buffers against preparing the largest
-   attributes in separate frames before publication. Keep the old mesh,
-   passage openings, support and selection valid through replacement.
-   Count transient bytes, wasted work after a turn and time to settlement.
-   Reject moving a stall to a different queue or hiding it in startup.
+6. **Reduce repeated building transfers (medium).** The
+   [geometry traces](audit.md#large-building-uploads-and-walk-support)
+   show that separate frames now carry the largest attributes. A single
+   array can still block the driver. Smaller batches can also first enter
+   view together. Measure their combined bytes per frame before extending
+   staging, which holds the next bucket in the queue. Some smaller arrays
+   repeated byte for byte. Identify unchanged owners and ranges at the
+   source before copying. A matching length alone is insufficient.
+   Avoid hashing large arrays on the frame thread. Check shared disposal,
+   passage openings, support and selection through replacement. Count
+   wasted uploads after a turn and peak CPU and GPU residency. Run the
+   real [GPU fixture](../../website/station-3d/__tests__/fixtures/gpu-prewarm.html)
+   after renderer upgrades to catch changes to buffer initialization.
 
    Capture browser task and garbage collection stacks for the longer
-   intervals without expensive submissions. Isolate the ground check and
-   the stop near X 790 m. Keep native callbacks separate from engine
-   updates. Include the first fine ground page and nearby tree pixels.
+   intervals without expensive submissions. Isolate the ground check
+   and landmark attribute construction. Keep native callbacks separate
+   from engine updates. Include the first fine ground page and nearby tree pixels.
    Match cadence and warm-up, then repeat in reverse order. Check the
    first 12 s and worst frame before raising any upload budget.
 
