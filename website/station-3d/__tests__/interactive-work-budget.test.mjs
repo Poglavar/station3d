@@ -192,6 +192,25 @@ test('sustained 30 Hz flight spends spare time on ground and buildings in either
     });
 });
 
+test('moving flight limits borrowing on short frames and restores it on landing', () => frames(env => {
+    env.queue('buildings', 'near', 0.25, 1000, 5, 'default', 1, false, true);
+    let stamp = 0;
+    const step = (ms, airborneWalk = true) => {
+        env.spend(ms - getFrameChunkSchedulerSnapshot().spentTotalMs);
+        stamp += ms;
+        noteFrameChunkObserver(stamp * 0.025, 0, { walkMode: true, airborneWalk });
+        noteFrameChunkSceneWork(5, stamp);
+        return env.repeat().spentByClass.near;
+    };
+    for (let i = 0; i < 12; i++) step(16);
+    assert.equal(step(16), 2, 'leave time for rendering when the surface queue is idle');
+    assert.equal(step(33), 5, 'fewer callbacks must still deliver enough work');
+    assert.equal(step(16), 2);
+    assert.equal(step(16, false), 4, 'ordinary transit budget after landing');
+    resetFrameChunkObserver();
+    assert.equal(step(16, false), 5);
+}));
+
 test('moving flight can deliver and prepare equal work per second at half the refresh rate', () => {
     for (const interval of [16, 32]) frames(env => {
         env.queue('ground', 'near', 0.25, 3000, 6, 'surface', 12, true, false, 9);

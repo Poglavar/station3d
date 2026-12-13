@@ -155,32 +155,21 @@ export function createFeatureCollectionJsonParseTask(serialized, {
         phase = 'parse-envelope';
     }
 
-    function parseFeatures() {
-        let scanned = 0;
+    // Each entry must be an object. Find its closing brace and let JSON.parse
+    // validate all inner arrays and values. A bounded slice keeps even a long
+    // stretch of coordinates or a string without delimiters inside this step.
+    const boundary = /["\\{}]/g;
+    let featureDepth = 0;
+    function parseFeatures(end) {
+        const start = cursor;
+        const chunk = text.slice(start, end);
         let parsedFeatures = 0;
-        while (cursor < text.length
-            && scanned < scanLimit
-            && parsedFeatures < featureLimit) {
-            const offset = cursor;
-            const code = text.charCodeAt(cursor);
-            cursor += 1;
-            scanned += 1;
-
-            if (inString) {
-                if (escaped) {
-                    escaped = false;
-                } else if (code === CHAR_BACKSLASH) {
-                    escaped = true;
-                } else if (code === CHAR_QUOTE) {
-                    inString = false;
-                }
-                continue;
-            }
-
-            // Between top-level feature values, validate the separators here.
-            // Replacing the array with [] later validates the collection
-            // envelope, but cannot detect an omitted/trailing feature comma.
-            if (featureStart < 0 && containers.length === 2) {
+        while (cursor < end && parsedFeatures < featureLimit) {
+            // Validate separators outside entries since the envelope parser
+            // sees the feature array replaced by [].
+            if (featureStart < 0) {
+                const offset = cursor++;
+                const code = text.charCodeAt(offset);
                 if (isWhitespace(code)) continue;
                 if (arrayState === 'comma-or-end') {
                     if (code === CHAR_COMMA) {
@@ -204,30 +193,31 @@ export function createFeatureCollectionJsonParseTask(serialized, {
                     throw syntaxError('FeatureCollection entries must be objects', offset);
                 }
                 featureStart = offset;
-                pushContainer(code);
+                featureDepth = 1;
                 continue;
             }
 
+            // An escaped character may be the first code unit of the next
+            // slice. Skip exactly one, even if it is itself a backslash.
+            boundary.lastIndex = cursor - start + (escaped ? 1 : 0);
+            escaped = false;
+            if (!boundary.test(chunk)) {
+                cursor = end;
+                break;
+            }
+            cursor = start + boundary.lastIndex;
+            const code = text.charCodeAt(cursor - 1);
             if (code === CHAR_QUOTE) {
-                inString = true;
-                escaped = false;
-            } else if (code === CHAR_OPEN_OBJECT || code === CHAR_OPEN_ARRAY) {
-                pushContainer(code);
-            } else if (code === CHAR_CLOSE_OBJECT || code === CHAR_CLOSE_ARRAY) {
-                popContainer(code, offset);
-                if (featureStart >= 0 && containers.length === 2) {
-                    if (code !== CHAR_CLOSE_OBJECT) {
-                        throw syntaxError('FeatureCollection entry is not an object', offset);
-                    }
-                    const feature = JSON.parse(text.slice(featureStart, offset + 1));
-                    if (!feature || typeof feature !== 'object' || Array.isArray(feature)) {
-                        throw syntaxError('FeatureCollection entry is not an object', featureStart);
-                    }
-                    features.push(feature);
-                    featureStart = -1;
-                    arrayState = 'comma-or-end';
-                    parsedFeatures += 1;
-                }
+                inString = !inString;
+            } else if (inString) {
+                escaped = code === CHAR_BACKSLASH;
+            } else if (code === CHAR_OPEN_OBJECT) {
+                featureDepth++;
+            } else if (code === CHAR_CLOSE_OBJECT && --featureDepth === 0) {
+                features.push(JSON.parse(text.slice(featureStart, cursor)));
+                featureStart = -1;
+                arrayState = 'comma-or-end';
+                parsedFeatures++;
             }
         }
         if (cursor >= text.length) {
@@ -259,8 +249,9 @@ export function createFeatureCollectionJsonParseTask(serialized, {
     function step() {
         if (done) return { done: true, result, phase: 'done' };
         const currentPhase = phase;
+        const scanEnd = Math.min(text.length, cursor + scanLimit);
         if (phase === 'locate-features') locateFeaturesArray();
-        else if (phase === 'parse-features') parseFeatures();
+        if (phase === 'parse-features') parseFeatures(scanEnd);
         else if (phase === 'parse-envelope') parseEnvelope();
         return {
             done,

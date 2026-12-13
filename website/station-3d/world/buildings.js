@@ -573,7 +573,8 @@ function noteBuildingBuildPhase({ phase, ms, metadata }) {
     if (elapsedMs > 16) stats.over16ms += 1;
     if (elapsedMs > 50) stats.over50ms += 1;
     const objectId = metadata?.objectId;
-    if (objectId != null) {
+    // A stable descending sort would discard a tie at the cutoff.
+    if (objectId != null && (stats.slowest.length < 5 || elapsedMs > stats.slowest[4].ms)) {
         stats.slowest.push({ objectId, ms: elapsedMs });
         stats.slowest.sort((a, b) => b.ms - a.ms);
         if (stats.slowest.length > 5) stats.slowest.length = 5;
@@ -4402,16 +4403,21 @@ function registerBuildingEntityTree(root, feature, fallbackSource = null) {
 }
 
 function setBuildFocus(localX, localZ, viewHeadingDeg = Number.NaN, viewFovDeg = 90, travelFocus = null) {
+    const x = Number.isFinite(localX) ? localX : 0;
+    const z = Number.isFinite(localZ) ? localZ : 0;
+    const heading = Number.isFinite(Number(viewHeadingDeg)) ? Number(viewHeadingDeg) : Number.NaN;
+    const fov = Number.isFinite(Number(viewFovDeg)) ? Number(viewFovDeg) : 90;
+    // Keep a stationary view's cached projections across frames. Travel
+    // focus can change in place even while the observer is motionless.
+    if (!travelFocus && !currentBuildTravelFocus
+        && x === currentBuildLocalX && z === currentBuildLocalZ
+        && Object.is(heading, currentBuildViewHeadingDeg) && fov === currentBuildViewFovDeg) return;
     buildViewRevision++;
     currentBuildTravelFocus = travelFocus;
-    currentBuildLocalX = Number.isFinite(localX) ? localX : 0;
-    currentBuildLocalZ = Number.isFinite(localZ) ? localZ : 0;
-    currentBuildViewHeadingDeg = Number.isFinite(Number(viewHeadingDeg))
-        ? Number(viewHeadingDeg)
-        : Number.NaN;
-    currentBuildViewFovDeg = Number.isFinite(Number(viewFovDeg))
-        ? Number(viewFovDeg)
-        : 90;
+    currentBuildLocalX = x;
+    currentBuildLocalZ = z;
+    currentBuildViewHeadingDeg = heading;
+    currentBuildViewFovDeg = fov;
 }
 
 function currentBuildingView() {
@@ -5949,9 +5955,18 @@ function* addGdiFacadeOverlayMeshes(facadeBatches, tileKey, objectId, addMesh) {
 
 function createTransactionalBuildContext(buildContext) {
     if (!buildContext) return null;
+    // The tile registry only grows during this generation. Read through
+    // to committed walls and keep just this building's additions private
+    // until publish. Cloning and merging every prefix was quadratic.
+    const stagedWalls = new Set();
+    const committedWalls = buildContext.wallFaceRegistry;
     return {
         ...buildContext,
-        wallFaceRegistry: new Set(buildContext.wallFaceRegistry || []),
+        wallFaceRegistry: {
+            has: key => stagedWalls.has(key) || committedWalls.has(key),
+            add: key => stagedWalls.add(key),
+        },
+        stagedWalls,
         contactAoContributions: [],
         roofDrainageContributions: [],
         streetFacingStats: {
@@ -5964,7 +5979,7 @@ function createTransactionalBuildContext(buildContext) {
 
 function mergeTransactionalBuildContext(buildContext, transactionalContext) {
     if (!buildContext || !transactionalContext) return;
-    for (const signature of transactionalContext.wallFaceRegistry || []) {
+    for (const signature of transactionalContext.stagedWalls) {
         buildContext.wallFaceRegistry.add(signature);
     }
     buildContext.contactAoContributions.push(

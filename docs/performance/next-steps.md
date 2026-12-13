@@ -220,7 +220,11 @@ the visible crowns unchanged.
    and 1.58 s startup pauses separate. Record the numbers of building
    faces, terrain windows and road segments processed per interval. Check
    road formation queries and landmark walk-index scratch arrays on the
-   main thread.
+   main thread. In the [park flight](audit.md#building-tile-slots-after-landing),
+   log requested motion, resolved motion and the blocking surface near
+   local X 790–802 m. Distinguish intentional collision from missing
+   support or a late obstruction. Compare time to the same point before
+   that stretch as well as time from touchdown. Keep collision enabled.
 3. [Tree and hedge updates](audit.md#tree-and-hedge-updates-after-landing)
    now retain identical groups. The park view kept all 218 nearby trees
    by count, even when the wider group grew by 759. Check a sparse landing
@@ -235,15 +239,19 @@ the visible crowns unchanged.
    off scene and publish the complete vehicle grid, passage cuts and track
    patches together. Exercise duplicate ownership, eviction, proposal
    changes and session disposal before allowing delayed publication.
-5. **Account for each occupied building tile slot (medium).** The
-   [assembly comparison](audit.md#landmark-geometry-and-aggregate-shader-waits)
-   found more than 40 s of unfinished sources with no assembly work
-   in the slow-display runs. Record per-tile time waiting for admission,
-   mesh parts, delivery, ground evidence, duplicate owners and construction.
-   Split CPU work from time between visits. Compare the projected screen
-   area of each unfinished tile with the last visible job. Use that result
-   to choose between overlapping preparation and reducing redundant work.
-   Keep replacement memory bounded and check reversals and superseded jobs.
+5. **Measure repeated façade generation and time between tile visits (medium).**
+   The [tile traces](audit.md#building-tile-slots-after-landing) found
+   over 3,100 source materials created and as many evicted on each flight.
+   Record distinct keys, canvas and texture bytes, time since eviction and
+   regeneration cost per key. Separate atlas lookups from first draws.
+   If enough keys repeat, try protecting frequently reused entries within
+   the existing 32 MiB idle limit. Check close windows, doors, shutters,
+   passage openings, colour and night lighting against the current build.
+   For each prepared tile, separate time waiting on another layer from
+   time passed over by the scheduler. Compare the same tiles through a
+   reversal. Keep the four pending slots and replacement memory bounded
+   until earlier visible coverage, ownership, cancellation and support
+   have been checked.
 6. **Locate the long render calls (medium).** Timed geometry submissions
    leave the largest stalls unexplained. Sample texture transfers, shader
    binding, main and shadow draws, GPU completion and garbage collection

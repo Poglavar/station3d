@@ -104,6 +104,7 @@ let schedulerThroughputOverride = false;
 // Set per frame by noteFrameChunkObserver.
 let observerRouteRide = false;
 let shareFlightBudget = false;
+let limitFlightBorrowing = false;
 let approachActive = false;
 let arrivalUntil = -Infinity;
 // Admit visual previews for the first 12 s. A physical pass can take
@@ -204,6 +205,7 @@ export function resetFrameChunkObserver() {
     resetFlightCadence();
     observerRouteRide = false;
     shareFlightBudget = false;
+    limitFlightBorrowing = false;
     approachActive = false;
     arrivalUntil = -Infinity;
     observerX = Number.NaN;
@@ -354,7 +356,13 @@ export function noteFrameChunkObserver(x, z, {
         }
         observerViewHeadingDeg = normalizedViewHeadingDeg;
     }
-    observerMotion.note(x, z);
+    const motion = observerMotion.note(x, z);
+    // Faster tile decoding keeps construction runnable even between ground
+    // passes. Avoid spending every spare millisecond on it during a flyover.
+    // Restore the ordinary allowance on descent at low speed or on landing.
+    limitFlightBorrowing = airborneWalk === true && !observerRouteRide
+        && (motion.state === 'transit' || motion.state === 'fast')
+        && motion.previousFrameMs < 28;
     lastObserverNoteMs = nowMs();
     resetAdaptiveFrame();
 }
@@ -782,7 +790,12 @@ export function createFrameChunkQueue({
             return slowFlightBudgetMs;
         }
         const raw = typeof frameBudgetMs === 'function' ? Number(frameBudgetMs()) : Number(frameBudgetMs);
-        return Math.max(0.05, Number.isFinite(raw) && raw > 0 ? raw : 4);
+        const budget = Math.max(0.05, Number.isFinite(raw) && raw > 0 ? raw : 4);
+        // A shared 6 ms transit slice already limits buildings to 1.5 ms.
+        // With no surface work allow a little borrowing, up to 2 ms total.
+        if (buildDuringFlight && limitFlightBorrowing && adaptiveBudget.phase === 'interactive'
+            && schedulerMode() === 'adaptive' && !slowFlightActive()) return Math.min(2, budget);
+        return budget;
     };
     const queueState = {
         label,

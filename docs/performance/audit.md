@@ -1100,6 +1100,202 @@ condition has one matched pair. The extra control remains in the table
 for context. These data leave pixel coverage, selection, live streaming
 and other modes open for verification.
 
+### Building tile slots after landing
+
+The [slot measurements](../../performance/station3d/flight-slots-2026-12-13.summary.json)
+follow the same 1.09 km route in the full walking profile. Detailed
+buildings can hold four pending payloads during normal streaming. A
+request releases its network slot once the payload is ready. The tile
+keeps its payload slot until the subscribers finish. A building can
+still be waiting for its batch to appear at that point.
+
+**Where time went.** In the instrumented control, 38 tiles completed
+after landing. The median time from admission to a usable manifest was
+496 ms. For the 26 requests with a unique timing match, the browser
+reported a median of 4.9 ms to receive the response. The median wait
+from there to usable data was 422 ms, including body handling and
+decoding. From the end of preparation to subscriber completion the
+median was 2.37 s.
+The corresponding feature steps took 52 ms at the median. Four slots
+can stay occupied while the renderer, ground and other work share the
+frame. A larger download budget alone would leave this wait in place.
+
+Only 18 of those 38 tile boxes projected onto the screen in the sampled
+view. The last of the 18 completed 29.30 s after landing. At 31 s,
+14 tiles remained, all outside that estimate. Tile `11_-6` held a slot
+for 16.72 s, including 16.05 s after preparation with just 12.4 ms of
+feature work. Jobs ending after touchdown made 27 explicit waits for
+foundation evidence and three for passage shaders. None reported a
+duplicate or terrain wait. A projected box ignores occlusion, roof
+height and geometry extending out of the tile. The engine's visible
+work counter is a separate signal.
+
+**Reducing repeated work.** The feature scanner skips coordinate runs
+and tracks quotes, escapes and object boundaries within each bounded
+slice. The first step spends its remaining budget on features. The
+limits remain 131,072 code units and eight features per step. Each
+feature still goes through `JSON.parse`. Both versions matched the
+reference parser on all 6,056 features in 113 recorded responses.
+In four alternating warm Node traversals per version, median total step
+time fell from 1,107 to 458 ms. The repeat went from 1,249 to 518 ms
+with one-minute system load readings of 6.39 and 6.82. The first set
+lacks a host reading. Both sets saved about 59% of decode time. In the
+repeat, step p95 fell from 1.62–2.45 to 0.90–0.98 ms but the worst
+single step rose from 31 to 36 ms. Large features can still exceed
+a frame. These timings exclude waiting for the scheduler.
+
+The control also copied over a million wall signatures across 2,216
+building transactions. A transaction now reads the tile's committed
+registry and stages only its additions until publication. Stationary
+views reuse priority scores until the view changes. Travel prediction
+still forces a refresh. Diagnostics skip sorting samples below the
+slowest five. In the repeat at system load 6.39, 200 synthetic wall
+transactions fell from 4.76 to 0.34 ms, 300 frames with 500 pending
+bounds and one turn from 18.13 to 1.55 ms, and 125,000 phase updates
+from 22.64 to 3.68 ms.
+
+The control spent 45 ms on registry setup and merging and 89 ms on
+priority in the real flight. The decoder trace spent 12 ms and 111 ms,
+respectively, with more calls to both.
+
+**Matched tiles.** The instrumented decoder had 26 tiles completing
+after touchdown. All 26 also finished after touchdown in the control.
+Restricting the control to those keys moves its median manifest
+time from 496 to 633 ms. The new median was 595 ms. Of those 26,
+19 were ready sooner after admission, with a median difference of
+260 ms earlier across all pairs. Across the same tiles,
+preparation to subscriber completion took 1.44 s longer at the median,
+and the entire slot took 633 ms longer. The last box in view completed
+at 22.33 s, while the last job tagged visible cleared at 34.31 s.
+Scheduling and publication still dominate the tail.
+
+Façade source materials stand out in both traces. The control spent
+1.17 s across 4,137 lookups including generation. The decoder package
+spent 1.22 s across 4,121. Between the first and last cache samples,
+the control created 3,174 entries and evicted 3,164. The decoder build
+created 3,159 and evicted 3,147. The idle budget was 32 MiB. Count
+distinct keys and measure reuse before changing this limit. Creation
+and eviction totals alone cannot distinguish necessary new materials
+from repeated generation of identical ones.
+
+**Packed walking consumer.** The intermediate package has the wall,
+priority and diagnostic changes. The decoder package adds the parser
+and the final package also limits borrowing during fast flight.
+The table reports actual flight cadence, resident building IDs at
+touchdown and elapsed seconds from landing. Building time includes
+assembly, replacements and terrain checks. Trip measures takeoff to
+full idle. Frame percentiles cover the first 12 s on the ground.
+Worst covers the whole route. The receipt includes host load, sampled
+contention and movement stops for each flight.
+
+| Package and flight fps | Landing IDs | Sources, s | Visible jobs, s | Buildings, s | Idle, s | Trip, s | Landing p95 / p99, ms | Worst, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control, 30 cap | 725 | 39.42 | 34.04 | 40.98 | 40.98 | 94.57 | 39.9 / 43.6 | 142.1 |
+| Intermediate, 30 cap | 998 | 39.58 | 38.05 | 41.67 | 46.10 | 103.59 | 42.2 / 56.9 | 126.1 |
+| Decoder, 30 cap | 1,068 | 35.19 | 33.85 | 35.45 | 41.25 | 94.89 | 41.9 / 48.2 | 97.9 |
+| Control, 67.5 | 1,462 | 17.90 | 23.09 | 23.59 | 28.72 | 82.43 | 29.0 / 52.7 | 140.8 |
+| Intermediate, 68.4 | 1,538 | 16.15 | 22.18 | 22.69 | 27.34 | 80.82 | 26.4 / 53.7 | 157.5 |
+| Decoder, 61.2 | 1,921 | 14.52 | 24.09 | 24.58 | 29.79 | 87.23 | 37.2 / 60.5 | 162.1 |
+| Decoder repeat, 62.5 | 1,994 | 9.89 | 9.89 | 18.00 | 22.90 | 80.25 | 28.0 / 62.3 | 136.9 |
+| Control repeat, 66.8 (interrupted) | 1,519 | 22.45 | 32.71 | 33.21 | 38.13 | 91.70 | 24.9 / 43.7 | 106.1 |
+| Decoder check, 61.0 | 1,864 | 15.14 | 22.83 | 23.09 | 27.52 | 81.46 | 29.7 / 52.8 | 181.0 |
+| Control check, 66.9 | 1,812 | 15.39 | 17.13 | 17.85 | 22.76 | 80.25 | 27.0 / 37.4 | 132.4 |
+| Final, 66.2 | 1,586 | 16.89 | 20.39 | 21.11 | 25.28 | 78.84 | 26.5 / 40.6 | 110.7 |
+| Paired control, 67.7 | 1,537 | 14.83 | 21.20 | 21.68 | 26.34 | 80.25 | 26.3 / 38.4 | 2,101.0 |
+| Final, 30 cap | 1,253 | 31.09 | 30.56 | 32.65 | 37.26 | 90.89 | 39.9 / 70.2 | 126.5 |
+| Paired control, 30 cap | 780 | 36.47 | 33.87 | 37.53 | 40.10 | 93.74 | 41.9 / 49.0 | 104.2 |
+
+At the 30 Hz cap, the first control and decoder flights differed by
+only 51 ms in the air. The decoder reached 2,400 resident IDs 4.26 s
+earlier and finished building work 5.54 s earlier. Visible jobs cleared
+only 0.19 s earlier. The last greenery replacement came 40.22 s after
+landing and the trip to idle took 0.32 s longer. Final crown count fell
+from 5,518 to 5,507, also seen in the instrumented controls. Resident
+IDs include offscreen and staged buildings. The uncapped decoder check
+had 2,591 at ten seconds against 2,458 at rest.
+
+The first uncapped decoder flight turned higher and landed 3.73 s
+later than the control. Mean frame time rose from 14.81 to 16.34 ms
+in flight and from 19.02 to 22.17 ms in the first 12 s after landing.
+At rest it rose from 17.40 to 17.93 ms. Dynamic resolution reached 1.4
+against 1.5 throughout the control. The first two uncapped decoder
+flights each spent over 2.2 s with almost no horizontal progress near
+X 790 m during sustained forward input. The first control kept moving.
+The repeated control at 66.8 fps had a wall-clock gap and one contended
+sample during idle. Treat these comparisons as context only.
+
+**Frame pacing.** In the back-to-back uncapped check, the decoder build
+already held 1,427 IDs against 979 by X 700 m, before any movement
+pauses. The horizontal flight averaged 16.36 ms against 14.47 ms per
+frame, a 13% regression. Both runs had a median host ratio of 1.06.
+The decoder made it cheaper to fill the queue, but whenever the ground
+compiler was idle a building job could still consume 5 ms in one frame.
+
+The final build limits such borrowing to 2 ms total during airborne
+walk movement at transit or fast speeds when the previous observer
+interval was below 28 ms. The existing shared slice already limits
+buildings to 1.5 ms while critical surface work runs. A qualifying
+slow flight keeps its larger allowance. Slowing down or landing
+restores the ordinary policy. The ground paint queue already has a
+1 ms limit. No limits changed for the initial loading hold, offline
+compilation, road driving or rail rides.
+
+**Final uncapped pair.** Forward flight averaged 14.82 ms against
+14.50 ms per frame in the control, 2.2% longer. Before X 700 m the
+means were 14.73 and 14.37 ms. Neither flight showed a horizontal
+pause. Their endpoints were 1.8 m apart. Both had a median host ratio
+of 1.06 with no flagged samples. Flight through the beginning of idle
+averaged 16.29 against 16.05 ms, with 15 against 16 intervals of at
+least 50 ms. The two flights reached 2,400 resident IDs after 10.27
+and 9.63 s respectively. Sources finished 2.06 s later in the final
+build, visible jobs 0.80 s earlier and all building work 0.57 s earlier.
+Landing p99 rose by 2.2 ms. The control had a 255 ms interval 12.82 s
+after landing and a 2.10 s stall during idle. Its idle mean is unreliable.
+The final build's idle median was 17.5 ms against 18.9 ms. Takeoff to
+idle excludes the post-settlement stall.
+
+The fine ground page at the park sample appeared 0.26 s after landing
+against 7.24 s before in the control. Both ended with 5,518 crowns
+and 459 bench seats. The final build spent 29.5 ms/s delivering tiles
+against 34.8 during forward travel and 265 ms/s on near work against
+244. Median flight
+draws were 407 against 424 at 1.47 million triangles in each. Mean
+render time was 5.35 ms against 5.34. At touchdown 18 source tiles
+remained against 16. The longest revised engine frame spent 98 ms
+outside measured hooks and rendering. None of the monitored queues
+reported a single item over 50 ms.
+
+**Final 30 Hz pair.** Touchdown positions were 7 cm apart and flight
+times differed by 19 ms. Both median host ratios were 1.06 with no
+flagged samples. The final package reached 1,500 resident IDs after
+5.64 s against 15.91 s and 2,400 after 30.56 s against 35.94 s.
+Visible work finished 3.32 s earlier, buildings 4.88 s earlier and
+the entire scene 2.84 s earlier. At touchdown 27 source tiles remained
+against 33. The fine ground page appeared 2.07 s before landing against
+3.24 s after. The final build ended with 5,518 crowns and 459 seats
+against 5,507 and 458. The first 30 Hz pair had the opposite crown
+difference. Check IDs and depth before drawing conclusions about trees.
+
+Horizontal frame time was 33.41 ms against 33.40 ms. Median flight
+draws rose to 289 from 246, triangles to 1.26 million from 1.18 million
+and mean render time to 4.55 from 4.01 ms. Delivery fell to 20.2 ms/s
+from 22.9. Mean idle frames were 33.34 and 33.33 ms. The revised
+flight through settlement had 18 intervals of 50 ms or more against
+13, with three over 70 ms around 9.5 s after landing. Landing p99
+rose from 49.0 to 70.2 ms. The gains are in earlier readiness, with
+frame pacing still open. Each cadence has just one final paired run.
+
+One uncapped control lost 14.41 s of horizontal progress near X 802 m
+and landed 12.6 m south of the usual endpoint with 2,453 building IDs.
+It remains in the receipt outside the table. The other 17 completed
+walks ended with the same 2,458 building IDs. The ground sample stayed
+green after landing. No network errors, support misses, ground failures
+or retries were recorded in the completed runs. Three walks used extra
+instrumentation and are excluded from the timing table. One additional
+flight stopped at the 234 s limit after an incorrect probe argument
+caused retries. Its failure is preserved in the receipt. Pixel coverage,
+selection, live delivery, static, road and rail acceptance remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

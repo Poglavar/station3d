@@ -47,6 +47,49 @@ test('cooperatively decodes a FeatureCollection without changing its shape', () 
     assert.deepEqual(outcome.result, expected);
 });
 
+test('header and features share a scan budget, leaving the envelope a separate step', () => {
+    const text = '{"features":[{},{},{}]}';
+    const task = createFeatureCollectionJsonParseTask(text, { scanCharactersPerStep: 17 });
+    const first = task.step();
+    assert.equal(first.cursor, 17);
+    assert.equal(first.featureCount, 1);
+    const second = task.step();
+    assert.equal(second.featureCount, 3);
+    assert.equal(second.done, false);
+    assert.deepEqual(task.step().result, JSON.parse(text));
+});
+
+test('nested coordinate arrays, escaped delimiters and splits retain both step limits', () => {
+    const expected = {
+        features: Array.from({ length: 10 }, (_, i) => ({
+            properties: { label: 'č😀\\\"}][{\\\\', i },
+            geometry: { coordinates: [[[[i, i + 1], [2, 3]]], [{ more: [null, '{}'] }]] },
+        })),
+        metadata: { attribution: 'test' },
+    };
+    const text = JSON.stringify(expected);
+    for (const limit of [1, 2, 3, 5, 23, 128, text.length]) {
+        const task = createFeatureCollectionJsonParseTask(text, {
+            scanCharactersPerStep: limit, featuresPerStep: 2,
+        });
+        let last = { cursor: 0, featureCount: 0 };
+        for (let steps = 0; !last.done; steps++) {
+            assert.ok(steps <= text.length + 1);
+            const next = task.step();
+            assert.ok(next.cursor - last.cursor <= limit);
+            assert.ok(next.featureCount - last.featureCount <= 2);
+            last = next;
+        }
+        assert.deepEqual(last.result, expected);
+        assert.equal(task.step().result, last.result);
+    }
+    for (const invalid of ['{"a":[1,2}', '{"a":]}', '{"a":[{},]}', '{"a":"unterminated}']) {
+        assert.throws(() => finish(createFeatureCollectionJsonParseTask(
+            '{"features":[' + invalid + ']}', { scanCharactersPerStep: 2 },
+        )), SyntaxError);
+    }
+});
+
 test('only selects a top-level features key', () => {
     const expected = {
         type: 'FeatureCollection',
@@ -60,6 +103,10 @@ test('only selects a top-level features key', () => {
 });
 
 test('rejects invalid feature-array grammar and malformed collection envelopes', () => {
+    assert.throws(
+        () => finish(createFeatureCollectionJsonParseTask('{"features":[')),
+        SyntaxError,
+    );
     assert.throws(
         () => finish(createFeatureCollectionJsonParseTask('{"type":"FeatureCollection"}')),
         /no top-level features array/,

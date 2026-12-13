@@ -13,6 +13,82 @@ function declaration(source, name) {
     return source.slice(start, source.indexOf('\n}', start) + 2);
 }
 
+test('a detached building checks published and staged walls without copying the tile', () => {
+    const ctx = {};
+    vm.runInNewContext(['createTransactionalBuildContext', 'mergeTransactionalBuildContext',
+        'registerWallFace', 'shouldSkipDuplicateWallFace']
+        .map(name => declaration(near, 'function ' + name + '(')).join('\n'), ctx);
+    let reads = 0, writes = 0;
+    const committed = new Set(['old']);
+    const tile = {
+        wallFaceRegistry: {
+            has: key => committed.has(key),
+            add(key) { writes++; committed.add(key); },
+            *[Symbol.iterator]() { reads++; yield* committed; },
+        },
+        contactAoContributions: [], roofDrainageContributions: [],
+    };
+    const abandoned = ctx.createTransactionalBuildContext(tile);
+    ctx.registerWallFace(abandoned.wallFaceRegistry, { signature: 'cancelled' });
+    const active = ctx.createTransactionalBuildContext(tile);
+    const contains = signature => ctx.shouldSkipDuplicateWallFace(active.wallFaceRegistry, { signature });
+    assert.equal(contains('old'), true);
+    assert.equal(contains('cancelled'), false);
+    assert.equal(contains('new'), false);
+    ctx.registerWallFace(active.wallFaceRegistry, { signature: 'new' });
+    ctx.registerWallFace(active.wallFaceRegistry, { signature: 'new' });
+    assert.equal(contains('new'), true);
+    assert.deepEqual([...committed], ['old']);
+    ctx.mergeTransactionalBuildContext(tile, active);
+    assert.deepEqual([...committed], ['old', 'new']);
+    assert.equal(reads, 0, 'no scan of the growing set of already committed faces');
+    assert.equal(writes, 1, 'only this building’s new faces are committed');
+});
+
+test('standing still reuses pending building scores until the view or travel focus changes', () => {
+    let calls = 0;
+    const ctx = { classifyViewPriority: () => ({ score: ++calls }),
+        currentBuildLocalX: 0, currentBuildLocalZ: 0, currentBuildViewHeadingDeg: NaN,
+        currentBuildViewFovDeg: 90, currentBuildTravelFocus: null, buildViewRevision: 0 };
+    vm.runInNewContext(['setBuildFocus', 'currentBuildingView', 'classifyBuildingWorkItem']
+        .map(name => declaration(near, 'function ' + name + '(')).join('\n'), ctx);
+    const item = {};
+    const score = (...args) => {
+        ctx.setBuildFocus(...args);
+        return ctx.classifyBuildingWorkItem(item).score;
+    };
+    assert.equal(score(0, 0), 1);
+    assert.equal(score(0, 0), 1);
+    assert.equal(score(1, 0), 2);
+    assert.equal(score(1, 1), 3);
+    assert.equal(score(1, 1, 180), 4);
+    assert.equal(score(1, 1, 180, 75), 5);
+    assert.equal(score(1, 1, 180, 75), 5);
+    const focus = { x: 20, z: 30, airborne: true };
+    assert.equal(score(1, 1, 180, 75, focus), 6);
+    focus.x = -20;
+    assert.equal(score(1, 1, 180, 75, focus), 7, 'a reversal can reuse a mutable focus');
+    assert.equal(score(1, 1, 180, 75), 8);
+});
+
+test('phase diagnostics keep the first five tied samples without sorting every short stage', () => {
+    const ctx = { buildingBuildPhaseStats: new Map() };
+    vm.runInNewContext(declaration(near, 'function noteBuildingBuildPhase('), ctx);
+    const record = (objectId, ms) => ctx.noteBuildingBuildPhase({ phase: 'stage', ms, metadata: { objectId } });
+    for (let id = 0; id < 5; id++) record(id, 1);
+    const stats = ctx.buildingBuildPhaseStats.get('stage');
+    let sorts = 0;
+    stats.slowest.sort = function (...args) { sorts++; return Array.prototype.sort.apply(this, args); };
+    record(5, 1);
+    record(6, 0.1);
+    assert.equal(sorts, 0);
+    record(7, 51);
+    assert.deepEqual(Array.from(stats.slowest, row => row.objectId), [7, 0, 1, 2, 3]);
+    assert.equal(stats.count, 8);
+    assert.equal(stats.cpuMs, 57.1);
+    assert.equal(stats.over50ms, 1);
+});
+
 function fixture() {
     const repeat = Symbol('repeat');
     const builds = [], jobs = [], indexed = [], previews = [];
