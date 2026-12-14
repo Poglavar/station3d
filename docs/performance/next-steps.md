@@ -180,27 +180,35 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-**Next landing experiment.** Trace the time from the final terrain change
-to the final greenery swap in the [ground flight](audit.md#ground-work-after-a-flight).
-The decor layer restarts a window refresh on terrain changes. Separate
-cancelled work, road formation waits, polygon preparation, draping, upload
-and paint. Record which receivers changed, which building checks actually
-replaced geometry and when trees and greenery first draw in the landing
-view. Measure the cost of the same refresh outside the view.
+**Next landing experiment.** Profile parking stripes in the
+[greenery flight](audit.md#reusing-greenery-after-terrain-changes). Capture
+the ordered terrain and road triangles, origins and bounds returned for
+neighbouring marking triangles. Measure repeated queries and empty
+steps separately from clipping, height interpolation and removal of
+overlapping faces. Compare work inside and outside the landing view.
 
-Start with counters in a recorded walk. If unchanged land use dominates,
-test retaining prepared polygons with exact evidence for the source,
-clipping window, surface ownership, terrain samples and road revisions.
-Bound retained bytes and invalidate on changes to any dependency. Compare
-with rebuilding the entire local window after a small terrain patch.
+Start with an exact replay of those queries. Test sharing a bounded set
+of candidate faces across adjacent triangles in a single projection.
+Require identical ordered positions, UVs and heights for the same inputs.
+Preserve per-triangle limits, stale-generation cancellation, holes,
+vertical separation and the missing-receiver case. Stop at a change of
+receiver geometry or origin. Do not retain retired road or terrain buffers.
 
-Repeat the flight in both orders at native cadence and 30 Hz. Match the
-work left at touchdown and track stalls during approach. Include the
-longest wait for a peripheral feature after a second turn. Keep the four
-source slots and two replacement generations from the
-[delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn).
-Check movement frame times, exact support, selection and rendered street
-coverage across static, walk, road and rail before broadening the policy.
+Repeat the flight in both orders at native cadence and 30 Hz. Match
+buildings resident and physical work outstanding at touchdown. Separate
+the time to the last terrain change from the subsequent greenery swap.
+Measure first visible trees, paths and ground as well as the queue tail,
+actual building geometry replacements, approach stalls and peripheral
+delay after a second turn. Keep four source slots and two replacement
+generations from the [delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn).
+Check exact support, selection and rendered street coverage
+across static, walk, road and rail before broadening the policy.
+
+Track the separate flight stalls in `foot:ground`. Split changes of
+support receiver, broad-phase lookup and exact contact tests in the
+same approach frames. Compare them with allocation and collection events
+before assigning the entire pause to a query. Preserve immediate contact
+checks at edges, level changes and publication boundaries.
 
 Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.

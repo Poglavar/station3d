@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { createDecorGroundPaintOwnerSteps, decorGroundPaintEligible } from '../core/decor-ground-paint.js';
+import { createDecorGroundPaintOwnerSteps, decorGroundPaintEligible, decorPaintWindowFor } from '../core/decor-ground-paint.js';
 import { groundPaintReceiverAcceptsClaim, groundPaintReceiverMinimumRank, groundPaintReceiverMaterialPolicy,
   groundPaintReceiverAcceptsPaint } from '../core/ground-paint-receiver-claim.js';
 import { compileSurfaceClaim, SURFACE_CLASS } from '../core/surface-hierarchy.js';
@@ -11,6 +11,28 @@ import { compileSurfaceClaim, SURFACE_CLASS } from '../core/surface-hierarchy.js
 const receiver = { key:'terrain', verticalBand:'ground', coverageRevision:'r1' };
 const rings = [ [{x:0,z:0},{x:10,z:0},{x:10,z:10},{x:0,z:10}], [{x:2,z:2},{x:2,z:4},{x:4,z:4},{x:4,z:2}] ];
 const run = (type, rs=rings) => { const g=createDecorGroundPaintOwnerSteps({type,sourceId:'x',rings:rs,receiver,materialKey:'m',materialRevision:'1'}); let n=g.next(), out; while(!n.done)n=g.next(); out=n.value; return out; };
+
+test('one paint window bounds retention and distinguishes entries, edging chunks and materials', () => {
+  const index = {}, paint = {receiver}, entry = {}, other = {};
+  const style = {key:'m',revision:'1'};
+  const owner = run('edging');
+  const window = decorPaintWindowFor(null,index,paint,1,2,3,4,8192);
+  window.remember(entry,1,owner);
+  assert.equal(window.get(entry,1,style),owner);
+  assert.equal(window.get(other,1,style),null);
+  assert.equal(window.get(entry,0,style),null);
+  assert.equal(window.get(entry,2,style),null);
+  assert.equal(window.get(entry,1,{...style,key:'different'}),null);
+  assert.equal(window.get(entry,1,{...style,revision:'2'}),null);
+  for (let part = 2; part <= 32; part++) window.remember(entry,part,owner);
+  assert.equal(window.get(entry,32,style),null,'over budget uses the uncached path');
+  assert.equal(window.get(entry,1,style),owner,'late overflow retains earlier work');
+  assert.equal(decorPaintWindowFor(window,index,paint,1,2,3,4),window);
+  assert.notEqual(decorPaintWindowFor(window,index,paint,1,2.1,3,4),window);
+  assert.notEqual(decorPaintWindowFor(window,index,{receiver},1,2,3,4),window);
+  assert.equal(decorPaintWindowFor(window,index,null,1,2,3,4),null);
+});
+
 test('parking and construction are colour-only, hole-bearing and canonical', () => {
   for (const type of ['parking','construction']) { const a=run(type), b=run(type,[rings[0].slice().reverse(),rings[1].slice().reverse()]); assert.equal(a.records[0].polygons[0].holeRings.length,1); assert.equal(a.records[0].claim.capabilities.color,true); assert.equal(a.records[0].claim.capabilities.support,false); assert.equal(a.records[0].claim.capabilities.backstopCut,false); assert.equal(a.owner,b.owner); }
   assert.equal(decorGroundPaintEligible('parking',{layer:1}),false); assert.equal(decorGroundPaintEligible('construction',{bridge:'yes'}),false);

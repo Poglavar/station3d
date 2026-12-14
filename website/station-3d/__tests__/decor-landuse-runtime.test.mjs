@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
-import { createDecorGroundPaintOwnerSteps } from '../core/decor-ground-paint.js';
+import { createDecorGroundPaintOwnerSteps, decorPaintWindowFor } from '../core/decor-ground-paint.js';
 import { decorSurfaceEdgingPolygonsSteps, decorSurfaceEdgingTypeIndex } from '../core/decor-surface-edging.js';
 import { createGroundCompositePlanSteps } from '../core/ground-composite-plan.js';
 import { captureGroundPaintStyles } from '../core/ground-paint-styles.js';
@@ -33,7 +33,7 @@ function harness(hidden = []) {
         getGrassTexture:()=>grass,getFlowerbedTexture:()=>soil,getSidewalkTexture:()=>concrete,
         roadGroundPaintStyle:()=>({key:'road',revision:'1'}), GRASS_UV_PER_M:1/3,FLOWERBED_UV_PER_M:1/1.7,
         SIDEWALK_UV_PER_M:1/4,EDGING_SLAB_LEN_M:.8,EDGING_MIN_AREA_M2:30,
-        createDecorGroundPaintOwnerSteps,decorSurfaceEdgingPolygonsSteps,decorSurfaceEdgingTypeIndex,
+        createDecorGroundPaintOwnerSteps,decorPaintWindowFor,decorSurfaceEdgingPolygonsSteps,decorSurfaceEdgingTypeIndex,
         hiddenInspectionLayerIds:()=>new Set(hidden),safeSurfaceId:x=>x,
         terrainReference:{roadFormation:null},getLocation:()=>({terrain:{surfaceStyle:'grass'}}),
         terrainBaseY:()=>{throw new Error('colour construction sampled terrain');},
@@ -53,8 +53,89 @@ function harness(hidden = []) {
     const plan = group => exhaust(createGroundCompositePlanSteps({receiver,
         records:group.userData.groundPaintOwners.flatMap(owner=>owner.records),
         limits:{records:64,vertices:8192,verticesPerRecord:8192,oversized:64}}));
-    return {build,plan,receiver,recipes,maps,calls};
+    return {build,plan,receiver,recipes,maps,calls,context};
 }
+
+test('a cancelled road wait leaves reusable colours but all placement uses the latest receivers', async () => {
+    const hidden = [], {context,receiver,plan} = harness(hidden);
+    const index = {entries:[
+        {type:'parking',rings:[square(10)],groundPaintEligible:true},
+        {type:'forest',rings:[square(10,20)],groundPaintEligible:true},
+    ]};
+    const build = (source = index, lon = 0) => context.buildGreeneryGroup(source,0,0,0,lon,()=>false);
+    const prepared = [], layouts = [], projections = [];
+    let ready = false, roads = 1, cleaned = 0;
+    Object.assign(context, {
+        cleanRing:ring => { cleaned++; return ring; },
+        *createDecorGroundPaintOwnerSteps(args) {
+            const result = yield* createDecorGroundPaintOwnerSteps(args);
+            prepared.push(result);
+            return result;
+        },
+        waitForPublishedRoadFormation:async () => ready,
+        getDecorRoadSurfaceIndex:() => roads,
+        buildParkingLayouts:(_outer,_holes,_bounds,roadIndex) => { layouts.push(roadIndex); return []; },
+        appendParkingLayoutsMarkings:out => out.push(0,0,0,1,0,0,1,0,1),
+        parkingReceiverTriangles:() => {},
+        *projectReceiverDetailSteps({isCurrent}) {
+            assert.ok(isCurrent());
+            projections.push(context.terrainReference.revision);
+            return {positions:[],usage:{}};
+        },
+    });
+    assert.equal(await build(), null);
+    assert.ok(prepared.some(o => o.records[0].materialKey === 'decor-forest'),
+        'land use beyond the first parking lot can prepare while roads are busy');
+    assert.deepEqual(layouts, []);
+    assert.deepEqual(projections, []);
+    const firstPass = cleaned;
+    assert.equal(await build(), null);
+    assert.equal(cleaned, firstPass, 'another cancellation during the same wait skips the polygon loop');
+    ready = true;
+    const count = prepared.length;
+    context.terrainReference.revision = 2;
+    const group = await build();
+    assert.equal(cleaned, firstPass, 'completed paint already holds the validated outer and hole rings');
+    assert.equal(prepared.length, count, 'a new height generation keeps completed XZ work');
+    assert.ok(group.userData.groundPaintOwners.every(o => prepared.includes(o)));
+    assert.equal(plan(group).paintAt(22,5,receiver).materialKey,'decor-forest');
+    hidden.push('landuse-forest','surface-edging');
+    roads++;
+    context.terrainReference.revision++;
+    const changed = await build();
+    assert.equal(plan(changed).paintAt(22,5,receiver),null);
+    assert.deepEqual(layouts,[1,2]);
+    assert.deepEqual(projections,[2,3]);
+    hidden.length = 0;
+    receiver.coverageRevision = '2';
+    await build();
+    assert.equal(prepared.length, 2 * count, 'coverage revision changes invalidate paint');
+    await build(index, .001);
+    assert.equal(prepared.length, 3 * count, 'a new clipping window starts empty');
+    await build({...index}, .001);
+    assert.equal(prepared.length, 4 * count, 'a new source index starts empty');
+});
+
+test('warm paint preserves holes, multiple edging chunks and live inspection filters', async () => {
+    const hidden = [], {context,receiver,plan} = harness(hidden);
+    const index = {entries:[{type:'paving',rings:[square(10),square(2,3)],groundPaintEligible:true}]};
+    context.decorSurfaceEdgingPolygonsSteps = rings => decorSurfaceEdgingPolygonsSteps(rings,{segmentsPerStep:2});
+    const build = (cancel = () => false) => context.buildGreeneryGroup(index,0,0,0,0,cancel);
+    const first = await build();
+    const owners = first.userData.groundPaintOwners;
+    assert.equal(owners.length,5);
+    context.cleanRing = context.ringSelfIntersects = () => { throw new Error('repeated ring work'); };
+    assert.equal(await build(() => true),null,'cache hits still check cancellation');
+    hidden.push('surface-edging');
+    const filtered = await build();
+    assert.equal(filtered.userData.groundPaintOwners.length,1);
+    assert.equal(plan(filtered).paintAt(4,1,receiver),null);
+    hidden.length = 0;
+    const next = await build();
+    assert.equal(next.userData.groundPaintOwners.length,owners.length);
+    owners.forEach((owner,i) => assert.equal(next.userData.groundPaintOwners[i],owner));
+    assert.equal(plan(next).paintAt(0,5,receiver).materialKey,'decor-edging');
+});
 
 test('production land-use adapter builds holed paint and edging without a drape or height samples', async () => {
     const f = harness();

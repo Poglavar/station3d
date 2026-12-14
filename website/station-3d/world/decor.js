@@ -50,7 +50,7 @@ import { normalizeUrbanGroundConfig } from '../core/urban-ground.js';
 import { decorSurfaceEdgingTypeIndex, decorSurfaceEdgingPolygonsSteps } from '../core/decor-surface-edging.js';
 import { markInspectionLayer, hiddenInspectionLayerIds, subscribeInspectionLayerVisibility, releaseInspectionLayerObjects } from '../core/scene-inspection.js';
 import { markSurfaceClaim } from '../core/surface-claim.js';
-import { createDecorGroundPaintOwnerSteps, decorGroundPaintEligible, DECOR_LANDUSE_TYPES } from '../core/decor-ground-paint.js';
+import { createDecorGroundPaintOwnerSteps, decorGroundPaintEligible, decorPaintWindowFor, DECOR_LANDUSE_TYPES } from '../core/decor-ground-paint.js';
 import { EMPTY_GROUND_PAINT_OWNERS, groundPaintOwnerReplacementsSteps } from '../core/ground-paint-owner-set.js';
 import { roadGroundPaintStyle, getRenderedRoadSurfaceRevision, renderedRoadTrianglesInBounds } from './roads.js';
 import { groundPaintReceiverAcceptsClaim } from '../core/ground-paint-receiver-claim.js';
@@ -2922,6 +2922,7 @@ function buildFountainRimMesh(polygons) {
 }
 
 const registeredDecorPaintStyles = new WeakSet();
+let decorPaintWindow = null;
 function decorGroundPaintStyle(type, paint) {
     if (type === 'parking' || type === 'construction') return roadGroundPaintStyle(type, paint);
     if (!registeredDecorPaintStyles.has(paint)) {
@@ -2981,7 +2982,6 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
 
     const cosLat = Math.cos(anchorLat * DEG_TO_RAD);
     const candidatePolygons = querySpatialIndex(greeneryIndex, radiusBounds(centerLat, centerLon, GREENERY_RADIUS_M));
-    const roadSurfaceIndex = getDecorRoadSurfaceIndex();
     // Greenery window center in local metres (same projection as cleanRing) —
     // drawn surfaces are clipped to this square in terrain worlds so the
     // refinement budget below is spent on visible area only.
@@ -2991,6 +2991,9 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
     const groundPaintOwners = new Map();
     const groundPaintLayerIds = new Set();
     const hiddenPaintLayers = hiddenInspectionLayerIds();
+    const paintWindow = decorPaintWindowFor(decorPaintWindow, greeneryIndex, groundPaint,
+        anchorLat, anchorLon, centerLat, centerLon);
+    decorPaintWindow = paintWindow;
 
     const buckets = {};
     const forestPolygons = [];
@@ -3000,28 +3003,40 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
     const fountainPolygons = [];
     let parkingMarkingVertices = [];
     let parkingFormationMarkingVertices = [];
+    const receiverParkingLots = [];
     let receiverParkingMarkingVertices = [];
     const edgingVerts = [];
     const edgingUvs = [];
     const yieldState = createBuildYieldState();
-    const appendPaintOwner = async (type, sourceId, polygons) => {
+    // Part zero is the source polygon. Positive parts are consecutive
+    // edging chunks from its original, unclipped rings. Both are pure XZ.
+    const appendPaintOwner = async (type, entry, polygons, part = 0) => {
         const style = decorGroundPaintStyle(type, groundPaint);
-        const steps = createDecorGroundPaintOwnerSteps({ type, sourceId, polygons,
-            receiver: groundPaint.receiver, materialKey: style.key, materialRevision: style.revision });
-        let owner;
-        try {
-            for (;;) {
-                const next = steps.next();
-                if (next.done) { owner = next.value; break; }
-                if (!(await maybeYieldBuild(yieldState, shouldCancel, 'greenery:ground-paint'))) return false;
-            }
-        } finally { steps.return(); }
+        let owner = paintWindow.get(entry, part, style);
+        if (!owner) {
+            const steps = createDecorGroundPaintOwnerSteps({ type, sourceId: entry.sourceId, polygons,
+                receiver: groundPaint.receiver, materialKey: style.key, materialRevision: style.revision });
+            try {
+                for (;;) {
+                    const next = steps.next();
+                    if (next.done) { owner = next.value; break; }
+                    if (!(await maybeYieldBuild(yieldState, shouldCancel, 'greenery:ground-paint'))) return false;
+                }
+            } finally { steps.return(); }
+            paintWindow.remember(entry, part, owner);
+        }
         const previous = groundPaintOwners.get(owner.owner);
         if (previous && previous.canonical !== owner.canonical) throw new Error('Decor paint source identity collision');
         groundPaintOwners.set(owner.owner, owner);
         return maybeYieldBuild(yieldState, shouldCancel, 'greenery:ground-paint');
     };
     const parkingRoadFormation = terrainReference?.roadFormation || null;
+    // Only the first complete polygon pass can hide useful preparation
+    // behind a road wait. A new terrain revision during that same wait
+    // must not repeatedly clean and clip the entire window.
+    if (paintWindow?.reachedParkingPass
+        && !(await waitForPublishedRoadFormation(parkingRoadFormation, yieldState, shouldCancel))) return null;
+    const roadSurfaceIndex = getDecorRoadSurfaceIndex();
     let parkingFormationProfiles = null;
     let parkingFormationRevision = null;
 
@@ -3039,15 +3054,19 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
     for (const entry of candidatePolygons) {
         const { type, semantic, rings, minLat, maxLat, minLon, maxLon } = entry;
         if (!rings || rings.length === 0) continue;
-        const outerRing = cleanRing(rings[0], anchorLon, anchorLat, cosLat);
+        const compositeSurface = !!groundPaint && entry.groundPaintEligible;
+        const prepared = compositeSurface && paintWindow.sourcePolygon(entry);
+        const outerRing = prepared ? prepared.outerRing : cleanRing(rings[0], anchorLon, anchorLat, cosLat);
         if (outerRing.length < 3) continue;
 
-        const holeRings = [];
-        for (let h = 1; h < rings.length; h++) {
-            const cleanHole = cleanRing(rings[h], anchorLon, anchorLat, cosLat);
-            if (cleanHole.length < 3) continue;
-            if (Math.abs(signedRingArea(cleanHole)) < 0.5 || ringSelfIntersects(cleanHole)) continue;
-            holeRings.push(cleanHole);
+        const holeRings = prepared ? prepared.holeRings : [];
+        if (!prepared) {
+            for (let h = 1; h < rings.length; h++) {
+                const cleanHole = cleanRing(rings[h], anchorLon, anchorLat, cosLat);
+                if (cleanHole.length < 3) continue;
+                if (Math.abs(signedRingArea(cleanHole)) < 0.5 || ringSelfIntersects(cleanHole)) continue;
+                holeRings.push(cleanHole);
+            }
         }
 
         const isFountainSurface = semantic === 'fountain';
@@ -3063,10 +3082,9 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
         }
         const polygonArea = polygonAreaM2({ outerRing, holeRings });
         const minimumAreaM2 = isFountainSurface ? 0.05 : 0.5;
-        if (polygonArea < minimumAreaM2 || ringSelfIntersects(outerRing)) continue;
+        if (polygonArea < minimumAreaM2 || (!prepared && ringSelfIntersects(outerRing))) continue;
         if (surfaceType === 'forest') forestPolygons.push({ outerRing, holeRings });
         if (surfaceType === 'flowerbed') flowerbedPolygons.push({ outerRing, holeRings });
-        const compositeSurface = !!groundPaint && entry.groundPaintEligible;
         // Decorative bands follow source boundaries, including holes. Only
         // explicit unsupported vertical surfaces retain the draped mesh path.
         const edgingTypeIdx = decorSurfaceEdgingTypeIndex(surfaceType);
@@ -3074,8 +3092,9 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
         if (hasEdging && compositeSurface) {
             groundPaintLayerIds.add('surface-edging');
             if (!hiddenPaintLayers.has('surface-edging')) {
+                let part = 0;
                 for (const polygons of decorSurfaceEdgingPolygonsSteps([outerRing, ...holeRings])) {
-                    if (!(await appendPaintOwner('edging', entry.sourceId, polygons))) return null;
+                    if (!(await appendPaintOwner('edging', entry, polygons, ++part))) return null;
                 }
             }
         } else if (hasEdging) {
@@ -3129,28 +3148,26 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
             : polygonArea;
         if (drawnArea < minimumAreaM2) continue;
 
-        if (surfaceType === 'parking'
-            && !(await waitForPublishedRoadFormation(
-                parkingRoadFormation,
-                yieldState,
-                shouldCancel,
-            ))) return null;
-
         if (compositeSurface) {
             const layerId = `landuse-${safeSurfaceId(surfaceType)}`;
             groundPaintLayerIds.add(layerId);
             if (!hiddenPaintLayers.has(layerId)
-                && !(await appendPaintOwner(surfaceType, entry.sourceId, [[outerRing, ...holeRings]]))) return null;
+                && !(await appendPaintOwner(surfaceType, entry, [[outerRing, ...holeRings]]))) return null;
             if (surfaceType === 'parking') {
-                const layouts = buildParkingLayouts(outerRing, holeRings,
-                    { minLat, maxLat, minLon, maxLon }, roadSurfaceIndex);
-                appendParkingLayoutsMarkings(receiverParkingMarkingVertices, layouts);
+                receiverParkingLots.push({ outerRing, holeRings, bounds: { minLat, maxLat, minLon, maxLon } });
             }
             // Paint samples the existing receiver. The old refined/draped
             // colour sheet never supplied player support or collider geometry.
             if (!(await maybeYieldBuild(yieldState, shouldCancel, 'greenery:ground-paint'))) return null;
             continue;
         }
+
+        if (surfaceType === 'parking'
+            && !(await waitForPublishedRoadFormation(
+                parkingRoadFormation,
+                yieldState,
+                shouldCancel,
+            ))) return null;
 
         if (terrainReference) {
             let boundaryReady = true;
@@ -3398,6 +3415,17 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
         }
         buckets[surfaceType].push(surface);
         if (!(await maybeYieldBuild(yieldState, shouldCancel, 'greenery:surface'))) return null;
+    }
+
+    // A pending road rebuild can span several terrain revisions. Prepare
+    // independent land use first. Never reuse a layout, stripe, or height
+    // from a superseded generation, even when its paint is identical.
+    if (receiverParkingLots.length) paintWindow.reachedParkingPass = true;
+    for (const { outerRing, holeRings, bounds } of receiverParkingLots) {
+        if (!(await waitForPublishedRoadFormation(parkingRoadFormation, yieldState, shouldCancel))) return null;
+        const layouts = buildParkingLayouts(outerRing, holeRings, bounds, roadSurfaceIndex);
+        appendParkingLayoutsMarkings(receiverParkingMarkingVertices, layouts);
+        if (!(await maybeYieldBuild(yieldState, shouldCancel, 'greenery:parking-layout'))) return null;
     }
 
     let parkingProjectionUsage = null;
@@ -6179,6 +6207,7 @@ export const decorLayer = {
         decorAssetReadiness.reset();
         decorInitialized = false;
         groundPaint = null;
+        decorPaintWindow = null;
         paintVisibilitySubscription?.();
         paintVisibilitySubscription = null;
         paintVisibilityRevision++;

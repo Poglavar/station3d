@@ -1901,6 +1901,117 @@ are covered for held callbacks in Node. Browser reversals, exact support,
 pixel coverage, selection, sparse trees, night, live sources and static,
 road and rail acceptance remain open.
 
+### Reusing greenery after terrain changes
+
+The [greenery flight receipt](../../performance/station3d/flight-greenery-2026-12-14.summary.json)
+follows the same recorded 1.09 km walk flight through the turn, landing
+and final quiet stretch. The first trace showed 12 attempts to build
+greenery after takeoff. Only the last one reached the scene. The five
+abandoned attempts in the destination window each stopped after 88 paint
+steps. A parking lot near the beginning of the polygon list could hold up
+the rest of the window while roads were busy. Other decor builders also
+wait for roads, so the shared wait count would overstate this delay.
+
+**What survives a cancelled build**
+
+The first pass through a window can prepare ordinary land use and edging
+before waiting for parking layouts. Once that pass reaches parking, later
+attempts wait before walking the same polygons again. A completed colour
+record already contains the validated outer ring and holes. Reuse those
+coordinates and the immutable record for the same source entry, projection
+anchor, centre and paint receiver. Check the material key and revision on
+each record lookup. Apply the current visibility filters and clipping on
+each build. The cache charges up to 16 MiB for one window, uses weak source
+keys and falls back to ordinary construction when full. This is a storage
+estimate. No extra downloads are needed.
+
+Parking layouts, projected stripes, draped geometry, tree placements and
+support still use current evidence. The existing generation checks cover
+terrain and rendered roads through publication. A stale build can leave
+completed colour records in the cache. It cannot change the active group.
+
+**Fixed input**
+
+A Node replay restricted the destination data to paint-eligible entries.
+It cancelled five times at the road wait and then let two passes finish.
+The control built 46 records on each cancellation and 1,693 on each
+complete pass. The change built 1,693 records on the first attempt,
+skipped all four repeat scans and reused all 1,693 records on both
+complete passes. The four complete arrays had the same SHA-256, including
+order, holes and edging. The cache charged 9,238,932 bytes. This check
+used fixture styles and stubbed out layouts, placement and publication.
+It measures repeated work and output equality.
+
+**What the traces show**
+
+The first prototype still scanned the window after every road
+cancellation. Its last paint and layout pass dropped from 217 to 98 ms of
+charged work. Counting abandoned attempts too, the total went from 238
+to 284 ms across 12 and 18 attempts. That led to the early road check
+and reuse of validated rings. The final trace used 54 ms for this work in
+the published attempt and about 146 ms across 17 attempts. The original
+trace lost focus and the three runs landed with different amounts of work
+left. Treat these charges as diagnostics.
+
+The largest measured step group left in the final refresh was projecting
+parking stripes. For 2,446 source triangles it visited 235,194 query
+steps, including empty steps, and 59,060 candidate faces. It charged
+190 ms and deferred to another frame 91 times. The first step and last
+frame wait were 1.96 s apart. Shader warmup took another 0.31 s of wall
+time and paint preparation 1.26 s. The three traces produced slightly
+different stripe vertex counts at different origins. Compare identical
+receiver inputs before changing that projection.
+
+**Arrival timings**
+
+Each cell gives original → change. Last terrain and all quiet measure
+seconds from touchdown. Greenery measures the additional time between the
+last terrain change and the last greenery group swap. Polls are roughly
+235 ms apart, so a difference of 0.05 s is below the sampling interval.
+
+| Order | At touchdown, buildings | Terrain tiles rebuilt later | Last terrain (s) | Greenery after terrain (s) | All quiet (s) | Horizontal mean (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native, original first | 1,743 → 1,378 | 40 → 59 | 20.06 → 22.87 | 5.91 → 5.86 | 26.45 → 29.23 | 14.51 → 15.25 |
+| 30 Hz, change first (excluded) | 1,151 → 1,137 | 44 → 75 | 29.72 → 30.84 | 9.93 → 8.91 | 40.67 → 40.79 | 33.38 → 33.48 |
+| 30 Hz, original first | 1,448 → 1,129 | 44 → 44 | 26.27 → 27.28 | 9.41 → 7.72 | 37.01 → 36.07 | 33.41 → 33.41 |
+| Native, change first | 1,388 → 1,502 | 59 → 59 | 23.24 → 21.62 | 6.64 → 5.40 | 30.35 → 27.52 | 14.76 → 15.17 |
+
+Keep the bounded reuse for the work it removes. The two repeats with
+matching post-landing tile counts shortened the final greenery wait by
+1.68 and 1.24 s. The first native pair had 365 fewer buildings at
+touchdown and took 2.78 s longer overall with the change. The two native
+pairs went in opposite directions on total time. The 30 Hz repeat left
+building work running until 33.47 s versus 29.12 s even though the last
+greenery update came earlier. There is no consistent improvement in
+building delivery or total settlement here.
+
+All timing runs met the host coverage threshold. Median host ratios were
+1.03–1.06, with substantial variation in system load. Both visits in the
+first 30 Hz pair ended without focus. The other three pairs retained
+focus at the end. Pixel ratio held at 1.5 in the first native pair and
+varied between 1.4 and 1.5 on one side of each repeat. The 30 Hz gate
+limits callback frequency on the same laptop.
+
+Mean horizontal frame time rose 5.1% and 2.8% in the native pairs. The
+first pair went from zero to 13 horizontal intervals of at least 50 ms.
+The worst changed frame took 228 ms and included 109 ms in `foot:ground`.
+The [previous ground flight](#ground-work-after-a-flight) also has a
+232 ms foot sample in its original native repeat. The new native repeat
+included a 147.5 ms rail entry in the control. Its full landing p99 went
+from 45.4 to 44.8 ms and the last 20 s averaged 17.97 and 18.02 ms.
+The settled draw count was 1,163 → 1,166 and triangles 4.42M → 4.44M.
+No changed timing run reported a queue item over 50 ms. The longest
+greenery charge in the captured stutters was 3 ms.
+
+All eleven walks finished with the same 2,458 building IDs and
+5,507–5,518 crowns. All 670 post-landing park samples showed grass at
+eight points. The settled native screenshots retained the paths, trees
+and landmark. No failures, retries, missing ground or pending work
+remained. Building sources stayed within four slots and replacements
+within two. First visible pixels, actual per-building replacement identity,
+a second turn, exact support, selection, night, sparse trees, live data
+and static, road and rail browser comparisons remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)
