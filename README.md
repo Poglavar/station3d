@@ -50,10 +50,9 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Alpha status:** the package and integration boundary are working locally,
-> but `station3d@0.1.0-alpha.1` has not yet been published to npm. Until it is,
-> install an exact Git tag or a tarball produced by `npm pack`. Pin every alpha
-> exactly.
+> **Station3D v1.2.0** improves building streaming, close-up façade detail
+> and terrain updates during travel. Install the exact Git tag below or
+> build a tarball from that tag. The package is unavailable on the npm registry.
 
 ## What the package includes
 
@@ -80,35 +79,24 @@ campaign or an application shell. A real application supplies those pieces.
 
 ## Install in an application
 
-Once the alpha is on npm, pin it exactly:
-
-```sh
-npm install --save-exact station3d@0.1.0-alpha.1
-```
-
-An exact public Git tag is also supported. Git installs run Station3D's
-`prepare` lifecycle and generate the ignored browser distribution before npm
-packs the dependency:
+Pin the release tag. npm runs Station3D's `prepare` script to build the
+browser distribution before packing the Git dependency.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v0.1.0-alpha.1
+  git+https://github.com/Poglavar/station3d.git#v1.2.0
 ```
 
-Never depend on `main`: use an immutable tag or commit. A registry release is
-preferred for ordinary consumers because its package contents are built and
-audited once by the publisher rather than rebuilt on every install.
-
-Before publication, build a real package tarball from a Station3D checkout and
-install that tarball in the consumer:
+To build once and reuse the result, run `npm pack` in a clean checkout of
+the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D
+# In Station3D at v1.2.0
 npm ci
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-0.1.0-alpha.1.tgz
+npm install --save-exact /absolute/path/to/station3d-1.2.0.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and
@@ -299,8 +287,8 @@ npm run build:station3d
 npm run demo:serve
 ```
 
-Open <http://localhost:4173/demo/>. The demo uses a deterministic local endpoint
-that returns empty GeoJSON collections, so it requires no credentials or
+Open <http://localhost:4173/demo/>. The local demo serves flat terrain
+and empty GeoJSON collections, so it requires no credentials or
 private service.
 
 ## Current extraction status

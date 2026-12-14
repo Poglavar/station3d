@@ -89,9 +89,11 @@ from screenshots or silently replace missing measurements with zero.
 
 ## Empty development provider
 
-`tools/serve-demo.mjs` implements the smallest deterministic development
-fixture: requests below `/demo-api/` return empty GeoJSON collections, with a
-small special case for catchment statistics. It proves that packaging, loader,
+`tools/serve-demo.mjs` serves a deterministic development fixture.
+`/demo-api/terrain/grid` returns a flat 2 × 2 height grid for the requested
+bounds and HTTP 400 for missing or invalid bounds. Catchment statistics
+are zero and feature requests return empty GeoJSON collections.
+This fixture proves that packaging, loader,
 host configuration and session startup do not depend on a regional app or a
 private service.
 

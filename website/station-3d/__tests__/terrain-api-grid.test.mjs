@@ -3,12 +3,25 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { demoApiPayload } from '../../../tools/lib/demo-provider.mjs';
+import { TerrainGrid } from '../core/terrain-grid.js';
 import {
     decodeTerrainGridApiPayload,
     decodeTerrainGridApiPayloadSteps,
     fetchTerrainGridApi,
     terrainGridApiUrl,
 } from '../core/terrain-api-grid.js';
+
+test('demo provider supplies a decodable flat grid across the requested tile', () => {
+    const request = { bbox: [2.35, 48.85, 2.36, 48.86], resolutionDeg: 0.00018, cacheTile: true };
+    const url = new URL(terrainGridApiUrl('/demo-api', request), 'http://example.test');
+    const { metadata, arrayBuffer } = decodeTerrainGridApiPayload(demoApiPayload(url));
+    const grid = new TerrainGrid(metadata, arrayBuffer);
+    assert.deepEqual(metadata.grid.bounds, { west: 2.35, south: 48.85, east: 2.36, north: 48.86 });
+    assert.equal(grid.sampleHeight(2.3522, 48.8566), 0);
+    assert.equal(demoApiPayload(new URL('/demo-api/terrain/grid?bbox=1,2,0,4', url)), null);
+    assert.deepEqual(demoApiPayload(new URL('/demo-api/roads', url)), { type: 'FeatureCollection', features: [] });
+});
 
 test('builds a bounded terrain-grid URL against a normalized API base', () => {
     assert.equal(

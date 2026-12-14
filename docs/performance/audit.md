@@ -7,6 +7,14 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
+**v1.2.0 checkpoint.** Building delivery now prioritizes the approaching
+street, shares repeated geometry when the provider opts in and preserves
+nearby detail during terrain changes. The [last landing comparison](#finishing-a-tile-at-the-edge-of-the-view)
+found shorter waits for all work to finish at 30 Hz, mixed results for
+nearby delivery and little change in total time at native cadence.
+The [next experiment](next-steps.md#5-arrive-before-the-camera) checks
+what actually appears after turning toward the delayed buildings.
+
 **Measure the view and background work separately.** The roof in the
 [short flight checks](#full-world-arrival) already looked nearly complete
 at touchdown. A [long flight into a park](#landing-beyond-the-decor-window)

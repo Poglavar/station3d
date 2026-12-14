@@ -3,6 +3,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { demoApiPayload } from './lib/demo-provider.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const portIndex = process.argv.indexOf('--port');
@@ -22,8 +23,8 @@ const types = {
     '.wav': 'audio/wav',
 };
 
-function sendJson(response, value) {
-    response.writeHead(200, {
+function sendJson(response, value, status = 200) {
+    response.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     });
@@ -33,11 +34,9 @@ function sendJson(response, value) {
 const server = createServer((request, response) => {
     const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/demo-api/')) {
-        if (url.pathname.endsWith('/catchment-stats')) {
-            sendJson(response, { catchment_population: 0, catchment_jobs: 0 });
-        } else {
-            sendJson(response, { type: 'FeatureCollection', features: [] });
-        }
+        const payload = demoApiPayload(url);
+        if (payload === null) sendJson(response, { error: 'Invalid terrain bounds' }, 400);
+        else sendJson(response, payload);
         return;
     }
     const requested = url.pathname === '/'

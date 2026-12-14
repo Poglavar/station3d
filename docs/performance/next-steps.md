@@ -2,6 +2,13 @@
 
 ## Order of work
 
+**Resume from `v1.2.0` with [the second turn](#5-arrive-before-the-camera).**
+Use the [recorded park flight](../../performance/station3d/flight-tile-tail-2026-12-14.summary.json)
+as the starting point. Repeat the 1.09 km approach and westward landing
+at 30 Hz and native cadence. Match outstanding work at touchdown before
+comparing the new views. Keep the existing frame and delivery limits
+until the on-screen comparison identifies which work delays the street.
+
 The [implementation results](audit.md#verdict) follow the 1.1.1 baseline.
 The first objective is a street that looks complete before the player reaches
 it. The engine now implements the first scheduling changes in 1–3, partial

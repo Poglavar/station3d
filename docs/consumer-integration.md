@@ -5,15 +5,11 @@ game or standalone map. The root README contains the full first-use example.
 
 ## 1. Install one exact version
 
-```sh
-npm install --save-exact station3d@0.1.0-alpha.1
-```
-
-Before the registry release, an exact public Git tag is supported:
+Install the exact release from Git with npm.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v0.1.0-alpha.1
+  git+https://github.com/Poglavar/station3d.git#v1.2.0
 ```
 
 The Git package runs `prepare` to generate its ignored `dist/` before npm packs

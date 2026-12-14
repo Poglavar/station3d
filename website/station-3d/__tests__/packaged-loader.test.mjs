@@ -2,6 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
+test('consumer install examples pin the release tag and packed version', async () => {
+    const root = new URL('../../../', import.meta.url);
+    const read = path => readFile(new URL(path, root), 'utf8');
+    const pkg = JSON.parse(await read('package.json'));
+    const lock = JSON.parse(await read('package-lock.json'));
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages[''].version, pkg.version);
+    const tag = `${pkg.repository.url}#v${pkg.version}`;
+    for (const file of ['README.md', 'docs/consumer-integration.md']) {
+        assert.ok((await read(file)).includes(tag), `${file} must pin ${tag}`);
+    }
+    assert.ok((await read('README.md')).includes(`${pkg.name}-${pkg.version}.tgz`));
+});
+
 test('vendored loader marks production independently of its directory name', async () => {
     const [build, facade, emptyWorld] = await Promise.all([
         readFile(new URL('../../../tools/build-station3d.mjs', import.meta.url), 'utf8'),
