@@ -438,6 +438,7 @@ let buildingFootprintIndex = createBuildingFootprintIndex();
 let authoritativeBuildingFootprintIndex = createBuildingFootprintIndex();
 let tileSource = null;
 let buildingDeliveryPressure = false;
+let finishedBuildingFeatures = 0;
 let tileSubscription = null;
 const streamedBuildingTiles = new Map();
 let buildingArchitectureRegionId = null;
@@ -4543,8 +4544,9 @@ function prioritizeFeatures(features) {
         .map((entry) => entry.feature);
 }
 
-function tileBuildPriority(tileKey, workItems = null, deliveryTile = null) {
+function tileBuildPriority(tileKey, workItems = null, deliveryTile = null, tail = null) {
     const items = Array.isArray(workItems) ? workItems : [];
+    if (tail) tail.score = null;
     const initialNear = initialNearTileKeys.has(String(tileKey));
     const inProgress = items.find(item => item?.isInProgress());
     if (inProgress) {
@@ -4558,12 +4560,14 @@ function tileBuildPriority(tileKey, workItems = null, deliveryTile = null) {
     }
     let bestRemaining = -Number.MAX_SAFE_INTEGER;
     let bestTier;
+    let bestItem;
     for (const item of items) {
         if (!item || item.isDone()) continue;
         const priority = item.viewPriority();
         if (priority.score > bestRemaining) {
             bestRemaining = priority.score;
             bestTier = priority.tier;
+            bestItem = item;
         }
     }
     if (bestRemaining > -Number.MAX_SAFE_INTEGER) {
@@ -4574,6 +4578,12 @@ function tileBuildPriority(tileKey, workItems = null, deliveryTile = null) {
         if (buildingDeliveryPressure && deliveryTile && !initialNear) {
             const tile = classifyBuildingWorkItem(deliveryTile);
             if (tile.tier === bestTier) bestRemaining = Math.max(bestRemaining, tile.score);
+            // Detail for a claimed building waits for the entire tile. Compare
+            // its occasional peripheral turn with other deliveries at tile rank.
+            if (tile.tier === 'visible' && bestTier === 'peripheral'
+                && tail?.claim?.viewPriority().tier === 'visible' && !bestItem.dependencyPending?.()) {
+                tail.score = tile.score;
+            }
         }
         return buildingTileBuildPriority(bestRemaining, { initialNear });
     }
@@ -4594,22 +4604,46 @@ function tileBuildPriority(tileKey, workItems = null, deliveryTile = null) {
 // job's turn. Reuse its rank until its own next step or a policy/view change.
 function createTileBuildSchedule(tileKey, workItems, deliveryTile) {
     let revision = -1;
+    let dirty = true;
     let pressure;
     let initialNear;
     let rank;
+    const tail = deliveryTile ? { claim: null, score: null } : null;
+    let owned = deliveryTile ? tileBuildings.get(tileKey)?.size || 0 : 0;
+    let lastTurn = finishedBuildingFeatures;
     return {
         advance(item) {
-            revision = -1;
-            return advanceBuildingFeatureWorkItem(item);
+            dirty = true;
+            const result = advanceBuildingFeatureWorkItem(item);
+            if (item.feature && item.isDone()) {
+                finishedBuildingFeatures++;
+                if (tail) {
+                    // Neighbouring tiles can skip the same visible feature.
+                    // Only the tile that acquired it has publication to unblock.
+                    const count = tileBuildings.get(tileKey)?.size || 0;
+                    if (count > owned && item.viewPriority().tier === 'visible') tail.claim = item;
+                    owned = count;
+                }
+            }
+            lastTurn = finishedBuildingFeatures;
+            return result;
         },
         priority() {
             const near = initialNearTileKeys.has(tileKey);
             if (revision !== buildViewRevision || pressure !== buildingDeliveryPressure || initialNear !== near) {
-                rank = tileBuildPriority(tileKey, workItems, deliveryTile);
+                dirty = true;
+                lastTurn = finishedBuildingFeatures;
                 revision = buildViewRevision;
                 pressure = buildingDeliveryPressure;
                 initialNear = near;
             }
+            if (dirty) {
+                rank = tileBuildPriority(tileKey, workItems, deliveryTile, tail);
+                dirty = false;
+            }
+            // Count completed features, not queue comparisons or frame time.
+            // Even a deferred attempt spends the turn. No credit accumulates.
+            if (tail?.score != null && finishedBuildingFeatures - lastTurn >= 12) return tail.score;
             return rank;
         },
     };
@@ -10370,6 +10404,7 @@ export const buildingsLayer = {
         terrainBuildingRebuildQueue = [];
         tileSource = null;
         buildingDeliveryPressure = false;
+        finishedBuildingFeatures = 0;
         if (streetFacingFetchController) {
             streetFacingFetchController.abort();
             streetFacingFetchController = null;

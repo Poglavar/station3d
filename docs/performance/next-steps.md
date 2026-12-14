@@ -180,20 +180,21 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-**Next landing experiment.** Trace the last nearby building tile in the
-[parking flight](audit.md#sharing-parking-stripe-queries). The long
-30 Hz wait continued after the fetch finished. A small diagnostic
-replay can distinguish a slow first draw from a subscriber keeping a
-delivery slot after the buildings are already visible.
+**Next landing experiment (M).** Check the first useful view after a
+second turn. The [edge tile](audit.md#finishing-a-tile-at-the-edge-of-the-view)
+can hold a slot for seconds while every building it owns lies just outside
+the image. Turn toward those buildings, then repeat facing away. Match
+the camera pose, outstanding work and terrain generation at the turn.
+Compare time to the first detailed pixels on those walls and on the
+street that used the freed slot. Include trees, paths and road markings.
 
-Track source, subscriber and building IDs from the approach through
-the turn. Record admission, changes of priority, slice progress, waits
-on ground checks or replacements, first draw, replacement and release.
-Compare the same tile in the fast and slow runs. Check how many other
-tiles finish ahead of it. If work stops advancing, test bounded progress
-for an old visible item within the current budget. If the tile already
-draws, measure the opportunity cost of the held slot before changing
-subscriber lifetime. Keep cancellation, ownership and replacement limits.
+Track per-building draw ranges through reassembly. Check which original
+and replacement owners are selectable, which surface supports the walker
+and whether the coarse silhouette remains until handoff. Measure the cost
+of each extra turn in the queue, including unusually large features. Check
+multiple waiting tiles, evictions, idle recovery and peak memory. Keep
+the four delivery slots, two replacements and existing frame deadlines.
+Reject shifts that delay the central street or hurt motion or quiet frames.
 
 **Separate movement stalls.** Count calls per frame and split lift checks, exact
 position cache hits, terrain and opening classification, road and rail

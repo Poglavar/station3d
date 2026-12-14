@@ -1701,9 +1701,10 @@ start downloading.
 focus, check once per view update for queued work behind a full building
 source. Skip explicit delivery holds. An original streamed job can keep
 the higher of its tile score and its best remaining feature score when
-both are in the same visibility tier. A tile on the edge of the view
-cannot lend its visibility to an offscreen feature. Feature selection,
-staged transactions, foundation waits and replacement limits stay intact.
+both are in the same visibility tier. This experiment treated peripheral
+work separately from visible work. See the [later scheduling change](#finishing-a-tile-at-the-edge-of-the-view)
+for the limited exception. Feature selection, staged transactions,
+foundation waits and replacement limits stay intact.
 
 **Fixed input.** Replaying the feature bounds in the same landing view
 isolates the ordering effect. Each row starts with four complete tiles.
@@ -2137,10 +2138,10 @@ it at the first poll after landing. The same changed build at native
 cadence cleared it before landing in both timing runs.
 
 The late stripe pass needs published terrain and roads. That makes
-it an unlikely explanation for an earlier slot staying busy. Check
-whether that slot was holding up first display or waiting on a
-subscriber after the buildings were already visible. The counters
-alone cannot identify which one.
+it an unlikely explanation for an earlier slot staying busy. The counters
+alone could not identify which subscriber was delaying the handoff.
+The [next trace](#finishing-a-tile-at-the-edge-of-the-view) follows
+that delivery through rendering.
 
 **Checks and remaining gaps**
 
@@ -2153,6 +2154,106 @@ walker's ground check still reached 94 ms. These measurements do not
 establish the first visible frame of trees, paths or markings. A second
 turn, exact per-building replacement identity, support and selection in
 the browser, live data and static, road and rail comparisons remain open.
+
+### Finishing a tile at the edge of the view
+
+The [building delivery traces and packed walks](../../performance/station3d/flight-tile-tail-2026-12-14.summary.json)
+follow tile `7_-3` through the same westward turn, 279 m from the
+landing point. All five diagnostic flights completed 137 features in
+6,418 steps and claimed the same 91 IDs in the same order. The other
+two subscribers finished within 55 ms of dispatch. The last callback
+followed construction by at most 10 ms. Five unfinished steps without
+a staged feature belonged to final shading. No feature reported a
+dependency wait.
+
+**Why the slot stayed occupied**
+
+Of 62 features in the visible tier, 46 belonged to other tiles.
+The remaining 16 were inside the 8° margin. Even their bounding circles
+fell 2.2° to 7.4° outside the unpadded horizontal view. The tile still
+needed 75 peripheral features. As new streets arrived, their visible
+work kept outranking these. In the slowest gap, 1,094 other features
+finished and nine other tiles released their slots.
+
+Times below are seconds from touchdown. Negative values precede landing.
+The gap is the longest time between feature completions, including the
+first wait. Draw records the first main-camera submission of an aggregate
+with a range from this tile. A shared aggregate can draw before the tile
+finishes. Handoff is when the engine publishes the whole detail generation.
+Neither measure proves a particular wall was visible.
+
+| Diagnostic flight | Dispatch | Last visible feature | Longest gap | Slot free | Draw | Handoff |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous, native | −4.61 | −2.96 | 0.12 | −2.20 | −2.14 | −0.95 |
+| Previous, 30 Hz | −3.26 | −2.16 | 4.70 | 13.04 | 14.84 | 16.83 |
+| Previous, 30 Hz repeat | 10.44 | 10.87 | 12.04 | 38.87 | 38.89 | 40.74 |
+| Claim rank, 30 Hz | 2.61 | 5.47 | 3.53 | 10.62 | 10.63 | 12.81 |
+| Tile rank, 30 Hz | 2.32 | 2.55 | 0.20 | 5.05 | 4.81 | 8.31 |
+
+**One chance to advance**
+
+Only an original delivery under [stationary source pressure](#releasing-building-delivery-slots-after-a-turn)
+can earn a turn. Require both a visible tile and a completed feature that
+the tile acquired in the visible tier. Recheck that feature against the
+current view. When the best remaining feature is peripheral and ready,
+allow the delivery to compete at tile rank after twelve other feature
+completions. Each attempt spends the turn, including a deferral. Changes
+in view, pressure or initial status restart the count. No turns accumulate.
+Closer higher-ranked work can still win. The frame deadline, staged work,
+hidden features, initial reveal, movement and replacements keep their
+existing rules. The unit is a feature, so a complex one costs more.
+
+The first trial capped the turn at the last visible feature's rank.
+It waited behind 287 completions before one such turn ran. With tile
+rank, all 15 turns for this tile ran at twelve intervening completions.
+For a fixed comparison, replay the slow baseline's competing feature
+scores in completion order under continuous pressure. The longest gap
+was 1,543 other completions with the previous rule, 1,421 at claim rank
+and 458 at tile rank. The last peripheral feature finished after 1,543,
+1,543 and 1,346 respectively. The replay holds competing work fixed.
+It cannot predict elapsed time, later arrivals or terrain replacements.
+
+**Packed flights with the probes removed**
+
+Each pair shows previous → new seconds after landing. Nearby counts
+unfinished sources within 300 m in the visible and support tiers.
+View includes those tiers at any distance. Buildings includes later
+terrain checks, replacements and assembly. Quiet covers all layers.
+The second 30 Hz pair reversed the order.
+
+| Cadence | Nearby | View | Buildings | Quiet |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 9.70 → 20.61 | 40.93 → 38.53 | 52.83 → 45.27 | 52.83 → 45.27 |
+| 30 Hz repeat | 5.64 → 3.49 | 36.65 → 25.38 | 54.76 → 40.52 | 55.29 → 42.33 |
+| Native | 1.20 → 0.98 | 16.74 → 19.12 | 40.64 → 39.84 | 44.83 → 44.71 |
+
+The fixed replay supports keeping the bounded turn. Nearby delivery
+remains variable. In the first pair `7_-3` entered construction at
+6.63 → 5.93 s and cleared at 8.93 → 20.61 s. In the repeat it entered
+before landing in both builds. A higher-ranked street can still keep
+the slot busy. Terrain finished 5.54 and 12.60 s sooner in the new
+30 Hz runs. The difference in whole-world settling cannot be attributed
+to this scheduling change alone. The landed building counts, delivery
+order, host load and terrain generations varied. At native cadence
+the longer wait for the full view warrants a second turn toward the
+newly admitted street.
+
+Mean frame intervals during horizontal travel changed by at most 2.6%
+in either direction. Native mean frame time over the last 20 quiet
+seconds was 18.90 → 18.70 ms. No timing flight reported a single queue
+item above 50 ms. The instrumented tile-rank flight recorded one 53 ms
+tile filter. The foot controller's ground check reached 53 ms in a
+changed timing flight. Frame stalls remain.
+
+All eleven completed routes ended on the same 2,458 building IDs,
+with all eight park samples green at each of 787 polls. Delivery and
+replacement peaks stayed within four and two. Two diagnostic flights
+lacked focus at the end. A separate first-trial flight moved away 42 s
+after landing, exhausted recorded coverage and reached the observation
+limit with work pending. The receipt retains that failed run separately.
+No change to the frame budget, streaming radius or geometry was needed.
+Check pixel coverage, exact support and selection across modes before
+drawing conclusions about other routes or live providers.
 
 ### Startup and nearby building publication
 
