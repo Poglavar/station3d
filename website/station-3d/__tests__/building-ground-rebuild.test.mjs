@@ -8,6 +8,7 @@ import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
 import { buildingEntityMetadata } from '../core/entity-metadata.js';
+import { finiteOrNull } from '../core/math.js';
 import { createBuildingGroundDependencyCache } from '../core/building-ground-dependencies.js';
 import { buildingFootprintShape } from '../core/building-pipeline.js';
 import { takeNextTileRebuild } from '../core/regional-tile-rebuild.js';
@@ -48,6 +49,7 @@ function fixture({ tracked = true, samples = 4, formationChanges = null } = {}) 
         railFormation: { revision: 1, hasPendingBuild: () => false, sceneYAtLocal: () => null },
     };
     const context = vm.createContext({
+        finiteOrNull,
         terrainReference: terrain,
         terrainBuildingRebuildCheck: null,
         terrainBuildingRebuildQueue: [{ tileKey: '0_0', payload }],
@@ -283,6 +285,20 @@ test('a changed foundation enters the existing complete replacement path', () =>
     f.drain();
     assert.deepEqual(f.replacements, ['0_0']);
     assert.equal(f.jobs.length, 0, 'the differing input needs no second validation');
+});
+
+test('a foundation refresh never projects a missing survey height as sea level', () => {
+    const { context, payload, terrain } = fixture();
+    const projected = [];
+    terrain.absoluteToSceneY = y => { projected.push(y); return y; };
+    context.tileBuildings = new Map();
+    for (const z_min of [null, undefined, '', '  ', false, [], 0, '0', '12.5']) {
+        payload.preparedBuildingInput = { safeFeatures: [{ properties: { object_id: 1, z_min } }] };
+        const step = context.prepareChangedFoundation({ tileKey: '0_0', payload }, 0, null, {}).next();
+        assert.equal(step.done, true);
+        assert.equal(step.value, null);
+    }
+    assert.deepEqual(projected, [0, 0, 12.5]);
 });
 
 test('a changing slope updates only the surveyed skirt and preserves neighbouring picking ranges', () => {

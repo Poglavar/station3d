@@ -9548,8 +9548,9 @@ function queueTerrainBuildingRebuild(change) {
 function* prepareChangedFoundation(task, index, previous, recorder) {
     const feature = task.payload.preparedBuildingInput?.safeFeatures[index];
     const id = feature?.properties?.object_id;
-    const top = Number.isFinite(Number(feature?.properties?.z_min))
-        ? terrainReference.absoluteToSceneY(Number(feature.properties.z_min)) : NaN;
+    const zMin = finiteOrNull(feature?.properties?.z_min);
+    if (zMin === null) return null;
+    const top = terrainReference.absoluteToSceneY(zMin);
     if (!Number.isFinite(top) || !tileBuildings.get(task.tileKey)?.has(id)
         || !buildingEntityMetadata(feature, 'gdi') || isFeatureMaskedByProposalBuildings(feature)
         || isBlockedBuildingObjectId(id)) return null;
