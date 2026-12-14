@@ -2012,6 +2012,148 @@ within two. First visible pixels, actual per-building replacement identity,
 a second turn, exact support, selection, night, sparse trees, live data
 and static, road and rail browser comparisons remain open.
 
+### Sharing parking stripe queries
+
+The [parking flight receipt](../../performance/station3d/flight-parking-2026-12-14.summary.json)
+uses the same recorded 1.09 km approach and westward turn. It follows
+the [last greenery pass](#reusing-greenery-after-terrain-changes) down
+to the faces under the painted lines.
+
+**Why the second triangle can be cheaper**
+
+A parking stripe is a rectangle made of two triangles. At an angle,
+they rarely have the same bounding box. Only 8 of 1,223 pairs did in
+the captured pass. Yet 1,108 pairs returned identical ordered faces
+and empty traversal steps. Another 23 had the same faces with different
+traversals. Skipping those lookups could change the work limits.
+
+The first triangle now checks whether its partner would visit the same
+terrain tiles and padded lattice cells. Roads must agree on cells, parts,
+tree branches and face tests, including rejections. Both checks must
+succeed in the current generation. Each stripe keeps at most 256 copied
+planes in order. A miss, a denser query or flat synthetic ground takes
+the ordinary path. No plane crosses a stripe or survives the projection.
+There are no new downloads.
+
+Each triangle still clips its own footprint, resolves the upper surface,
+rounds positions and samples height independently. Empty steps still
+count against query capacity. Time checks run at the same points in
+the work that remains. The common projector now enters its pause
+generator only when due, scans polygon bounds without coordinate arrays
+and skips interpolation weights when there are no attributes. Lane
+markings use these loop changes and retain independent queries.
+
+**Identical input**
+
+The capture includes 45,984 terrain faces, 13,076 road faces and
+176,134 empty steps. Replaying all 235,194 steps with an exact stream
+comparison gives an upper bound of 101,299 avoidable steps (43.1%).
+The original and changed projectors returned identical ordered XYZ
+values for 49,545 vertices. They also agreed on all 99,090 synthetic
+texture coordinates, the 10,867 intersections and 28,290 comparisons.
+The browser positions matched after accounting for JSON's loss of
+signed zero. Independent flights can land at different storage origins,
+so raw counts across flights are a weaker correctness check.
+
+Only 234 stripes had their centre inside the horizontal landing angle.
+They accounted for 37,051 steps. The other 989 stripes took 198,143.
+This split ignores occlusion, height and clipping distance. All stripes
+were still built.
+
+A second replay used the actual index comparisons on a synthetic sloping
+tile with a hole, dense pavement and an overhead road. Of 1,223 angled
+stripes, 969 reused the first query. All 169,692 output vertices,
+texture coordinates and logical counters matched the original projector.
+No vertex snapped to the overhead road.
+
+The fixed-input Node measurement used precomputed arrays of query
+results. It excludes time walking the indexes, proving a match and
+waiting for another frame. Six balanced runs per version gave these
+medians. Phase medians need not sum to the total.
+
+| Projector | Input and footprint clipping (ms) | Overlap removal, heights and output (ms) | Total (ms) |
+| --- | ---: | ---: | ---: |
+| Original | 39.38 | 32.21 | 72.35 |
+| Loop changes, independent queries | 12.92 | 20.26 | 33.52 |
+| Loop changes, matching pairs shared | 9.57 | 19.78 | 29.74 |
+
+**Browser traces**
+
+Both browser traces visited the same number of logical steps. The new
+indexes confirmed all 1,108 matching pairs, leaving 133,895 actual steps.
+Frame deferrals for projection fell from 107 to 75. The first step and
+last frame wait were 2.27 and 1.89 seconds apart respectively. Charged
+time fell from 218 to 160 ms, but the original trace also recorded
+individual faces. The [earlier trace](#reusing-greenery-after-terrain-changes)
+without that capture charged 190 ms with 91 deferrals. These are
+diagnostics. Use the fixed-input measurements to isolate the loop cost.
+
+**Arrival timings**
+
+Each cell gives original → change for unmodified packed builds.
+Last terrain and all quiet measure seconds from touchdown. Greenery is
+the time from the final terrain update to the last greenery group swap.
+Polls were about 235 ms apart.
+
+| Order | At touchdown, buildings | Terrain tiles rebuilt later | Last terrain (s) | Greenery after terrain (s) | All quiet (s) | Horizontal mean (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native, original first (excluded) | 1,920 → 1,646 | 61 → 25 | 19.56 → 18.73 | 6.48 → 4.69 | 26.76 → 23.92 | 14.50 → 14.99 |
+| 30 Hz, change first | 876 → 1,174 | 68 → 42 | 42.18 → 28.19 | 9.57 → 7.41 | 52.99 → 36.90 | 33.59 → 33.39 |
+| 30 Hz, original first | 1,169 → 1,098 | 75 → 42 | 33.49 → 32.44 | 8.70 → 7.46 | 43.25 → 41.22 | 33.38 → 33.51 |
+| Native, change first | 1,532 → 1,504 | 60 → 59 | 19.25 → 22.88 | 5.48 → 5.61 | 25.21 → 29.24 | 15.02 → 14.95 |
+
+All runs met the host coverage threshold. The first native control lost
+focus. System load varied substantially. Only the repeated 30 Hz control
+dipped from pixel ratio 1.5 to 1.4. The cap spaces callbacks on the same
+hardware. Both capped comparisons had fewer terrain rebuilds with the
+change. The first had 298 more buildings resident at touchdown. Neither
+isolates the effect of stripe projection.
+
+The closest native pair took 4.02 seconds longer to quiet with the
+change. Of that difference, 3.63 seconds elapsed before the last
+terrain update. The subsequent greenery delay grew by 0.13 seconds,
+below the sampling interval. Full landing p99 frame time rose from
+45.9 to 49.4 ms. The final 20 seconds averaged 17.70 → 18.21 ms,
+with median draw calls 1,167 → 1,163 and triangles 4.44M → 4.42M.
+Keep the reduction in repeated work. Total time to settle remains
+variable.
+
+**One nearby building tile stayed busy**
+
+In the second 30 Hz pair the last unfinished source in the landing
+view cleared at 17.74 → 30.12 seconds. In the first pair the direction
+reversed, 32.43 → 22.02 seconds. This count includes work after the
+response reaches the engine. A completed source does not establish
+when its buildings first drew.
+
+Tile `7_-3` was 279 m away, with 139 source features. In the slow
+changed run it moved from fetching to building 3.34 seconds before
+landing and remained listed until 30.12 seconds after landing.
+All four source slots were occupied at all 130 observations during
+that stage. Both replacement slots were active at 100 observations.
+The resident building count rose from 1,098 to 2,194 after touchdown
+while this tile was still busy. The original run of this pair cleared
+it at the first poll after landing. The same changed build at native
+cadence cleared it before landing in both timing runs.
+
+The late stripe pass needs published terrain and roads. That makes
+it an unlikely explanation for an earlier slot staying busy. Check
+whether that slot was holding up first display or waiting on a
+subscriber after the buildings were already visible. The counters
+alone cannot identify which one.
+
+**Checks and remaining gaps**
+
+All ten flights settled on the same 2,458 building IDs and 5,507–5,518
+crowns. All eight park probes reported green paint at all 602 polls.
+Every flight stayed within four source slots and two replacement generations.
+No changed timing run reported a queue item above 50 ms. The largest
+greenery charge in the changed stutter samples was 3 ms, but the
+walker's ground check still reached 94 ms. These measurements do not
+establish the first visible frame of trees, paths or markings. A second
+turn, exact per-building replacement identity, support and selection in
+the browser, live data and static, road and rail comparisons remain open.
+
 ### Startup and nearby building publication
 
 The [publication receipt](../../performance/station3d/building-publication-2026-12-12.summary.json)

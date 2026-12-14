@@ -4,8 +4,8 @@ export const MAX_TERRAIN_RECEIVER_TRIANGLES_PER_CELL = 256;
 
 // The same source-face index also serves footprint detail. Emit references to
 // the exact cut receiver, never a reconstructed grid across its openings.
-export function* terrainReceiverTrianglesInBounds(tile, bounds) {
-    if (!tile) return;
+export function* terrainReceiverTrianglesInBounds(tile, bounds, adjacentBounds) {
+    if (!tile) return adjacentBounds ? true : undefined;
     const { tileX, tileZ, tileM, segments, receiver } = tile;
     const originX = tileX * tileM, originZ = tileZ * tileM;
     const cell = value => Math.max(0, Math.min(segments - 1, Math.floor(value / tileM * segments)));
@@ -26,6 +26,11 @@ export function* terrainReceiverTrianglesInBounds(tile, bounds) {
         // Empty cut cells still give a cooperative consumer a chance to yield.
         yield null;
     }
+    // Same padded lattice range means identical cut faces, in source order.
+    if (adjacentBounds) return x0 === cell(adjacentBounds.minX - originX - .001)
+        && x1 === cell(adjacentBounds.maxX - originX + .001)
+        && z0 === cell(adjacentBounds.minZ - originZ - .001)
+        && z1 === cell(adjacentBounds.maxZ - originZ + .001);
 }
 
 export function terrainReceiverSceneYAtLocal(tile, x, z) {

@@ -70,6 +70,37 @@ test('dense non-indexed point support preserves edges, gaps and stacked surface 
     assert.equal(registry.supportYAt(3, 3), null);
 });
 
+test('paired road queries check cells, rejected parts and individual faces in both directions', () => {
+    const registry = createRenderedRoadSurfaceRegistry({ cellSizeM: 20 });
+    registry.replace('pair', [{ id: 'pair', bounds: { minX: 1, minZ: 1, maxX: 9, maxZ: 9 },
+        positions: [1,0,1, 3,0,1, 1,0,3, 7,1,7, 9,1,7, 7,1,9] }]);
+    const bounds = { minX: 0, minZ: 0, maxX: 5, maxZ: 5 };
+    const same = (a, b) => drain(registry.trianglesInBounds(a, { adjacentBounds: b }));
+    assert.equal(same(bounds, { ...bounds, maxX: 6 }), true);
+    for (const other of [{ ...bounds, maxZ: 1 }, { ...bounds, maxX: 8, maxZ: 8 },
+        { ...bounds, minX: -.01 }]) {
+        assert.equal(same(bounds, other), false);
+        assert.equal(same(other, bounds), false);
+    }
+});
+
+test('a pruned road subtree cannot hide an extra face in the second footprint', () => {
+    const registry = createRenderedRoadSurfaceRegistry({ cellSizeM: 20 });
+    const positions = [];
+    for (let i = 0; i < 64; i++) {
+        const x = i < 32 ? 1 : 7;
+        positions.push(x,0,1, x+1,0,1, x,0,2);
+    }
+    registry.replace('dense', [{ id: 'dense', bounds: { minX: 1, minZ: 1, maxX: 8, maxZ: 2 }, positions }]);
+    const left = { minX: .5, minZ: .5, maxX: 7, maxZ: 2 };
+    const both = { ...left, maxX: 7.001 };
+    const records = [];
+    assert.equal(drain(registry.trianglesInBounds(left, { adjacentBounds: both }), face => records.push(face)), false);
+    assert.equal(records.filter(Boolean).length, 32);
+    assert.equal(Array.from(registry.trianglesInBounds(both)).filter(Boolean).length, 64);
+    assert.equal(drain(registry.trianglesInBounds(left, { adjacentBounds: { ...left, maxX: 6 } })), true);
+});
+
 test('dense published road queries skip remote faces without losing boundary-spanning triangles', () => {
     const fixture = JSON.parse(readFileSync(new URL('./fixtures/dense-road-detail-query.json', import.meta.url)));
     const registry = createRenderedRoadSurfaceRegistry();
@@ -103,6 +134,7 @@ test('dense published road queries skip remote faces without losing boundary-spa
             assert.ok(records.length < 400, `narrow footprint visited ${records.length} records (formerly 4340)`);
         }
     }
+    assert.equal(drain(registry.trianglesInBounds(fixture.bounds, { adjacentBounds: fixture.bounds })), true);
     assert.throws(() => Array.from(registry.trianglesInBounds(fixture.bounds, { maxTriangles: 20 })), /capacity/);
 });
 

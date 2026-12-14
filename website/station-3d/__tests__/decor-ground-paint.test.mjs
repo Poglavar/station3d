@@ -67,6 +67,36 @@ test('retained parking stripes query physical road/terrain without actor or desi
   assert.equal(read().length, 2, 'only an explicitly flat world supplies a zero-height receiver');
 });
 
+test('parking shares only when both current receiver indexes confirm the neighbouring bounds', () => {
+  const source = fs.readFileSync(new URL('../world/decor.js', import.meta.url), 'utf8');
+  const functions = source.slice(source.indexOf('const PARKING_RECEIVER_QUERY'), source.indexOf('function decorSurfaceYAt('));
+  const bounds = { minX: 0, minZ: 0, maxX: 1, maxZ: 1 };
+  const adjacent = { ...bounds, maxX: 1.01 };
+  let terrainMatch, roadMatch;
+  const context = vm.createContext({
+    terrainReference: { *receiverTrianglesInBounds(query, other) {
+      assert.equal(other, adjacent); yield null; return terrainMatch;
+    } },
+    groundPaint: { receiver }, groundPaintReceiverAcceptsClaim,
+    *renderedRoadTrianglesInBounds(query, options) {
+      assert.equal(options.adjacentBounds, context.terrainReference && terrainMatch ? adjacent : undefined);
+      yield null; return roadMatch;
+    },
+  });
+  vm.runInContext(functions, context);
+  const shared = () => {
+    const probe = { bounds: adjacent };
+    Array.from(context.parkingReceiverTriangles(bounds, probe));
+    return probe.confirmed;
+  };
+  for (terrainMatch of [true, false, undefined]) for (roadMatch of [true, false, undefined]) {
+    assert.equal(shared(), terrainMatch === true && roadMatch === true);
+  }
+  context.terrainReference = null;
+  roadMatch = true;
+  assert.equal(shared(), false, 'flat terrain triangles are specific to their own footprint');
+});
+
 test('ordinary terrain continuations receive paint without reclassifying structures or physical claims', () => {
   const claim = (surfaceClass, verticalRelation = 'same-level') => compileSurfaceClaim({ surfaceClass,
     verticalRelation, verticalBand: 'ground', ownerId: 'road:1', coverageState: 'published', supportReady: true });

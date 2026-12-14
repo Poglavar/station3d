@@ -180,19 +180,42 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
-**Next landing experiment.** Profile parking stripes in the
-[greenery flight](audit.md#reusing-greenery-after-terrain-changes). Capture
-the ordered terrain and road triangles, origins and bounds returned for
-neighbouring marking triangles. Measure repeated queries and empty
-steps separately from clipping, height interpolation and removal of
-overlapping faces. Compare work inside and outside the landing view.
+**Next landing experiment.** Trace the last nearby building tile in the
+[parking flight](audit.md#sharing-parking-stripe-queries). The long
+30 Hz wait continued after the fetch finished. A small diagnostic
+replay can distinguish a slow first draw from a subscriber keeping a
+delivery slot after the buildings are already visible.
 
-Start with an exact replay of those queries. Test sharing a bounded set
-of candidate faces across adjacent triangles in a single projection.
-Require identical ordered positions, UVs and heights for the same inputs.
-Preserve per-triangle limits, stale-generation cancellation, holes,
-vertical separation and the missing-receiver case. Stop at a change of
-receiver geometry or origin. Do not retain retired road or terrain buffers.
+Track source, subscriber and building IDs from the approach through
+the turn. Record admission, changes of priority, slice progress, waits
+on ground checks or replacements, first draw, replacement and release.
+Compare the same tile in the fast and slow runs. Check how many other
+tiles finish ahead of it. If work stops advancing, test bounded progress
+for an old visible item within the current budget. If the tile already
+draws, measure the opportunity cost of the held slot before changing
+subscriber lifetime. Keep cancellation, ownership and replacement limits.
+
+**Separate movement stalls.** Count calls per frame and split lift checks, exact
+position cache hits, terrain and opening classification, road and rail
+lookup, mesh contact and the separate water check. Record the support
+revision, changes of level and allocation or collection events alongside
+the slow frames. Include the same frames without probes to measure their
+cost. A short capture should distinguish repeated lookups from a pause
+inside one call before changing a movement rule.
+
+Keep exact contact at edges, level changes and publication boundaries.
+Compare ordered heights and the supporting surface for each input at
+stairs, openings and stacked roads. Keep the existing cache lifetime
+and exact coordinates. Do not reuse stale support to hide a stall.
+
+**Then separate nearby detail from the rest of the window.** Most
+parking lookups were outside the landing angle. First measure how much
+time the current single greenery swap leaves nearby paths or markings
+waiting on distant work. Use a second turn to test how quickly the rest
+has to appear. Splitting publication is a larger change. Attempt it only
+if it can bring visible detail forward without seams, mixed generations,
+missing receivers or sustained extra draws. Preserve exact stripe order,
+UVs, heights and capacities on identical inputs.
 
 Repeat the flight in both orders at native cadence and 30 Hz. Match
 buildings resident and physical work outstanding at touchdown. Separate
@@ -203,12 +226,6 @@ delay after a second turn. Keep four source slots and two replacement
 generations from the [delivery replay](audit.md#releasing-building-delivery-slots-after-a-turn).
 Check exact support, selection and rendered street coverage
 across static, walk, road and rail before broadening the policy.
-
-Track the separate flight stalls in `foot:ground`. Split changes of
-support receiver, broad-phase lookup and exact contact tests in the
-same approach frames. Compare them with allocation and collection events
-before assigning the entire pause to a query. Preserve immediate contact
-checks at edges, level changes and publication boundaries.
 
 Ground vehicles and rail use the existing travel focus to prefer approaching
 peripheral or hidden work within its own tier, by at most 100 m of approach.

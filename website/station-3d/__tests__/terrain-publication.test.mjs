@@ -53,6 +53,20 @@ function publish(view, rows, options) {
     return tx;
 }
 
+test('paired receiver bounds require the same published tiles and padded cell ranges', () => {
+    const snapshot = captureTerrainReadSnapshot(reference()), view = createPublishedTerrainReference(snapshot, limits);
+    publish(view, [tile(snapshot)]);
+    const bounds = { minX: 1, minZ: 1, maxX: 10, maxZ: 10 };
+    const same = other => drain(view.receiverTrianglesInBounds(bounds, { ...bounds, ...other }));
+    assert.equal(same({ maxX: 19.998 }), true);
+    assert.equal(same({ maxX: 19.9995 }), false);
+    assert.equal(same({ minZ: -.01 }), false);
+    assert.equal(same({ maxZ: 40 }), false);
+    const missing = { ...bounds, minX: 41, maxX: 50 };
+    assert.equal(drain(view.receiverTrianglesInBounds(missing, { ...missing, maxX: 65 })), true);
+    view.close();
+});
+
 test('read-only terrain participants preserve revision, roots and notifications while holding their successor slot', () => {
     const snapshot = captureTerrainReadSnapshot(reference()), view = createPublishedTerrainReference(snapshot, limits);
     publish(view, [tile(snapshot)]);
@@ -130,10 +144,18 @@ test('published and retained receivers preserve exact openings, rollback and geo
     const tx=drain(view.prepareSteps([replacement]),()=>assert.equal(view.getTile(0,0).receiver,oldReceiver));
     const next=tx.captureReadSnapshot('candidate-cut-support');
     assert.equal(next.receiverSceneYAtLocal(1, 1), null);
-    const detail = read => drain(projectReceiverDetailSteps({ vertices: [
+    const detail = (read, shareAdjacentQueries = false) => drain(projectReceiverDetailSteps({ vertices: [
         .9, 0, .9, 1.1, 0, .9, 1.1, 0, 1.1,
         .9, 0, .9, 1.1, 0, 1.1, .9, 0, 1.1,
-    ], receiverTriangles: bounds => read.receiverTrianglesInBounds(bounds) }));
+    ], shareAdjacentQueries, *receiverTriangles(bounds, probe) {
+        const same = yield* read.receiverTrianglesInBounds(bounds, probe?.bounds);
+        if (probe) probe.confirmed = same;
+    } }));
+    for (const generation of [held, next]) {
+        const paired = detail(generation, true);
+        assert.equal(paired.usage.sharedQueries, 1);
+        assert.deepEqual(paired.positions, detail(generation).positions);
+    }
     assert.ok(detail(held).positions.length > 0);
     assert.equal(detail(next).positions.length, 0, 'detail consumes the actual clipped candidate faces');
     assert.equal(next.evidenceSceneYAtLocal(1, 1), null, 'known source elevation cannot support an opening');

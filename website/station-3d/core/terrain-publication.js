@@ -425,7 +425,7 @@ export function createPublishedTerrainReference(frame, {
         metresPerDegreeLon: frame.metresPerDegreeLon, metresPerDegreeLat: frame.metresPerDegreeLat,
         surfaceStepM: frame.surfaceStepM,
         bounded: true,
-        *receiverTrianglesInBounds(bounds) {
+        *receiverTrianglesInBounds(bounds, adjacentBounds) {
             if (![bounds?.minX, bounds?.minZ, bounds?.maxX, bounds?.maxZ].every(isFiniteNumber)
                 || bounds.minX >= bounds.maxX || bounds.minZ >= bounds.maxZ) throw new TypeError('Receiver query requires finite bounds');
             const x0 = Math.floor(bounds.minX / tileM), x1 = Math.floor(bounds.maxX / tileM);
@@ -434,11 +434,18 @@ export function createPublishedTerrainReference(frame, {
                 || (x1 - x0 + 1) * (z1 - z0 + 1) > maxTiles) {
                 fail('terrain-publication-capacity', 'Receiver query exceeds tile capacity');
             }
+            let same = adjacentBounds && x0 === Math.floor(adjacentBounds.minX / tileM)
+                && x1 === Math.floor(adjacentBounds.maxX / tileM)
+                && z0 === Math.floor(adjacentBounds.minZ / tileM)
+                && z1 === Math.floor(adjacentBounds.maxZ / tileM);
             const table = getState().byX;
             for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
-                yield* terrainReceiverTrianglesInBounds(lookup(table, x, z), bounds);
+                const matched = yield* terrainReceiverTrianglesInBounds(lookup(table, x, z), bounds,
+                    same ? adjacentBounds : null);
+                same = same && matched;
                 yield null;
             }
+            if (adjacentBounds) return same;
         },
         receiverTilesForBounds(bounds) {
             if (![bounds?.minX, bounds?.minZ, bounds?.maxX, bounds?.maxZ].every(isFiniteNumber)

@@ -151,15 +151,26 @@ function triangleCellIndex(values, triangleBounds) {
     return { offsets, tree, leafCount };
 }
 
-function* triangleCellOffsetsInBounds(index, bounds) {
+// Compare every pruning decision, including rejected nodes. Matching only
+// emitted faces could skip a different traversal or a query capacity error.
+function outsideDetail(bounds, minX, minZ, maxX, maxZ) {
+    return minX >= bounds.maxX || maxX <= bounds.minX || minZ >= bounds.maxZ || maxZ <= bounds.minZ;
+}
+
+function skipDetail(bounds, probe, minX, minZ, maxX, maxZ) {
+    const skip = outsideDetail(bounds, minX, minZ, maxX, maxZ);
+    if (probe?.same && skip !== outsideDetail(probe.bounds, minX, minZ, maxX, maxZ)) probe.same = false;
+    return skip;
+}
+
+function* triangleCellOffsetsInBounds(index, bounds, probe) {
     if (!index.tree) { yield* index.offsets; return; }
     const { offsets, tree, leafCount } = index, stack = [1];
     while (stack.length) {
         const node = stack.pop(), b = node * 4;
         // Tree traversal is bounded/cooperative even for an empty result.
         yield null;
-        if (tree[b] >= bounds.maxX || tree[b + 2] <= bounds.minX
-            || tree[b + 1] >= bounds.maxZ || tree[b + 3] <= bounds.minZ) continue;
+        if (skipDetail(bounds, probe, tree[b], tree[b + 1], tree[b + 2], tree[b + 3])) continue;
         if (node < leafCount) { stack.push(node * 2 + 1, node * 2); continue; }
         const start = (node - leafCount) * TRIANGLE_QUERY_LEAF_SIZE;
         for (let i = start; i < Math.min(offsets.length, start + TRIANGLE_QUERY_LEAF_SIZE); i++) yield offsets[i];
@@ -349,7 +360,7 @@ export function createRenderedRoadSurfaceRegistry({
     // Reuse the published cell/triangle index for exact detail projection. A
     // null item is a cooperative checkpoint even when a bucket has no eligible
     // faces. Each retained face is emitted once across cell boundaries.
-    function* trianglesInBounds(sourceCells, bounds, { acceptPart = null,
+    function* trianglesInBounds(sourceCells, bounds, { acceptPart = null, adjacentBounds = null,
         maxCells = 64, maxCellParts = 4096, maxTriangles = 32768 } = {}) {
         if (!['minX', 'minZ', 'maxX', 'maxZ'].every(k => Number.isFinite(bounds?.[k]))
             || bounds.minX >= bounds.maxX || bounds.minZ >= bounds.maxZ
@@ -361,6 +372,11 @@ export function createRenderedRoadSurfaceRegistry({
         const capacity = () => { throw Object.assign(new RangeError('Road detail query capacity exceeded'),
             { code: 'ground-detail-capacity' }); };
         if (![x0, x1, z0, z1].every(Number.isSafeInteger) || (x1 - x0 + 1) * (z1 - z0 + 1) > maxCells) capacity();
+        const probe = adjacentBounds && x0 === Math.floor(adjacentBounds.minX / cellSize)
+            && x1 === Math.floor(adjacentBounds.maxX / cellSize)
+            && z0 === Math.floor(adjacentBounds.minZ / cellSize)
+            && z1 === Math.floor(adjacentBounds.maxZ / cellSize)
+            ? { bounds: adjacentBounds, same: true } : null;
         const seen = new Map();
         let cellParts = 0, triangleCount = 0;
         for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
@@ -369,13 +385,13 @@ export function createRenderedRoadSurfaceRegistry({
                 if (++cellParts > maxCellParts) capacity();
                 yield null;
                 if (acceptPart && !acceptPart(part)) continue;
-                if (part.bounds.minX >= bounds.maxX || part.bounds.maxX <= bounds.minX
-                    || part.bounds.minZ >= bounds.maxZ || part.bounds.maxZ <= bounds.minZ) continue;
+                if (skipDetail(bounds, probe, part.bounds.minX, part.bounds.minZ,
+                    part.bounds.maxX, part.bounds.maxZ)) continue;
                 let offsetsSeen = seen.get(part);
                 if (!offsetsSeen) { offsetsSeen = new Set(); seen.set(part, offsetsSeen); }
                 const index = part.triangleIndexByCell?.get(key);
                 const count = (part.indices?.length ?? part.positions.length / 3) / 3;
-                const offsets = index ? triangleCellOffsetsInBounds(index, bounds)
+                const offsets = index ? triangleCellOffsetsInBounds(index, bounds, probe)
                     : (function* () { for (let i = 0; i < count; i++) yield i * 3; })();
                 for (const offset of offsets) {
                     if (offset === null) {
@@ -389,14 +405,14 @@ export function createRenderedRoadSurfaceRegistry({
                     const a = (indices ? indices[offset] : offset) * 3;
                     const b = (indices ? indices[offset + 1] : offset + 1) * 3;
                     const c = (indices ? indices[offset + 2] : offset + 2) * 3;
-                    if (Math.min(p[a], p[b], p[c]) >= bounds.maxX || Math.max(p[a], p[b], p[c]) <= bounds.minX
-                        || Math.min(p[a + 2], p[b + 2], p[c + 2]) >= bounds.maxZ
-                        || Math.max(p[a + 2], p[b + 2], p[c + 2]) <= bounds.minZ) { yield null; continue; }
+                    if (skipDetail(bounds, probe, Math.min(p[a], p[b], p[c]), Math.min(p[a + 2], p[b + 2], p[c + 2]),
+                        Math.max(p[a], p[b], p[c]), Math.max(p[a + 2], p[b + 2], p[c + 2]))) { yield null; continue; }
                     yield { positions: p, a, b, c };
                 }
             }
             yield null;
         }
+        if (adjacentBounds) return probe?.same === true;
     }
     const cellsForBounds = bounds => {
         const keys = [];

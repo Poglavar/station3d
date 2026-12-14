@@ -376,9 +376,10 @@ const PARKING_RECEIVER_QUERY = Object.freeze({ acceptPart: part => (
     groundPaintReceiverAcceptsClaim(groundPaint?.receiver, part.surfaceClaim)
 ) });
 
-function* parkingReceiverTriangles(bounds) {
+function* parkingReceiverTriangles(bounds, probe) {
+    let sameTerrain = false;
     if (terrainReference) {
-        yield* terrainReference.receiverTrianglesInBounds(bounds);
+        sameTerrain = yield* terrainReference.receiverTrianglesInBounds(bounds, probe?.bounds);
     } else {
         // Explicit flat-world ground is itself a physical receiver at Y=0.
         // A missing streamed tile never enters this branch.
@@ -386,7 +387,9 @@ function* parkingReceiverTriangles(bounds) {
         const positions = new Float64Array([x0, 0, z0, x1, 0, z0, x1, 0, z1, x0, 0, z1]);
         yield { positions, a: 0, b: 3, c: 6 }; yield { positions, a: 0, b: 6, c: 9 };
     }
-    yield* renderedRoadTrianglesInBounds(bounds, PARKING_RECEIVER_QUERY);
+    const sameRoads = yield* renderedRoadTrianglesInBounds(bounds, probe && sameTerrain === true
+        ? { ...PARKING_RECEIVER_QUERY, adjacentBounds: probe.bounds } : PARKING_RECEIVER_QUERY);
+    if (probe) probe.confirmed = sameTerrain === true && sameRoads === true;
 }
 
 function decorSurfaceYAt(type, localX, localZ, preferParkingRoadSurface = true) {
@@ -3432,7 +3435,8 @@ async function buildGreeneryGroup(greeneryIndex, anchorLat, anchorLon, centerLat
     if (receiverParkingMarkingVertices.length > 0) {
         const steps = projectReceiverDetailSteps({ vertices: receiverParkingMarkingVertices,
             originX: windowCenterX, originZ: windowCenterZ,
-            receiverTriangles: parkingReceiverTriangles, isCurrent: () => !shouldCancel() });
+            receiverTriangles: parkingReceiverTriangles, shareAdjacentQueries: !!terrainReference,
+            isCurrent: () => !shouldCancel() });
         try {
             for (;;) {
                 const next = steps.next();
