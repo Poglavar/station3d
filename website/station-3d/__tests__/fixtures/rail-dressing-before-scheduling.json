@@ -6,6 +6,11 @@
     "core/render-budgets.js": "4c2d644de0673ef5d2567aca09afb05c53b7f81b0d105fd15b16508a5f6958c4"
   },
   "inputsSha256": "ba6d9b7227e37f58f2ac7aa6fdbe346972f2dd54fe5e4920ed05ae905913e305",
+  "alternateProfile": {
+    "source": "5aa5c2e, Node 22.23.2 Linux x64",
+    "inputsSha256": "3f8239f387837341bc311d13847bc87f99ce3ad60f00d79b2395a25ef12007b8",
+    "retainingWallBoxes": "fb866816ce5ac21ef314d190d7e9e4744c016ce9f80c1459e0f0a0fe164d7036"
+  },
   "meshes": [
     {
       "name": "RailFormationTerrainCollar",

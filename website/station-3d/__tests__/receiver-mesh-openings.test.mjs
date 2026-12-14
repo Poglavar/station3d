@@ -14,7 +14,7 @@ await RAPIER.init();
 const drain = steps => { for (;;) { const next = steps.next(); if (next.done) return next.value; } };
 const caps = { maxObjects: 100, maxVertices: 10000, maxTriangles: 10000, maxGeometryBytes: 2 * 1024 ** 2 };
 const claim = { surfaceClass: 'terrain', coverageState: 'published', verticalRelation: 'same-level', replacementKey: null };
-const readFor = regions => drain(createSurfaceOpeningReadSteps({ authored: regions, limits: GROUND_GENERATION_LIMITS.openings }));
+const readFor = (regions, now) => drain(createSurfaceOpeningReadSteps({ authored: regions, limits: GROUND_GENERATION_LIMITS.openings, now }));
 const boxRegion = (minX, minZ, maxX, maxZ, minY = -10, maxY = 10, replacementKey = null) => ({
     ring: [{ x: minX, z: minZ }, { x: maxX, z: minZ }, { x: maxX, z: maxZ }, { x: minX, z: maxZ }],
     minY, maxY, maxYExclusive: false, replacementKey,
@@ -127,9 +127,13 @@ test('distant and own replacement cuts preserve resources; rejected or cancelled
         assert.equal(clip(mesh, readFor([boxRegion(1, -1, 3, 1, -2, 2, 'own')])), mesh);
         assert.throws(() => clip(mesh, readFor([boxRegion(-5, -5, 5, 5)]), { maxTriangles: 1 }), /capacity/);
         let active = true;
+        // The topology captures its own clock. Freeze both clocks so we
+        // cancel at the mesh boundary even when clipping takes over 0.5 ms.
+        const now = () => 1;
         const steps = clipReceiverMeshOpeningsSteps({ mesh, worldMatrix: mesh.matrixWorld,
-            openingRead: readFor([boxRegion(-5, -5, 5, 5)]), ...caps, now: () => 1, isCurrent: () => active });
-        assert.equal(steps.next().done, false); active = false;
+            openingRead: readFor([boxRegion(-5, -5, 5, 5)], now), ...caps, now, isCurrent: () => active });
+        assert.equal(steps.next().value.phase, 'receiver-mesh-opening-instance');
+        active = false;
         assert.throws(() => steps.next(), { code: 'ground-generation-stale' });
         assert.deepEqual(mesh.geometry.attributes.position.array, source); assert.equal(disposals, 0);
     } finally { mesh.geometry.dispose(); mesh.material.dispose(); }

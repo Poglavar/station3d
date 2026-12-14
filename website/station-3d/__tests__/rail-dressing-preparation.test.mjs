@@ -27,6 +27,20 @@ const meshEvidence = root => root.children.map(mesh => ({ name: mesh.name,
     boxes: hash(mesh.userData.walkColliderBoxes || []), renderOrder: mesh.renderOrder,
 }));
 
+// sin/cos in the ring fixture differ in the last bits across CPUs. Only
+// the double-precision wall boxes differ. Require an exact input/output
+// pair and the same frozen Float32 meshes for both sets of inputs.
+function expectedMeshes(profiles) {
+    const fixture = JSON.parse(readFileSync(new URL('./fixtures/rail-dressing-before-scheduling.json', import.meta.url)));
+    const input = hash(profiles);
+    if (input !== fixture.inputsSha256) {
+        assert.equal(input, fixture.alternateProfile.inputsSha256, 'unrecognized rail profile inputs');
+        const walls = fixture.meshes.find(mesh => mesh.name === 'RailFormationRetainingWalls');
+        walls.boxes = fixture.alternateProfile.retainingWallBoxes;
+    }
+    return fixture.meshes;
+}
+
 function runtime(overrides = {}) {
     const jobs = [], times = [], materials = [], geometries = [];
     class Material extends THREE.MeshStandardMaterial {
@@ -95,8 +109,7 @@ test('actual queued dressing matches independent frozen v31 mesh and collider ou
     assert.equal(refresh.ready, true);
     assert.equal(refresh.dressingBuildJob, null);
     assert.equal(JSON.stringify(profiles), before);
-    const expected = JSON.parse(readFileSync(new URL('./fixtures/rail-dressing-before-scheduling.json', import.meta.url)));
-    assert.deepEqual(meshEvidence(target), expected.meshes);
+    assert.deepEqual(meshEvidence(target), expectedMeshes(profiles));
     assert.ok(target.children.every(mesh => mesh.geometry.attributes.position.count <= 24_000));
     disposeGroup(target);
     assert.ok(r.materials.every(material => material.disposals === 1));
@@ -113,8 +126,7 @@ test('managed refresh advances the same builder directly and preserves frozen ou
         r.context.enqueueRailDressingPreparation(refresh, target, { maxRadiusM: 150, readyProperty: 'ready' });
         assert.equal(target.parent, null);
     }
-    const expected = JSON.parse(readFileSync(new URL('./fixtures/rail-dressing-before-scheduling.json', import.meta.url)));
-    assert.deepEqual(meshEvidence(target), expected.meshes);
+    assert.deepEqual(meshEvidence(target), expectedMeshes(profiles));
     disposeGroup(target);
     assert.ok(r.materials.every(material => material.disposals === 1));
     assert.ok(r.geometries.every(geometry => geometry.disposals === 1));
