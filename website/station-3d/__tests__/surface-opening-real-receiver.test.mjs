@@ -61,17 +61,17 @@ test('real indexed Grič receiver clips opening consistently for footprint, Thre
 test('real receiver clipping is cancellable, capacity bounded, and source-order independent',()=>{
  const openingRead=drain(createSurfaceOpeningReadSteps({authored:fixture.regions,entrances:[],planner:[],water:[],limits}));
  const original={positions:geometry.positions.slice(),indices:geometry.indices.slice(),uvs:geometry.uvs.slice(),normals:geometry.normals.slice()};
- let clock=0, active=true, sawConformity=false;
+ let clock=0, active=true, sawOutput=false;
  const steps=clipReceiverOpeningsSteps({geometry,openingRead,claim,maxVertices:8192,maxTriangles:4096,now:()=>{clock+=.6;return clock;},isCurrent:()=>active});
- let yielded=steps.next(); while(!yielded.done){if(yielded.value?.phase==='ground-topology-edge-conformity'){sawConformity=true;active=false;break;} yielded=steps.next();}
- assert.ok(sawConformity); assert.throws(()=>steps.next(),e=>e.code==='ground-topology-stale');
+ // Cancel in the last phase, while the stored receiver is being written.
+ let yielded=steps.next(); while(!yielded.done){if(yielded.value?.phase==='ground-topology-output'){sawOutput=true;active=false;break;} yielded=steps.next();}
+ assert.ok(sawOutput); assert.throws(()=>steps.next(),e=>e.code==='ground-topology-stale');
  assert.deepEqual(geometry.positions,original.positions); assert.deepEqual(geometry.indices,original.indices);
  assert.deepEqual(geometry.uvs,original.uvs); assert.deepEqual(geometry.normals,original.normals);
  active=true; const good=drain(clipReceiverOpeningsSteps({geometry,openingRead,claim,maxVertices:8192,maxTriangles:4096}));
- // Was 1 until 2026-12-18: the Boolean roundoff kept a vertex within a lattice
- // unit of its chord, whose neighbour then needed one conformity split. The
- // lattice-scale tolerance drops that vertex; the clipped area is unchanged.
- assert.equal(good.topology.conformityAddedTriangles,0);
+ // One uncut neighbour shares an edge the cut crosses; it follows that edge's
+ // stored chain of points, which adds one triangle to it.
+ assert.equal(good.topology.conformityAddedTriangles,1);
  assert.throws(()=>drain(clipReceiverOpeningsSteps({geometry,openingRead,claim,maxVertices:8192,maxTriangles:Math.max(1,good.indices.length/3-1)})),e=>e.code==='ground-topology-capacity');
  assert.deepEqual(geometry.positions,original.positions); assert.deepEqual(geometry.indices,original.indices);
  const indexed=drain(createReceiverFootprintSteps({...good,maxTriangles:4096}));

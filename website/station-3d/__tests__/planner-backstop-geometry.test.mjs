@@ -28,7 +28,8 @@ function upwardRegions(surfaces){
     }
     return regions;
 }
-const area=([a,b,c])=>Math.abs((b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x))*.5;
+// Plan area of a convex face: a triangle or an exact opening fragment.
+const area=([a,...rest])=>rest.slice(1).reduce((sum,c,i)=>sum+Math.abs((rest[i].x-a.x)*(c.z-a.z)-(rest[i].z-a.z)*(c.x-a.x))*.5,0);
 function unsupportedArea(cuts,surfaces){
     const regions=finish(capturePlannerOpeningRegionsSteps(cuts,{maxCuts:128,maxRegions:128,maxVertices:512}));
     const support=finish(createSurfaceOpeningTopologySteps({regions:upwardRegions(surfaces),
@@ -39,7 +40,7 @@ function unsupportedArea(cuts,surfaces){
         for(let i=1;i+1<ring.length;i++){
             const face=[ring[0],ring[i],ring[i+1]].map(p=>({...p,y:0}));
             const clipped=finish(support.clipTriangleSteps(...face));
-            remaining+=(clipped.unchanged?[face]:clipped.triangles).reduce((sum,tri)=>sum+area(tri),0);
+            remaining+=(clipped.unchanged?[face]:clipped.fragments).reduce((sum,tri)=>sum+area(tri),0);
         }
     }
     return {remaining,perimeter};

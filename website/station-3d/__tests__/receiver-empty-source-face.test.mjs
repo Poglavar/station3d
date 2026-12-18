@@ -1,5 +1,5 @@
-// A source face whose vertices sit nanometres apart draws no area: the opening clipper
-// must keep it as an empty face, not clip it into a fragment that fails Float32 storage.
+// A source face whose vertices sit micrometres apart draws almost no area. Its cut
+// fragment must be stored on the receiver's grid without failing the generation.
 // The coordinates are the face that failed every ground generation beside Stari terminal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,7 +27,7 @@ function cuttingTopology(calls) {
         contract: 'station3d-surface-opening-topology-v1',
         *clipTriangleSteps(a, b, c) {
             calls.push([a, b, c]);
-            return { triangles: [[mix(WA, 0, WC, a, b, c), { ...a, weights: [1, 0, 0] }, mix(WA, WC, 0, a, b, c)]] };
+            return { unchanged: false, fragments: [[mix(WA, 0, WC, a, b, c), { ...a, weights: [1, 0, 0] }, mix(WA, WC, 0, a, b, c)]] };
         },
     };
 }
@@ -36,12 +36,19 @@ const clip = (geometry, topology) => drain(clipReceiverGeometrySteps({
     geometry, topology, maxVertices: 64, maxTriangles: 64, now: () => 0,
 }));
 
-test('the logged sliver is kept as an empty face instead of failing the generation', () => {
+test('the logged sliver is cut and stored instead of failing the generation', () => {
+    // Until 2026-12 such faces were skipped below a 1 mm edge length. On the
+    // storage grid there is nothing to skip: the cut either keeps a stored
+    // face with the source orientation or rounds away.
     const calls = [];
     const result = clip(receiver([A, B, C]), cuttingTopology(calls));
-    assert.equal(calls.length, 0, 'an empty face is never clipped');
-    assert.equal(result.topology.degenerateSourceTriangles, 1);
-    assert.deepEqual([...result.indices], [0, 1, 2]);
+    assert.equal(calls.length, 1);
+    assert.equal(result.topology.changedTriangles, 1);
+    const P = result.positions, I = result.indices;
+    for (let i = 0; i < I.length; i += 3) {
+        const [a, b, c] = [0, 1, 2].map(k => [P[I[i + k] * 3], P[I[i + k] * 3 + 2]]);
+        assert.ok((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) !== 0);
+    }
 });
 
 test('a small but real face (1 cm edges) is still clipped', () => {

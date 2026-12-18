@@ -16,11 +16,12 @@ const box = (minX,minZ,maxX,maxZ,minY,maxY) => ({
     ring:[{x:minX,z:minZ},{x:maxX,z:minZ},{x:maxX,z:maxZ},{x:minX,z:maxZ}],minY,maxY,
 });
 const build = (regions,options={}) => drain(createSurfaceOpeningTopologySteps({regions,limits,...options}));
-const clip = (topology,triangle) => {const result=drain(topology.clipTriangleSteps(...triangle)); return result.unchanged?[triangle]:result.triangles;};
-const area = triangles => triangles.reduce((total,[a,b,c])=>total+Math.hypot(
+// The opening clip returns exact convex fragments; the receiver stores them.
+const clip = (topology,triangle) => {const result=drain(topology.clipTriangleSteps(...triangle)); return result.unchanged?[triangle]:result.fragments;};
+const area = polygons => polygons.reduce((total,[a,...rest])=>total+rest.slice(1).reduce((sum,c,i)=>{const b=rest[i];return sum+Math.hypot(
     (b.y-a.y)*(c.z-a.z)-(b.z-a.z)*(c.y-a.y),
     (b.z-a.z)*(c.x-a.x)-(b.x-a.x)*(c.z-a.z),
-    (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x))*.5,0);
+    (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x))*.5;},0),0);
 const wall = [
     [point(-2,0,0),point(2,0,0),point(2,4,0)],
     [point(-2,0,0),point(2,4,0),point(-2,4,0)],
@@ -182,10 +183,11 @@ test('shared receiver adapter preserves UV/color seams and compacts buffers afte
 
 test('shared receiver adapter rejects unrepresentable volume edges and preserves the active geometry on cancellation',()=>{
     const geometry=wallGeometry(),original=structuredClone(geometry);
-    // A 1e-10 m lintel at y=4 cannot survive Float32 receiver storage.
+    // A 1e-10 m lintel at y=4 is finer than the receiver's storage grid
+    // (2^-22 m at 4 m). The grid decides it away; the wall is simply removed.
     const tiny=build([box(-10,-1,10,1,-1,4-1e-10)]);
-    assert.throws(()=>drain(clipReceiverGeometrySteps({geometry,topology:tiny,maxVertices:128,maxTriangles:128})),
-        {code:'ground-topology-precision'});
+    const removed=drain(clipReceiverGeometrySteps({geometry,topology:tiny,maxVertices:128,maxTriangles:128}));
+    assert.equal(removed.indices.length,0);
     let current=true;
     const topology=build([box(-.5,-1,.5,1,0,2.5)]),steps=clipReceiverGeometrySteps({geometry,topology,
         maxVertices:128,maxTriangles:128,now:clock(),isCurrent:()=>current});
@@ -194,11 +196,11 @@ test('shared receiver adapter rejects unrepresentable volume edges and preserves
     assert.deepEqual(geometry,original);
 });
 
-test('transformed opening projection discards only numerical duplicate faces before Float32 storage',()=>{
+test('a numerically duplicated transformed fragment adds no face',()=>{
     const geometry={positions:new Float32Array([0,0,0,2,0,0,0,0,2]),indices:new Uint32Array([0,1,2])};
     const topology={contract:'station3d-surface-opening-topology-v1',
         *intersectsBoundsSteps(){return true;},
-        *clipTriangleSteps(){return {unchanged:false,triangles:[
+        *clipTriangleSteps(){return {unchanged:false,fragments:[
             [
                 {x:0,y:0,z:0,weights:[1,0,0]},
                 {x:2,y:0,z:0,weights:[0,1,0]},
@@ -215,8 +217,16 @@ test('transformed opening projection discards only numerical duplicate faces bef
         topologyForClaim:()=>topology};
     const result=drain(clipReceiverOpeningsSteps({geometry,openingRead,claim:{},
         worldMatrix:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],maxVertices:32,maxTriangles:32,now:clock()}));
-    assert.equal(result.indices.length,3,'the zero-width projection fragment is not stored as a face');
-    assert.deepEqual([...result.indices],[0,1,2]);
+    // The duplicate's on-edge vertex (1,0,1) subdivides the long edge, which
+    // every face on that edge would follow; it adds no area and no fold.
+    const P=result.positions,I=result.indices;let stored=0;
+    for(let i=0;i<I.length;i+=3) {
+        const [a,b,c]=[0,1,2].map(k=>[P[I[i+k]*3],P[I[i+k]*3+2]]);
+        const signed=((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2;
+        assert.ok(signed>0,'every stored face keeps the source orientation');stored+=signed;
+    }
+    assert.equal(stored,2);
+    assert.equal(I.length,6);
 });
 
 test('authored boxes retain exact world bounds and capsule boundaries obey their meter error budget',()=>{
@@ -254,6 +264,7 @@ test('the strict planner height ceiling preserves a coplanar roof in both surfac
     for(const topology of [build(regions,{limits:{...limits,maxSourceVertices:4096}}),
         drain(createTerrainCutoutTopologySteps({layers:[{operation:'subtract',regions}],limits:terrainLimits}))]) {
         assert.equal(drain(topology.clipTriangleSteps(...roof)).unchanged,true);
-        assert.deepEqual(drain(topology.clipTriangleSteps(...roof.map(p=>({...p,y:.999})))).triangles,[]);
+        const below=drain(topology.clipTriangleSteps(...roof.map(p=>({...p,y:.999}))));
+        assert.deepEqual(below.fragments??below.triangles,[]);
     }
 });

@@ -3,6 +3,7 @@
 // are interpolated on their source face, not resampled from a different DTM.
 import { createReceiverSourceVertexIdsSteps, createReceiverTopologyVertexIdsSteps } from './receiver-connectivity.js';
 import { createReceiverEdgeSplitReadSteps } from './receiver-edge-conformity.js';
+import { clipVolumeReceiverSteps } from './receiver-grid-openings.js';
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const cross=(a,b,c)=>(b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x);
 const normal=(a,b,c)=>[(b.y-a.y)*(c.z-a.z)-(b.z-a.z)*(c.y-a.y),
@@ -47,6 +48,8 @@ export function* clipReceiverGeometrySteps({geometry,topology,originX=0,originY=
         if(!ArrayBuffer.isView(geometry[name])||geometry[name].length!==sourceCount*size)throw new TypeError(`Invalid terrain ${name}`);
         attributes.push([name,size]);
     }
+    if(volume)return yield* clipVolumeReceiverSteps({geometry,topology,originX,originY,originZ,
+        maxVertices,maxTriangles,attributes,now,isCurrent});
     let deadline=now()+.5;
     function check(){if(!isCurrent())fail('ground-topology-stale','Terrain receiver preparation was superseded');}
     function* budget(phase){check();if(now()>=deadline){yield {phase};check();deadline=now()+.5;}}
