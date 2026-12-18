@@ -13,6 +13,7 @@
 
 import earcut from 'earcut';
 import { facadeOpeningsInMetres, facadeStoreyLevelsM, floorsForHeight } from './facade-opening-layout.js';
+import { linearFromSrgb } from './srgb.js';
 
 // Collision walls reach this far below the ground-storey floor, so a walker
 // stepping down onto it still meets them.
@@ -35,10 +36,11 @@ const FLOOR_CLEARANCE_M = 0.05;
 // Ground samples across the outline when finding its highest ground.
 const GROUND_SAMPLES_PER_SIDE = 10;
 
+// Picked on screen (sRGB), stored linear, as the plans' INTERIOR_COLORS.
 export const SHELL_COLORS = Object.freeze({
-    wall: [0.85, 0.82, 0.77],
-    floor: [0.55, 0.47, 0.38],
-    ceiling: [0.93, 0.92, 0.89],
+    wall: Object.freeze(linearFromSrgb([0.84, 0.81, 0.75])),
+    floor: Object.freeze(linearFromSrgb([0.52, 0.37, 0.24])),
+    ceiling: Object.freeze(linearFromSrgb([0.95, 0.94, 0.92])),
 });
 
 function finite(value) {

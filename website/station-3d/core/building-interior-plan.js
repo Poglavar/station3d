@@ -19,19 +19,26 @@
 
 import earcut from 'earcut';
 import { distanceToRing, insideRing } from './plan-ring.js';
+import { linearFromSrgb } from './srgb.js';
+import { landmarkSupportY } from './landmark-walk-surfaces.js';
 
 export { distanceToRing };
 
-export const INTERIOR_COLORS = Object.freeze({
-    wall: [0.86, 0.83, 0.78],
-    floor: [0.56, 0.45, 0.34],
-    ceiling: [0.94, 0.93, 0.9],
-    stair: [0.66, 0.63, 0.58],
-    frame: [0.38, 0.33, 0.27],
-    door: [0.52, 0.36, 0.22],
-    railing: [0.24, 0.24, 0.26],
-    other: [0.7, 0.7, 0.7],
-});
+// Picked on screen (sRGB), stored linear. Pale walls against a darker oak
+// floor, dark frames and wooden doors, so rooms, doorways and floors read
+// apart from each other and from the outside.
+export const INTERIOR_COLORS = Object.freeze(Object.fromEntries(Object.entries({
+    wall: [0.84, 0.81, 0.75],
+    floor: [0.52, 0.37, 0.24],
+    ceiling: [0.95, 0.94, 0.92],
+    stair: [0.56, 0.54, 0.5],
+    frame: [0.27, 0.24, 0.21],
+    door: [0.47, 0.31, 0.18],
+    railing: [0.18, 0.18, 0.2],
+    lift: [0.66, 0.67, 0.69],
+    liftFloor: [0.24, 0.24, 0.26],
+    other: [0.6, 0.6, 0.6],
+}).map(([kind, rgb]) => [kind, Object.freeze(linearFromSrgb(rgb))])));
 // Kinds of 3D part the plans carry, and what each is in the world.
 const RENDERED = new Set(['wall', 'slab', 'stair', 'frame', 'railing']);
 const SOLID = new Set(['wall', 'slab', 'stair', 'glass']);
@@ -144,6 +151,14 @@ function pushPrism(out, rings, y0, y1, { side, top, bottom }) {
     pushCap(out, rings, y0, false, bottom);
 }
 
+// One prism (rings in scene XZ, or in any frame) as a typed soup in a
+// palette colour: the lift's cabin and its door leaves.
+export function prismSoup(rings, y0, y1, colorKind) {
+    const out = soup();
+    pushPrism(out, rings, y0, y1, partColors(colorKind));
+    return typed(out);
+}
+
 function soup(withColors = true) {
     return withColors ? { positions: [], normals: [], colors: [] } : { positions: [], normals: [] };
 }
@@ -244,7 +259,9 @@ function doorLeaf(rings, y0, y1, doors) {
 // One storey of the interior. floorY: the scene Y of this storey's floor;
 // heightM: floor to floor; top: whether it is the highest storey drawn (it
 // gets a roof slab, as no storey above lays its floor there).
-export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
+// liftLeaf(rings): whether a leaf without a hinge is a lift's, drawn by the
+// lift as it slides (it still stops the walker here).
+export function buildPlanStorey({ plan, frame, floorY, heightM, top = false, liftLeaf = () => false }) {
     const render = soup(), glass = soup(false), collision = { positions: [] };
     const doors = hingedDoors(plan, frame);
     const glazedDoors = glazedDoorLines(plan, frame);
@@ -261,9 +278,9 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
                 leaves.push(leaf);
                 continue;
             }
-            // A leaf without a hinge (a lift's sliding door) stays shut: the
-            // lift has no car to ride yet.
-            pushPrism(render, rings, y0, y1, partColors('door'));
+            // A leaf without a hinge (a lift's sliding door) stays shut for
+            // the walker: the lift carries them through it.
+            if (!liftLeaf(rings)) pushPrism(render, rings, y0, y1, partColors('door'));
             pushPrism(collision, rings, y0, y1, {});
             continue;
         }
@@ -293,6 +310,35 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
         // on one is still in the building.
         balconies: sceneRings(plan.balconies, frame),
     };
+}
+
+// What carries a walker at x, z inside a building drawn from plans: the
+// highest of its storeys' floors (walk indexes) at or below maxY, never the
+// terrain under them. undefined outside the outline and its balconies (the
+// world's ground applies there); null over a void such as a stairwell.
+export function planSupportY(footprint, walkIndexes, x, z, maxY) {
+    if (walkerLeftPlan(footprint, x, z, 0)) return undefined;
+    let best = null;
+    for (const index of walkIndexes) {
+        const y = landmarkSupportY(index, x, z, maxY);
+        if (y !== null && (best === null || y > best)) best = y;
+    }
+    return best;
+}
+
+// The plan's outline in scene XZ, or null.
+export function planOutlineInScene(plan, frame) {
+    return sceneRings([plan?.outline], frame)[0] || null;
+}
+
+// The outline as flat triangles at y (scene positions): the ground storey's
+// footprint, where the terrain is cut away while the walker is inside.
+export function outlineCutoutPositions(ring, y) {
+    if (!Array.isArray(ring) || ring.length < 3 || !finite(y)) return new Float32Array(0);
+    const indices = earcut(ring.flat());
+    const positions = new Float32Array(indices.length * 3);
+    indices.forEach((index, i) => positions.set([ring[index][0], y, ring[index][1]], i * 3));
+    return positions;
 }
 
 export function pointInsideOutline(ring, x, z) {

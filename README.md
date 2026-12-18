@@ -207,7 +207,7 @@ The common entry points are:
 | `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability and development-overlay policy. |
 | `ready()` / `preload()` | Load the full runtime without opening a session. |
 | `open(lat, lon, name?, options?)` | Open a static 3D inspection view. |
-| `openWalk(lat, lon, options?)` | Start a first-person walking session. `{ plannedBuildings: true }` also shows the world's planned buildings around the start (see `worldProfile.plannedBuildings` in the provider contract); N cycles them solid, glass, hidden. At a building's street door, E enters it: its floor plans when the world offers them (`worldProfile.buildingInteriors`), else an empty shell. A planned building with plans is entered the same way at its street door or from a balcony, on the storey the walker stands at. |
+| `openWalk(lat, lon, options?)` | Start a first-person walking session. `{ plannedBuildings: true }` also shows the world's planned buildings around the start (see `worldProfile.plannedBuildings` in the provider contract); N cycles them solid, glass, hidden. At a building's street door, E enters it: its floor plans when the world offers them (`worldProfile.buildingInteriors`), else an empty shell. A planned building with plans is entered the same way at its street door or from a balcony, on the storey the walker stands at. Inside, E at a lift door rides it to another storey. |
 | `openGta(lat, lon, options?)` | Start the free road-vehicle mode. Returns `false` outside configured bounds. |
 | `openCab(train, line, poseFn, options?)` | Advanced rail integration using host-provided train, line and live pose data. |
 | `close()` | Close the current Station3D session. |

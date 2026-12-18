@@ -23,6 +23,10 @@ import {
 import {
     buildPlanStorey,
     nextDoorOpening,
+    prismSoup,
+    outlineCutoutPositions,
+    planOutlineInScene,
+    planSupportY,
     planFrame,
     planSpawn,
     planOutsideDoor,
@@ -30,6 +34,15 @@ import {
     walkerLeftPlan,
 } from '../core/building-interior-plan.js';
 import { buildLandmarkWalkIndex } from '../core/landmark-walk-surfaces.js';
+import {
+    SURFACE_CLASS,
+    SURFACE_COVERAGE_STATE,
+    SURFACE_VERTICAL_RELATION,
+    compileSurfaceClaim,
+} from '../core/surface-hierarchy.js';
+import { markSurfaceClaim } from '../core/surface-claim.js';
+import { applySurfaceStencil } from './surface-material-authority.js';
+import { WATER_CUTOUT_RENDER_ORDER } from './ground-surface-levels.js';
 import {
     buildingExteriorBaseY,
     getBuildingShellSource,
@@ -39,6 +52,8 @@ import {
     unregisterBuildingInteriorWalkSurfaces,
 } from './buildings.js';
 import { terrainEvidenceSceneYAt } from './terrain.js';
+import { planLifts } from '../core/building-interior-lifts.js';
+import { registerModelLifts, unregisterModelLifts } from './lifts.js';
 
 // Inside, walls are an arm's length away: the outdoor 0.5 m near plane would
 // cut them open whenever the walker stands at one.
@@ -56,6 +71,134 @@ const PLANS_WAIT_MS = 10000;
 const INSIDE_STEP_UP_M = 0.5;
 // A door leaf swings for a walker this close in height to its storey's floor.
 const DOOR_STOREY_BAND_M = 1.6;
+
+// The terrain under the ground storey: cut away by the depth-independent
+// ground-cutout stencil bit, the one water bodies use to open the ground
+// (the 3D terrain honours no other), so grass never shows through the floor.
+const GROUND_CUTOUT_CLAIM = compileSurfaceClaim({
+    surfaceClass: SURFACE_CLASS.WATER_CUTOUT,
+    coverageState: SURFACE_COVERAGE_STATE.PUBLISHED,
+    verticalRelation: SURFACE_VERTICAL_RELATION.SAME_LEVEL,
+    verticalBand: 'ground',
+    ownerId: 'building-interior-ground-cutout',
+    sourceId: 'world/building-interiors.js',
+    replacementBackstopReady: true,
+    paintsColor: false,
+    cutsBackstop: true,
+});
+
+function groundCutoutMesh(ring, y) {
+    const positions = outlineCutoutPositions(ring, y);
+    if (!positions.length) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const material = applySurfaceStencil(new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }), GROUND_CUTOUT_CLAIM);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'BuildingInteriorGroundCutout';
+    mesh.renderOrder = WATER_CUTOUT_RENDER_ORDER;
+    mesh.frustumCulled = false;
+    markSurfaceClaim(mesh, GROUND_CUTOUT_CLAIM);
+    return mesh;
+}
+
+// The cabin: this much narrower and shallower than the shaft, this much
+// taller than its door, with walls this thick.
+const CABIN_CLEARANCE_M = 0.12;
+const CABIN_OVER_DOOR_M = 0.3;
+const CABIN_WALL_M = 0.04;
+// A lift door leaf is matched to the plan's leaf by its middle, this close.
+const LIFT_LEAF_MATCH_M = 0.05;
+
+function mergedSoups(soups) {
+    const merged = { positions: [], normals: [], colors: [] };
+    for (const soup of soups) {
+        merged.positions.push(...soup.positions);
+        merged.normals.push(...soup.normals);
+        merged.colors.push(...soup.colors);
+    }
+    return {
+        positions: Float32Array.from(merged.positions),
+        normals: Float32Array.from(merged.normals),
+        colors: Float32Array.from(merged.colors),
+    };
+}
+
+function ringMiddle(ring) {
+    let x = 0, z = 0;
+    for (const [px, pz] of ring) { x += px; z += pz; }
+    return [x / ring.length, z / ring.length];
+}
+
+// One lift of the plans as the shared passenger-lift system's model lift
+// (world/lifts.js): a root on the shaft's middle facing its landings (+z), a
+// cabin with a two-leaf door, and at each stop the plan's own landing leaves,
+// all sliding along the root's x. key: the building's key.
+function buildLift(lift, key, material, nearFloorY) {
+    const [nx, nz] = lift.normal;
+    const yaw = Math.atan2(nx, nz);
+    const cos = Math.cos(yaw), sin = Math.sin(yaw);
+    const [cx, cz] = lift.centre;
+    const toLocal = ([x, z]) => {
+        const dx = x - cx, dz = z - cz;
+        return [dx * cos - dz * sin, dx * sin + dz * cos];
+    };
+    const rect = (x0, z0, x1, z1) => [[[x0, z0], [x1, z0], [x1, z1], [x0, z1]]];
+    const W = Math.max(1, lift.widthM - CABIN_CLEARANCE_M), D = Math.max(1, lift.depthM - CABIN_CLEARANCE_M);
+    const doorW = Math.min(lift.doorWidthM, W - 2 * CABIN_WALL_M);
+    const H = lift.doorHeightM + CABIN_OVER_DOOR_M, T = CABIN_WALL_M;
+
+    const root = new THREE.Group();
+    root.name = `BuildingInteriorLift:${lift.id}`;
+    root.position.set(cx, 0, cz);
+    root.rotation.y = yaw;
+    const named = (soup, name) => {
+        const mesh = meshFrom(soup, material, name);
+        mesh.receiveShadow = true;
+        return mesh;
+    };
+
+    const cabin = new THREE.Group();
+    cabin.add(named(mergedSoups([
+        prismSoup(rect(-W / 2, -D / 2, W / 2, D / 2), 0, 0.05, 'liftFloor'),
+        prismSoup(rect(-W / 2, -D / 2, W / 2, D / 2), H - 0.05, H, 'lift'),
+        prismSoup(rect(-W / 2, -D / 2, W / 2, -D / 2 + T), 0.05, H - 0.05, 'lift'),
+        prismSoup(rect(-W / 2, -D / 2, -W / 2 + T, D / 2), 0.05, H - 0.05, 'lift'),
+        prismSoup(rect(W / 2 - T, -D / 2, W / 2, D / 2), 0.05, H - 0.05, 'lift'),
+        prismSoup(rect(-W / 2, D / 2 - T, -doorW / 2, D / 2), 0.05, H - 0.05, 'lift'),
+        prismSoup(rect(doorW / 2, D / 2 - T, W / 2, D / 2), 0.05, H - 0.05, 'lift'),
+        prismSoup(rect(-doorW / 2, D / 2 - T, doorW / 2, D / 2), lift.doorHeightM, H - 0.05, 'lift'),
+    ]), 'BuildingInteriorLiftCabin'));
+    // Its door: two leaves just inside the front, parting to the sides.
+    const cabinDoors = [-1, 1].map(side => {
+        const x0 = side < 0 ? -doorW / 2 : 0, x1 = side < 0 ? 0 : doorW / 2;
+        const leaf = named(prismSoup(rect(x0, D / 2 - T - 0.03, x1, D / 2 - T), 0.05, lift.doorHeightM, 'lift'), 'BuildingInteriorLiftDoor');
+        cabin.add(leaf);
+        return { object: leaf, closedX: 0, openX: side * doorW / 2 };
+    });
+    root.add(cabin);
+
+    const stops = lift.stops.map(stop => {
+        const doors = stop.leaves.map(leaf => {
+            const rings = leaf.rings.map(ring => ring.map(toLocal));
+            const xs = rings[0].map(point => point[0]);
+            const width = Math.max(...xs) - Math.min(...xs);
+            const middle = ringMiddle(rings[0])[0];
+            const y0 = stop.floorY + (Number.isFinite(leaf.baseM) ? leaf.baseM : 0);
+            const mesh = named(prismSoup(rings, y0, y0 + (Number.isFinite(leaf.heightM) ? leaf.heightM : lift.doorHeightM), 'door'), 'BuildingInteriorLiftLandingDoor');
+            root.add(mesh);
+            return { object: mesh, closedX: 0, openX: (middle < 0 ? -1 : 1) * width };
+        });
+        const [lx, lz] = toLocal(stop.landing);
+        return { id: String(stop.key), y: stop.floorY, landing: { x: lx, z: lz }, doors, doorNormal: { x: 0, z: 1 }, storey: stop.key };
+    });
+    // The cabin waits at the stop nearest the walker's storey.
+    const waiting = stops.reduce((best, stop) => (Math.abs(stop.y - nearFloorY) < Math.abs(best.y - nearFloorY) ? stop : best));
+    cabin.position.set(0, waiting.y, 0);
+    root.userData.lifts = [{
+        id: `interior:${key}:${lift.id}`, nameKey: 'world.buildingLift', cabin, doors: cabinDoors, stops, widthM: W, depthM: D,
+    }];
+    return root;
+}
 
 let active = null;
 
@@ -159,7 +302,7 @@ export async function enterPlannedBuilding(buildingId, { exterior, walker, toSce
         log(`${buildingId}: plans not drawn (${entered.error})`);
         return entered;
     }
-    log(`${buildingId}: storeys ${storeys.map(storey => storey.key).join(', ')} from plans, in on ${storeys[entry].key}, answer in ${Math.round(performance.now() - started)} ms`);
+    log(`${buildingId}: storeys ${storeys.map(storey => storey.key).join(', ')} from plans, ${entered.lifts} lifts, in on ${storeys[entry].key}, answer in ${Math.round(performance.now() - started)} ms`);
     return entered;
 }
 
@@ -172,6 +315,16 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
     const frames = storeys.map(storey => planFrame(storey.plan, toScene));
     if (frames.some(frame => !frame)) return { error: 'no-frame' };
     const floorYs = storeyFloorYs(storeys, entry, entryFloorY);
+    const lifts = planLifts(storeys.map((storey, index) => ({ key: storey.key, plan: storey.plan, frame: frames[index], floorY: floorYs[index] })));
+    // The plan's leaves of each lift's doors, by storey: the lift draws them.
+    const liftLeafMiddles = new Map();
+    for (const lift of lifts) {
+        for (const stop of lift.stops) {
+            const middles = liftLeafMiddles.get(stop.key) || [];
+            for (const leaf of stop.leaves) middles.push(ringMiddle(leaf.rings[0]));
+            liftLeafMiddles.set(stop.key, middles);
+        }
+    }
     const outsideDoor = planOutsideDoor(storeys[entry].plan, frames[entry], near);
     if (!outsideDoor) return { error: 'no-outside-door' };
 
@@ -190,7 +343,12 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
     const buildStorey = index => {
         const storey = storeys[index];
         const top = index === storeys.length - 1;
-        const result = buildPlanStorey({ plan: storey.plan, frame: frames[index], floorY: floorYs[index], heightM: storey.heightM, top });
+        const middles = liftLeafMiddles.get(storey.key) || [];
+        const liftLeaf = rings => {
+            const [x, z] = ringMiddle(rings[0]);
+            return middles.some(([mx, mz]) => Math.hypot(mx - x, mz - z) < LIFT_LEAF_MATCH_M);
+        };
+        const result = buildPlanStorey({ plan: storey.plan, frame: frames[index], floorY: floorYs[index], heightM: storey.heightM, top, liftLeaf });
         const pieces = [];
         const solid = meshFrom(result.render, material, `BuildingInteriorStorey:${storey.key}`);
         // Its slabs and walls shade the inside from the sun; adding a caster
@@ -212,8 +370,9 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
         }
         for (const piece of pieces) group.add(piece);
         const walkKey = `interior:${key}:${storey.key}`;
-        registerBuildingInteriorWalkSurfaces(walkKey, buildLandmarkWalkIndex(result.collision));
-        built.set(index, { pieces, walkKey });
+        const walkIndex = buildLandmarkWalkIndex(result.collision);
+        registerBuildingInteriorWalkSurfaces(walkKey, walkIndex);
+        built.set(index, { pieces, walkKey, walkIndex });
         balconies.push(...result.balconies);
         if (index === entry) outline = result.outline;
     };
@@ -230,7 +389,12 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
         .sort((a, b) => Math.abs(a - entry) - Math.abs(b - entry));
 
     const hiddenPieces = setExteriorHidden(exterior, true);
+    const cutout = groundCutoutMesh(planOutlineInScene(storeys[0].plan, frames[0]), floorYs[0]);
+    if (cutout) group.add(cutout);
+    const liftRoots = lifts.map(lift => buildLift(lift, key, material, floorYs[entry]));
+    for (const root of liftRoots) group.add(root);
     scene.add(group);
+    for (const root of liftRoots) registerModelLifts(root);
     const previousNear = camera.near;
     camera.near = Math.min(previousNear, INSIDE_NEAR_M);
     camera.updateProjectionMatrix();
@@ -239,12 +403,19 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
         objectId: key,
         storeys: storeys.length,
         entryStorey: storeys[entry].key,
+        lifts: lifts.length,
         fromPlans: true,
         stepUpM: INSIDE_STEP_UP_M,
         hiddenPieces,
         spawn: planSpawn(outsideDoor, floorYs[entry]),
         hasLeft(x, z) {
             return walkerLeftPlan({ outline, balconies }, x, z, LEAVE_DISTANCE_M);
+        },
+        // Where the walker stands inside: the plans' own floors, never the
+        // terrain beneath them (it may rise above the ground storey's floor).
+        // undefined outside the outline and its balconies; null over a void.
+        supportYAt(x, z, maxY) {
+            return planSupportY({ outline, balconies }, [...built.values()].map(storey => storey.walkIndex), x, z, maxY);
         },
         // Per frame while inside: one more storey built, and the doors near
         // the walker opened.
@@ -266,6 +437,8 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
             group.traverse(node => node.geometry?.dispose());
             material.dispose();
             glassMaterial.dispose();
+            cutout?.material.dispose();
+            for (const root of liftRoots) unregisterModelLifts(root);
             for (const { walkKey } of built.values()) unregisterBuildingInteriorWalkSurfaces(walkKey);
             setExteriorHidden(exterior, false);
             camera.near = previousNear;

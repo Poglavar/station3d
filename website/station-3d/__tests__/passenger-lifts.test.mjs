@@ -132,6 +132,7 @@ test('closed landing gates stop entry into an absent cabin; open gates and cabin
     assert.equal(liftFloorYAt(4, 0, 20), null);
     assert.equal(liftFloorYAt(4, 0, Infinity), null);
     assert.equal(liftFloorYAt(0, 0, Infinity), 20);
+    assert.equal(liftFloorYAt(0, 0, 40), null, 'a walker storeys above the cabin stands on their own floor');
     lift.cabin.position.y = 0;
     lift.doors[0].object.position.x = lift.doors[0].openX;
     assert.deepEqual(resolveLiftLandingMove(0, 2, 0, 0, 0), { x: 0, z: 0 });

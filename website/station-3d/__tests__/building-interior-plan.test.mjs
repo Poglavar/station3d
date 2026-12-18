@@ -229,3 +229,19 @@ test('a storey hands out its balconies in scene metres', () => {
     assert.equal(storey.balconies.length, 1);
     assert.equal(storey.balconies[0].length, 4);
 });
+
+test('inside, the plans\' floors carry the walker even where the terrain rises above them', async () => {
+    const { planSupportY, outlineCutoutPositions } = await import('../core/building-interior-plan.js');
+    const storey = buildPlanStorey({ plan: storeyPlan(), frame, floorY: FLOOR_Y, heightM: 3 });
+    const index = buildLandmarkWalkIndex(storey.collision);
+    const footprint = { outline: storey.outline, balconies: [] };
+    const [x, z] = [storey.outline[0][0] + 2, storey.outline[0][1] + 2];
+    const inside = planSupportY(footprint, [index], x, z, FLOOR_Y + 0.5);
+    assert.ok(Math.abs(inside - FLOOR_Y) < 0.06, `the ground storey's floor (${inside})`);
+    assert.equal(planSupportY(footprint, [index], x - 50, z, FLOOR_Y + 0.5), undefined, 'outside, the world\'s ground applies');
+    // The cut under the ground storey covers its outline at the floor.
+    const cut = outlineCutoutPositions(storey.outline, FLOOR_Y);
+    assert.equal(cut.length % 9, 0);
+    assert.ok(cut.length >= 9 * (storey.outline.length - 2));
+    for (let i = 1; i < cut.length; i += 3) assert.equal(cut[i], FLOOR_Y);
+});

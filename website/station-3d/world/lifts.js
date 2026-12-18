@@ -41,6 +41,10 @@ function worldPoint(root, x, y, z) {
     return root.localToWorld(point.set(x, y, z));
 }
 
+// A walker this far above a cabin's floor is no longer in it: a cabin's
+// height, with a falling step to spare.
+const LIFT_CABIN_REACH_M = 3;
+
 export function liftFloorYAt(x, z, walkerY) {
     for (const { root, lift } of lifts.values()) {
         root.updateWorldMatrix(true, false);
@@ -50,7 +54,9 @@ export function liftFloorYAt(x, z, walkerY) {
         if (Math.abs(local.x - lift.cabin.position.x) > lift.widthM / 2
             || Math.abs(local.z - lift.cabin.position.z) > lift.depthM / 2) continue;
         const y = worldPoint(root, lift.cabin.position.x, lift.cabin.position.y, lift.cabin.position.z).y;
-        if (y <= walkerY + 1.75) return y;
+        // The cabin carries a walker in it, not one storeys above its shaft
+        // (a building's lifts wait under the landings of other storeys).
+        if (y <= walkerY + 1.75 && (!Number.isFinite(walkerY) || y >= walkerY - LIFT_CABIN_REACH_M)) return y;
     }
     return null;
 }
@@ -177,8 +183,11 @@ export function nearestLiftLanding(x, z, y, radius = 4) {
             const p = worldPoint(root, stop.landing.x, stop.y, stop.landing.z);
             const d = Math.hypot(x - p.x, z - p.z);
             if (Math.abs(y - p.y) > 2 || d > distance) continue;
-            nearest = { id: lift.id, nameKey: 'world.lift', fromStop: stop.id,
-                stops: lift.stops.filter(other => other.id !== stop.id).map(other => ({ id: other.id, y: other.y })),
+            // A lift may name itself (a building's lift); a stop may carry
+            // its storey, which then labels the choice of where to go.
+            nearest = { id: lift.id, nameKey: lift.nameKey || 'world.lift', fromStop: stop.id,
+                stops: lift.stops.filter(other => other.id !== stop.id)
+                    .map(other => ({ id: other.id, y: other.y, ...(other.storey != null ? { storey: other.storey } : {}) })),
                 x: p.x, y: p.y, z: p.z };
             distance = d;
         }

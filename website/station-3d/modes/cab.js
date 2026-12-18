@@ -3217,6 +3217,13 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     if (_walkGroundPositionCache.has(positionKey)) {
         return _walkGroundPositionCache.get(positionKey);
     }
+    // Inside a building drawn from its plans, only its own floors carry the
+    // walker: the terrain under the ground storey may rise above its floor.
+    const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
+    if (Number.isFinite(interiorY)) {
+        _walkGroundPositionCache.set(positionKey, interiorY);
+        return interiorY;
+    }
     const campaignEnvironmentY = getCampaignEnvironmentGroundYAt(localX, localZ);
     if (Number.isFinite(campaignEnvironmentY)) {
         _walkGroundPositionCache.set(positionKey, campaignEnvironmentY);
@@ -7758,6 +7765,9 @@ function nearestBuildingDoor(x, z) {
     return nearest;
 }
 
+// Longer than the interior module's wait for the provider's plans (10 s).
+const OPENING_DOOR_TOAST_MS = 20000;
+
 // Enter a building by its door: the module that builds its interior loads
 // now, on the first entry, never for a player who walks past. The door takes
 // as long to open as the world provider takes to answer with the plans.
@@ -7767,11 +7777,15 @@ async function enterBuildingInterior(cab, target) {
     const { objectId, doorX, doorZ, planned } = target;
     if (cab.enteringBuilding) return;
     cab.enteringBuilding = true;
-    showCabToast(t('world.openingDoor'), 2600);
+    // Up until the outcome replaces it: the provider may take its whole wait.
+    showCabToast(t('world.openingDoor'), OPENING_DOOR_TOAST_MS);
     let interior;
     try {
         const interiors = await import('../world/building-interiors.js');
-        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) return;
+        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
+            hideCabToast();
+            return;
+        }
         cab.leaveBuildingInterior = interiors.leaveBuilding;
         const anchorLon = cab.anchorLon, anchorLat = cab.anchorLat;
         const toScene = (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat);
@@ -7790,6 +7804,7 @@ async function enterBuildingInterior(cab, target) {
         // The player may have left the walk, or the session, while the door opened.
         if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
             if (interior && !interior.error) interiors.leaveBuilding();
+            hideCabToast();
             return;
         }
     } finally {
@@ -7836,6 +7851,13 @@ function leaveBuildingInterior(cab) {
     cab.buildingInterior = null;
 }
 
+// A building lift's button: its storey, the ground floor or a basement.
+function liftStoreyLabel(storey) {
+    const n = Number(storey);
+    if (n === 0) return t('world.liftToGround');
+    return n < 0 ? t('world.liftToBasement', { storey: -n }) : t('world.liftToStorey', { storey: n });
+}
+
 function interactWithWorld(cab) {
     if (cab?.passengerLiftRide || worldChoicesOpen()) return true;
     const target = nearbyWorldInteraction(cab);
@@ -7854,8 +7876,12 @@ function interactWithWorld(cab) {
             },
         })) });
     } else if (target.kind === 'lift') {
-        showWorldChoices({ title, choices: target.stops.map(stop => ({
-            label: t(stop.y > target.y ? 'world.liftUp' : 'world.liftDown'),
+        // A building's lift lists its storeys, the highest first, as its panel would.
+        const stops = target.stops.some(stop => stop.storey != null)
+            ? [...target.stops].sort((a, b) => b.y - a.y)
+            : target.stops;
+        showWorldChoices({ title, choices: stops.map(stop => ({
+            label: stop.storey != null ? liftStoreyLabel(stop.storey) : t(stop.y > target.y ? 'world.liftUp' : 'world.liftDown'),
             action: async () => {
                 closeWorldChoices(); clearWalkKeys();
                 const ride = createPassengerLiftRide({ liftId: target.id, fromStop: target.fromStop,

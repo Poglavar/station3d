@@ -35,6 +35,10 @@ const dict = {
         "world.liftUp": "Go up to the terrace",
         "world.liftDown": "Go down to the street",
         "world.liftArrived": "The lift has arrived.",
+        "world.buildingLift": "Lift",
+        "world.liftToStorey": "Storey {storey}",
+        "world.liftToGround": "Ground floor",
+        "world.liftToBasement": "Basement {storey}",
 
         'explorer.pageTitle': 'ceste i mašte',
         'explorer.map': 'Map of Croatia',
@@ -446,6 +450,10 @@ const dict = {
         "world.liftUp": "Popni se na terasu",
         "world.liftDown": "Spusti se na ulicu",
         "world.liftArrived": "Dizalo je stiglo.",
+        "world.buildingLift": "Dizalo",
+        "world.liftToStorey": "{storey}. kat",
+        "world.liftToGround": "Prizemlje",
+        "world.liftToBasement": "{storey}. podrum",
 
         'explorer.pageTitle': 'ceste i mašte',
         'explorer.map': 'Karta Hrvatske',
