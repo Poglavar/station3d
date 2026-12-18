@@ -22,13 +22,12 @@ import {
 } from '../core/building-interior-request.js';
 import {
     buildPlanStorey,
-    distanceToRing,
     nextDoorOpening,
     planFrame,
     planSpawn,
     planOutsideDoor,
-    pointInsideOutline,
     storeyFloorYs,
+    walkerLeftPlan,
 } from '../core/building-interior-plan.js';
 import { buildLandmarkWalkIndex } from '../core/landmark-walk-surfaces.js';
 import {
@@ -186,6 +185,7 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
     const built = new Map();
     const leaves = [];
     let outline = null;
+    const balconies = [];
 
     const buildStorey = index => {
         const storey = storeys[index];
@@ -214,6 +214,7 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
         const walkKey = `interior:${key}:${storey.key}`;
         registerBuildingInteriorWalkSurfaces(walkKey, buildLandmarkWalkIndex(result.collision));
         built.set(index, { pieces, walkKey });
+        balconies.push(...result.balconies);
         if (index === entry) outline = result.outline;
     };
 
@@ -243,7 +244,7 @@ function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, 
         hiddenPieces,
         spawn: planSpawn(outsideDoor, floorYs[entry]),
         hasLeft(x, z) {
-            return !pointInsideOutline(outline, x, z) && distanceToRing(outline, x, z) > LEAVE_DISTANCE_M;
+            return walkerLeftPlan({ outline, balconies }, x, z, LEAVE_DISTANCE_M);
         },
         // Per frame while inside: one more storey built, and the doors near
         // the walker opened.

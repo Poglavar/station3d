@@ -194,3 +194,38 @@ test('panes are drawn apart from the walls, and the street door is where the wal
     const noDoor = { ...storeyPlan(), openings: [] };
     assert.equal(planOutsideDoor(noDoor, frame, { x: 0, z: 0 }), null);
 });
+
+test('the glass of a glazed door, a balcony\'s, lets the walker through; a window\'s does not', () => {
+    // The back wall's window turned into a glazed door: no sill below its pane.
+    const plan = storeyPlan();
+    plan.openings[1] = { kind: 'glazedDoor', a: [3, 7.9], b: [5, 7.9], sillM: 0, heightM: 2.3 };
+    plan.parts3d = plan.parts3d.filter(part => !(part.kind === 'wall' && part.baseM === 0 && part.heightM === 0.9))
+        .map(part => (part.kind === 'glass' ? { ...part, baseM: 0.05, heightM: 2.2 } : part));
+    const glazed = buildPlanStorey({ plan, frame, floorY: FLOOR_Y, heightM: 3, top: true });
+    assert.ok(glazed.glass.positions.length > 0, 'the pane is still drawn');
+    const throughGlazed = (() => {
+        const footprint = { objectId: 'plan', segments: [], landmarkWalk: buildLandmarkWalkIndex(glazed.collision) };
+        const cut = landmarkWallFootprint(footprint, 4, 7, 12, { minY: FLOOR_Y - 1, maxY: FLOOR_Y + 3 });
+        return resolveWalkAgainstBuildingWalls(4, 7, 4, 8.6, FLOOR_Y, cut ? [cut] : []);
+    })();
+    assert.equal(throughGlazed.blocked, false, 'out through the balcony door');
+    assert.equal(walk([4, 7], [4, 8.6]).blocked, true, 'a window pane holds');
+});
+
+test('a walker on a balcony deeper than the leave distance is still in the building', async () => {
+    const { walkerLeftPlan } = await import('../core/building-interior-plan.js');
+    const outline = [[0, 0], [10, 0], [10, 8], [0, 8]];
+    const balcony = [[2, 8], [6, 8], [6, 10.5], [2, 10.5]];   // 2.5 m deep
+    assert.equal(walkerLeftPlan({ outline, balconies: [balcony] }, 4, 10.2, 1.2), false, 'at the railing');
+    assert.equal(walkerLeftPlan({ outline, balconies: [] }, 4, 10.2, 1.2), true, 'without the balcony that is outside');
+    assert.equal(walkerLeftPlan({ outline, balconies: [balcony] }, 4, 12, 1.2), true, 'beyond the balcony');
+    assert.equal(walkerLeftPlan({ outline, balconies: [balcony] }, 8.5, 9.5, 1.2), true, 'beside it, past the facade');
+});
+
+test('a storey hands out its balconies in scene metres', () => {
+    const plan = storeyPlan();
+    plan.balconies = [[[2, 8], [6, 8], [6, 10], [2, 10]]];
+    const storey = buildPlanStorey({ plan, frame, floorY: FLOOR_Y, heightM: 3 });
+    assert.equal(storey.balconies.length, 1);
+    assert.equal(storey.balconies[0].length, 4);
+});

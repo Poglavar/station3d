@@ -12,7 +12,8 @@
 //     and step tops carry the walker, walls and panes stop them, railings stand
 //     a body's height so nobody steps over one into a stairwell, and the door
 //     leaves are left out, because the doors open by themselves (a leaf with
-//     no hinge, such as a lift's sliding door, stays shut and solid);
+//     no hinge, such as a lift's sliding door, stays shut and solid), and so
+//     is the glass of a glazed door, a balcony's;
 //   • `doors` — each door leaf, about its hinge, with the turn that opens it.
 // Pure: no THREE, so the geometry is unit-tested without a renderer.
 
@@ -40,6 +41,8 @@ const RAILING_COLLISION_M = 2;
 const TOP_SLAB_M = 0.2;
 // A door opening lies this close to the plan's outline to be a way in from outside.
 const STREET_DOOR_SNAP_M = 0.45;
+// A pane belongs to a glazed door when its middle lies this close to the door's line.
+const GLAZED_DOOR_PANE_M = 0.2;
 // A door leaf belongs to the opening whose middle is this close to its own.
 const LEAF_MATCH_M = 1.2;
 // Where the walker appears: this far in from the door they came in by.
@@ -195,6 +198,21 @@ function hingedDoors(plan, frame) {
     return doors;
 }
 
+// The glazed doors of a plan (a balcony's), as scene XZ segments.
+function glazedDoorLines(plan, frame) {
+    const lines = [];
+    for (const opening of plan.openings || []) {
+        if (opening?.kind !== 'glazedDoor') continue;
+        if (![opening.a, opening.b].every(p => Array.isArray(p) && finite(p[0]) && finite(p[1]))) continue;
+        lines.push([frame.at(...opening.a), frame.at(...opening.b)]);
+    }
+    return lines;
+}
+
+function onGlazedDoor(lines, [x, z]) {
+    return lines.some(([a, b]) => distanceToRing([a, b], x, z) <= GLAZED_DOOR_PANE_M);
+}
+
 // One door leaf: its prism around its hinge (positions relative to the hinge,
 // so turning the leaf is a rotation about Y), the yaw that opens it, and where
 // it stands.
@@ -229,6 +247,7 @@ function doorLeaf(rings, y0, y1, doors) {
 export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
     const render = soup(), glass = soup(false), collision = { positions: [] };
     const doors = hingedDoors(plan, frame);
+    const glazedDoors = glazedDoorLines(plan, frame);
     const leaves = [];
     for (const part of plan.parts3d || []) {
         if (!finite(part?.baseM) || !finite(part?.heightM) || !(part.heightM > 0)) continue;
@@ -248,8 +267,13 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
             pushPrism(collision, rings, y0, y1, {});
             continue;
         }
-        if (kind === 'glass') pushPrism(glass, rings, y0, y1, { side: null, top: null, bottom: null });
-        else if (RENDERED.has(kind)) pushPrism(render, rings, y0, y1, partColors(kind));
+        if (kind === 'glass') {
+            pushPrism(glass, rings, y0, y1, { side: null, top: null, bottom: null });
+            // A glazed door opens by itself, as a hinged one does.
+            if (!onGlazedDoor(glazedDoors, ringCentre(rings[0]))) pushPrism(collision, rings, y0, y1, {});
+            continue;
+        }
+        if (RENDERED.has(kind)) pushPrism(render, rings, y0, y1, partColors(kind));
         if (SOLID.has(kind)) pushPrism(collision, rings, y0, y1, {});
         else if (kind === 'railing') pushPrism(collision, rings, floorY, floorY + RAILING_COLLISION_M, {});
     }
@@ -265,11 +289,24 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
         collision: Float32Array.from(collision.positions),
         doors: leaves,
         outline,
+        // The storey's balconies and terraces, outside the outline: a walker
+        // on one is still in the building.
+        balconies: sceneRings(plan.balconies, frame),
     };
 }
 
 export function pointInsideOutline(ring, x, z) {
     return Array.isArray(ring) && ring.length >= 3 && insideRing(ring, x, z);
+}
+
+// Whether a walker at x, z has left: farther than leaveM from the outline and
+// from every balcony (a balcony deeper than leaveM keeps its railing).
+export function walkerLeftPlan({ outline, balconies = [] }, x, z, leaveM) {
+    for (const ring of [outline, ...balconies]) {
+        if (!Array.isArray(ring) || ring.length < 3) continue;
+        if (insideRing(ring, x, z) || distanceToRing(ring, x, z) <= leaveM) return false;
+    }
+    return true;
 }
 
 // The plan's door to the outside nearest the walker: a door or a glazed door
