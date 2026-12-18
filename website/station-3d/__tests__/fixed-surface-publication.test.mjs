@@ -158,3 +158,34 @@ test('a stale prepared batch cannot replace a newer owner or leak its disabled b
     assert.equal(f.support(1.5), 1);
     assert.equal(f.support(5), 2);
 });
+
+test('terrain support is translated as a whole collider, so a far physics origin rounds no face', async () => {
+    // Codex 2026-12-18: a cut terrain face stored on its tile's 2^-15 m grid,
+    // (100,100) (101,101+2q) (102,102). Rebasing each vertex onto a physics
+    // origin 1100 m away rounded the middle one onto the line through the
+    // other two; Rapier then had no face to stand on.
+    const { buildTerrainReceiverSupportSteps } = await import('../core/terrain-receiver-support.js');
+    const drain = steps => { for (;;) { const next = steps.next(); if (next.done) return next.value; } };
+    const q = 2 ** -15;
+    const receiver = { positions: new Float32Array([100, 0, 100, 102, 0, 102, 101, 0, 101 + 2 * q]),
+        indices: new Uint32Array([0, 1, 2]), sourceTriangleOffsets: new Uint32Array([0, 3, 3]) };
+    const tiles = [{ tileX: 0, tileZ: 0, tileM: 400, segments: 1, receiver }];
+    const bounds = { minX: 90, maxX: 110, minZ: 90, maxZ: 110 };
+    const limits = { maxTiles: 4, maxSourceCells: 4, maxTriangles: 16, maxMeshes: 4, maxTrianglesPerMesh: 16 };
+    for (const originZ of [0, -1100]) {
+        const support = drain(buildTerrainReceiverSupportSteps({ tiles, bounds, originX: 0, originZ, limits }));
+        const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+        try {
+            const tx = prepareFixedSurfacePublication({ RAPIER, world, active: new Map(), metadata: new Map(),
+                replacements: [{ key: 'terrain', spec: { id: 'terrain' },
+                    meshes: support.meshes.map(m => ({ ...m, friction: 1, collisionGroups: 0xffffffff })) }],
+                activeColliderCount: 0, maxColliders: 4, maxStagedColliders: 4 });
+            assert.equal(tx.promote(), true);
+            world.step();
+            // Inside the face, a quarter of the way from its long edge.
+            const x = 101, z = 101 + 1.5 * q - originZ;
+            const hit = world.castRay(new RAPIER.Ray({ x, y: 5, z }, { x: 0, y: -1, z: 0 }), 10, true);
+            assert.ok(hit && Math.abs(5 - hit.timeOfImpact) < 1e-6, `support at physics origin z ${originZ}`);
+        } finally { world.free(); }
+    }
+});
