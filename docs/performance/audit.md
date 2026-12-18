@@ -2710,6 +2710,24 @@ images and actual uploads before choosing a texture format.
 These are design precedents. The cost and benefit of each transfer still need
 to be measured on this engine.
 
+### Ground cuts on one grid per receiver
+
+The [ground grid comparison](../../performance/station3d/ground-one-grid-2026-12-18.summary.json)
+ran the engine before the change (`c66a124`) and after it (`7ff06db`) in the same live
+Sloboda page, alternating six runs each, with `tools/perf-probe.mjs --engine-dist`. The
+host was loaded (7–22 on 8 CPUs), so the comparison is relative only.
+
+| Median of 6 runs | Before | After |
+|---|---|---|
+| Ready | 27.1 s | 27.1 s |
+| Standing frame interval p95 / p99 | 25.5 / 62.8 ms | 25.1 / 53.8 ms |
+| Walking frame interval p95 / p99 | 33.3 / 54.7 ms | 33.3 / 53.7 ms |
+| Walking frames over 50 ms | 11.5 | 10.0 |
+
+No difference beyond run-to-run spread. The page is a Zagreb square with few ground
+cuts; proposal 42's cab, where cuts are heavy, cannot be compared because the old
+engine fails there.
+
 ## Historical verdict for October
 
 The engine at that checkpoint was `v0.1.0-alpha.6` (`3ee0002`). The stationary delivery and

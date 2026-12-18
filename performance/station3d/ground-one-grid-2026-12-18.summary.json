@@ -1,0 +1,395 @@
+{
+ "schemaVersion": 1,
+ "name": "ground-one-grid-2026-12-18",
+ "question": "Does storing ground cuts on one Float32 grid per receiver change load time or frame time?",
+ "kind": "loaded-host relative comparison (host load 7-22 on 8 CPUs; every window marked invalid by the strict profile)",
+ "page": "https://zagreb.lol/sloboda/?lat=45.8131&lon=15.9772&heading=0 (live host page, engine served locally with tools/perf-probe.mjs --engine-dist)",
+ "probe": "node tools/perf-probe.mjs --run --window 10 --walk 20",
+ "order": "old new new old, three times",
+ "engines": {
+  "old": "c66a124 (main before the ground change)",
+  "new": "7ff06db (ground-lattice-notch head)"
+ },
+ "display": "60 Hz, vsync-bound",
+ "medians": {
+  "c66a124": {
+   "readySeconds": 27.1,
+   "stationary.p50Ms": 16.25,
+   "stationary.p95Ms": 25.45,
+   "stationary.p99Ms": 62.75,
+   "stationary.maxMs": 328.45,
+   "stationary.over50": 8.5,
+   "walk.p50Ms": 16.7,
+   "walk.p95Ms": 33.3,
+   "walk.p99Ms": 54.65,
+   "walk.maxMs": 337.5,
+   "walk.over50": 11.5
+  },
+  "7ff06db": {
+   "readySeconds": 27.12,
+   "stationary.p50Ms": 16.2,
+   "stationary.p95Ms": 25.1,
+   "stationary.p99Ms": 53.75,
+   "stationary.maxMs": 324.8,
+   "stationary.over50": 7.0,
+   "walk.p50Ms": 16.7,
+   "walk.p95Ms": 33.25,
+   "walk.p99Ms": 53.7,
+   "walk.maxMs": 378.75,
+   "walk.over50": 10.0
+  }
+ },
+ "runs": [
+  {
+   "run": 1,
+   "engine": "c66a124",
+   "readySeconds": 27.27,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 14.9 on 8 CPUs",
+    "walk: load 15.4 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 683,
+     "p50Ms": 15.700000000004366,
+     "p95Ms": 25.400000000001455,
+     "p99Ms": 66.79999999999563,
+     "maxMs": 316,
+     "over50": 9,
+     "over100": 3
+    },
+    "walk": {
+     "n": 969,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.30000000000291,
+     "p99Ms": 75.09999999999854,
+     "maxMs": 341.09999999999854,
+     "over50": 14,
+     "over100": 9
+    }
+   }
+  },
+  {
+   "run": 2,
+   "engine": "7ff06db",
+   "readySeconds": 25.974,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 17.2 on 8 CPUs",
+    "walk: load 17.1 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 751,
+     "p50Ms": 15.700000000000728,
+     "p95Ms": 24.10000000000582,
+     "p99Ms": 41.599999999998545,
+     "maxMs": 83.40000000000146,
+     "over50": 3,
+     "over100": 0
+    },
+    "walk": {
+     "n": 1067,
+     "p50Ms": 16.69999999999709,
+     "p95Ms": 33.099999999998545,
+     "p99Ms": 49.200000000004366,
+     "maxMs": 365.8000000000029,
+     "over50": 9,
+     "over100": 3
+    }
+   }
+  },
+  {
+   "run": 3,
+   "engine": "7ff06db",
+   "readySeconds": 29.394,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 12.8 on 8 CPUs",
+    "walk: load 12.3 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 683,
+     "p50Ms": 16,
+     "p95Ms": 25,
+     "p99Ms": 42.200000000004366,
+     "maxMs": 450,
+     "over50": 6,
+     "over100": 1
+    },
+    "walk": {
+     "n": 913,
+     "p50Ms": 17,
+     "p95Ms": 33.60000000000582,
+     "p99Ms": 101,
+     "maxMs": 216.90000000000146,
+     "over50": 17,
+     "over100": 10
+    }
+   }
+  },
+  {
+   "run": 4,
+   "engine": "c66a124",
+   "readySeconds": 26.938,
+   "errors": 0,
+   "invalidReasons": [
+    "walk: load 12.8 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 658,
+     "p50Ms": 16.5,
+     "p95Ms": 25.200000000000728,
+     "p99Ms": 50.80000000000291,
+     "maxMs": 132.39999999999782,
+     "over50": 7,
+     "over100": 1
+    },
+    "walk": {
+     "n": 984,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.30000000000291,
+     "p99Ms": 59.200000000004366,
+     "maxMs": 400,
+     "over50": 12,
+     "over100": 8
+    }
+   }
+  },
+  {
+   "run": 5,
+   "engine": "c66a124",
+   "readySeconds": 26.842,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 12.4 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 667,
+     "p50Ms": 16.599999999998545,
+     "p95Ms": 25.5,
+     "p99Ms": 58.30000000000291,
+     "maxMs": 116.69999999999709,
+     "over50": 8,
+     "over100": 1
+    },
+    "walk": {
+     "n": 1008,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.30000000000291,
+     "p99Ms": 42.599999999998545,
+     "maxMs": 341.40000000000146,
+     "over50": 10,
+     "over100": 5
+    }
+   }
+  },
+  {
+   "run": 6,
+   "engine": "7ff06db",
+   "readySeconds": 28.124,
+   "errors": 0,
+   "invalidReasons": [],
+   "windows": {
+    "stationary": {
+     "n": 643,
+     "p50Ms": 16.39999999999418,
+     "p95Ms": 25.099999999998545,
+     "p99Ms": 58.400000000001455,
+     "maxMs": 341.6999999999971,
+     "over50": 8,
+     "over100": 3
+    },
+    "walk": {
+     "n": 965,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.30000000000291,
+     "p99Ms": 100.09999999999854,
+     "maxMs": 324.5,
+     "over50": 15,
+     "over100": 10
+    }
+   }
+  },
+  {
+   "run": 7,
+   "engine": "7ff06db",
+   "readySeconds": 27.06,
+   "errors": 0,
+   "invalidReasons": [],
+   "windows": {
+    "stationary": {
+     "n": 650,
+     "p50Ms": 16.5,
+     "p95Ms": 25.30000000000291,
+     "p99Ms": 49.099999999998545,
+     "maxMs": 158.40000000000146,
+     "over50": 6,
+     "over100": 2
+    },
+    "walk": {
+     "n": 996,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.200000000004366,
+     "p99Ms": 41.799999999995634,
+     "maxMs": 817.5,
+     "over50": 7,
+     "over100": 4
+    }
+   }
+  },
+  {
+   "run": 8,
+   "engine": "c66a124",
+   "readySeconds": 28.132,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 12.7 on 8 CPUs",
+    "walk: load 12.7 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 647,
+     "p50Ms": 16.19999999999709,
+     "p95Ms": 25.200000000004366,
+     "p99Ms": 58.700000000004366,
+     "maxMs": 465.70000000000437,
+     "over50": 7,
+     "over100": 1
+    },
+    "walk": {
+     "n": 917,
+     "p50Ms": 17,
+     "p95Ms": 33.900000000001455,
+     "p99Ms": 90.90000000000146,
+     "maxMs": 324.6999999999971,
+     "over50": 15,
+     "over100": 9
+    }
+   }
+  },
+  {
+   "run": 9,
+   "engine": "c66a124",
+   "readySeconds": 27.499,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 34.1 on 8 CPUs",
+    "walk: load 34.1 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 622,
+     "p50Ms": 15.10000000000582,
+     "p95Ms": 33.099999999998545,
+     "p99Ms": 83.40000000000146,
+     "maxMs": 487.5,
+     "over50": 15,
+     "over100": 5
+    },
+    "walk": {
+     "n": 1049,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 32.69999999999709,
+     "p99Ms": 42.5,
+     "maxMs": 333.8999999999942,
+     "over50": 8,
+     "over100": 3
+    }
+   }
+  },
+  {
+   "run": 10,
+   "engine": "7ff06db",
+   "readySeconds": 26.783,
+   "errors": 0,
+   "invalidReasons": [
+    "stationary: load 16.2 on 8 CPUs",
+    "walk: load 14.6 on 8 CPUs"
+   ],
+   "windows": {
+    "stationary": {
+     "n": 662,
+     "p50Ms": 15.900000000001455,
+     "p95Ms": 25.100000000002183,
+     "p99Ms": 67,
+     "maxMs": 308,
+     "over50": 11,
+     "over100": 2
+    },
+    "walk": {
+     "n": 1038,
+     "p50Ms": 16.69999999999709,
+     "p95Ms": 32.799999999995634,
+     "p99Ms": 41.799999999995634,
+     "maxMs": 391.70000000000437,
+     "over50": 8,
+     "over100": 4
+    }
+   }
+  },
+  {
+   "run": 11,
+   "engine": "7ff06db",
+   "readySeconds": 27.19,
+   "errors": 0,
+   "invalidReasons": [],
+   "windows": {
+    "stationary": {
+     "n": 646,
+     "p50Ms": 16.5,
+     "p95Ms": 25.099999999998545,
+     "p99Ms": 75,
+     "maxMs": 341.59999999999854,
+     "over50": 10,
+     "over100": 2
+    },
+    "walk": {
+     "n": 949,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.39999999999418,
+     "p99Ms": 58.19999999999709,
+     "maxMs": 879.0999999999985,
+     "over50": 11,
+     "over100": 5
+    }
+   }
+  },
+  {
+   "run": 12,
+   "engine": "c66a124",
+   "readySeconds": 26.813,
+   "errors": 0,
+   "invalidReasons": [],
+   "windows": {
+    "stationary": {
+     "n": 656,
+     "p50Ms": 16.299999999999272,
+     "p95Ms": 25.5,
+     "p99Ms": 74.59999999999854,
+     "maxMs": 340.90000000000146,
+     "over50": 10,
+     "over100": 2
+    },
+    "walk": {
+     "n": 1012,
+     "p50Ms": 16.700000000004366,
+     "p95Ms": 33.30000000000291,
+     "p99Ms": 50.099999999998545,
+     "maxMs": 316.70000000000437,
+     "over50": 11,
+     "over100": 6
+    }
+   }
+  }
+ ],
+ "verdict": "No measurable difference: ready time, frame interval p50/p95/p99 and long-frame counts are within run-to-run spread.",
+ "limits": [
+  "Loaded host; relative only.",
+  "A Zagreb square with few ground cuts; the planner cab of proposal 42 cannot be compared because the old engine fails there."
+ ]
+}
