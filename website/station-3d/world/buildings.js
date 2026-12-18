@@ -1097,9 +1097,8 @@ function hashObjectId(id) {
 // UVs are computed in metres in stageBuildingFeatureGdi; `repeat` here is
 // set so one canvas cell tiles every 3 m of world distance.
 //
-// `_wallEmissiveTexture` is a single all-black mask so night-mode emissive
-// is fully suppressed. Kept in place so we can re-introduce a window-only
-// glow later without re-wiring materials.
+// The shared wall mask is for plain walls. Fitted window overlays carry
+// their own opening-aware night masks.
 
 const WALL_TEX_CELL_M = 4.5;
 const WALL_ATLAS_GRID = 4;
@@ -6673,7 +6672,7 @@ function overtureMaterialExcluded(base) {
 // (2026-09-23). Re-measured the same day on M1 Pro/ANGLE Metal, a full
 // 1024 px canvas page upload plus mipmaps took ~1.2 ms (2048 px: ~2 ms), so
 // 1024 px quarters those draws while each transfer stays small and a sparse
-// region still reserves only 4 MB per page.
+// region reserves 4 MB for colour and 1 MB for its lower-resolution night mask.
 const FACADE_ATLAS_PAGE_SIZE = 1024;
 const FACADE_ATLAS_PADDING = 2;
 let buildingQualityProfile = STATION3D_QUALITY_PROFILES.high;
@@ -6906,9 +6905,14 @@ function advanceFacadeAtlasPaintPage(page) {
         if (!pending) break;
         paintFacadeAtlasGutter(page.context, pending.image, pending.slot);
         page.upload.include(pending.slot);
+        if (pending.mask) {
+            paintFacadeAtlasGutter(page.lights.context, pending.mask, pending.slot);
+            page.lights.upload.include(pending.slot);
+        }
         pending.releaseSource?.();
         pending.releaseSource = null;
         pending.image = null;
+        pending.mask = null;
         page.paintCursor += 1;
     } while (buildingNowMs() - startedMs < 0.75);
     if (page.paintCursor < page.pendingPaints.length) return FRAME_CHUNK_REPEAT_ITEM;
@@ -6917,6 +6921,8 @@ function advanceFacadeAtlasPaintPage(page) {
     // queue. Publishing first would make the next ordinary render pay the
     // whole texture transfer as an unattributed render/stall frame.
     page.upload.flush(renderer);
+    // Keep the CPU copy ready for dusk. Daytime paints need no mask transfer.
+    if (page.lights) page.lights.upload.flush(isNightMode ? renderer : null);
     page.pendingPaints = [];
     page.paintCursor = 0;
     page.paintQueued = false;
@@ -6965,6 +6971,7 @@ function clearFacadeAtlasSourcePaints(page, failed = false) {
     for (const paint of page.pendingPaints) {
         paint.releaseSource?.();
         paint.image = null;
+        paint.mask = null;
         paint.releaseSource = null;
     }
     page.pendingPaints = [];
@@ -6975,7 +6982,8 @@ function clearFacadeAtlasSourcePaints(page, failed = false) {
 }
 
 function queueFacadeAtlasPaint(page, image, slot, sourceMaterial) {
-    page.pendingPaints.push({ image, slot, releaseSource: facadeResources.retain(sourceMaterial, 'atlas-paint') });
+    const mask = page.lights && windowEmissiveMapByMaterial.get(sourceMaterial)?.image;
+    page.pendingPaints.push({ image, mask, slot, releaseSource: facadeResources.retain(sourceMaterial, 'atlas-paint') });
     if (!page.paintQueued) {
         page.paintQueued = true;
         page.releasePaint = facadeAtlasResources.retain(page.material, 'paint');
@@ -7012,9 +7020,28 @@ function createFacadeAtlasPage(group, base, region, family, pageIndex) {
         material.name = `FacadeAtlas:${family}:${region}:${pageIndex}`;
         material.map = texture;
         material.emissiveMap = null;
+        // A cloned page has no WeakMap entry, and the first facade's own
+        // mask would be in the wrong UV space. Pack both images in lockstep,
+        // even for pages born in daylight, before the source can be evicted.
+        let lights = null;
+        if (windowEmissiveMapByMaterial.has(base)) {
+            const mask = document.createElement('canvas');
+            mask.width = mask.height = FACADE_ATLAS_PAGE_SIZE / 2;
+            const maskContext = mask.getContext('2d');
+            if (!maskContext) throw new Error('Station3D facade lights need a 2D canvas context');
+            maskContext.scale(0.5, 0.5);
+            const maskTexture = makeFacadeTexture(mask);
+            maskTexture.name = texture.name + ':lights';
+            lights = {
+                canvas: mask, context: maskContext, texture: maskTexture,
+                upload: createFacadeAtlasUpload(maskTexture, 0.5),
+            };
+            windowEmissiveMapByMaterial.set(material, maskTexture);
+        }
         registerShared(material);
         applyNightModeToMaterial(material, true);
         const page = {
+            lights,
             canvas,
             context,
             texture,
@@ -7032,10 +7059,11 @@ function createFacadeAtlasPage(group, base, region, family, pageIndex) {
         facadeAtlasMaterials.add(material);
         facadeAtlasPageByMaterial.set(material, page);
         facadeAtlasStats.pagesCreated += 1;
+        const bytes = 4 * (canvas.width * canvas.height + (lights ? lights.canvas.width * lights.canvas.height : 0));
         return {
             value: material,
-            cpuBytes: FACADE_ATLAS_PAGE_SIZE ** 2 * 4,
-            gpuBytes: Math.ceil(FACADE_ATLAS_PAGE_SIZE ** 2 * 4 * 4 / 3),
+            cpuBytes: bytes,
+            gpuBytes: Math.ceil(bytes * 4 / 3),
             dispose: () => disposeFacadeAtlasPage(group, pageIndex),
         };
     });
@@ -7097,6 +7125,15 @@ function disposeFacadeAtlasPage(group, pageIndex) {
     facadeAtlasPageByMaterial.delete(page.material);
     unregisterShared(page.material);
     page.material.dispose();
+    if (page.lights) {
+        windowEmissiveMapByMaterial.delete(page.material);
+        page.material.emissiveMap = null;
+        unregisterShared(page.lights.texture);
+        page.lights.texture.dispose();
+        page.lights.canvas.width = page.lights.canvas.height = 0;
+        page.lights.texture.image = null;
+        page.lights = null;
+    }
     unregisterShared(page.texture);
     page.texture.dispose();
     page.canvas.width = 0;

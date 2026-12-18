@@ -11,7 +11,7 @@ import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atl
 import { createGeometryBatcher } from '../core/geometry-batch.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
-function world({ failUpload = false } = {}) {
+function world({ failUpload = false, windowMask = null } = {}) {
     const facadeResources = createOwnedResourceCache({ maxIdleBytes: 0 });
     const facadeAtlasResources = createOwnedResourceCache({ maxIdleBytes: 0 });
     const context = vm.createContext({
@@ -25,9 +25,11 @@ function world({ failUpload = false } = {}) {
         },
         facadeAtlasPaintPages: [], facadeAtlasPaintJob: null, buildingNowMs: () => 0,
         FRAME_CHUNK_REPEAT_ITEM: Symbol('repeat'),
-        document: { createElement: () => ({ getContext: () => ({}) }) },
+        document: { createElement: () => ({ getContext: () => ({ scale() {} }) }) },
+        isNightMode: false, windowEmissiveMapByMaterial: new WeakMap(),
+        NIGHT_WINDOW_EMISSIVE_HEX: 0xffcf8c, NIGHT_WINDOW_EMISSIVE_INTENSITY: 1.15,
         makeFacadeTexture: canvas => new THREE.Texture(canvas),
-        registerShared() {}, unregisterShared() {}, applyNightModeToMaterial() {},
+        registerShared() {}, unregisterShared() {},
         disposePassageMaterialVariant() {}, paintFacadeAtlasGutter() {},
         renderer: { initTexture() { if (failUpload) throw Error('upload failed'); } },
         facadeAtlasPaintQueue: {
@@ -49,7 +51,7 @@ function world({ failUpload = false } = {}) {
     });
     for (const name of [
         'retainBuildingFacadeMaterial', 'setPassageAwareMaterial', 'restoreFacadeOverlaySource', 'facadeAtlasFamily', 'facadeAtlasPart',
-        'createFacadeAtlasPage', 'disposeFacadeAtlasPage', 'disposeFacadeAtlases',
+        'createFacadeAtlasPage', 'disposeFacadeAtlasPage', 'disposeFacadeAtlases', 'applyNightModeToMaterial',
         'getFacadeAtlasOccupancySnapshot',
         'queueFacadeAtlasPaint', 'ensureFacadeAtlasPaintQueue', 'advanceFacadeAtlasPaintPage',
         'clearFacadeAtlasSourcePaints', 'clearFacadeAtlasPaintQueue',
@@ -66,6 +68,7 @@ function world({ failUpload = false } = {}) {
     function capture(key, tile = key) {
         const material = facadeResources.getOrCreate(key, () => {
             const value = new THREE.MeshStandardMaterial({ map: new THREE.Texture({ width: 14, height: 14 }) });
+            if (windowMask) context.windowEmissiveMapByMaterial.set(value, windowMask);
             value.userData.facadeSourceKey = key;
             return { value, cpuBytes: 784, gpuBytes: 1046, dispose() { value.map.dispose(); value.dispose(); } };
         });
@@ -98,6 +101,55 @@ function world({ failUpload = false } = {}) {
     }
     return { context, cache: facadeAtlasResources, sources: facadeResources, capture, publish, finishPaints };
 }
+
+test('a daytime atlas retains matching window lights through eviction, dusk and retirement', () => {
+    const mask = new THREE.Texture({ width: 14, height: 14 });
+    const w = world({ windowMask: mask });
+    const paints = [], uploads = [];
+    w.context.paintFacadeAtlasGutter = (ctx, image, slot) => paints.push({ ctx, image, slot });
+    w.context.renderer.initTexture = texture => uploads.push(texture);
+    const { page, replacement } = w.capture('fitted');
+    const lights = page.lights;
+    assert.equal(page.material.emissiveMap, null);
+    w.finishPaints();
+    assert.equal(paints.length, 2);
+    assert.equal(paints[1].image, mask.image);
+    assert.equal(paints[1].ctx, lights.context);
+    assert.equal(paints[1].slot, paints[0].slot);
+    assert.deepEqual(uploads, [page.texture]);
+    assert.equal(w.cache.snapshot().estimatedCanvasBytes, (16 ** 2 + 8 ** 2) * 4);
+    assert.equal(w.sources.trim(), 1);
+    w.context.isNightMode = true;
+    w.context.applyNightModeToMaterial(page.material, true);
+    assert.equal(page.material.emissiveMap, lights.texture);
+    assert.notEqual(page.material.emissiveMap, page.material.map);
+    assert.equal(page.material.emissiveIntensity, 1.15);
+    w.context.isNightMode = false;
+    w.context.applyNightModeToMaterial(page.material, true);
+    assert.equal(page.material.emissiveMap, null);
+    w.context.releaseTileReplacementResources(replacement);
+    assert.equal(w.cache.trim(), 1);
+    assert.equal(lights.texture.image, null);
+    assert.equal(lights.canvas.width, 0);
+    assert.equal(w.context.windowEmissiveMapByMaterial.has(page.material), false);
+});
+
+test('nighttime pages upload the mask before publication, including odd slot gutters', () => {
+    const w = world({ windowMask: new THREE.Texture({ width: 14, height: 14 }) });
+    w.context.isNightMode = true;
+    const uploads = [];
+    w.context.renderer.initTexture = texture => uploads.push(texture);
+    const { page } = w.capture('night');
+    w.finishPaints();
+    assert.deepEqual(uploads, [page.texture, page.lights.texture]);
+    assert.equal(page.material.emissiveMap, page.lights.texture);
+    const copies = [];
+    page.lights.upload.include({ x: 3, y: 3, width: 6, height: 4, padding: 2 });
+    page.lights.upload.flush({ copyTextureToTexture(src, dst, box) {
+        copies.push([box.min.toArray(), box.max.toArray()]);
+    } });
+    assert.deepEqual(copies, [[[0, 3], [6, 8]]]);
+});
 
 test('an unused page retires within a live region without changing its neighbours', () => {
     const w = world();
