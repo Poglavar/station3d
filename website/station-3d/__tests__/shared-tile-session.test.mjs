@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
 import { approachingHorizonTile } from '../core/tile-stream.js';
 import {
+    __resetEvictionBudgetForTests,
     createSharedTileSession,
     onTileStreamHealth,
 } from '../core/shared-tile-session.js';
@@ -214,13 +215,17 @@ test('a source hold retains its captured membership but allows later unadmitted 
     } finally { controller.abort(); session.abort(); }
 });
 
-test('a bounded delivery hold retains previously admitted membership until publication', async () => {
+test('a bounded delivery hold retains previously admitted membership until publication', async t => {
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
     const source = session.getSource({ key: 'bounded-membership', ring: 0, keepRing: 0,
         loadPayload: async ({ tileKey }) => ({ features: [{ id: tileKey }] }) });
     const delivered = [];
-    source.subscribe({ onFetch: (_features, key) => delivered.push(key) });
+    let now;
+    source.subscribe({
+        onFetch: (_features, key) => delivered.push(key),
+        onEvict() { now += 3; },
+    });
     let hold;
     try {
         source.fetchTile(0, 0); source.pumpFetchQueue();
@@ -238,9 +243,18 @@ test('a bounded delivery hold retains previously admitted membership until publi
         assert.equal(source.tiles.has('0_0'), true,
             'an existing unselected model input was evicted during the bounded publication');
         assert.equal(source.tiles.has('1_0'), true);
+        // One teardown can exhaust the frame budget. The stationary observer
+        // must finish evicting the released tiles on the following frame.
+        now = performance.now();
+        t.mock.method(performance, 'now', () => now);
+        __resetEvictionBudgetForTests();
+        t.after(__resetEvictionBudgetForTests);
         hold.release();
         source.ensureAround(4000, 0);
         assert.equal(source.tiles.has('0_0'), false);
+        assert.equal(source.tiles.has('1_0'), true);
+        now += 16;
+        source.ensureAround(4000, 0);
         assert.equal(source.tiles.has('1_0'), false);
         assert.deepEqual(delivered.toSorted(), ['0_0', '1_0']);
     } finally { hold?.release(); controller.abort(); session.abort(); }
