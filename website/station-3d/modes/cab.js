@@ -3195,7 +3195,10 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
         _walkGroundCacheSession = state.cabState;
         _walkGroundCachePublication = publication;
     }
-    const rayTopY = Number.isFinite(walkerY) ? walkerY + _WALK_MAX_STEP_UP_M : 1000;
+    // Inside a building drawn from its plans a step is a stair's riser: with
+    // the outdoor step-up the floor above a flight would carry the walker.
+    const stepUpM = state.cabState?.buildingInterior?.stepUpM ?? _WALK_MAX_STEP_UP_M;
+    const rayTopY = Number.isFinite(walkerY) ? walkerY + stepUpM : 1000;
     // The detailed cache key below records every ownership classification, but
     // computing those classifications was itself ~22 ms in the reported
     // stationary Zagreb scene. Results were already allowed to remain valid
@@ -3814,6 +3817,7 @@ function resolveWalkStep(fromLat, fromLon, toLat, toLon, walkerY) {
         {
             insidePassage: (x, z) => isPointInsideBuildingPassageVolume(x, walkerY + 1.0, z),
             groundY: Number.isFinite(wallGroundY) ? wallGroundY : null,
+            ...(Number.isFinite(cabState.buildingInterior?.stepUpM) ? { stepUpM: cabState.buildingInterior.stepUpM } : {}),
         },
     );
     if (!moved) return null;

@@ -121,3 +121,11 @@ test('rounding a corner keeps the body radius off the vertex', () => {
     const corner = resolveWalkAgainstBuildingWalls(5.2, 5.2, 5.05, 5.05, 0, walls);
     assert.ok(Math.hypot(corner.x - 5, corner.z - 5) >= WALK_WALL_BODY_RADIUS_M - 1e-6);
 });
+
+test('a wall a walker could step onto outdoors is a wall inside a building with a smaller step-up', () => {
+    const low = [squareBlock({ topY: 1.2 })];
+    assert.equal(walkerWallsFromFootprints(low, 0).length, 0, 'outdoors a 1.2 m wall is climbed');
+    assert.equal(walkerWallsFromFootprints(low, 0, { stepUpM: 0.5 }).length, 4, 'with a stair-sized step-up it blocks');
+    const moved = resolveWalkAgainstBuildingWalls(8, 0, 3, 0, 0, low, { stepUpM: 0.5 });
+    assert.ok(moved.blocked && moved.x >= 5, `held outside, x = ${moved.x}`);
+});

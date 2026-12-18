@@ -35,20 +35,22 @@ function finite(value) {
 // `groundY` is the terrain under the walker; without one the feet remain the
 // only reference. A footprint may name its height (`heightM`) without knowing
 // where it stands, so the top is taken from that before the assumed cornice.
-function wallBlocksAtHeight(segment, footprint, feetY, groundY) {
+function wallBlocksAtHeight(segment, footprint, feetY, groundY, stepUpM = STEP_UP_M) {
     const baseY = finite(segment.baseY) ?? finite(footprint.baseY) ?? groundY ?? feetY;
     const topY = finite(segment.topY) ?? finite(footprint.topY)
         ?? (baseY + (finite(footprint.heightM) ?? ASSUMED_WALL_HEIGHT_M));
     if (topY <= feetY + FOOT_CLEARANCE_M) return false;
     if (baseY >= feetY + BODY_TOP_M) return false;
-    if (topY <= feetY + STEP_UP_M) return false;
+    if (topY <= feetY + stepUpM) return false;
     return true;
 }
 
 // Flattens footprints into the walls that can block a walker standing at
 // `feetY`, with the per-wall constants the substep loop needs. `groundY` is
 // the terrain under the walker, the base for walls that do not know theirs.
-export function walkerWallsFromFootprints(footprints, feetY, { groundY = null } = {}) {
+// `stepUpM` is the highest wall top climbed rather than collided with: inside
+// a building a stair's side or a window sill is a wall, not a step.
+export function walkerWallsFromFootprints(footprints, feetY, { groundY = null, stepUpM = STEP_UP_M } = {}) {
     const walls = [];
     const groundReferenceY = finite(groundY);
     for (const footprint of footprints || []) {
@@ -62,7 +64,7 @@ export function walkerWallsFromFootprints(footprints, feetY, { groundY = null } 
             const ez = bz - az;
             const lengthSq = ex * ex + ez * ez;
             if (lengthSq < 1e-6) continue;
-            if (!wallBlocksAtHeight(segment, footprint, feetY, groundReferenceY)) continue;
+            if (!wallBlocksAtHeight(segment, footprint, feetY, groundReferenceY, stepUpM)) continue;
             const nx = finite(segment.normalX);
             const nz = finite(segment.normalZ);
             // Which side of the directed edge is "outside": the sign of
@@ -162,8 +164,9 @@ export function resolveWalkAgainstBuildingWalls(fromX, fromZ, toX, toZ, feetY, f
     radiusM = WALK_WALL_BODY_RADIUS_M,
     insidePassage = null,
     groundY = null,
+    stepUpM = STEP_UP_M,
 } = {}) {
-    const walls = walkerWallsFromFootprints(footprints, feetY, { groundY });
+    const walls = walkerWallsFromFootprints(footprints, feetY, { groundY, stepUpM });
     if (walls.length === 0) return { x: toX, z: toZ, blocked: false };
     const dx = toX - fromX;
     const dz = toZ - fromZ;

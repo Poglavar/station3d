@@ -6,7 +6,7 @@
 // carry them, railings are not stepped over and the doors swing open.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildingInteriorUrl, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
+import { buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
 import {
     DOOR_REACH_M,
     buildPlanStorey,
@@ -52,6 +52,8 @@ function storeyPlan(key = 'ground') {
             { kind: 'wall', baseM: 0, heightM: 3, rings: box(5, 7.8, 10, 8) },
             { kind: 'stair', baseM: 0, heightM: 0.18, rings: box(7, 3, 8, 4) },
             { kind: 'railing', baseM: 0.945, heightM: 0.055, rings: box(1, 5, 3, 5.05) },
+            // A lift's sliding door in the wall x = 9.8 at y 2..3, which has no hinge.
+            { kind: 'door', baseM: 0, heightM: 2.04, rings: box(9.8, 2, 9.84, 3) },
         ],
     };
 }
@@ -97,6 +99,12 @@ test('only a full answer is drawn, the planned storeys around the door, a repeat
     assert.equal(noEntry.reason, 'entry-storey-without-plan');
 });
 
+test('a provider still estimating is asked again when it says, while the door has time', () => {
+    assert.equal(interiorRetryDelayMs({ reason: 'status-floor', retryAfterS: 3 }, 1000, 10000), 3000);
+    assert.equal(interiorRetryDelayMs({ reason: 'status-estimating', retryAfterS: 3 }, 8000, 10000), null, 'no answer could come in time');
+    assert.equal(interiorRetryDelayMs({ reason: 'status-none', retryAfterS: null }, 0, 10000), null, 'a final answer');
+});
+
 test('the plan frame lands each registration corner where it says', () => {
     const plan = { widthM: 20, depthM: 10, registration: { corners: [[0, 0], [20, 0], [20, -10], [0, -10]] } };
     const flipped = planFrame(plan, toScene);
@@ -121,6 +129,8 @@ test('walls and panes stop the walker, the door gap lets them through, a railing
     assert.ok(Math.abs(atDoor.z + 1) < 1e-6, `out through the door, whose leaf is no wall, z = ${atDoor.z}`);
     const atRailing = walk([2, 4], [2, 6]);
     assert.ok(atRailing.z < 5, `held by the railing, z = ${atRailing.z}`);
+    const atLift = walk([9, 2.5], [10.5, 2.5]);
+    assert.ok(atLift.x < 9.8, `held by the shut lift door, x = ${atLift.x}`);
 });
 
 test('a door leaf turns on its hinge to the side the plan opens it to, and opens for someone in reach', () => {

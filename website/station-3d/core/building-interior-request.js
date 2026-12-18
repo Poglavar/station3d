@@ -36,6 +36,16 @@ function drawable(plan) {
         && corners.every(point => Array.isArray(point) && finite(point[0]) && finite(point[1]));
 }
 
+// A provider still estimating answers with when to ask again; asking again
+// joins the estimate it is running. The wait before the next ask, in ms, or
+// null when there is no point: the answer is final, or the next answer could
+// not come before the door's time is up.
+export function interiorRetryDelayMs(read, elapsedMs, budgetMs) {
+    if (!finite(read?.retryAfterS) || read.retryAfterS < 0) return null;
+    const delayMs = read.retryAfterS * 1000;
+    return elapsedMs + delayMs < budgetMs ? delayMs : null;
+}
+
 // The storey a street door opens on: the ground floor (key 0), else the lowest
 // one at or above the ground, else the lowest.
 function entryIndex(levels) {

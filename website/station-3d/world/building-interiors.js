@@ -15,7 +15,7 @@ import {
     planBuildingShell,
     pointInsideShell,
 } from '../core/building-shell.js';
-import { buildingInteriorUrl, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
+import { buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
 import {
     buildPlanStorey,
     distanceToRing,
@@ -42,9 +42,13 @@ const INSIDE_NEAR_M = 0.1;
 const SPAWN_INSIDE_M = 0.8;
 // The walker has left once this far outside the outline.
 const LEAVE_DISTANCE_M = 1.2;
-// How long the door takes to open at most: the wait for the provider's plans.
-// Past it the building is entered as its empty shell.
-const PLANS_WAIT_MS = 8000;
+// How long the door takes to open at most: the wait for the provider's plans,
+// asking again while it says it is still estimating. Past it the building is
+// entered as its empty shell.
+const PLANS_WAIT_MS = 10000;
+// The walker's step-up inside a building drawn from plans: a stair's riser
+// with room to spare, never the slab of the storey above a flight.
+const INSIDE_STEP_UP_M = 0.5;
 // A door leaf swings for a walker this close in height to its storey's floor.
 const DOOR_STOREY_BAND_M = 1.6;
 
@@ -77,12 +81,21 @@ function wallMaterial() {
 async function loadPlans(objectId, door) {
     const url = buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 });
     if (!url) return { reason: 'no-provider' };
-    try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(PLANS_WAIT_MS) });
-        if (!response.ok) return { reason: `http-${response.status}` };
-        return interiorStoreysFromAnswer(await response.json());
-    } catch (error) {
-        return { reason: error?.name === 'TimeoutError' ? 'timeout' : `fetch-failed: ${error?.message || error}` };
+    const started = performance.now();
+    const signal = AbortSignal.timeout(PLANS_WAIT_MS);
+    for (let ask = 1; ; ask++) {
+        let read;
+        try {
+            const response = await fetch(url, { signal });
+            if (!response.ok) return { reason: `http-${response.status}` };
+            read = interiorStoreysFromAnswer(await response.json());
+        } catch (error) {
+            return { reason: error?.name === 'TimeoutError' ? 'timeout' : `fetch-failed: ${error?.message || error}` };
+        }
+        const delayMs = read.storeys ? null : interiorRetryDelayMs(read, performance.now() - started, PLANS_WAIT_MS);
+        if (delayMs === null) return ask > 1 && read.reason ? { ...read, reason: `${read.reason} after ${ask} asks` } : read;
+        // The provider names the wait; there is no event to wait on instead.
+        await new Promise(resolve => setTimeout(resolve, delayMs));
     }
 }
 
@@ -187,6 +200,7 @@ function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
         objectId: String(objectId),
         storeys: storeys.length,
         fromPlans: true,
+        stepUpM: INSIDE_STEP_UP_M,
         hiddenPieces,
         spawn: planSpawn(streetDoor, floorYs[entry]),
         hasLeft(x, z) {

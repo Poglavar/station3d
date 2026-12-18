@@ -11,7 +11,8 @@
 //   • `collision` — a triangle soup for core/landmark-walk-surfaces.js: slab
 //     and step tops carry the walker, walls and panes stop them, railings stand
 //     a body's height so nobody steps over one into a stairwell, and the door
-//     leaves are left out, because the doors open by themselves;
+//     leaves are left out, because the doors open by themselves (a leaf with
+//     no hinge, such as a lift's sliding door, stays shut and solid);
 //   • `doors` — each door leaf, about its hinge, with the turn that opens it.
 // Pure: no THREE, so the geometry is unit-tested without a renderer.
 
@@ -234,9 +235,14 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
         const kind = part.kind;
         if (kind === 'door') {
             const leaf = doorLeaf(rings, y0, y1, doors);
-            // A leaf without a hinge stays where it is drawn, and is walked through.
-            if (leaf) leaves.push(leaf);
-            else pushPrism(render, rings, y0, y1, partColors('door'));
+            if (leaf) {
+                leaves.push(leaf);
+                continue;
+            }
+            // A leaf without a hinge (a lift's sliding door) stays shut: the
+            // lift has no car to ride yet.
+            pushPrism(render, rings, y0, y1, partColors('door'));
+            pushPrism(collision, rings, y0, y1, {});
             continue;
         }
         if (kind === 'glass') pushPrism(glass, rings, y0, y1, { side: null, top: null, bottom: null });
