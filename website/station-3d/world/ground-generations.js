@@ -3,7 +3,7 @@
 // reversible publication, including the one shared Rapier reservation.
 import { ownReadSnapshot, retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
 import { captureProposalMaskSnapshot } from './proposals.js';
-import { createGroundGenerationCoordinator } from '../core/ground-generation-coordinator.js';
+import { createGroundGenerationCoordinator, groundBootstrapFailure } from '../core/ground-generation-coordinator.js';
 import { createGroundSourceAdmission } from '../core/ground-source-admission.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
@@ -15,7 +15,8 @@ import { createFrameChunkQueue, frameChunkFlightArrivalActive, getFrameChunkWork
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
 import { prepareTerrainCutoutTilesSteps } from '../core/terrain-cutout-tiles.js';
 import { registerBackgroundActivityReader } from '../core/background-activity.js';
-import { isWorldBuilding, noteWorldMilestone } from '../core/world-ready.js';
+import { failWorldBuild, isWorldBuilding, noteWorldMilestone } from '../core/world-ready.js';
+import { logStamp } from '../core/log-stamp.js';
 import { createSurfaceOpeningReadSteps } from '../core/surface-opening-read.js';
 import { SURFACE_CLASS, SURFACE_COVERAGE_STATE, SURFACE_VERTICAL_RELATION } from '../core/surface-hierarchy.js';
 import { composeReceiverSupportReadsSteps } from '../core/receiver-support-read.js';
@@ -699,7 +700,14 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
         // starved roads whose source tiles were already resident. The physical
         // generation starts at the route-ahead midpoint and safely retains the
         // published predecessor while later window requests coalesce behind it.
-        isCurrent });
+        isCurrent,
+        // A failed generation keeps the published one. With none published
+        // yet, the world cannot open: say so now instead of at the timeout.
+        onError: error => {
+            console.error(logStamp(), '[ground:generation]', error);
+            const failure = isWorldBuilding() ? groundBootstrapFailure(coordinator.snapshot()) : null;
+            if (failure) failWorldBuild('ground-generation', failure);
+        } });
     layers.terrain.connectGroundCoordinator(coordinator);
     // A published generation leaves later road callbacks behind its delivery
     // barrier. Moving observers wake the next admission through window/source
