@@ -50,8 +50,10 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.2.0** improves building streaming, close-up façade detail
-> and terrain updates during travel. Install the exact Git tag below or
+> **Station3D v1.3.0** stores every ground cut on one Float32 grid per
+> surface, so cuts no longer fail in storage. A world whose first ground
+> build fails now says so at once. A walker can enter a building, drawn from
+> its floor plans when the world provider offers them. Install the exact Git tag below or
 > build a tarball from that tag. The package is unavailable on the npm registry.
 
 ## What the package includes
@@ -84,14 +86,14 @@ browser distribution before packing the Git dependency.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.2.0
+  git+https://github.com/Poglavar/station3d.git#v1.3.0
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.2.0
+# In Station3D at v1.3.0
 npm ci
 npm pack
 
