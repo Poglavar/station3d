@@ -226,6 +226,7 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
                 }
                 return range.at.edge === edge ? range.at.t : null;
             };
+            const routeOf = new Map();
             const fixedRoute = (r, e) => {
                 const from = rangeOf[r][e], to = rangeOf[r][(e + 1) % rangeOf[r].length];
                 for (let k = 0; k < 3; k++) {
@@ -235,17 +236,37 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
                     const end = t1 === 0 ? corner(edge.lo) : t1 === 1 ? corner(edge.hi) : edgePoint(edge, t1);
                     const inner = edge.points.filter(p => p.t > Math.min(t0, t1) && p.t < Math.max(t0, t1));
                     if (t1 < t0) inner.reverse();
-                    const route = [];
-                    for (const g of [start, ...inner.map(p => p.g), end]) {
+                    const route = [], ts = [];
+                    for (const [g, t] of [[start, t0], ...inner.map(p => [p.g, p.t]), [end, t1]]) {
                         const q = plane(g);
-                        if (!route.length || route.at(-1)[0] !== q[0] || route.at(-1)[1] !== q[1]) route.push(q);
+                        if (!route.length || route.at(-1)[0] !== q[0] || route.at(-1)[1] !== q[1]) { route.push(q); ts.push(t); }
                     }
+                    routeOf.set(`${r}:${e}`, { k, ts });
                     return route;
                 }
                 return null;
             };
             const extraPixels = [...known.values()].map(({ g }) => plane(g));
             const region = yield* buildGridRegionSteps({ rings, fixedRoute, extraPixels, step });
+            if (region.missed) {
+                // A chain passes a hot pixel without visiting it: the pixel's
+                // point joins that edge's chain, between the two chain points
+                // of the piece that met it, and every face of the edge redoes.
+                let added = false;
+                for (const { ring, edge: e, piece, pixel } of region.missed) {
+                    const { k, ts } = routeOf.get(`${ring}:${e}`), edge = faceEdges[k];
+                    const entry = known.get(`${pixel[0]},${pixel[1]}`), g = entry ? entry.g : interiorPoint(pixel);
+                    const lo = local(edge.lo), delta = sub(local(edge.hi), lo);
+                    const lengthSquared = delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2;
+                    const low = Math.min(ts[piece], ts[piece + 1]), high = Math.max(ts[piece], ts[piece + 1]);
+                    let t = delta.reduce((sum, d, j) => sum + d * (g[j] * unit - lo[j]), 0) / lengthSquared;
+                    if (!(t > low && t < high)) t = (low + high) / 2;
+                    if (addChainPoint(edge, t, g)) { dirty.add(edge.key); added = true; }
+                }
+                if (!added) fail('ground-topology-seam', 'A receiver edge chain cannot visit the hot pixel it meets');
+                redo.add(face);
+                continue;
+            }
             // Discovery: hot pixels an edge meets join that edge's chain.
             for (let k = 0; k < 3; k++) {
                 const edge = faceEdges[k], a = corners[k], b = corners[(k + 1) % 3];

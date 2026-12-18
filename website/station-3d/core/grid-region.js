@@ -250,6 +250,8 @@ function* triangulateSteps(rings, step) {
 // integer grid points, all oriented positive. `fixedRoute(ring, edge)` may
 // return the integer route an edge must follow (a shared source edge owns its
 // subdivision); `extraPixels` are hot pixels other faces put on shared edges.
+// A fixed route that meets a hot pixel it does not visit is returned as
+// `missed` instead of triangles.
 export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPixels = [], step = noStep }) {
     const segments = [];
     for (const ring of rings) for (let i = 0; i < ring.length; i++) segments.push([ring[i], ring[(i + 1) % ring.length]]);
@@ -258,6 +260,24 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
     const fixed = rings.map((ring, r) => ring.map((_, e) => fixedRoute(r, e)));
     for (const p of [...extraPixels, ...fixed.flat().filter(Boolean).flat()]) pixelMap.set(keyOf(...p), p);
     const pixels = [...pixelMap.values()], pixelIndex = createBoxIndex(pixels.map(pixelBox)), ringRoutes = [];
+    // A fixed route is a chain shared with other faces, so it is not
+    // rerouted here; it must still visit every hot pixel it meets, as snap
+    // rounding would. Otherwise a sliver between it and a rounded route
+    // survives noding, and Clipper drops it (proposal 42, km 1+450). The
+    // caller adds the missed pixels to its chains and asks again.
+    const missed = [];
+    for (const [r, routes] of fixed.entries()) for (const [e, route] of routes.entries()) {
+        for (let i = 0; route && i + 1 < route.length; i++) {
+            const a = route[i], b = route[i + 1];
+            for (const j of pixelIndex.query(segmentBox([a, b]))) {
+                yield* step('grid-route');
+                const pixel = pixels[j];
+                if (pixel[0] === a[0] && pixel[1] === a[1] || pixel[0] === b[0] && pixel[1] === b[1]) continue;
+                if (segmentMeetsPixel(a, b, pixel)) missed.push({ ring: r, edge: e, piece: i, pixel });
+            }
+        }
+    }
+    if (missed.length) return { missed, pixels };
     for (const [r, ring] of rings.entries()) {
         const closed = [];
         for (let e = 0; e < ring.length; e++) {

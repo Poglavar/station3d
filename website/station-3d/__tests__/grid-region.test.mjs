@@ -126,3 +126,18 @@ test('paths that run back along themselves reach Clipper without their spikes', 
     assert.deepEqual(withoutSpikes(xy([[5, 0], [10, 0], [10, 10], [0, 10], [0, 0], [-3, 0]])), xy([[5, 0], [10, 0], [10, 10], [0, 10], [0, 0]]));
     assert.equal(drain(buildGridRegionSteps({ rings: [[[10, 0], [5, 0], [0, 0], [0, 10], [0, 0], [5, 0]], [[20, 20], [30, 20], [30, 30]]] })).triangles.length, 1);
 });
+
+test('a fixed route that passes a hot pixel without visiting it is reported, not filled', () => {
+    // Proposal 42, km 1+450: a degenerate fragment runs A to B and back. Its
+    // way out is the straight chain A-B, its way back another edge's chain
+    // through C, 0.17 grid units off A-B. Unreported, the sliver A-B-C
+    // survives noding and Clipper drops it, so the fill check fails.
+    const A = [-3682221, 545478], B = [-3665413, 658881], C = [-3669674, 630131];
+    const routes = [null, [A, B], [B, C, A]];
+    const result = drain(buildGridRegionSteps({ rings: [[A, A, B]], fixedRoute: (r, e) => routes[e], extraPixels: [C] }));
+    assert.equal(result.triangles, undefined);
+    assert.deepEqual(result.missed.map(({ ring, edge, piece, pixel }) => [ring, edge, piece, pixel]), [[0, 1, 0, C]]);
+    // Once the chain visits C, both routes coincide and nothing is filled.
+    const visited = [null, [A, C, B], [B, C, A]];
+    assert.deepEqual(drain(buildGridRegionSteps({ rings: [[A, A, B]], fixedRoute: (r, e) => visited[e], extraPixels: [C] })).triangles, []);
+});
