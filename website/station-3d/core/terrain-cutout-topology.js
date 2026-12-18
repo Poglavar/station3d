@@ -177,7 +177,13 @@ function* booleanSteps(operation, operands, clock, limits) {
         vertices+=ring.length;
         if(vertices>limits.maxOperandVertices)fail('ground-topology-capacity','Terrain Boolean result exceeds vertex capacity');
     }
-    const normalized=[],tolerance=32*Number.EPSILON*Math.max(scale,clock.coordinateScale||1);
+    // Clipper rounds every intersection onto the lattice, so a vertex within a
+    // lattice unit or two of its neighbours' chord is the kernel's own rounding,
+    // not shape: such a one-unit notch can be crossed by the next edge, which
+    // earcut drops and the boundary proof then rejects. 32 ulps of the
+    // coordinate scale alone is finer than the lattice below ~128 m.
+    const normalized=[],tolerance=Math.max(32*Number.EPSILON*Math.max(scale,clock.coordinateScale||1),
+        2*TERRAIN_BOOLEAN_LATTICE_M);
     for(const polygon of result) {
         const rings=[];
         for(const ring of polygon) {

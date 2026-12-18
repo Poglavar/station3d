@@ -68,7 +68,10 @@ test('real receiver clipping is cancellable, capacity bounded, and source-order 
  assert.deepEqual(geometry.positions,original.positions); assert.deepEqual(geometry.indices,original.indices);
  assert.deepEqual(geometry.uvs,original.uvs); assert.deepEqual(geometry.normals,original.normals);
  active=true; const good=drain(clipReceiverOpeningsSteps({geometry,openingRead,claim,maxVertices:8192,maxTriangles:4096}));
- assert.equal(good.topology.conformityAddedTriangles,1);
+ // Was 1 until 2026-12-18: the Boolean roundoff kept a vertex within a lattice
+ // unit of its chord, whose neighbour then needed one conformity split. The
+ // lattice-scale tolerance drops that vertex; the clipped area is unchanged.
+ assert.equal(good.topology.conformityAddedTriangles,0);
  assert.throws(()=>drain(clipReceiverOpeningsSteps({geometry,openingRead,claim,maxVertices:8192,maxTriangles:Math.max(1,good.indices.length/3-1)})),e=>e.code==='ground-topology-capacity');
  assert.deepEqual(geometry.positions,original.positions); assert.deepEqual(geometry.indices,original.indices);
  const indexed=drain(createReceiverFootprintSteps({...good,maxTriangles:4096}));
