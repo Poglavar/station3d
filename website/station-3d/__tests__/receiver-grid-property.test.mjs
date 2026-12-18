@@ -33,7 +33,7 @@ function segmentDistance(p, a, b) {
 }
 // Cut rings: rectangles, triangles, thin slivers and near-copies of another
 // ring's edges, so the Boolean and the grid meet almost-coincident geometry.
-function cutRings(rand, size) {
+function cutRings(rand, size, n) {
     const rings = [], count = 1 + Math.floor(rand() * 4);
     for (let i = 0; i < count; i++) {
         const kind = rand(), cx = rand() * size, cz = rand() * size;
@@ -48,6 +48,14 @@ function cutRings(rand, size) {
             const ux = Math.cos(angle), uz = Math.sin(angle);
             rings.push([{ x: cx, z: cz }, { x: cx + ux * length, z: cz + uz * length },
                 { x: cx + ux * length / 2 - uz * width, z: cz + uz * length / 2 + ux * width }]);
+        } else if (kind < .9) {
+            // A thin wedge along a source edge: two corners on a lattice
+            // line or diagonal, the third micrometres off it, so cut points
+            // and chain points of shared edges crowd one another.
+            const along = rand() < .5, cell = size / n, k = Math.floor(rand() * (n + 1)) * cell;
+            const s0 = rand() * size, s1 = rand() * size, s2 = (s0 + s1) / 2, off = 10 ** (-7 + rand() * 4) * (rand() < .5 ? -1 : 1);
+            const at = (s, d) => along ? { x: k + d, z: s } : { x: s, z: k - s + d };
+            rings.push([at(s0, 0), at(s1, 0), at(s2, off)]);
         } else if (rings.length) {
             // A near-copy of an earlier ring, shifted by a few nanometres.
             const shift = (rand() - .5) * 1e-8;
@@ -65,7 +73,7 @@ test('random terrain cuts store a clean mesh of exactly the cut region', () => {
         const slope = rand() * .3;
         const source = lattice(n, m, (x, z) => slope * x - slope * .5 * z);
         const originX = [0, 2400, -15000.75][Math.floor(rand() * 3)], originZ = [0, 1600, 8000.125][Math.floor(rand() * 3)];
-        const rings = cutRings(rand, size);
+        const rings = cutRings(rand, size, n);
         const world = rings.map(ring => ring.map(p => ({ x: p.x + originX, z: p.z + originZ })));
         const topology = drain(createTerrainCutoutTopologySteps({ layers: world.map(ring => ({ operation: 'subtract', regions: [{ ring }] })), limits }));
         const result = drain(clipReceiverGeometrySteps({ geometry: source, topology, originX, originZ,
