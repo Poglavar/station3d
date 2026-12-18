@@ -118,6 +118,44 @@ test('a clipped instance batch stays one draw and preserves complete physical si
     } finally { physical?.world.free(); out?.geometry.dispose(); geometry.dispose(); material.dispose(); }
 });
 
+test('a cut instance is stored on the batch frame grid, with no conversion after the cut', () => {
+    // A rotated, mirrored instance 3 km from the batch origin: cutting in the
+    // instance frame and then transforming rounded every cut vertex a second
+    // time, off the grid the cut was accepted on.
+    const geometry = new THREE.BoxGeometry(1, 1, 1), material = new THREE.MeshBasicMaterial();
+    material.userData.surfaceClaim = claim;
+    const mesh = new THREE.InstancedMesh(geometry, material, 2);
+    const far = new THREE.Matrix4().compose(new THREE.Vector3(3000.37, 0, -2000.11),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, .7, 0)), new THREE.Vector3(-1.3, 1, 1));
+    mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-3, 0, 0)); mesh.setMatrixAt(1, far);
+    mesh.updateWorldMatrix(true, true);
+    let out;
+    try {
+        out = clip(mesh, readFor([boxRegion(2999.9, -2001, 3000.4, -1999, -2, 2)]));
+        const positions = out.geometry.attributes.position.array, index = out.geometry.index.array;
+        // The far instance's vertices are the ones beyond 1 km.
+        const farVertices = [];
+        for (let i = 0; i < positions.length / 3; i++) if (Math.abs(positions[i * 3]) > 1000) farVertices.push(i);
+        let maxAbs = 0;
+        for (const i of farVertices) for (let k = 0; k < 3; k++) maxAbs = Math.max(maxAbs, Math.abs(positions[i * 3 + k]));
+        const unit = 2 ** (Math.ceil(Math.log2(maxAbs)) - 24);
+        for (const i of farVertices) for (let k = 0; k < 3; k++) {
+            assert.ok(Number.isInteger(positions[i * 3 + k] / unit), `vertex ${i} is on the ${unit} m grid`);
+        }
+        assert.ok(farVertices.length > 24, 'the far box was cut');
+        // The mirrored instance keeps its outward faces: each one points away
+        // from the box centre.
+        const centre = new THREE.Vector3().setFromMatrixPosition(far);
+        for (let t = 0; t < index.length; t += 3) {
+            const [a, b, c] = [0, 1, 2].map(k => new THREE.Vector3().fromArray(positions, index[t + k] * 3));
+            if (Math.abs(a.x) < 1000) continue;
+            const normal = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a));
+            const out = a.clone().add(b).add(c).divideScalar(3).sub(centre);
+            assert.ok(normal.dot(out) > 0, 'faces keep their outward winding');
+        }
+    } finally { out?.geometry.dispose(); geometry.dispose(); material.dispose(); }
+});
+
 test('distant and own replacement cuts preserve resources; rejected or cancelled cuts leave source intact', () => {
     const mesh = makePlane(), source = mesh.geometry.attributes.position.array.slice();
     let disposals = 0; mesh.geometry.addEventListener('dispose', () => disposals++);
