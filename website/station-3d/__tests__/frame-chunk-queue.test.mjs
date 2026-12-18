@@ -19,6 +19,12 @@ import {
 } from '../core/frame-chunk-queue.js';
 import { beginWorldBuild, _resetWorldReady } from '../core/world-ready.js';
 
+// The scheduler reads performance.now(). A busy machine must not change what
+// these tests see, so the file owns its clock and moves it by hand; a test that
+// needs its own clock installs and restores one over this.
+let fileClockMs = 1000;
+globalThis.performance = { now: () => fileClockMs };
+
 setFrameChunkSchedulerMode('legacy');
 resetFrameChunkObserver();
 
@@ -383,7 +389,7 @@ test('pauses construction while moving and reprioritizes after stopping', async 
         assert.deepEqual(processed, []);
 
         nearPriority = 2;
-        await new Promise(resolve => setTimeout(resolve, 475));
+        fileClockMs += 475;
         callbacks.shift()({ timeRemaining: () => 10 });
         assert.deepEqual(processed, ['near', 'old']);
     } finally {

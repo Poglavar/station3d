@@ -15,6 +15,11 @@ import {
     setFrameChunkSchedulerMode,
 } from '../core/frame-chunk-queue.js';
 
+// The scheduler reads performance.now(). A busy machine must not change what
+// these tests see, so the file owns its clock and moves it by hand.
+let fileClockMs = 1000;
+globalThis.performance = { now: () => fileClockMs };
+
 test('a queue that only probes a dependency never takes first admission from a runnable sibling', () => {
     const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
     const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
@@ -46,8 +51,7 @@ test('a queue that only probes a dependency never takes first admission from a r
         // The generation registers first, so its callback runs first each frame,
         // and every item overruns the class budget as a real compiler step can.
         generationJob = generation.enqueue(['compile'], () => {
-            const startedAt = performance.now();
-            while (performance.now() - startedAt < 7) { /* indivisible work */ }
+            fileClockMs += 7; // indivisible work
             return FRAME_CHUNK_REPEAT_ITEM;
         });
         probeJob = probe.enqueue(['ground-check'], () => FRAME_CHUNK_WAIT_ITEM);

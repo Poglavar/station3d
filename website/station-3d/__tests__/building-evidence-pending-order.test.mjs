@@ -15,6 +15,11 @@ import {
     setFrameChunkSchedulerMode,
 } from '../core/frame-chunk-queue.js';
 
+// The scheduler reads performance.now(). A busy machine must not change what
+// these tests see, so the file owns its clock and moves it by hand.
+let fileClockMs = 1000;
+globalThis.performance = { now: () => fileClockMs };
+
 setFrameChunkSchedulerMode('legacy');
 resetFrameChunkObserver();
 

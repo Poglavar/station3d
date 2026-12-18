@@ -10,6 +10,10 @@ import {
     getFrameChunkSequence, noteFrameChunkObserver,
 } from '../core/frame-chunk-queue.js';
 
+// Upload budgets read performance.now(). A busy machine must not change what
+// these tests see, so the file owns its clock; uploads here take no time.
+globalThis.performance = { now: () => 1000 };
+
 const prewarmPrograms = new WeakMap();
 const prewarmProperties = { get: material => {
     let program = prewarmPrograms.get(material);
