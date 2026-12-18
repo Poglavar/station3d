@@ -4,7 +4,6 @@
 // every vertex attribute; physics consumes the same resulting positions.
 import { orient2d } from 'robust-predicates';
 import { createBoundsGridSteps } from './bounds-grid.js';
-import { triangulateReceiverPolygonsSteps } from './terrain-cutout-topology.js';
 import { captureOpeningLowerPlane, openingLowerPlaneHeight } from './surface-opening-plane.js';
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -202,47 +201,10 @@ export function* createSurfaceOpeningTopologySteps({ regions, limits,
             // or triangulating their unused remainder.
             if (removedOnly) return Object.freeze({ unchanged: !changed, removed });
             if (!changed) return Object.freeze({ unchanged: true, triangles: null });
-            const triangles = [];
-            if(fragments.length) {
-                // Sequential half-plane subtraction leaves internal partition
-                // edges with T junctions. Triangulating those pieces separately
-                // has correct area but incorrect connectivity. Union them in
-                // this face's most stable projection before triangulation.
-                const n=normal(a,b,c),drop=n.reduce((best,value,i)=>Math.abs(value)>Math.abs(n[best])?i:best,0);
-                const axes=['x','y','z'].filter((_,i)=>i!==drop),origin=axes.map(key=>Math.min(a[key],b[key],c[key]));
-                const project=p=>axes.map((key,i)=>p[key]-origin[i]);
-                const projected=source.map(project),known=new Map(),unit=2**40;
-                const key=p=>`${Math.round(p[0]*unit)},${Math.round(p[1]*unit)}`;
-                const polygons=[];
-                for(const polygon of fragments) {
-                    const ring=[];
-                    for(const point of polygon) {
-                        yield* budget('ground-opening-face-projection');
-                        const p=project(point);ring.push(p);known.set(key(p),point);
-                    }
-                    polygons.push([ring]);
-                }
-                const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
-                const denominator=cross2(...projected);
-                const restore=p=>{
-                    const original=known.get(key(p));if(original)return original;
-                    const wa=cross2(p,projected[1],projected[2])/denominator;
-                    const wb=cross2(projected[0],p,projected[2])/denominator,weights=[wa,wb,1-wa-wb];
-                    return {x:weights.reduce((s,w,i)=>s+w*source[i].x,0),y:weights.reduce((s,w,i)=>s+w*source[i].y,0),
-                        z:weights.reduce((s,w,i)=>s+w*source[i].z,0),weights};
-                };
-                const faces=yield* triangulateReceiverPolygonsSteps({polygons,now,isCurrent,
-                    coordinateScale:Math.max(1,...source.flatMap(p=>[Math.abs(p.x),Math.abs(p.y),Math.abs(p.z)])),
-                    limits:{maxOperandVertices:limits.maxFragments*4,maxIntersections:limits.maxFragments*4,maxOutputTriangles:limits.maxFragments}});
-                for(const face of faces) {
-                    yield* budget('ground-opening-triangulate');
-                    const triangle=face.map(restore);
-                    if(denominator<0)[triangle[1],triangle[2]]=[triangle[2],triangle[1]];
-                    triangles.push(triangle);
-                }
-            }
+            // The receiver owns storage: it puts these exact fragments on its
+            // storage grid with every other face, so shared edges agree.
             check();
-            return Object.freeze({ unchanged: false, triangles });
+            return Object.freeze({ unchanged: false, fragments: Object.freeze(fragments) });
         },
     });
 }

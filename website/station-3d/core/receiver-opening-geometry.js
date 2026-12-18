@@ -52,29 +52,18 @@ export function* clipReceiverOpeningsSteps({geometry,openingRead,claim,bounds=nu
         topology={contract:worldTopology.contract,*clipTriangleSteps(a,b,c) {
             const clipped=yield* worldTopology.clipTriangleSteps(world(a),world(b),world(c));
             if(clipped.unchanged)return clipped;
-            const triangles=[];
+            const fragments=[];
             let deadline=now()+.5;
-            for(const face of clipped.triangles) {
+            for(const fragment of clipped.fragments) {
                 const local=[];
-                for(const p of face) {
+                for(const p of fragment) {
                     if(now()>=deadline){yield {phase:'receiver-opening-local-provenance'};check();deadline=now()+.5;}
                     const [wa,wb,wc]=p.weights;
                     local.push({...p,x:wa*a.x+wb*b.x+wc*c.x,y:wa*a.y+wb*b.y+wc*c.y,z:wa*a.z+wb*b.z+wc*c.z});
                 }
-                // Integer clipping can return the same quantized world point
-                // twice with independently solved barycentric weights. Mapping
-                // those weights back through a transformed source face leaves
-                // a ~1e-11 m double-precision difference, which is not a real
-                // triangle and necessarily collapses in Float32. Remove only
-                // this numerical duplicate here; representable thin openings
-                // still reach the receiver's fail-closed storage validation.
-                const duplicateVertex=local.some((point,index)=>local.slice(index+1).some(other=>(
-                    (point.x-other.x)**2+(point.y-other.y)**2+(point.z-other.z)**2<=1e-18
-                )));
-                if(duplicateVertex)continue;
-                triangles.push(local);
+                fragments.push(local);
             }
-            check();return {...clipped,triangles};
+            check();return {...clipped,fragments};
         }};
     }
     return yield* clipReceiverGeometrySteps({geometry,topology,originX,originY,originZ,

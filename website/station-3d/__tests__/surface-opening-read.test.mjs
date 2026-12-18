@@ -30,7 +30,7 @@ test('canonical receiver classes select identical cuts for point queries and geo
             assert.equal(read.contains(x+1,0,0,receiver),expected[i],`${receiver.surfaceClass} at ${x}`);
             const result=drain(read.topologyForClaim(receiver).clipTriangleSteps(...triangle(x)));
             assert.equal(result.unchanged,!expected[i]);
-            if(expected[i])assert.deepEqual(result.triangles,[]);
+            if(expected[i])assert.deepEqual(result.fragments,[]);
         }
     }
 });

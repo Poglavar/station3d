@@ -46,9 +46,12 @@ test('actual road-earthwork seam has no degenerate clipped faces and matching re
     const before=structuredClone(g);
     const read=drain(createSurfaceOpeningReadSteps({authored:f.regions,limits}));
     const clipped=drain(clipReceiverOpeningsSteps({geometry:g,openingRead:read,claim,maxVertices:4096,maxTriangles:4096}));
-    assert.equal(clipped.topology.edgeOnlyFragments,1);
+    // Until 2026-12 the integer union made one zero-width sliver along a source
+    // edge here (edgeOnlyFragments 1, 176 triangles). The exact fragments are
+    // now triangulated on the storage grid: no sliver, two more triangles.
+    assert.equal(clipped.topology.edgeOnlyFragments,0);
     assert.equal(clipped.topology.conformityAddedTriangles,1);
-    assert.equal(clipped.topology.triangles,176);
+    assert.equal(clipped.topology.triangles,178);
     assert.deepEqual(g,before);
     assert.equal(clipped.uvs.length/2,clipped.positions.length/3);
     assert.equal(clipped.normals.length,clipped.positions.length);

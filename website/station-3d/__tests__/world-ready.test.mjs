@@ -20,7 +20,7 @@ const {
     canReleaseWorldBuildRequirement,
     setWorldBuildOptionalQueues,
     setWorldDataOutage, getWorldDataOutage,
-    setWorldBuildBlocker, getWorldBuildBlockers,
+    setWorldBuildBlocker, getWorldBuildBlockers, failWorldBuild,
 } = await import('../core/world-ready.js');
 
 function fresh() { _resetWorldReady(); clock = 0; }
@@ -631,4 +631,18 @@ test('a timeout release reports the blockers that were diagnosed during the buil
     beginWorldBuild();
     assert.deepEqual(getWorldBuildBlockers(), [], 'a new build starts without inherited blockers');
     fresh();
+});
+
+test('a failed build ends at once with its reason and blocker, not at the stall timeout', () => {
+    fresh();
+    beginWorldBuild();
+    const reasons = [];
+    onWorldReady(reason => reasons.push(reason));
+    clock = 50;
+    failWorldBuild('ground-generation', { code: 'ground-topology-precision', message: 'collapsed face' });
+    assert.deepEqual(reasons, ['failed']);
+    assert.equal(isWorldBuilding(), false);
+    assert.deepEqual(getWorldBuildBlockers().map(b => [b.key, b.code]), [['ground-generation', 'ground-topology-precision']]);
+    failWorldBuild('ground-generation', { code: 'other' });
+    assert.deepEqual(reasons, ['failed'], 'a finished build cannot fail again');
 });

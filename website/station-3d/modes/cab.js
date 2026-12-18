@@ -523,7 +523,7 @@ import {
     setWorldLoadTelemetry,
     recordWorldLoadDurations,
 } from '../ui/dashboard.js';
-import { dropLoadingCurtain } from '../ui/loading-curtain.js';
+import { dropLoadingCurtain, raiseLoadingCurtain } from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
@@ -963,6 +963,12 @@ async function startSessionLayers(cabState, ctx, entries) {
             recordWorldLoadDurations(getWorldLoadDurations());
             stopWorldTransferObserver();
             setWorldLoading(false, reason, { blockers: getWorldBuildBlockers() });
+            // A free-roam world that cannot be built keeps its loading screen,
+            // says so and offers the way out, instead of opening without ground.
+            if (reason === 'failed' && !cabState.campaignScene) {
+                raiseLoadingCurtain({ label: t('loading.failed'), cancelLabel: t('loading.close'), onCancel: closeCab });
+                return;
+            }
             // A free-roam world takes the loading screen away now; a campaign
             // chapter leaves it to the director, which drops it once the scene
             // has opened (core/campaign-director.js).

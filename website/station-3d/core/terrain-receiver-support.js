@@ -1,5 +1,8 @@
 // Build bounded physics chunks from the actual published terrain receiver.
 // Source-face offsets select only nearby lattice cells, including their cuts.
+// Vertices stay relative to one covered tile's corner, where the receiver's
+// stored grid is exact; the rest of the way to the physics origin is one
+// rigid translation of each collider, so no face is rounded a second time.
 
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
@@ -33,11 +36,15 @@ export function* buildTerrainReceiverSupportSteps({tiles,bounds,originX=0,origin
         yield* budget('terrain-support-coverage');
         if(!keys.has(`${x}_${z}`))fail('terrain-support-missing','Terrain support lacks a published receiver tile');
     }
+    // The last covered tile: every other tile moves by -tileM at most, so
+    // stored values keep their magnitude bound and their Float32 bits.
+    const batchX=lastX*tileM,batchZ=lastZ*tileM;
+    const translation=Object.freeze({x:batchX-originX,y:0,z:batchZ-originZ});
     const meshes=[];
     let vertices=null,indices=null,vertexCount=0,indexCount=0,byGeometry=new Map();
     function finish() {
         if(!indexCount)return;
-        meshes.push({vertices:vertices.subarray(0,vertexCount*3),indices:indices.subarray(0,indexCount)});
+        meshes.push({vertices:vertices.subarray(0,vertexCount*3),indices:indices.subarray(0,indexCount),translation});
         vertices=null;indices=null;vertexCount=0;indexCount=0;byGeometry=new Map();
     }
     for(const tile of tiles) {
@@ -102,12 +109,12 @@ export function* buildTerrainReceiverSupportSteps({tiles,bounds,originX=0,origin
                     let index=remap.get(sourceIndex);
                     if(index===undefined) {
                         const sourceOffset=sourceIndex*3;
-                        const x=positions[sourceOffset]+x0-originX,y=positions[sourceOffset+1],z=positions[sourceOffset+2]+z0-originZ;
+                        const x=positions[sourceOffset]+(x0-batchX),y=positions[sourceOffset+1],z=positions[sourceOffset+2]+(z0-batchZ);
                         if(![x,y,z].every(finite))throw new TypeError('Terrain receiver has an absent coordinate');
                         index=vertexCount++;remap.set(sourceIndex,index);
                         vertices.set([x,y,z],index*3);
                         if(Math.hypot(vertices[index*3]-x,vertices[index*3+2]-z)>.001) {
-                            fail('terrain-support-precision','Terrain support origin exceeds the 1 mm storage tolerance');
+                            fail('terrain-support-precision','Terrain support tile offset exceeds the 1 mm storage tolerance');
                         }
                     }
                     indices[indexCount++]=index;
@@ -118,5 +125,5 @@ export function* buildTerrainReceiverSupportSteps({tiles,bounds,originX=0,origin
     }
     check();finish();
     // Empty is a valid, completely cut receiver, distinct from missing tiles.
-    return {meshes,visitedCells,triangles:totalTriangles};
+    return {meshes,visitedCells,triangles:totalTriangles,translation};
 }

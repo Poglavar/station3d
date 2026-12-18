@@ -2,7 +2,7 @@
 // Clip to the simulation window before the Boolean kernel; remote coastline
 // coordinates must not consume the local kernel's precision or capacity.
 import { clipRingToWindowSteps } from './render-budgets.js';
-import { triangulateReceiverPolygonsSteps } from './terrain-cutout-topology.js';
+import { buildGridRegionSteps } from './grid-region.js';
 import { captureBackedOpeningTrianglesSteps } from './backed-opening-triangles.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -18,9 +18,12 @@ export function* compileMappedWaterSurfaceSteps({ coastline, centerX, centerZ, h
     let deadline = now() + .5, vertices = 0;
     const check = () => { if (!isCurrent()) fail('ground-generation-stale', 'Mapped water preparation expired'); };
     function* step() { check(); if (now() >= deadline) { yield { phase: 'mapped-water-source' }; deadline = now() + .5; } }
-    const polygons = [];
+    // The sea is stored relative to the window centre; every coordinate is a
+    // multiple of the Float32 spacing at the window edge, so the triangulated
+    // surface is exactly the stored one.
+    const unit = 2 ** (Math.ceil(Math.log2(halfSizeM)) - 24), rings = [];
+    let operandVertices = 0;
     for (const feature of coastline.features) {
-        const rings = [];
         for (const [index, ring] of feature.rings.entries()) {
             vertices += ring.length;
             if (vertices > limits.maxSourceVertices) fail('ground-generation-capacity', 'Mapped water source exceeds capacity');
@@ -32,36 +35,27 @@ export function* compileMappedWaterSurfaceSteps({ coastline, centerX, centerZ, h
             }
             const clipped = yield* clipRingToWindowSteps(points, centerX, centerZ, halfSizeM, { now, isCurrent });
             if (clipped.length < 3) { if (index === 0) break; continue; }
+            operandVertices += clipped.length;
+            if (operandVertices > limits.maxOperandVertices) fail('ground-generation-capacity', 'Mapped water window exceeds capacity');
             const local = [];
-            for (const p of clipped) {
-                yield* step();
-                // Triangulate the stored boundary, so an almost-collinear
-                // coast vertex cannot flip/collapse a face only at upload.
-                const x = Math.fround(p.x - centerX), z = Math.fround(p.z - centerZ);
-                if (Math.max(Math.abs(x + centerX - p.x), Math.abs(z + centerZ - p.z)) > .001) {
-                    fail('ground-receiver-precision', 'Mapped water boundary exceeds one millimetre of storage error');
-                }
-                local.push([x, z]);
-            }
+            for (const p of clipped) { yield* step(); local.push([(p.x - centerX) / unit, (p.z - centerZ) / unit]); }
+            // An outer ring fills and its holes empty under the nonzero rule
+            // only when they wind against it, whatever the source's order.
+            const twice = local.reduce((sum, p, i) => { const q = local[(i + 1) % local.length]; return sum + p[0] * q[1] - p[1] * q[0]; }, 0);
+            if (index === 0 ? twice < 0 : twice > 0) local.reverse();
             rings.push(local);
         }
-        if (rings.length) polygons.push(rings);
     }
-    const faces = yield* triangulateReceiverPolygonsSteps({ polygons, limits, now, isCurrent });
+    const faces = (yield* buildGridRegionSteps({ rings, step })).triangles;
+    if (faces.length > limits.maxOutputTriangles) fail('ground-generation-capacity', 'Mapped water exceeds its triangle capacity');
     const positions = new Float32Array(faces.length * 9), normals = new Float32Array(positions.length);
     let offset = 0;
     for (const face of faces) {
         yield* step();
-        // The shared triangulator winds counterclockwise in x/z; Three's
-        // upward normal needs the opposite order. Round once, at GPU storage.
+        // The grid triangulator winds counterclockwise in x/z; Three's
+        // upward normal needs the opposite order.
         for (const p of [face[0], face[2], face[1]]) {
-            const point = [p[0], seaY, p[1]];
-            for (let axis = 0; axis < 3; axis++) {
-                positions[offset + axis] = point[axis];
-                if (Math.abs(positions[offset + axis] - point[axis]) > .001) {
-                    fail('ground-receiver-precision', 'Mapped water exceeds one millimetre of storage error');
-                }
-            }
+            positions[offset] = p[0] * unit; positions[offset + 1] = seaY; positions[offset + 2] = p[1] * unit;
             normals[offset + 1] = 1; offset += 3;
         }
         const i = offset - 9;

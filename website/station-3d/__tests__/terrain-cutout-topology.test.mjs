@@ -26,38 +26,58 @@ const layer=(operation,...rings)=>({operation,regions:rings.map(ring=>({ring}))}
 const build=(layers,options={})=>drain(createTerrainCutoutTopologySteps({layers,limits,...options}));
 const clipped=(topology,points=triangle,options={})=>drain(topology.clipTriangleSteps(...points,options));
 const cross=(a,b,c)=>(b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x);
-const area=triangles=>triangles.reduce((sum,t)=>sum+Math.abs(cross(...t))*.5,0);
+// The terrain clip returns exact pieces as rings under the nonzero rule (holes
+// wind against their outer ring); stored receivers are consistently wound
+// triangles. Both helpers read either.
+const signed=ring=>ring.reduce((sum,p,i)=>{const q=ring[(i+1)%ring.length],o=ring[0];
+    return sum+((p.x-o.x)*(q.z-o.z)-(p.z-o.z)*(q.x-o.x))*.5;},0);
+const area=rings=>Math.abs(rings.reduce((sum,ring)=>sum+signed(ring),0));
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} differs from ${b}`);
-const covers=(triangles,x,z)=>triangles.some(([a,b,c])=>{
-    const p={x,z},signs=[cross(a,b,p),cross(b,c,p),cross(c,a,p)];
-    return signs.every(s=>s>=-1e-10)||signs.every(s=>s<=1e-10);
-});
+// A point on a boundary (within 1e-9 m) counts as covered.
+const onBoundary=(rings,x,z)=>rings.some(ring=>ring.some((a,i)=>{
+    const b=ring[(i+1)%ring.length],dx=b.x-a.x,dz=b.z-a.z,t=Math.max(0,Math.min(1,((x-a.x)*dx+(z-a.z)*dz)/(dx*dx+dz*dz||1)));
+    return Math.hypot(a.x+t*dx-x,a.z+t*dz-z)<=1e-9;
+}));
+const covers=(rings,x,z)=>onBoundary(rings,x,z)||rings.reduce((winding,ring)=>{
+    for(let i=0;i<ring.length;i++) {
+        const a=ring[i],b=ring[(i+1)%ring.length],side=(b.x-a.x)*(z-a.z)-(b.z-a.z)*(x-a.x);
+        if(a.z<=z){if(b.z>z&&side>0)winding++;}else if(b.z<=z&&side<0)winding--;
+    }
+    return winding;
+},0)!==0;
+const storedFaces=geometry=>{
+    const faces=[];
+    for(let offset=0;offset<geometry.indices.length;offset+=3) {
+        faces.push([...geometry.indices.slice(offset,offset+3)].map(i=>({x:geometry.positions[i*3],z:geometry.positions[i*3+2]})));
+    }
+    return faces;
+};
 
 test('small openings and protected islands survive between the former seven test points',()=>{
     const opening=clipped(build([layer('subtract',small)]));
-    assert.equal(opening.unchanged,false);near(area(opening.triangles),18-.16);
-    assert.equal(covers(opening.triangles,1,1),false);assert.equal(covers(opening.triangles,3,1),true);
+    assert.equal(opening.unchanged,false);near(area(opening.fragments),18-.16);
+    assert.equal(covers(opening.fragments,1,1),false);assert.equal(covers(opening.fragments,3,1),true);
     const island=clipped(build([layer('subtract',big),layer('restore',small)]));
-    assert.equal(island.unchanged,false);near(area(island.triangles),.16);
-    assert.equal(covers(island.triangles,1,1),true);assert.equal(covers(island.triangles,3,1),false);
+    assert.equal(island.unchanged,false);near(area(island.fragments),.16);
+    assert.equal(covers(island.fragments,1,1),true);assert.equal(covers(island.fragments,3,1),false);
 });
 
 test('region holes preserve the island while independent later cuts still apply',()=>{
     const donut = clipped(build([{operation:'subtract',regions:[{ring:big,holeRings:[small]}]}]));
-    near(area(donut.triangles),.16);
-    assert.equal(covers(donut.triangles,1,1),true);
+    near(area(donut.fragments),.16);
+    assert.equal(covers(donut.fragments,1,1),true);
     const cut = clipped(build([{operation:'subtract',regions:[{ring:big,holeRings:[small]}]},
         layer('subtract',rect(.95,.7,1.05,1.3))]));
-    assert.equal(covers(cut.triangles,1,1),false);
+    assert.equal(covers(cut.fragments,1,1),false);
 });
 
 test('ordered restorations, later portal cuts and region clipping preserve ownership',()=>{
     const slit=rect(.95,.7,1.05,1.3);
     const result=clipped(build([layer('subtract',big),layer('restore',small),layer('subtract',slit)]));
-    near(area(result.triangles),.12);assert.equal(covers(result.triangles,1,1),false);
-    assert.equal(covers(result.triangles,.85,1),true);
+    near(area(result.fragments),.12);assert.equal(covers(result.fragments,1,1),false);
+    assert.equal(covers(result.fragments,.85,1),true);
     const constrained=clipped(build([{operation:'subtract',regions:[{ring:big,clipRings:[small]}]}]));
-    near(area(constrained.triangles),17.84);assert.equal(covers(constrained.triangles,1,1),false);
+    near(area(constrained.fragments),17.84);assert.equal(covers(constrained.fragments,1,1),false);
 });
 
 test('prepared physical receivers cut after roof restoration and keep their own holes local',()=>{
@@ -69,7 +89,7 @@ test('prepared physical receivers cut after roof restoration and keep their own 
     const result=clipped(build(query.layers));
     for(const [x,z,cut]of [[.5,.5,true],[1.2,1.2,false],[1.5,1.5,true],[.25,5.5,false]]) {
         assert.equal(query.contains(x,z),cut);
-        assert.equal(covers(result.triangles,x,z),!cut);
+        assert.equal(covers(result.fragments,x,z),!cut);
     }
     receiver.holeRings[0][0].x=-100;
     assert.equal(query.contains(1.2,1.2),false,'query owns detached boundary evidence');
@@ -79,22 +99,22 @@ test('a height-bounded opening clips the sloped source face and preserves decks 
     const points=[{x:0,y:0,z:0},{x:6,y:6,z:0},{x:0,y:0,z:6}];
     const topology=build([{operation:'subtract',regions:[{ring:big,minY:2,maxY:4}]}]);
     const result=clipped(topology,points);
-    near(area(result.triangles),12); // integral of (6-x) from x=2 to x=4 removes 6 m².
+    near(area(result.fragments),12); // integral of (6-x) from x=2 to x=4 removes 6 m².
     for(let x=.071;x<6;x+=.137)for(let z=.053;z<6;z+=.149) {
         const expected=x+z<=6+1e-10&&(x<2||x>4);
-        assert.equal(covers(result.triangles,x,z),expected,`volume coverage ${x},${z}`);
+        assert.equal(covers(result.fragments,x,z),expected,`volume coverage ${x},${z}`);
     }
     for(const offset of [-10,10])assert.deepEqual(clipped(topology,points.map(p=>({...p,y:p.y+offset}))),
-        {unchanged:true,triangles:null},'the same footprint cannot erase a different deck');
+        {unchanged:true,fragments:null},'the same footprint cannot erase a different deck');
     assert.throws(()=>clipped(topology,triangle),{code:'ground-topology-coordinate'});
     for(const bounds of [{minY:2,maxY:2},{minY:Infinity},{maxY:NaN}]) {
         assert.throws(()=>build([{operation:'subtract',regions:[{ring:big,...bounds}]}]),{code:'ground-topology-source'});
     }
     const restored=clipped(build([layer('subtract',big),
         {operation:'restore',regions:[{ring:big,minY:2,maxY:4}]}]),points);
-    near(area(restored.triangles),6);
-    assert.equal(covers(restored.triangles,3,1),true);
-    assert.equal(covers(restored.triangles,1,1),false);
+    near(area(restored.fragments),6);
+    assert.equal(covers(restored.fragments,3,1),true);
+    assert.equal(covers(restored.fragments,1,1),false);
 });
 
 test('height and polygon clips compose on the real receiver with unchanged interpolated support heights',()=>{
@@ -118,24 +138,24 @@ test('height and polygon clips compose on the real receiver with unchanged inter
 test('empty and fully restored regions return the original lattice triangle unchanged',()=>{
     for(const layers of [[],[layer('subtract',rect(50,50,60,60))],
         [layer('subtract',small),layer('restore',big)]]) {
-        assert.deepEqual(clipped(build(layers)),{unchanged:true,triangles:null});
+        assert.deepEqual(clipped(build(layers)),{unchanged:true,fragments:null});
     }
-    assert.deepEqual(clipped(build([layer('subtract',big)])),{unchanged:false,triangles:[]});
+    assert.deepEqual(clipped(build([layer('subtract',big)])),{unchanged:false,fragments:[]});
 });
 
 test('winding agrees with Canvas nonzero even when an overlapping loop has even parity',()=>{
     const double=[...small,...small];
     assert.equal(pointInRing(1,1,double),false);
     assert.equal(pointInRingNonZero(1,1,double),true);
-    const result=clipped(build([layer('subtract',double)]));near(area(result.triangles),17.84);
-    assert.equal(covers(result.triangles,1,1),false);
+    const result=clipped(build([layer('subtract',double)]));near(area(result.fragments),17.84);
+    assert.equal(covers(result.fragments,1,1),false);
 });
 
 test('a self-crossing path through the four window corners is not a full-cell cut',()=>{
     const crossed=ring([[0,0],[6,6],[6,0],[0,6]]);
-    const result=clipped(build([layer('subtract',crossed)]));near(area(result.triangles),9);
-    assert.equal(covers(result.triangles,.5,1),false);
-    assert.equal(covers(result.triangles,2,1),true);
+    const result=clipped(build([layer('subtract',crossed)]));near(area(result.fragments),9);
+    assert.equal(covers(result.fragments,.5,1),false);
+    assert.equal(covers(result.fragments,2,1),true);
 });
 
 test('normalized stars and crossing paths preserve coverage and have no collinear T-junctions',()=>{
@@ -151,10 +171,14 @@ test('normalized stars and crossing paths preserve coverage and have no collinea
         assert.equal(result.unchanged,false);
         for(let x=-11.83;x<12;x+=.71)for(let z=-11.79;z<12;z+=.73) {
             const expected=covers([points],x,z)&&!pointInRingNonZero(x,z,source);
-            assert.equal(covers(result.triangles,x,z),expected,`coverage at ${x},${z}`);
+            assert.equal(covers(result.fragments,x,z),expected,`coverage at ${x},${z}`);
         }
-        const vertices=result.triangles.flat();
-        for(const face of result.triangles)for(let edge=0;edge<3;edge++) {
+        // The stored receiver resolves every collinear junction.
+        const geometry={positions:new Float32Array(points.flatMap(p=>[p.x,0,p.z])),indices:new Uint32Array([0,1,2])};
+        const faces=storedFaces(drain(clipReceiverGeometrySteps({geometry,topology:build([layer('subtract',source)],
+            {limits:{...limits,maxOperandVertices:1024,maxIntersections:256,maxOutputTriangles:1024}}),maxVertices:4096,maxTriangles:4096})));
+        const vertices=faces.flat();
+        for(const face of faces)for(let edge=0;edge<3;edge++) {
             const a=face[edge],b=face[(edge+1)%3];
             for(const p of vertices) {
                 if((p.x===a.x&&p.z===a.z)||(p.x===b.x&&p.z===b.z))continue;
@@ -170,12 +194,12 @@ test('production query and topology consume the same immutable formation and res
     const model={getSurfaceProfiles:()=>[{innerRing:big,terrainCutoutDisabled:false,formationDressingDisabled:true}],
         getReplacementTerrainCutoutRegions:()=>[{clearRing:small}]};
     const query=buildFormationTerrainCutoutQuery({models:[model],centerX:0,centerZ:0,radiusM:20});
-    const result=clipped(build(query.layers));near(area(result.triangles),.16);
-    for(const [x,z] of [[1,1],[2,1],[.1,.1]])assert.equal(covers(result.triangles,x,z),!query.contains(x,z));
+    const result=clipped(build(query.layers));near(area(result.fragments),.16);
+    for(const [x,z] of [[1,1],[2,1],[.1,.1]])assert.equal(covers(result.fragments,x,z),!query.contains(x,z));
     assert.throws(()=>{query.layers[0].regions[0].ring[0].x=20;},TypeError);
     const double=[...small,...small];
     const loop=buildFormationTerrainCutoutQuery({models:[{getReplacementTerrainCutoutRegions:()=>[{cutoutRing:double}]}],centerX:0,centerZ:0,radiusM:20});
-    assert.equal(loop.contains(1,1),true);assert.equal(covers(clipped(build(loop.layers)).triangles,1,1),false);
+    assert.equal(loop.contains(1,1),true);assert.equal(covers(clipped(build(loop.layers)).fragments,1,1),false);
 });
 
 test('concave window clipping normalizes disconnected components before triangulation',()=>{
@@ -185,8 +209,8 @@ test('concave window clipping normalizes disconnected components before triangul
     assert.equal(exact.length,2);
     assert.deepEqual(polyclip.union([windowed.map(p=>[p.x,p.z])]),exact);
     const tri=ring([[-3,-1],[3,-1],[0,5]]),result=clipped(build([layer('subtract',u)]),tri);
-    assert.equal(covers(result.triangles,0,1),true);
-    assert.equal(covers(result.triangles,-2.5,-.5),false);
+    assert.equal(covers(result.fragments,0,1),true);
+    assert.equal(covers(result.fragments,-2.5,-.5),false);
 });
 
 test('source capture detaches coordinates and simultaneous triangle builders cannot overwrite scratch',()=>{
@@ -197,7 +221,7 @@ test('source capture detaches coordinates and simultaneous triangle builders can
     const right=topology.clipTriangleSteps(...other,{now:clock()});
     let a,b;
     do {if(!a?.done)a=left.next();if(!b?.done)b=right.next();} while(!a.done||!b.done);
-    near(area(a.value.triangles),17.84);assert.deepEqual(b.value,{unchanged:true,triangles:null});
+    near(area(a.value.fragments),17.84);assert.deepEqual(b.value,{unchanged:true,fragments:null});
 });
 
 test('rebase keeps small hole topology and boundary positions within double precision',()=>{
@@ -205,7 +229,7 @@ test('rebase keeps small hole topology and boundary positions within double prec
         const moved=small.map(p=>({x:p.x+shift,z:p.z-shift}));
         const tri=triangle.map(p=>({x:p.x+shift,z:p.z-shift}));
         const result=clipped(build([layer('subtract',moved)]),tri);
-        near(area(result.triangles),17.84);assert.equal(covers(result.triangles,shift+1,1-shift),false);
+        near(area(result.fragments),17.84);assert.equal(covers(result.fragments,shift+1,1-shift),false);
     }
 });
 
@@ -228,10 +252,10 @@ test('capacity and stale input reject candidates instead of returning partial to
 test('complex owners use indexed containment for interior cells without entering Boolean clipping',()=>{
     const owner=Array.from({length:512},(_,i)=>({x:1000*Math.cos(i*Math.PI/256),z:1000*Math.sin(i*Math.PI/256)}));
     const topology=build([layer('subtract',owner)],{limits:{...limits,maxOperandVertices:3}});
-    assert.deepEqual(clipped(topology),{unchanged:false,triangles:[]});
+    assert.deepEqual(clipped(topology),{unchanged:false,fragments:[]});
     const cancelled=[...owner,...owner.slice().reverse()];
     assert.deepEqual(clipped(build([layer('subtract',cancelled)],{limits:{...limits,maxOperandVertices:3}})),
-        {unchanged:true,triangles:null});
+        {unchanged:true,fragments:null});
 });
 
 function receiver() {
@@ -310,26 +334,27 @@ test('terrain output transfers only used bytes as bounded buffers grow through m
         maxVertices:geometry.positions.length/3-1,maxTriangles:geometry.indices.length/3})),{code:'ground-topology-capacity'});
 });
 
-test('a coast collar triangle with a double-precision storage origin settles in the four passes',()=>{
+test('the Split port collar triangle is cut and stored on its receiver grid',()=>{
     // The bounded counterexample the coordinator kept from Split's ferry port
     // (2026-09-16): a Float32-vertex collar triangle at the shore, a 2.6 m
     // stadium cut by a 0.59 m `steps` way (OSM 1303175757), and a storage
-    // origin whose offset carries bits below the Boolean lattice. Rounding
-    // and union alternated for ever and the port's ground was rejected on
-    // every generation.
+    // origin whose offset carries bits below the Boolean lattice. The old
+    // round/union loop alternated for ever and rejected the port's ground.
     const d=JSON.parse(readFileSync(new URL('./fixtures/split-port-collar-storage.json',import.meta.url),'utf8'));
     const hole=d.retained[0][1].map(([x,z])=>({x:x+d.originX,z:z+d.originZ}));
     const wide={...limits,maxOperandVertices:4096,maxIntersections:256,maxOutputTriangles:1024};
-    const [a,b,c]=d.triangle;
-    const clip=storageOrigin=>drain(drain(createTerrainCutoutTopologySteps({layers:[layer('subtract',hole)],limits:wide}))
-        .clipTriangleSteps(a,b,c,{storageOrigin}));
-    const stored=clip(d.storageOrigin);
-    assert.equal(stored.unchanged,false);
-    assert.ok(stored.triangles.length>=30,`the stadium is cut out of the collar (${stored.triangles.length} triangles)`);
-    assert.equal(covers(stored.triangles,d.originX+2.6,d.originZ+2.7),false,'inside the steps');
-    assert.equal(covers(stored.triangles,d.originX+1.2,d.originZ+2.7),true,'collar beside them');
-    // The same clip at an exact offset is the reference; storage rounding must not change coverage.
-    near(area(stored.triangles),area(clip({x:d.originX,z:d.originZ}).triangles));
+    const topology=drain(createTerrainCutoutTopologySteps({layers:[layer('subtract',hole)],limits:wide}));
+    const o=d.storageOrigin;
+    const geometry={positions:new Float32Array(d.triangle.flatMap(p=>[p.x-o.x,p.y,p.z-o.z])),indices:new Uint32Array([0,1,2])};
+    const receiver=drain(clipReceiverGeometrySteps({geometry,topology,originX:o.x,originZ:o.z,maxVertices:4096,maxTriangles:4096}));
+    const faces=storedFaces(receiver);
+    assert.ok(faces.length>=30,`the stadium is cut out of the collar (${faces.length} triangles)`);
+    assert.equal(covers(faces,d.originX+2.6-o.x,d.originZ+2.7-o.z),false,'inside the steps');
+    assert.equal(covers(faces,d.originX+1.2-o.x,d.originZ+2.7-o.z),true,'collar beside them');
+    // The exact pieces are the reference; the grid moves the boundary by at
+    // most half a grid unit (2^-15 m here) along its ~50 m length.
+    const exact=area(drain(topology.clipTriangleSteps(...d.triangle)).fragments);
+    assert.ok(Math.abs(area(faces)-exact)<50*2**-15,`${area(faces)} vs ${exact}`);
 });
 
 test('a sub-tolerance opening is discarded as a sliver and local origins preserve precision',()=>{
@@ -347,39 +372,26 @@ test('a sub-tolerance opening is discarded as a sliver and local origins preserv
     for(let i=0;i<local.positions.length;i++)assert.ok(Math.abs(local.positions[i]-nearOrigin.positions[i])<1e-6);
 });
 
-test('an operand touching only the receiver boundary may collapse in its storage halo',()=>{
+test('an operand touching only the receiver boundary removes nothing',()=>{
     // Captured at Kambelovac: the source triangle reaches the tile at one
-    // boundary point. The 1 mm halo sees a microscopic sliver, but the actual
-    // receiver has zero overlap area and therefore no opening to preserve.
+    // boundary point. The receiver has zero overlap area with it.
     const source=ring([[1599.9510498046875,1198.8798828125],[1600,1600],
         [1600,1198.821533203125]]);
     const topology=build([layer('subtract',source)]);
-    const bounds={minX:1200,minZ:1600,maxX:1600,maxZ:2000};
-    const stored=drain(topology.prepareReceiverStorageSteps({bounds,storageOrigin:{x:1200,z:1600}}));
-    const result=drain(stored.clipTriangleSteps(
-        {x:1200,y:0,z:1600},{x:1200,y:0,z:2000},{x:1600,y:0,z:1600},
-        {storageOrigin:{x:1200,z:1600}},
-    ));
-    assert.deepEqual(result,{unchanged:true,triangles:null});
+    const geometry={positions:new Float32Array([0,0,0, 0,0,400, 400,0,0]),indices:new Uint32Array([0,1,2])};
+    const receiver=drain(clipReceiverGeometrySteps({geometry,topology,originX:1200,originZ:1600,maxVertices:64,maxTriangles:64}));
+    assert.equal(area(storedFaces(receiver)),80000);
 });
 
-test('the last allowed storage normalization may finish the boundary without a fifth repair',()=>{
+test('almost parallel road edges in the real Split cell are stored with upward faces',()=>{
     // Reduced from the real Split cell: several almost parallel road edges
-    // become touching components after storage rounding. Operation four
-    // already produces exact Float32 vertices; the former guard rejected it
-    // before checking that result.
+    // became touching components after the old storage rounding, which then
+    // needed a fifth repair pass. On the receiver grid there are no passes.
     const fixture=JSON.parse(readFileSync(new URL('./fixtures/terrain-storage-last-pass.json',import.meta.url),'utf8'));
     const topology=build(fixture.layers,{limits:{...limits,maxOperandVertices:512,maxIntersections:256,maxOutputTriangles:512}});
     const {triangle,storageOrigin}=fixture;
-    const result=drain(topology.clipTriangleSteps(...triangle,{storageOrigin}));
-    assert.ok(result.triangles.length>0);
-    for(const face of result.triangles) {
-        assert.ok(cross(...face)>0,'normalization preserves nonzero consistently wound faces');
-        for(const p of face) {
-            assert.equal(Math.fround(p.x-storageOrigin.x)+storageOrigin.x,p.x);
-            assert.equal(Math.fround(p.z-storageOrigin.z)+storageOrigin.z,p.z);
-        }
-    }
+    const exact=area(drain(topology.clipTriangleSteps(...triangle)).fragments);
+    assert.ok(exact>0);
     const geometry={positions:new Float32Array(triangle.flatMap(p=>[p.x-storageOrigin.x,p.y,p.z-storageOrigin.z])),
         indices:new Uint32Array([0,1,2])};
     const clipped=drain(clipReceiverGeometrySteps({geometry,topology,originX:storageOrigin.x,originZ:storageOrigin.z,
@@ -388,6 +400,7 @@ test('the last allowed storage normalization may finish the boundary without a f
         const face=Array.from(clipped.indices.subarray(i,i+3),n=>({x:clipped.positions[n*3],z:clipped.positions[n*3+2]}));
         assert.ok(cross(...face)<0,'actual stored receiver faces remain upward');
     }
+    assert.ok(Math.abs(area(storedFaces(clipped))-exact)<1e-3);
 });
 
 test('receiver triangulates rounded boundaries without collapsed ears or lost openings',()=>{
@@ -410,22 +423,6 @@ test('receiver triangulates rounded boundaries without collapsed ears or lost op
         assert.equal(covers(faces,1.3,1),true);
         assert.ok(Math.abs(area(faces)-(36-.16))<1e-6,'no overlapping or missing receiver area');
     }
-});
-
-test('the production boundary validator rejects equal-area overlapping triangles',()=>{
-    // Exercise the actual validator with deliberately corrupt triangulator
-    // output. Two copies of half the square have the right total area but
-    // cover the wrong ground; deleting boundary cancellation makes this fail.
-    const source=readFileSync(new URL('../core/terrain-cutout-topology.js',import.meta.url),'utf8');
-    const prefix=source.slice(0,source.indexOf('\nfunction* checkOperandsSteps'))
-        .replace(/^import .*;\n/gm,'');
-    const validate=runInNewContext(`${prefix}\ntriangulatePolygonSteps`,{
-        earcut:()=>[0,1,2,0,1,2],
-        orient2d,
-    });
-    const polygon=[[[0,0],[6,0],[6,6],[0,6],[0,0]]];
-    assert.equal(2*Math.abs(cross(...ring([[0,0],[6,0],[6,6]])))/2,36);
-    assert.throws(()=>drain(validate(polygon,{*step(){}},limits)),{code:'ground-topology-triangulation'});
 });
 
 test('support copies only requested source cells and distinguishes fully cut from missing coverage',()=>{
@@ -460,15 +457,13 @@ test('support copies only requested source cells and distinguishes fully cut fro
     assert.throws(()=>steps.next(),{code:'terrain-support-stale'});
 });
 
-test('a declared overlapping sheet keeps distinct heights at a shared cut point; a manifold receiver names the seam',()=>{
+test('two sheets over the same plan area are cut independently, each at its own height',()=>{
     // Two faces over the same plan area at different heights, both crossed by
-    // one cut edge: what the coast collar's extended quads do at a bend.
+    // one cut edge: what the coast collar's extended quads do at a bend. They
+    // share no source edge, so nothing ties their boundary points together.
     const geometry={positions:new Float32Array([0,0,0,10,0,0,0,0,10, 0,1,0,10,1,0,0,1,10]),indices:new Uint32Array([0,2,1,3,5,4])};
     const topology=build([layer('subtract',rect(2,-1,4,11))]);
-    assert.throws(()=>drain(clipReceiverGeometrySteps({geometry,topology,maxVertices:256,maxTriangles:256})),
-        error=>error.code==='ground-topology-seam'&&Number.isFinite(error.details?.x)&&Number.isFinite(error.details?.z)
-            &&Math.abs(error.details.existingY-error.details.y)>.5&&/ at -?[\d.]+,-?[\d.]+$/.test(error.message));
-    const result=drain(clipReceiverGeometrySteps({geometry,topology,maxVertices:256,maxTriangles:256,overlappingFaces:true}));
+    const result=drain(clipReceiverGeometrySteps({geometry,topology,maxVertices:256,maxTriangles:256}));
     const heights=new Set();for(let i=1;i<result.positions.length;i+=3)heights.add(result.positions[i]);
     assert.deepEqual([...heights].sort(),[0,1],'both sheets keep their own boundary vertices');
     assert.equal(result.topology.changedTriangles,2);

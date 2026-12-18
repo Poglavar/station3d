@@ -10,8 +10,9 @@ import { SURFACE_CLASS } from '../core/surface-hierarchy.js';
 const run = steps => { for (;;) { const n = steps.next(); if (n.done) return n.value; } };
 const claim = { surfaceClass: SURFACE_CLASS.TERRAIN };
 const triangle = [{ x: -2, y: 0, z: -2 }, { x: 2, y: 0, z: -2 }, { x: 0, y: 0, z: 2 }];
-const area = faces => faces.reduce((sum, [a, b, c]) => sum
-    + Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)) / 2, 0);
+// Plan area of convex faces: triangles or exact opening fragments.
+const area = faces => faces.reduce((sum, [a, ...rest]) => sum + rest.slice(1).reduce((total, c, i) => total
+    + Math.abs((rest[i].x - a.x) * (c.z - a.z) - (rest[i].z - a.z) * (c.x - a.x)) / 2, 0), 0);
 function fixture() {
     const slot = createPublishedGroundReadSlot(), registry = createSurfacePublicationRegistry(), inputs = [];
     let generation = 0;
@@ -42,7 +43,7 @@ function fixture() {
         for (const source of inputs) { source.read.release(); assert.equal(source.owners(), 0, 'every input owner was released'); }
     } };
 }
-const clippedArea = read => area(run(read.openings.topologyForClaim(claim).clipTriangleSteps(...triangle)).triangles);
+const clippedArea = read => area(run(read.openings.topologyForClaim(claim).clipTriangleSteps(...triangle)).fragments);
 
 test('registry preflight transfers immutable opening and terrain reads beyond preparation guards', () => {
     const f = fixture(); let sourceLive = true, poison = false;

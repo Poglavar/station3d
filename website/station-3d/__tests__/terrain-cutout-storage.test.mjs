@@ -1,7 +1,10 @@
+// Terrain cuts too thin for the receiver's Float32 grid: they store as
+// nothing, never as a failed generation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createTerrainCutoutTopologySteps } from '../core/terrain-cutout-topology.js';
+import { clipReceiverGeometrySteps } from '../core/terrain-receiver-topology.js';
 
 const limits = Object.freeze({
     maxSources: 16,
@@ -19,7 +22,9 @@ function complete(generator) {
     return step.value;
 }
 
-test('receiver storage discards an unrepresentable densified-edge sliver', () => {
+test('a densified-edge sliver leaves the receiver whole', () => {
+    // Three almost collinear points of a densified road edge (captured
+    // 2026-09): its area is far below one grid cell of a 400 m tile.
     const ring = [
         { x: 2678.1632784448675, z: 1695.30124944512 },
         { x: 2676.922174318891, z: 1692.4546918279325 },
@@ -30,18 +35,15 @@ test('receiver storage discards an unrepresentable densified-edge sliver', () =>
         limits,
         now: () => 0,
     }));
-    const stored = complete(topology.prepareReceiverStorageSteps({
-        bounds: { minX: 2400, minZ: 1600, maxX: 2800, maxZ: 2000 },
-        storageOrigin: { x: 2400, z: 1600 },
-        now: () => 0,
-    }));
-    const result = complete(stored.clipTriangleSteps(
-        { x: 2670, y: 0, z: 1685 },
-        { x: 2685, y: 0, z: 1685 },
-        { x: 2677.5, y: 0, z: 1705 },
-        { storageOrigin: { x: 2400, z: 1600 }, now: () => 0 },
-    ));
-
-    assert.equal(result.unchanged, true);
-    assert.equal(result.triangles, null);
+    const geometry = { positions: new Float32Array([270, 0, 85, 285, 0, 85, 277.5, 0, 105]), indices: new Uint32Array([0, 2, 1]) };
+    const result = complete(clipReceiverGeometrySteps({ geometry, topology, originX: 2400, originZ: 1600,
+        maxVertices: 64, maxTriangles: 64, now: () => 0 }));
+    let area = 0;
+    for (let i = 0; i < result.indices.length; i += 3) {
+        const [a, b, c] = Array.from(result.indices.subarray(i, i + 3), n => [result.positions[n * 3], result.positions[n * 3 + 2]]);
+        const twice = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        assert.ok(twice < 0, 'every stored face faces upward');
+        area -= twice / 2;
+    }
+    assert.ok(Math.abs(area - 150) < 1e-6, `the receiver keeps its ${area} m²`);
 });

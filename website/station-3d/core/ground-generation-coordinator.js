@@ -72,6 +72,15 @@ function preparationTiming(item) {
             .map(row => Object.freeze({ ...row }))) });
 }
 
+// Why a world cannot open: a deterministic ground failure (or a capacity it
+// cannot fit in) with nothing published yet. A failure after a publication
+// keeps that publication and is not one.
+export function groundBootstrapFailure(snapshot) {
+    if (snapshot.published > 0 || !(snapshot.failureBlocked || snapshot.capacityBlocked)) return null;
+    return Object.freeze({ code: snapshot.lastError?.code || 'ground-generation-failed',
+        message: snapshot.lastError?.message || '' });
+}
+
 export function createGroundGenerationCoordinator({ queue, repeat, defer, wait = defer, registry, boundary,
     prepareSteps, admit = () => ({}), isCurrent = () => true, now = () => performance.now(), retryMs = 500,
     maxChanges = 4096, windowMoveM = 0, priorityFamilies = [], preemptForPriority = false,

@@ -1,5 +1,7 @@
 // Clip detached civil meshes before publication. Local transforms and material
 // attributes survive; affected instance batches remain one draw, with exact faces.
+// Instances are moved into the batch frame before they are cut, so the cut is
+// stored on that frame's grid and nothing converts it afterwards.
 import * as THREE from 'three';
 import { clipReceiverOpeningsSteps } from './receiver-opening-geometry.js';
 import { createGeometryBatcher } from './geometry-batch.js';
@@ -51,53 +53,29 @@ export function* clipReceiverMeshOpeningsSteps({ mesh, worldMatrix, openingRead,
         if (!Number.isFinite(transform.determinant()) || transform.determinant() === 0) {
             throw new TypeError('Civil receiver transform is singular');
         }
-        const clipped = yield* clipReceiverOpeningsSteps({ geometry: source, openingRead,
+        const geometry = mesh.isInstancedMesh ? yield* batchFrameSourceSteps(source, instance, { now, check }) : source;
+        const clipped = yield* clipReceiverOpeningsSteps({ geometry, openingRead,
             claim: mesh.userData.surfaceClaim ?? mesh.material.userData.surfaceClaim,
-            worldMatrix: transform.elements, maxVertices, maxTriangles, now, isCurrent });
+            worldMatrix: (mesh.isInstancedMesh ? worldMatrix : transform).elements, maxVertices, maxTriangles, now, isCurrent });
         changed ||= (clipped.topology?.changedTriangles ?? 0) > 0;
         vertices += clipped.positions.length / 3;
         triangles += (clipped.indices?.length ?? clipped.positions.length / 3) / 3;
         for (const [name] of Object.values(ATTRIBUTES)) bytes += clipped[name]?.byteLength ?? 0;
         bytes += clipped.indices?.byteLength ?? 0;
         if (vertices > maxVertices || triangles > maxTriangles || bytes > maxGeometryBytes) fail('Clipped civil receiver capacity exceeded');
-        pieces.push({ geometry: clipped, instance });
+        pieces.push(clipped);
         yield { phase: 'receiver-mesh-opening-instance' }; check();
     }
     if (!changed) return mesh;
-    let output = pieces[0]?.geometry;
+    let output = pieces[0];
     if (mesh.isInstancedMesh) {
         const batch = createGeometryBatcher();
         let assembly = null;
         try {
-            for (const { geometry, instance } of pieces) {
-                const attributes = {}, normalMatrix = new THREE.Matrix3().getNormalMatrix(instance);
-                let deadline = now() + .5;
-                for (const [name, [key, size]] of Object.entries(ATTRIBUTES)) if (geometry[key]) {
-                    if (name !== 'position' && name !== 'normal') { attributes[name] = geometry[key]; continue; }
-                    const input = geometry[key], values = new Float32Array(input.length), point = new THREE.Vector3();
-                    for (let offset = 0; offset < input.length; offset += size) {
-                        if (now() >= deadline) { yield { phase: 'receiver-mesh-opening-transform' }; check(); deadline = now() + .5; }
-                        point.fromArray(input, offset);
-                        if (name === 'position') point.applyMatrix4(instance); else point.applyNormalMatrix(normalMatrix);
-                        point.toArray(values, offset);
-                        if (name === 'position' && Math.max(Math.abs(values[offset] - point.x), Math.abs(values[offset + 1] - point.y),
-                            Math.abs(values[offset + 2] - point.z)) > .001) {
-                            throw Object.assign(new Error('Civil instance storage exceeds one millimetre'), { code: 'ground-receiver-precision' });
-                        }
-                    }
-                    attributes[name] = values;
-                }
-                let index = geometry.indices;
-                if (instance.determinant() < 0) {
-                    index = new Uint32Array(index ?? attributes.position.length / 3);
-                    for (let offset = 0; offset < index.length; offset += 3) {
-                        if (now() >= deadline) { yield { phase: 'receiver-mesh-opening-indices' }; check(); deadline = now() + .5; }
-                        index[offset] = geometry.indices?.[offset] ?? offset;
-                        index[offset + 1] = geometry.indices?.[offset + 2] ?? offset + 2;
-                        index[offset + 2] = geometry.indices?.[offset + 1] ?? offset + 1;
-                    }
-                }
-                batch.addPart('receiver', 'instances', { attributes, ...(index ? { index } : {}) });
+            for (const geometry of pieces) {
+                const attributes = {};
+                for (const [name, [key]] of Object.entries(ATTRIBUTES)) if (geometry[key]) attributes[name] = geometry[key];
+                batch.addPart('receiver', 'instances', { attributes, ...(geometry.indices ? { index: geometry.indices } : {}) });
             }
             assembly = batch.beginAssembly('receiver', { now, valuesPerStage: 4096, partsPerStage: 1,
                 admitBytes(total) { if (total > maxGeometryBytes) fail('Civil instance assembly capacity exceeded'); return true; } });
@@ -127,4 +105,37 @@ export function* clipReceiverMeshOpeningsSteps({ mesh, worldMatrix, openingRead,
     // supply physical support; callers must migrate that family atomically.
     delete result.userData.walkColliderBoxes;
     return result;
+}
+
+// One instance's source in the batch frame: positions and normals transformed
+// once, winding kept for a mirroring instance. This is the receiver's source,
+// before any topology is decided on it.
+function* batchFrameSourceSteps(source, instance, { now, check }) {
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(instance), output = { ...source };
+    let deadline = now() + .5;
+    for (const [name, [key, size]] of Object.entries(ATTRIBUTES)) if (source[key] && (name === 'position' || name === 'normal')) {
+        const input = source[key], values = new Float32Array(input.length), point = new THREE.Vector3();
+        for (let offset = 0; offset < input.length; offset += size) {
+            if (now() >= deadline) { yield { phase: 'receiver-mesh-opening-transform' }; check(); deadline = now() + .5; }
+            point.fromArray(input, offset);
+            if (name === 'position') point.applyMatrix4(instance); else point.applyNormalMatrix(normalMatrix);
+            point.toArray(values, offset);
+            if (name === 'position' && Math.max(Math.abs(values[offset] - point.x), Math.abs(values[offset + 1] - point.y),
+                Math.abs(values[offset + 2] - point.z)) > .001) {
+                throw Object.assign(new Error('Civil instance storage exceeds one millimetre'), { code: 'ground-receiver-precision' });
+            }
+        }
+        output[key] = values;
+    }
+    if (instance.determinant() < 0) {
+        const count = source.indices?.length ?? source.positions.length / 3, index = new Uint32Array(count);
+        for (let offset = 0; offset < count; offset += 3) {
+            if (now() >= deadline) { yield { phase: 'receiver-mesh-opening-indices' }; check(); deadline = now() + .5; }
+            index[offset] = source.indices?.[offset] ?? offset;
+            index[offset + 1] = source.indices?.[offset + 2] ?? offset + 2;
+            index[offset + 2] = source.indices?.[offset + 1] ?? offset + 1;
+        }
+        output.indices = index;
+    }
+    return output;
 }

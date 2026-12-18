@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGroundGenerationCoordinator, preparationPhaseKey } from '../core/ground-generation-coordinator.js';
+import { createGroundGenerationCoordinator, groundBootstrapFailure, preparationPhaseKey } from '../core/ground-generation-coordinator.js';
 import { createSurfacePublicationRegistry } from '../core/surface-publication-registry.js';
 import { createGroundPublicationBoundary } from '../core/ground-publication-boundary.js';
 import { GROUND_PRIORITY_COMPANIONS } from '../core/ground-generation-scope.js';
@@ -610,4 +610,32 @@ test('preparation phase keys drop counters, tile keys and ids so the timing tabl
         ['', 'prepare'],
         [null, 'prepare'],
     ]) assert.equal(preparationPhaseKey(label), key, JSON.stringify(label));
+});
+
+test('a failed first generation cannot open the world; a later failure keeps the published one', async t => {
+    // Proposal 42, 2026-12-18: every generation failed on one road receiver
+    // and the cab waited for its 120 s timeout before opening without ground.
+    const failure = () => Object.assign(new Error('collapsed face'), { code: 'compiler-failed', details: { code: 'ground-topology-precision' } });
+    const seen = [];
+    let h;
+    h = harness(t, { onError: () => seen.push(groundBootstrapFailure(h.coordinator.snapshot())), prepareSteps: function* () { throw failure(); } });
+    h.coordinator.invalidate('bootstrap'); h.coordinator.onFrame({}); h.pump();
+    assert.equal(seen.length, 1, 'the failure is reported as it happens');
+    assert.equal(seen[0].code, 'ground-topology-precision');
+    assert.equal(h.coordinator.snapshot().published, 0);
+
+    let fail = false, later = [], k;
+    k = harness(t, { onError: () => later.push(groundBootstrapFailure(k.coordinator.snapshot())), prepareSteps: function* ({ generation }) {
+        if (fail) throw failure();
+        const ticket = k.registry.begin({ key: 'ground', generation });
+        return { entries: [{ ticket, clear: true, commit: () => true, rollback: () => {}, discard: () => {} }],
+            isCurrent: () => true, finalize: () => true, discard: () => {} };
+    } });
+    k.coordinator.invalidate('bootstrap'); k.coordinator.onFrame({}); k.pump(); k.boundary.publishReady();
+    await Promise.resolve();
+    assert.equal(k.coordinator.snapshot().published, 1);
+    fail = true; k.coordinator.invalidate('roads', { keys: ['portal'] }); k.coordinator.onFrame({}); k.pump();
+    assert.equal(k.coordinator.snapshot().failureBlocked, true);
+    assert.deepEqual(later, [null], 'a published world stays open');
+    assert.equal(k.coordinator.snapshot().lastPublication.generation, 1, 'and keeps its coherent generation');
 });

@@ -61,6 +61,9 @@ export function* prepareFixedSurfacePublicationSteps({
                 const descriptor = RAPIER.ColliderDesc.trimesh(mesh.vertices, mesh.indices)
                     .setFriction(mesh.friction)
                     .setCollisionGroups(mesh.collisionGroups);
+                // A producer may keep vertices in their own exact frame and
+                // place the whole collider instead of rounding every vertex.
+                if (mesh.translation) descriptor.setTranslation(mesh.translation.x, mesh.translation.y, mesh.translation.z);
                 const collider = world.createCollider(descriptor, body);
                 colliders.push(collider);
                 // Rapier can enable a newly attached collider after its

@@ -295,7 +295,8 @@ export function getWorldLoadComponents() {
 }
 
 // Register a callback for when the world is ready. Fires immediately if we are
-// not (or no longer) building. Receives the reason: 'ready' | 'timeout' | 'forced'.
+// not (or no longer) building. Receives the reason: 'ready' | 'timeout' | 'forced'
+// | 'failed' (a required part of the world can never be built from these inputs).
 export function onWorldReady(callback) {
     if (typeof callback !== 'function') return;
     if (!building) { callback('immediate'); return; }
@@ -473,6 +474,14 @@ export function tickWorldReady() {
 // Abandon the hold immediately (cab closed, or an explicit skip).
 export function forceWorldReady() {
     if (building) finish('forced');
+}
+
+// End the build at once as failed, naming why: waiting out the stall timer
+// cannot help a deterministic failure, and it reads as a hang.
+export function failWorldBuild(key, detail) {
+    if (!building) return;
+    setWorldBuildBlocker(key, detail);
+    finish('failed');
 }
 
 function check() {
