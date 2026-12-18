@@ -4684,7 +4684,7 @@ function cabStep() {
             });
         }
     }
-    if (cabState.buildingInterior) updateBuildingInterior(cabState);
+    if (cabState.buildingInterior) updateBuildingInterior(cabState, dt);
     const worldInteraction = nearbyWorldInteraction(cabState);
     const gtaInteraction = worldInteraction ? { key: 'world.interactPrompt', label: t(worldInteraction.nameKey), vehicleId: worldInteraction.id } : hasEnterableVehicleCapability(cabState.sessionCapabilities)
         ? getUnifiedGtaInteraction(cabState, local)
@@ -7722,7 +7722,7 @@ function nearbyWorldInteraction(cab) {
     if (cab.buildingInterior) return null;
     const door = nearestBuildingDoor(p.x, p.z);
     return door
-        ? { id: `building:${door.objectId}`, objectId: door.objectId, kind: 'enter', nameKey: 'world.enterBuilding' }
+        ? { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, kind: 'enter', nameKey: 'world.enterBuilding' }
         : null;
 }
 
@@ -7739,19 +7739,37 @@ function nearestBuildingDoor(x, z) {
     return nearest;
 }
 
-// Enter a building by its door: the module that builds its empty interior
-// loads now, on the first entry, never for a player who walks past.
-async function enterBuildingInterior(cab, objectId) {
-    const interiors = await import('../world/building-interiors.js');
-    if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) return;
-    const interior = interiors.enterBuilding(objectId);
+// Enter a building by its door: the module that builds its interior loads
+// now, on the first entry, never for a player who walks past. The door takes
+// as long to open as the world provider takes to answer with the plans.
+async function enterBuildingInterior(cab, objectId, doorX, doorZ) {
+    if (cab.enteringBuilding) return;
+    cab.enteringBuilding = true;
+    showCabToast(t('world.openingDoor'), 2600);
+    let interior;
+    try {
+        const interiors = await import('../world/building-interiors.js');
+        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) return;
+        cab.leaveBuildingInterior = interiors.leaveBuilding;
+        const anchorLon = cab.anchorLon, anchorLat = cab.anchorLat;
+        const door = Number.isFinite(doorX) && Number.isFinite(doorZ)
+            ? { x: doorX, z: doorZ, ...localToGeo(doorX, doorZ, anchorLon, anchorLat) }
+            : null;
+        interior = await interiors.enterBuilding(objectId, { door, toScene: (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat) });
+        // The player may have left the walk, or the session, while the door opened.
+        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
+            if (interior && !interior.error) interiors.leaveBuilding();
+            return;
+        }
+    } finally {
+        cab.enteringBuilding = false;
+    }
     if (!interior || interior.error) {
         console.warn(`[${new Date().toISOString()}] [building-interior] ${objectId} cannot be entered: ${interior?.error || 'unknown'}`);
         showCabToast(t('world.enterFailed'), 2600);
         return;
     }
     cab.buildingInterior = interior;
-    cab.leaveBuildingInterior = interiors.leaveBuilding;
     const w = cab.walkMode;
     const { spawn } = interior;
     const geo = localToGeo(spawn.x, spawn.z, cab.anchorLon, cab.anchorLat);
@@ -7765,12 +7783,16 @@ async function enterBuildingInterior(cab, objectId) {
     showCabToast(t('world.enteredBuilding'), 2600);
 }
 
-// Leaves the entered building once the walker is out of its door (or no
-// longer on foot): the shell goes and the outside comes back.
-function updateBuildingInterior(cab) {
+// While inside: the interior's own frame work (its doors, its next storey),
+// and leaving once the walker is out of its door (or no longer on foot), when
+// the inside goes and the outside comes back.
+function updateBuildingInterior(cab, dt) {
     const w = cab.walkMode;
     const p = w && geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
-    if (p && !cab.buildingInterior.hasLeft(p.x, p.z)) return;
+    if (p && !cab.buildingInterior.hasLeft(p.x, p.z)) {
+        cab.buildingInterior.update(p.x, w.y, p.z, dt);
+        return;
+    }
     leaveBuildingInterior(cab);
 }
 
@@ -7812,7 +7834,7 @@ function interactWithWorld(cab) {
             },
         })) });
     } else if (target.kind === 'enter') {
-        enterBuildingInterior(cab, target.objectId).catch((error) => {
+        enterBuildingInterior(cab, target.objectId, target.doorX, target.doorZ).catch((error) => {
             console.error('[building-interior] entering failed', error);
             showCabToast(t('world.enterFailed'), 2600);
         });

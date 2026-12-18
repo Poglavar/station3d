@@ -52,6 +52,7 @@
     "__tests__/building-ground-rebuild.test.mjs",
     "__tests__/building-interior-exterior.test.mjs",
     "__tests__/building-lazy-facade.test.mjs",
+    "__tests__/building-interior-plan.test.mjs",
     "__tests__/building-shell.test.mjs",
     "__tests__/building-lod-registry.test.mjs",
     "__tests__/building-normal-readback.test.mjs",
