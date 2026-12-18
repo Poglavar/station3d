@@ -5,6 +5,7 @@
 import { escapeHtml } from '../core/text.js';
 import { t, onLangChange, getLang, toggleLang } from '../core/i18n.js';
 import { getSessionHost } from '../core/session-host.js';
+import { dropLoadingCurtain, raiseLoadingCurtain } from './loading-curtain.js';
 
 export let modalEl = null;
 export let containerEl = null;
@@ -143,6 +144,18 @@ function askToLeaveSession() {
     // close-button click into an immediate exit.
     exitConfirmNoEl.focus();
     return exitConfirmPromise;
+}
+
+// A failed world has no running simulation to confirm leaving. Use the same
+// host callback as the modal's close gesture, while the session still exists.
+export function showWorldBuildFailure() {
+    raiseLoadingCurtain({
+        label: t('loading.failed'), cancelLabel: t('loading.close'),
+        onCancel() {
+            dropLoadingCurtain();
+            onCloseRequested?.();
+        },
+    });
 }
 
 async function requestModalClose() {

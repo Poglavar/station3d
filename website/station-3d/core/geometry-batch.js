@@ -278,6 +278,8 @@ export function createGeometryBatcher() {
                         start,
                         count: end - start,
                     };
+                    const objectId = owner.parts[0].ownerObjectId;
+                    if (objectId != null) range.ownerObjectId = objectId;
                     if (ownerBox) {
                         const finiteOwnerBox = Object.values(ownerBox).every(Number.isFinite)
                             ? ownerBox : null;
@@ -498,7 +500,8 @@ export function createGeometryBatcher() {
     }
 
     return {
-        // part: { attributes: {position, uv?, normal?, color?}, index?, entity?, surfaceClaim? }
+        // part: { attributes: {position, uv?, normal?, color?}, index?, entity?, ownerObjectId?, surfaceClaim? }
+        // All parts of one owner share its optional object id, independent of picking.
         // Arrays may be typed arrays or plain arrays; they are copied into the
         // merged output at assemble time, not now, so the caller may hand over
         // a geometry's live attribute arrays without cloning.

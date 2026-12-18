@@ -61,6 +61,7 @@
     "ci": "npm test && npm run build:station3d && npm run assets:audit && npm run test:package",
     "build:station3d": "node tools/build-station3d.mjs",
     "test": "node tools/run-engine-tests.mjs",
+    "test:manifest": "node tools/run-engine-tests.mjs --check-manifest",
     "test:unit": "node tools/run-engine-tests.mjs",
     "test:package": "node tools/verify-package.mjs",
     "assets:audit": "node tools/audit-assets.mjs",

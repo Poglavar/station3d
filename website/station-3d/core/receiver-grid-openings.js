@@ -40,6 +40,9 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
 
     // 1. Exact clipping of every face, in world metres, before anything moves.
     const clips = new Array(faceCount).fill(null);
+    // Signed one-based dominant axis. Zero marks an already degenerate source
+    // face. Even an uncut face can move when another face requires the grid.
+    const projection = new Int8Array(faceCount);
     let changedTriangles = 0, degenerateSourceTriangles = 0, edgeOnlyFragments = 0;
     for (let face = 0; face < faceCount; face++) {
         yield* budget('ground-topology-source-triangles');
@@ -49,10 +52,14 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
         if (![a, b, c].every(p => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))) {
             fail('ground-topology-coordinate', 'Terrain source triangle lacks evidence');
         }
-        const normal = crossV(sub(ids.map(local)[1], local(ids[0])), sub(local(ids[2]), local(ids[0])));
+        const [p, q, r] = ids.map(local);
+        const normal = crossV(sub(q, p), sub(r, p));
         // Refined source rings can contain coincident-vertex faces. They draw
         // no area but retain indexed connectivity; keep their source indices.
         if (normal.every(value => value === 0)) { degenerateSourceTriangles++; continue; }
+        const drop = [0, 1, 2].reduce((best, k) => Math.abs(normal[k]) > Math.abs(normal[best]) ? k : best, 0);
+        // The XZ projection reverses the sign of the Y normal.
+        projection[face] = (drop + 1) * Math.sign(normal[drop]) * (drop === 1 ? -1 : 1);
         const clipped = yield* topology.clipTriangleSteps(a, b, c, { now, isCurrent });
         if (clipped.unchanged) continue;
         changedTriangles++;
@@ -175,8 +182,8 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
         for (const face of pending) {
             const ids = faceIds(face), corners = ids.map(local);
             const normal = clips[face]?.normal ?? crossV(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-            if (normal.every(value => value === 0)) continue;
-            const drop = [0, 1, 2].reduce((best, k) => Math.abs(normal[k]) > Math.abs(normal[best]) ? k : best, 0);
+            if (!projection[face]) continue;
+            const drop = Math.abs(projection[face]) - 1;
             const [u, v] = AXES[drop];
             const plane = g => g === null ? null : [g[u], g[v]];
             // Every stored 3D point this face knows, by its projected pixel.
@@ -367,15 +374,16 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
     // Exact acceptance on the stored values: every written face keeps its
     // source face's orientation in that face's dominant projection.
     for (let face = 0; face < faceCount; face++) {
-        const entry = built.get(face);
-        if (!entry) continue;
-        const { u, v, corners } = entry, sign = Math.sign(cross2(...corners.map(p => [p[u], p[v]])));
+        if (!projection[face]) continue;
+        const [u, v] = AXES[Math.abs(projection[face]) - 1], sign = Math.sign(projection[face]);
         for (let at = sourceTriangleOffsets[face]; at < sourceTriangleOffsets[face + 1]; at += 3) {
             yield* budget('ground-topology-acceptance');
-            const p = [0, 1, 2].map(k => { const i = outputIndices[at + k]; return [stored[i * 3 + u], stored[i * 3 + v]]; });
-            if (Math.sign(cross2(...p)) !== sign) {
+            const a = outputIndices[at] * 3, b = outputIndices[at + 1] * 3, c = outputIndices[at + 2] * 3;
+            const area = (stored[b + u] - stored[a + u]) * (stored[c + v] - stored[a + v])
+                - (stored[b + v] - stored[a + v]) * (stored[c + u] - stored[a + u]);
+            if (Math.sign(area) !== sign) {
                 const i = outputIndices[at];
-                fail('ground-topology-precision', 'Float32 receiver storage collapses or reverses a clipped face',
+                fail('ground-topology-precision', 'Float32 receiver storage collapses or reverses a face',
                     { x: stored[i * 3] + originX, z: stored[i * 3 + 2] + originZ, sourceTriangle: face });
             }
         }

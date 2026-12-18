@@ -5,12 +5,13 @@
 // and follows the simulator's mute.
 
 import { t, onLangChange } from '../core/i18n.js';
-import { registerAudioElement, whenAudioUnlocked } from '../core/audio-unlock.js';
+import { registerAudioElement, unregisterAudioElement, whenAudioUnlocked } from '../core/audio-unlock.js';
 import { getWorldProvider } from '../core/api.js';
 import { radioStationOf } from '../core/radio-station.js';
 
 let buttonEl = null;
 let audio = null;
+let cancelAudioUnlock = null;
 let on = false;
 let shown = false;
 
@@ -41,10 +42,14 @@ function refresh() {
 
 function stop() {
     if (!audio) return;
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
+    const element = audio;
     audio = null;
+    cancelAudioUnlock?.();
+    cancelAudioUnlock = null;
+    element.pause();
+    element.removeAttribute('src');
+    element.load();
+    unregisterAudioElement(element);
 }
 
 // Turn the world's station on or off. Without a station it stays off.
@@ -60,9 +65,18 @@ export function setRadioOn(next) {
         element.preload = 'none';
         element.src = station.url;
         audio = element;
-        whenAudioUnlocked(() => {
+        element.addEventListener('error', () => {
             if (audio !== element) return;
-            element.play().catch(error => log(`${station.name} did not start: ${error?.message || error}`));
+            setRadioOn(false);
+        }, { once: true });
+        cancelAudioUnlock = whenAudioUnlocked(() => {
+            if (audio !== element) return;
+            const result = element.play();
+            result?.catch(error => {
+                if (audio !== element) return;
+                log(`${station.name} did not start: ${error?.message || error}`);
+                setRadioOn(false);
+            });
         });
         log(`${station.name} on`);
     } else if (station) {

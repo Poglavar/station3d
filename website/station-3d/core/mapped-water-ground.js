@@ -46,7 +46,7 @@ export function* compileMappedWaterSurfaceSteps({ coastline, centerX, centerZ, h
             rings.push(local);
         }
     }
-    const faces = (yield* buildGridRegionSteps({ rings, step })).triangles;
+    const faces = (yield* buildGridRegionSteps({ rings, step, maxIntersections: limits.maxIntersections })).triangles;
     if (faces.length > limits.maxOutputTriangles) fail('ground-generation-capacity', 'Mapped water exceeds its triangle capacity');
     const positions = new Float32Array(faces.length * 9), normals = new Float32Array(positions.length);
     let offset = 0;

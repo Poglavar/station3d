@@ -226,23 +226,34 @@ function wallMaterial() {
 
 // The provider's plans at url, as the storeys to draw, or { reason } (no plans
 // offered, not ready, not reachable). readAnswer: the answer → storeys or reason.
-async function loadPlans(url, readAnswer = answer => interiorStoreysFromAnswer(answer)) {
+async function loadPlans(url, entrySignal, readAnswer = answer => interiorStoreysFromAnswer(answer)) {
     if (!url) return { reason: 'no-provider' };
     const started = performance.now();
-    const signal = AbortSignal.timeout(PLANS_WAIT_MS);
+    const signal = AbortSignal.any([entrySignal, AbortSignal.timeout(PLANS_WAIT_MS)]);
     for (let ask = 1; ; ask++) {
+        if (signal.aborted) return { reason: entrySignal.aborted ? 'cancelled' : 'timeout' };
         let read;
         try {
             const response = await fetch(url, { signal });
             if (!response.ok) return { reason: `http-${response.status}` };
-            read = readAnswer(await response.json());
+            const answer = await response.json();
+            if (signal.aborted) return { reason: entrySignal.aborted ? 'cancelled' : 'timeout' };
+            read = readAnswer(answer);
         } catch (error) {
             return { reason: error?.name === 'TimeoutError' ? 'timeout' : `fetch-failed: ${error?.message || error}` };
         }
         const delayMs = read.storeys ? null : interiorRetryDelayMs(read, performance.now() - started, PLANS_WAIT_MS);
         if (delayMs === null) return ask > 1 && read.reason ? { ...read, reason: `${read.reason} after ${ask} asks` } : read;
         // The provider names the wait; there is no event to wait on instead.
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+        await new Promise(resolve => {
+            const timer = setTimeout(finish, delayMs);
+            function finish() {
+                clearTimeout(timer);
+                signal.removeEventListener('abort', finish);
+                resolve();
+            }
+            signal.addEventListener('abort', finish, { once: true });
+        });
     }
 }
 
@@ -251,16 +262,16 @@ async function loadPlans(url, readAnswer = answer => interiorStoreysFromAnswer(a
 // (where the walker stands, hasLeft, update, dispose) or { error }.
 // door: { x, z, lon, lat }, the door in scene metres and on the map;
 // toScene(lon, lat) → { x, z }.
-export async function enterBuilding(objectId, { door = null, toScene = null } = {}) {
-    if (active) leaveBuilding();
+export async function enterBuilding(objectId, { door, toScene, signal, isCurrent }) {
+    if (!isCurrent() || active) return { error: 'cancelled' };
     const source = getBuildingShellSource(objectId);
     if (!source) return { error: 'not-loaded' };
     const shellPlan = planBuildingShell(source, { terrainYAt: terrainEvidenceSceneYAt });
     if (!shellPlan) return { error: 'no-shell' };
     if (door && toScene) {
         const started = performance.now();
-        const plans = await loadPlans(buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 }));
-        if (active) leaveBuilding();
+        const plans = await loadPlans(buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 }), signal);
+        if (!isCurrent() || active) return { error: 'cancelled' };
         if (plans.storeys) {
             const entered = enterByPlans({ key: String(objectId), exterior: { objectIds: [objectId] }, entryFloorY: shellPlan.levels[0], near: door }, plans, toScene);
             if (!entered.error) {
@@ -280,16 +291,16 @@ export async function enterBuilding(objectId, { door = null, toScene = null } = 
 // the entered interior or { error } (no plans offered, none for this storey).
 // walker: { x, y, z } in the scene; exterior: what draws its outside ({ tileKey }
 // of its model, or { objectIds }); toScene(lon, lat) → { x, z }.
-export async function enterPlannedBuilding(buildingId, { exterior, walker, toScene } = {}) {
-    if (active) leaveBuilding();
+export async function enterPlannedBuilding(buildingId, { exterior, walker, toScene, signal, isCurrent }) {
+    if (!isCurrent() || active) return { error: 'cancelled' };
     if (!exterior) return { error: 'not-drawn' };
     // Its ground floor: where its outside stands.
     const baseY = buildingExteriorBaseY(exterior);
     if (!Number.isFinite(baseY)) return { error: 'no-ground' };
     const started = performance.now();
-    const plans = await loadPlans(buildingInteriorByIdUrl(getWorldProvider(), { buildingId }),
+    const plans = await loadPlans(buildingInteriorByIdUrl(getWorldProvider(), { buildingId }), signal,
         answer => interiorStoreysFromAnswer(answer, { entryElevationM: walker.y - baseY }));
-    if (active) leaveBuilding();
+    if (!isCurrent() || active) return { error: 'cancelled' };
     if (!plans.storeys) {
         log(`${buildingId}: no plans to enter by (${plans.reason})`);
         return { error: plans.reason };
@@ -510,7 +521,8 @@ function enterAsShell(objectId, plan) {
     return active;
 }
 
-export function leaveBuilding() {
+export function leaveBuilding(interior) {
+    if (active !== interior) return;
     const leaving = active;
     active = null;
     leaving?.dispose();

@@ -22,6 +22,25 @@ function complete(generator) {
     return step.value;
 }
 
+test('a remote cut cannot silently collapse or flip an uncut source face on the shared grid', () => {
+    const ring = [{ x: 999, z: -1 }, { x: 1001, z: -1 }, { x: 1001, z: 1 }, { x: 999, z: 1 }];
+    const topology = complete(createTerrainCutoutTopologySteps({ layers: [{ operation: 'subtract', regions: [{ ring }] }], limits }));
+    const cut = face => complete(clipReceiverGeometrySteps({
+        geometry: { positions: new Float32Array([...face, 1000, 0, 0, 1000, 0, 10, 1010, 0, 0]),
+            indices: new Uint32Array([0, 1, 2, 3, 4, 5]) },
+        topology, maxVertices: 128, maxTriangles: 128,
+    }));
+    const unit = 2 ** -14;
+    for (const face of [
+        [0, 0, 0, 0, 0, 1, .00002, 0, 0],
+        [0, 0, 0, unit, 0, .51 * unit, 2 * unit, 0, 1.49 * unit],
+    ]) {
+        assert.throws(() => cut(face), error => error.code === 'ground-topology-precision' && error.details.sourceTriangle === 0);
+    }
+    // Coincident corners in the original input still preserve connectivity.
+    assert.equal(cut([0, 0, 0, 0, 0, 1, 0, 0, 0]).topology.degenerateSourceTriangles, 1);
+});
+
 test('a densified-edge sliver leaves the receiver whole', () => {
     // Three almost collinear points of a densified road edge (captured
     // 2026-09): its area is far below one grid cell of a 400 m tile.

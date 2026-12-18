@@ -12,9 +12,10 @@
 // checkout or any directory with `playwright`/`@playwright/test` installed) or from --playwright.
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import os from 'node:os';
+import { createProbeEngine } from './lib/perf-probe-engine.mjs';
 import {
     displayPeriodMs, hostWindowVerdict, parseProcVmstat, parseVmStat, summarizeGpuMs, summarizeIntervals,
 } from './lib/perf-probe-summary.mjs';
@@ -33,7 +34,7 @@ const USAGE = `Usage: node tools/perf-probe.mjs --run --url URL [options]
   --dsf N               device scale factor (default 1)
   --quality high|medium|low   localStorage station3dQuality (default: page default)
   --init-script FILE    script injected before page load (host/provider configuration)
-  --engine-dist DIR     serve the page's vendored Station3D (/vendor/station3d*/) from this built dist
+  --engine-dist DIR     require local vendored loader.js and index.js, verify and record the build hash
   --cpu-profile         write a V8 CPU profile per window
   --screenshot          save a PNG after each window
   --playwright PATH     module to load Playwright from`;
@@ -54,7 +55,8 @@ const outDir = resolve(arg('--out', 'perf-probe-results'));
 mkdirSync(outDir, { recursive: true });
 const initScript = arg('--init-script') ? readFileSync(resolve(arg('--init-script')), 'utf8') : null;
 // A deployed host page can run a local engine build, so two builds compare on the same page.
-const engineDist = arg('--engine-dist') ? resolve(arg('--engine-dist')) : null;
+const engineDist = arg('--engine-dist');
+if (has('--engine-dist') && (!engineDist || engineDist.startsWith('--'))) throw new Error('--engine-dist requires a directory');
 
 function loadPlaywright() {
     const explicit = arg('--playwright');
@@ -77,7 +79,11 @@ const log = (...parts) => console.error(new Date().toISOString(), config.label, 
 const result = { schemaVersion: 1, config, startedAt: new Date().toISOString(),
     host: { platform: os.platform(), arch: os.arch(), cpus: os.cpus().length, cpu: os.cpus()[0]?.model,
         memoryBytes: os.totalmem() }, windows: {}, errors: [], validity: { valid: false, reasons: [] } };
-const save = () => writeFileSync(resolve(outDir, `${config.label}.json`), JSON.stringify(result, null, 2) + '\n');
+let engine;
+function save() {
+    if (engine) result.engineDist = engine.receipt();
+    writeFileSync(resolve(outDir, `${config.label}.json`), JSON.stringify(result, null, 2) + '\n');
+}
 
 // ── Page side ──────────────────────────────────────────────────────────────
 function pageInstrumentation(quality) {
@@ -197,30 +203,30 @@ async function drained(page) {
 
 let browser;
 try {
+    if (engineDist) engine = await createProbeEngine(resolve(engineDist));
     const { chromium } = loadPlaywright();
     // Headed on purpose: headless falls back to software rasterisation and starves WebGL.
     browser = await chromium.launch({ channel: 'chrome', headless: false, args: ['--no-first-run', '--no-default-browser-check',
         '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
         '--window-size=1600,1000'] });
-    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: config.dsf });
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: config.dsf,
+        ...(engine ? { serviceWorkers: 'block' } : {}) });
     await page.bringToFront();
     const cdp = await page.context().newCDPSession(page);
     page.on('pageerror', error => result.errors.push({ type: 'page', message: error.message }));
     if (initScript) await page.addInitScript(initScript);
-    if (engineDist) {
-        const types = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
-        await page.route(/\/vendor\/station3d(?:-[a-z]+)?\/.*$/, route => {
-            const rel = decodeURIComponent(new URL(route.request().url()).pathname.replace(/^.*\/vendor\/station3d(?:-[a-z]+)?\//, ''));
-            const file = resolve(engineDist, rel);
-            if (!file.startsWith(engineDist + '/') || !existsSync(file) || statSync(file).isDirectory()) return route.continue();
-            return route.fulfill({ status: 200, contentType: types[extname(file)] || 'application/octet-stream', body: readFileSync(file) });
-        });
+    const routeFailure = Promise.withResolvers();
+    if (engine) {
+        await page.context().route(engine.matches, route => engine.serve(route).catch(routeFailure.resolve));
     }
     await page.addInitScript(pageInstrumentation, config.quality);
     const started = Date.now();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page.waitForFunction(() => document.getElementById('station3DModal')?.dataset.worldBuildState === 'ready',
+    const ready = page.waitForFunction(() => document.getElementById('station3DModal')?.dataset.worldBuildState === 'ready',
         undefined, { timeout: config.readyTimeoutS * 1000, polling: 250 });
+    const outcome = await Promise.race([ready, routeFailure.promise]);
+    if (outcome instanceof Error) throw outcome;
+    engine?.verify();
     result.ready = await page.evaluate(() => { const modal = document.getElementById('station3DModal');
         return { reason: modal?.dataset.worldBuildReason || null, blockers: modal?.dataset.worldBuildBlockers || null }; });
     result.ready.seconds = (Date.now() - started) / 1000;
@@ -249,6 +255,7 @@ try {
         }, config.walkS);
         await measureWindow(page, 'walk', config.walkS, cdp);
     }
+    engine?.verify();
     if (result.ready.reason !== 'ready') result.validity.reasons.push(`loading released by ${result.ready.reason}`);
     for (const [name, summary] of Object.entries(result.windows)) {
         if (!summary.host.clean) result.validity.reasons.push(`${name}: ${summary.host.reasons.join(', ')}`);

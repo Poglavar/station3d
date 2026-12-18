@@ -64,7 +64,7 @@ const properCrossing = (a, b, c, d) => {
 
 // Rounded endpoints plus rounded proper crossings of a set of segments. This
 // is the hot pixel set of snap rounding for these segments.
-export function* gridHotPixelsSteps(segments, { step = noStep } = {}) {
+export function* gridHotPixelsSteps(segments, { step = noStep, maxIntersections = Infinity } = {}) {
     const pixels = new Map();
     const add = (u, v) => { const key = keyOf(u, v); if (!pixels.has(key)) pixels.set(key, [u, v]); };
     for (const [a, b] of segments) {
@@ -72,13 +72,17 @@ export function* gridHotPixelsSteps(segments, { step = noStep } = {}) {
         add(gridRound(a[0]), gridRound(a[1])); add(gridRound(b[0]), gridRound(b[1]));
     }
     const index = createBoxIndex(segments.map(segmentBox));
+    let crossings = 0;
     for (let i = 0; i < segments.length; i++) {
         yield* step('grid-hot-pixels');
         const [a, b] = segments[i];
         for (const j of index.query(segmentBox(segments[i]))) {
             if (j <= i) continue;
             const t = properCrossing(a, b, ...segments[j]);
-            if (t !== null) add(gridRound(a[0] + (b[0] - a[0]) * t), gridRound(a[1] + (b[1] - a[1]) * t));
+            if (t === null) continue;
+            // Count segment pairs before rounding can merge several crossings.
+            if (++crossings > maxIntersections) fail('ground-generation-capacity', 'Grid region exceeds crossing capacity');
+            add(gridRound(a[0] + (b[0] - a[0]) * t), gridRound(a[1] + (b[1] - a[1]) * t));
         }
     }
     return [...pixels.values()];
@@ -253,11 +257,12 @@ function* triangulateSteps(rings, step) {
 // A fixed route that meets a hot pixel it does not visit is returned as
 // `missed` instead of triangles, unless the caller lists that pixel as
 // `visited` (keys `u,v`): its point is already on the route elsewhere.
-export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPixels = [], visited = new Set(), step = noStep }) {
+export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPixels = [], visited = new Set(),
+    step = noStep, maxIntersections }) {
     const segments = [];
     for (const ring of rings) for (let i = 0; i < ring.length; i++) segments.push([ring[i], ring[(i + 1) % ring.length]]);
     const pixelMap = new Map();
-    for (const p of yield* gridHotPixelsSteps(segments, { step })) pixelMap.set(keyOf(...p), p);
+    for (const p of yield* gridHotPixelsSteps(segments, { step, maxIntersections })) pixelMap.set(keyOf(...p), p);
     const fixed = rings.map((ring, r) => ring.map((_, e) => fixedRoute(r, e)));
     for (const p of [...extraPixels, ...fixed.flat().filter(Boolean).flat()]) pixelMap.set(keyOf(...p), p);
     const pixels = [...pixelMap.values()], pixelIndex = createBoxIndex(pixels.map(pixelBox)), ringRoutes = [];

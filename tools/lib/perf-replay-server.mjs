@@ -13,6 +13,8 @@ const mime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'te
     '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.wasm': 'application/wasm',
     '.woff2': 'font/woff2', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.glb': 'model/gltf-binary' };
 
+export const replayContentType = file => mime[extname(file)] || 'application/octet-stream';
+
 function normalizedExcludes(exclude) {
     if (!Array.isArray(exclude) || exclude.some(item => typeof item !== 'string')) {
         throw new TypeError('exclude must be an array of relative paths');
@@ -204,7 +206,7 @@ export async function startPerfReplayServer({ hostRoot, engineDist, engineUrlPre
             const previous = served.get(key);
             if (previous && previous.hash !== hash) throw new Error(`Served file changed: ${key}`);
             served.set(key, { file: key, hash, bytes: body.length });
-            res.setHeader('Content-Type', mime[extname(file)] || 'application/octet-stream');
+            res.setHeader('Content-Type', replayContentType(file));
             res.end(req.method === 'HEAD' ? undefined : body);
         } catch (error) {
             const status = error.code === 'ENOENT' ? 404 : 502;

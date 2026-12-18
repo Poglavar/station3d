@@ -10,6 +10,9 @@ import * as THREE from 'three';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
+import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { buildingEntityMetadata } from '../core/entity-metadata.js';
+import { isProposalBuildingObjectId, proposalBuildingFeaturesByTile } from '../core/proposal-building-features.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
 
@@ -81,6 +84,53 @@ function context() {
     c.buildingFootprintIndex.set(7, outline);
     return { c, mesh, ownMesh };
 }
+
+test('two planned outlines in one batch keep distinct floors and can be hidden and restored independently', () => {
+    const { c } = context();
+    const batcher = createGeometryBatcher();
+    let bucket;
+    Object.assign(c, {
+        buildingEntityMetadata, isProposalBuildingObjectId, tileVisualReplacements: new Map(),
+        buildingsGroup: new THREE.Group(), isShared: () => false, facadeOverlayBindings: new Map(),
+        passageBaseMaterialByMesh: new Map(), overtureMaterialExcluded: () => false,
+        overtureColorFamilyFor: () => null, overtureMaterialIds: new Map(), nextOvertureMaterialId: 0,
+        retainBuildingFacadeMaterial: () => null,
+        publishBuildingAggregatePart({ bucketKey, ownerKey, part }) {
+            bucket = bucketKey;
+            batcher.addPart(bucketKey, ownerKey, part);
+        },
+    });
+    load(['overtureRegionForScope', 'captureBuildingMeshesForBatching'], c);
+    const outlines = [0, .0002].map(x => ({
+        ring: [[x, 0], [x + .0001, 0], [x, .0001], [x, 0]], heightM: 8,
+    }));
+    const [[tile, features]] = proposalBuildingFeaturesByTile(outlines, { anchorLat: 0, anchorLon: 0 });
+    const material = new THREE.MeshBasicMaterial();
+    for (const [i, feature] of features.entries()) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 3, 1], 3));
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.y = i ? 8 : 5;
+        c.buildingsGroup.add(mesh);
+        c.captureBuildingMeshesForBatching(feature, tile, 0);
+    }
+    const job = batcher.beginAssembly(bucket, { includeOwnerBounds: true, includeBounds: true });
+    job.step(Infinity);
+    const { attributes, ranges } = job.result();
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
+    mesh.geometry.setAttribute('position', new THREE.BufferAttribute(attributes.position, 3));
+    mesh.userData.ownerRanges = ranges;
+    c.overtureAggregates.set(bucket, { mesh });
+    const ids = features.map(feature => feature.properties.object_id);
+    assert.deepEqual(ids.map(id => c.buildingExteriorBaseY({ objectIds: [id] })), [5, 8]);
+    assert.equal(ranges[0].entity, null, 'no invented survey identity');
+    const before = attributes.position.slice();
+    assert.equal(c.setBuildingExteriorHidden(ids[0], true), 1);
+    assert.deepEqual([...attributes.position.slice(0, 9)], [0, 5, 0, 0, 5, 0, 0, 5, 0]);
+    assert.deepEqual(attributes.position.slice(9), before.slice(9));
+    c.setBuildingExteriorHidden(ids[0], false);
+    assert.deepEqual(attributes.position, before);
+});
 
 test('hiding a building collapses only its own triangles and switches off its own meshes; showing restores them', () => {
     const { c, mesh, ownMesh } = context();

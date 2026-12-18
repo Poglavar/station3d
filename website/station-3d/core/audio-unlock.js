@@ -128,6 +128,10 @@ export function registerAudioElement(element) {
     return element;
 }
 
+export function unregisterAudioElement(element) {
+    mediaElements.delete(element);
+}
+
 export function isAudioMuted() {
     return audioMuted;
 }

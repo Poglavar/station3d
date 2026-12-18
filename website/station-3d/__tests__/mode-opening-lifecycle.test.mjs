@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { beginWorldBuild, onWorldReady, failWorldBuild } from '../core/world-ready.js';
 
 const source = await readFile(new URL('../index.js', import.meta.url), 'utf8');
 function functionSource(name, endMarker) {
@@ -13,6 +14,7 @@ function functionSource(name, endMarker) {
     return source.slice(start, end);
 }
 const entrySource = [
+    functionSource('requestHostExit', 'function activateRendererLifecycle('),
     functionSource('open', 'function queueCabOpen('),
     functionSource('queueCabOpen', 'function openCab('),
     functionSource('close', '// Live renderer-level grade switch'),
@@ -52,6 +54,35 @@ function harness() {
     };
 }
 const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('Close after a failed world build dismisses the curtain and exits through the host or standalone modal', async () => {
+    const cab = await readFile(new URL('../modes/cab.js', import.meta.url), 'utf8');
+    const modal = await readFile(new URL('../ui/modal.js', import.meta.url), 'utf8');
+    const start = cab.indexOf('onWorldReady((reason) => {');
+    const ready = cab.slice(start, cab.indexOf('\n        });', start) + 12);
+    const failure = modal.slice(modal.indexOf('function showWorldBuildFailure('), modal.indexOf('async function requestModalClose('));
+    for (const embedded of [false, true]) {
+        const { context: c, calls } = harness();
+        let button, exits = 0;
+        Object.assign(c, {
+            getSessionHost: () => embedded ? { onExit() { exits++; } } : {},
+            getPose: () => null, getCabSessionSnapshot: () => null, onCloseRequested: c.requestHostExit,
+            onWorldReady, cabState: {}, startupTrace: { milestone() {} }, t: key => key,
+            recordWorldLoadDurations() {}, getWorldLoadDurations() {}, stopWorldTransferObserver() {},
+            setWorldLoading() {}, getWorldBuildBlockers() {}, raiseLoadingCurtain(options) { button = options; },
+        });
+        beginWorldBuild();
+        vm.runInContext(failure + ready, c);
+        failWorldBuild('ground-generation', { code: 'ground-topology-precision' });
+        assert.equal(button.cancelLabel, 'loading.close');
+        assert.equal(calls.dropped, 0);
+        button.onCancel();
+        assert.equal(calls.dropped, 1);
+        assert.equal(exits, embedded ? 1 : 0);
+        assert.equal(calls.hidden, embedded ? 0 : 1);
+        if (!embedded) assert.deepEqual(calls.visibility, [[false, 'cab']]);
+    }
+});
 
 for (const mode of ['gta', 'static']) {
     test(`${mode}: a late load failure after close cannot fail a newer navigation`, async () => {

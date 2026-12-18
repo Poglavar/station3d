@@ -3417,8 +3417,8 @@ export function getBuildingEntrancesNear(localX, localZ, radiusM = 60) {
 const hiddenBuildingExteriors = new Map(); // key → { owner, restores, meshes }
 
 function rangeBelongsTo(range, objectId) {
-    const metadata = range?.entity?.metadata;
-    return metadata != null && String(metadata.objectId) === objectId;
+    const id = range?.ownerObjectId ?? range?.entity?.metadata?.objectId;
+    return id != null && String(id) === objectId;
 }
 
 // owner: { objectId } or { tileScope }.
@@ -7613,7 +7613,11 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     // tile, and every owner it must pull out of the region's buckets is
     // recoverable from this set.
     const metadata = buildingEntityMetadata(feature, source);
-    const buildingOwner = `${scope}|${metadata?.key || `i${startIndex}`}`;
+    // Extruded proposals share a tile and have no survey entity. Their own
+    // id must survive merging, even when consecutive captures reuse startIndex.
+    const outlineId = feature?.properties?.__proposalBuilding && isProposalBuildingObjectId(feature.properties.object_id)
+        ? feature.properties.object_id : null;
+    const buildingOwner = `${scope}|${outlineId ?? metadata?.key ?? `i${startIndex}`}`;
     const replacement = staging || tileVisualReplacements.get(scope);
     // null means flat. An unmerged skirt has no replaceable owner, so its
     // binding stays undefined and a change takes the full rebuild path.
@@ -7712,6 +7716,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
         const part = {
             attributes,
             ...(geometry.index ? { index: geometry.index.array } : {}),
+            ...(outlineId ? { ownerObjectId: outlineId } : {}),
             ...(metadata ? { entity: { key: metadata.key, metadata } } : {}),
         };
         // Keep what a late courtyard passage needs to re-mask this overlay. The

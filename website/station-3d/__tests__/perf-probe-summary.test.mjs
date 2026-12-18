@@ -1,9 +1,47 @@
 // The perf probe's verdicts must reject paging windows and never read a missing counter as quiet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createProbeEngine } from '../../../tools/lib/perf-probe-engine.mjs';
+import { fingerprintDirectory } from '../../../tools/lib/perf-replay-server.mjs';
 import {
     displayPeriodMs, hostWindowVerdict, parseProcVmstat, parseVmStat, summarizeGpuMs, summarizeIntervals,
 } from '../../../tools/lib/perf-probe-summary.mjs';
+
+test('a local probe proves both entry requests and rejects missing or changed files without a network fallback', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'probe-engine-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(root, 'loader.js'), 'loader');
+    await assert.rejects(createProbeEngine(root), /lacks index.js/);
+    writeFileSync(join(root, 'index.js'), 'index');
+    writeFileSync(join(root, 'later.js'), 'lazy chunk');
+    const probe = await createProbeEngine(root);
+    const delivered = [], aborted = [];
+    const serve = path => probe.serve({
+        request: () => ({ url: () => `https://host.example/vendor/station3d-app/${path}?v=2` }),
+        fulfill: ({ body }) => delivered.push(body.toString()),
+        abort: () => aborted.push(path),
+    });
+    assert.ok(probe.matches(new URL('https://host.example/vendor/station-3d/loader.js')));
+    assert.ok(probe.matches(new URL('https://host.example/vendor/station3d-app/chunks/walk.js')));
+    assert.ok(!probe.matches(new URL('https://host.example/page?next=/vendor/station3d/loader.js')));
+    assert.throws(() => probe.verify(), /never served loader.js/);
+    await serve('loader.js');
+    assert.throws(() => probe.verify(), /never served index.js/);
+    await serve('index.js');
+    probe.verify();
+    assert.deepEqual(probe.receipt(), {
+        sha256: (await fingerprintDirectory(root)).hash, served: ['index.js', 'loader.js'], rejected: [],
+    });
+    await assert.rejects(serve('missing.js'), /missing from build/);
+    writeFileSync(join(root, 'later.js'), 'different build');
+    await assert.rejects(serve('later.js'), /changed during run/);
+    assert.deepEqual(delivered, ['loader', 'index']);
+    assert.deepEqual(aborted, ['missing.js', 'later.js']);
+    assert.throws(() => probe.verify(), /rejected requests/);
+});
 
 test('interval summary counts hitches at their thresholds and ignores non-numbers', () => {
     const s = summarizeIntervals([8, 8, 9, 50, 100, 250, NaN, null, 8.3]);

@@ -333,6 +333,8 @@ above. GitHub Actions runs `npm ci && npm run ci` on Ubuntu 24.04.
 
 - `npm run ci` runs the tests, production build, asset audit and package check.
 - `npm test` runs the engine-owned Node test manifest.
+- `npm run test:manifest` checks for missing, duplicate or unlisted engine test
+  files without running them. Add each new test to `tests/engine-owned.json`.
 - `npm run build:station3d` generates the ignored browser distribution.
 - `npm run assets:audit:release` rejects unlicensed media and regional/authored
   inputs in the public bundle.
@@ -340,6 +342,11 @@ above. GitHub Actions runs `npm ci && npm run ci` on Ubuntu 24.04.
   an isolated consumer fixture.
 
 Do not edit `website/station-3d/dist/` or `node_modules/`; both are generated.
+
+To compare local builds on the same host page, pass `--engine-dist DIR` to
+`tools/perf-probe.mjs`. The probe requires the page to load the vendored
+`loader.js` and `index.js`. It records the distribution's SHA-256 hash and
+the files served in `engineDist`. Missing or changed files invalidate the run.
 
 For frame-time comparisons while the host is in ordinary use,
 `tools/perf-acceptance-series.mjs` plans and runs randomized baseline/candidate

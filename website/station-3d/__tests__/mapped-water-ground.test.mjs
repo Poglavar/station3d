@@ -40,6 +40,14 @@ test('remote water sources are clipped to the simulation window, preserving isla
     assert.equal(read.contains(405, 0, 800, { ...claim, replacementKey: 'mapped-sea' }), false);
 });
 
+test('water counts proper crossings against its limit before triangulation', () => {
+    const rectangle = (x, z) => ({ outer: [[-x, -z], [x, -z], [x, z], [-x, z], [-x, -z]] });
+    const water = [rectangle(4, 1), rectangle(1, 4)];
+    assert.throws(() => compile(water, { limits: { ...limits, maxIntersections: 3 } }),
+        { code: 'ground-generation-capacity', message: /crossing capacity/ });
+    assert.ok(compile(water, { limits: { ...limits, maxIntersections: 4 } }).triangleCount > 0);
+});
+
 test('geometry reuse includes both sea and coast origins even when all stored arrays are identical', () => {
     const sea = compile([{ outer: ring(0,0,5) }]);
     const geometry = Object.fromEntries(['collarPositions','collarNormals','collarUvs','wallPositions','wallNormals'].map(key => [key, new Float32Array()]));

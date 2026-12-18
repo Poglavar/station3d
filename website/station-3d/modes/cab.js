@@ -206,7 +206,7 @@ import {
 } from '../core/semantic-actions.js';
 import { selectNearestVehicleProvider } from '../core/vehicle-provider.js';
 import {
-    renderCabTitle, showModal, clearInfo,
+    renderCabTitle, showModal, showWorldBuildFailure, clearInfo,
     setRideShareUrl, setRideShareUrlProvider, setLineBadgeLongPressHandler,
     setCampaignButtonHandler, setCampaignButtonVisible, setCampaignButtonEnabled,
     setWalkModeButtonHandler, setWalkModeButtonVisible, setWalkModeButtonEnabled,
@@ -524,7 +524,7 @@ import {
     setWorldLoadTelemetry,
     recordWorldLoadDurations,
 } from '../ui/dashboard.js';
-import { dropLoadingCurtain, raiseLoadingCurtain } from '../ui/loading-curtain.js';
+import { dropLoadingCurtain } from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
@@ -967,7 +967,8 @@ async function startSessionLayers(cabState, ctx, entries) {
             // A free-roam world that cannot be built keeps its loading screen,
             // says so and offers the way out, instead of opening without ground.
             if (reason === 'failed' && !cabState.campaignScene) {
-                raiseLoadingCurtain({ label: t('loading.failed'), cancelLabel: t('loading.close'), onCancel: closeCab });
+                cabState.worldBuildFailed = true;
+                showWorldBuildFailure();
                 return;
             }
             // A free-roam world takes the loading screen away now; a campaign
@@ -4703,6 +4704,7 @@ function cabStep() {
             });
         }
     }
+    if (cabState.enteringBuilding && !cabState.enteringBuilding.isCurrent()) leaveBuildingInterior(cabState);
     if (cabState.buildingInterior) updateBuildingInterior(cabState, dt);
     const worldInteraction = nearbyWorldInteraction(cabState);
     const gtaInteraction = worldInteraction ? { key: 'world.interactPrompt', label: t(worldInteraction.nameKey), vehicleId: worldInteraction.id } : hasEnterableVehicleCapability(cabState.sessionCapabilities)
@@ -7591,6 +7593,8 @@ export function closeCab() {
     // leave rendering paused or the overlay stuck for the next session.
     forceWorldReady();
     setWorldLoading(false);
+    // The host can also close a failed session programmatically.
+    if (cabState.worldBuildFailed) dropLoadingCurtain();
 
     // Player tram body (only used in third-person view) — detach +
     // dispose. Tram-internal shared materials/geos are registered as
@@ -7781,40 +7785,39 @@ const OPENING_DOOR_TOAST_MS = 20000;
 // building's door, { planned } at a planned building).
 async function enterBuildingInterior(cab, target) {
     const { objectId, doorX, doorZ, planned } = target;
-    if (cab.enteringBuilding) return;
-    cab.enteringBuilding = true;
+    const walk = cab.walkMode;
+    if (!walk || cab.enteringBuilding || cab.buildingInterior) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && state.cabState === cab && cab.walkMode === walk;
+    cab.enteringBuilding = { controller, isCurrent };
     // Up until the outcome replaces it: the provider may take its whole wait.
     showCabToast(t('world.openingDoor'), OPENING_DOOR_TOAST_MS);
     let interior;
     try {
         const interiors = await import('../world/building-interiors.js');
-        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
-            hideCabToast();
-            return;
-        }
-        cab.leaveBuildingInterior = interiors.leaveBuilding;
+        if (!isCurrent()) return;
         const anchorLon = cab.anchorLon, anchorLat = cab.anchorLat;
         const toScene = (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat);
+        const entry = { toScene, isCurrent, signal: controller.signal };
         if (planned) {
-            const w = cab.walkMode;
-            const p = geoToLocal(w.lon, w.lat, anchorLon, anchorLat);
+            const p = toScene(walk.lon, walk.lat);
             interior = await interiors.enterPlannedBuilding(planned.buildingId, {
-                exterior: planned.exterior, walker: { x: p.x, y: w.y, z: p.z }, toScene,
+                ...entry, exterior: planned.exterior, walker: { x: p.x, y: walk.y, z: p.z },
             });
         } else {
             const door = Number.isFinite(doorX) && Number.isFinite(doorZ)
                 ? { x: doorX, z: doorZ, ...localToGeo(doorX, doorZ, anchorLon, anchorLat) }
                 : null;
-            interior = await interiors.enterBuilding(objectId, { door, toScene });
+            interior = await interiors.enterBuilding(objectId, { ...entry, door });
         }
         // The player may have left the walk, or the session, while the door opened.
-        if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
-            if (interior && !interior.error) interiors.leaveBuilding();
-            hideCabToast();
+        if (!isCurrent()) {
+            if (interior && !interior.error) interiors.leaveBuilding(interior);
             return;
         }
+        cab.leaveBuildingInterior = interiors.leaveBuilding;
     } finally {
-        cab.enteringBuilding = false;
+        if (cab.enteringBuilding?.controller === controller) cab.enteringBuilding = null;
     }
     if (!interior || interior.error) {
         const reason = interior?.error || 'unknown';
@@ -7852,8 +7855,13 @@ function updateBuildingInterior(cab, dt) {
 }
 
 function leaveBuildingInterior(cab) {
+    if (cab?.enteringBuilding) {
+        cab.enteringBuilding.controller.abort();
+        cab.enteringBuilding = null;
+        if (state.cabState === cab) hideCabToast();
+    }
     if (!cab?.buildingInterior) return;
-    cab.leaveBuildingInterior?.();
+    cab.leaveBuildingInterior?.(cab.buildingInterior);
     cab.buildingInterior = null;
 }
 
