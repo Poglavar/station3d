@@ -162,7 +162,7 @@ function replacingTile() {
     });
     for (const name of ['registerLandmarkWalkSurfaces', 'getLandmarkSupportYNear', 'getBuildingFootprintsNear',
         'releaseTileBuildingRecords', 'beginTileVisualReplacement', 'finishTileVisualReplacement',
-        'releaseTileReplacementResources', 'clearTileVisualReplacements', 'removeTile']) {
+        'releaseTileReplacementResources', 'clearTileVisualReplacements', 'removeTile', 'footprintExteriorHidden']) {
         const start = source.indexOf('function ' + name + '(');
         vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), c);
     }
