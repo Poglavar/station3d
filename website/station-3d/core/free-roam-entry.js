@@ -18,6 +18,8 @@ export async function prepareFreeRoamOptions(request, {
         initialLookPitchDeg: request.pitchDeg ?? 0,
         railProfileMode: request.railProfileMode === 'osm' ? 'osm' : 'solved',
         proposalIds: request.proposalIds?.length ? request.proposalIds : null,
+        // ?future=1: the world's planned buildings around the start (worldProfile.plannedBuildings).
+        plannedBuildings: request.plannedBuildings === true,
         otherTracks: [],
     };
     if (options.railProfileMode === 'osm') return options;
