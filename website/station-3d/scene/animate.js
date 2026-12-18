@@ -961,6 +961,9 @@ export function startLoop() {
             }
         }
         const tHooks1 = performance.now();
+        // Changing the pixel ratio clears the canvas. Apply it before drawing
+        // so the browser always presents a populated buffer at the new size.
+        observeQualityIfDue(tHooks1);
         if (renderFrame && perfOverlay && renderCallAttribution) renderCallAttribution.beginFrame();
         if (renderFrame) {
             const timeGpu = isAutoRenderQualityActive();
@@ -1030,7 +1033,6 @@ export function startLoop() {
         };
         perfLayerThisFrame.clear();
         const perfWindowUpdateStartedAt = performance.now();
-        observeQualityIfDue(tRender1);
         dumpPerfIfDue(tRender1);
         const perfWindowUpdateMs = performance.now() - perfWindowUpdateStartedAt;
         if (perfOverlay && perfWindowUpdateMs >= 1) {

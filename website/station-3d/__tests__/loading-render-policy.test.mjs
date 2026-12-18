@@ -28,3 +28,13 @@ test('the frame loop checks readiness after construction hooks and restores skip
     assert.match(branch, /else \{[\s\S]*restoreAbsoluteRenderCoordinates\(\)/);
     assert.match(branch, /if \(renderFrame\) \{[\s\S]*for \(const fn of afterRenderHooks\) fn\(\)/);
 });
+
+test('auto quality can resize the canvas only before drawing the frame', () => {
+    const loop = animate.slice(animate.indexOf('export function startLoop()'), animate.indexOf('export function stopLoop()'));
+    const completed = loop.indexOf('qualityWindow.addFrame(');
+    const adjust = loop.indexOf('observeQualityIfDue(');
+    const draw = loop.indexOf('renderer.render(scene, camera)');
+    assert.ok(completed >= 0 && adjust > completed, 'sample the completed frame period');
+    assert.ok(draw > adjust, 'resizing after the draw clears the frame before presentation');
+    assert.doesNotMatch(loop.slice(draw), /observeQualityIfDue\(/);
+});
