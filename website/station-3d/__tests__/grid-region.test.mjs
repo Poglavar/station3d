@@ -141,3 +141,14 @@ test('a fixed route that passes a hot pixel without visiting it is reported, not
     const visited = [null, [A, C, B], [B, C, A]];
     assert.deepEqual(drain(buildGridRegionSteps({ rings: [[A, A, B]], fixedRoute: (r, e) => visited[e], extraPixels: [C] })).triangles, []);
 });
+
+test('a hot pixel whose point is already on the route is not reported again', () => {
+    // Split, 2026-12-18: the pixel's stored point had been merged into the
+    // edge's own corner, which this face sees one pixel away. The receiver
+    // lists such a pixel as visited; the fill check still proves the region.
+    const A = [-3682221, 545478], B = [-3665413, 658881], C = [-3669674, 630131];
+    const routes = [null, [A, B], [B, C, A]];
+    const ask = visited => drain(buildGridRegionSteps({ rings: [[A, A, B]], fixedRoute: (r, e) => routes[e], extraPixels: [C], visited }));
+    assert.equal(ask(new Set()).missed.length, 1);
+    assert.throws(() => ask(new Set([C.join(',')])), { code: 'ground-grid-fill' }, 'an excused pixel never hides a wrong fill');
+});

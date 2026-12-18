@@ -161,6 +161,11 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
     // 4. Triangulate every face that is cut or has a subdivided edge, until
     // every face routes each edge through every hot pixel that edge meets.
     const built = new Map();
+    // Per face, hot pixels whose stored point is already on the route that
+    // meets them: merged into a chain or corner point another face sees on
+    // its own pixel. Such a pixel cannot be visited again; the fill check
+    // still proves the face's region.
+    const visitedPixels = new Map();
     let pending = new Set();
     for (let face = 0; face < faceCount; face++) if (clips[face]) pending.add(face);
     for (const [key, edge] of edges) if (edge.points.length) for (const face of facesOfEdge.get(key)) pending.add(face);
@@ -247,7 +252,9 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
                 return null;
             };
             const extraPixels = [...known.values()].map(({ g }) => plane(g));
-            const region = yield* buildGridRegionSteps({ rings, fixedRoute, extraPixels, step });
+            if (!visitedPixels.has(face)) visitedPixels.set(face, new Set());
+            const visited = visitedPixels.get(face);
+            const region = yield* buildGridRegionSteps({ rings, fixedRoute, extraPixels, visited, step });
             if (region.missed) {
                 // A chain passes a hot pixel without visiting it: the pixel's
                 // point joins that edge's chain, between the two chain points
@@ -261,9 +268,13 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
                     const low = Math.min(ts[piece], ts[piece + 1]), high = Math.max(ts[piece], ts[piece + 1]);
                     let t = delta.reduce((sum, d, j) => sum + d * (g[j] * unit - lo[j]), 0) / lengthSquared;
                     if (!(t > low && t < high)) t = (low + high) / 2;
-                    if (addChainPoint(edge, t, g)) { dirty.add(edge.key); added = true; }
+                    if (addChainPoint(edge, t, g)) { dirty.add(edge.key); added = true; continue; }
+                    const key = pointKey(resolve(g));
+                    if (!edge.keys.has(key) && key !== pointKey(corner(edge.lo)) && key !== pointKey(corner(edge.hi))) {
+                        fail('ground-topology-seam', 'A receiver edge chain cannot visit the hot pixel it meets');
+                    }
+                    visited.add(`${pixel[0]},${pixel[1]}`); added = true;
                 }
-                if (!added) fail('ground-topology-seam', 'A receiver edge chain cannot visit the hot pixel it meets');
                 redo.add(face);
                 continue;
             }

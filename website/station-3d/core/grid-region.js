@@ -251,8 +251,9 @@ function* triangulateSteps(rings, step) {
 // return the integer route an edge must follow (a shared source edge owns its
 // subdivision); `extraPixels` are hot pixels other faces put on shared edges.
 // A fixed route that meets a hot pixel it does not visit is returned as
-// `missed` instead of triangles.
-export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPixels = [], step = noStep }) {
+// `missed` instead of triangles, unless the caller lists that pixel as
+// `visited` (keys `u,v`): its point is already on the route elsewhere.
+export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPixels = [], visited = new Set(), step = noStep }) {
     const segments = [];
     for (const ring of rings) for (let i = 0; i < ring.length; i++) segments.push([ring[i], ring[(i + 1) % ring.length]]);
     const pixelMap = new Map();
@@ -273,6 +274,7 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
                 yield* step('grid-route');
                 const pixel = pixels[j];
                 if (pixel[0] === a[0] && pixel[1] === a[1] || pixel[0] === b[0] && pixel[1] === b[1]) continue;
+                if (visited.has(keyOf(...pixel))) continue;
                 if (segmentMeetsPixel(a, b, pixel)) missed.push({ ring: r, edge: e, piece: i, pixel });
             }
         }
