@@ -489,6 +489,7 @@
     "__tests__/receiver-detail-projection.test.mjs",
     "__tests__/receiver-empty-source-face.test.mjs",
     "__tests__/receiver-footprint.test.mjs",
+    "__tests__/receiver-grid-property.test.mjs",
     "__tests__/receiver-mesh-openings.test.mjs",
     "__tests__/receiver-mesh-read.test.mjs",
     "__tests__/receiver-support-read.test.mjs",
