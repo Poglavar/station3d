@@ -8,9 +8,9 @@ const okFetch = async () => ({ ok: true, json: async () => ({ features: [] }) })
 
 test('an explicit OSM request fetches nothing and forwards view/proposal options', async () => {
     let calls = 0;
-    const options = await prepareFreeRoamOptions({ lat: 1, lon: 2, headingDeg: 35, pitchDeg: -8, proposalIds: ['p1'], plannedBuildings: true, railProfileMode: 'osm' }, { apiBaseUrl: 'x', referenceRailApi: api(), fetchFn: async () => { calls++; } });
+    const options = await prepareFreeRoamOptions({ lat: 1, lon: 2, headingDeg: 35, pitchDeg: -8, proposalIds: ['p1'], plannedBuildings: true, radio: true, railProfileMode: 'osm' }, { apiBaseUrl: 'x', referenceRailApi: api(), fetchFn: async () => { calls++; } });
     assert.equal(calls, 0);
-    assert.deepEqual(options, { initialHeadingDeg: 35, initialLookPitchDeg: -8, railProfileMode: 'osm', proposalIds: ['p1'], plannedBuildings: true, otherTracks: [] });
+    assert.deepEqual(options, { initialHeadingDeg: 35, initialLookPitchDeg: -8, railProfileMode: 'osm', proposalIds: ['p1'], plannedBuildings: true, radio: true, otherTracks: [] });
 });
 
 test('no named mode prefers the reconstructions: solved with the reference lines when the service answers', async () => {
@@ -31,7 +31,7 @@ test('no named mode falls back to OSM, with a timestamped warning, when the refe
     for (const [label, host] of cases) {
         const warnings = [];
         const options = await prepareFreeRoamOptions({ lat: 45, lon: 16, headingDeg: 3 }, { ...host, warn: m => warnings.push(m) });
-        assert.deepEqual(options, { initialHeadingDeg: 3, initialLookPitchDeg: 0, railProfileMode: 'osm', proposalIds: null, plannedBuildings: false, otherTracks: [] }, label);
+        assert.deepEqual(options, { initialHeadingDeg: 3, initialLookPitchDeg: 0, railProfileMode: 'osm', proposalIds: null, plannedBuildings: false, radio: false, otherTracks: [] }, label);
         assert.equal(warnings.length, 1, label);
         assert.match(warnings[0], /^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] .+ Drawing OSM rail instead\.$/, label);
     }

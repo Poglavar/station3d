@@ -4,6 +4,7 @@ import { jetpackShopLayer, getNearbyJetpackShop } from '../world/jetpack-shop.js
 import { readFreeRoamProgress, purchaseJetpack, reduceJetpackShop } from '../core/free-roam-progress.js';
 import { showWorldChoices, closeWorldChoices, worldChoicesOpen } from '../ui/world-interaction.js';
 import { nearestLiftLanding } from '../world/lifts.js';
+import { setRadioOn } from '../ui/radio.js';
 import { setTrafficSessionCapabilities } from '../world/cars.js';
 import { setDecorSessionCapabilities, getDecorReadinessSnapshot } from '../world/decor.js';
 // Cab-mode orchestrator. Owns the cabState lifecycle, the per-frame update
@@ -6208,7 +6209,7 @@ function openFreeRoam(lat, lon, options, presetId) {
         lon: ws.lon,
         headingDeg: ws.yaw * (180 / Math.PI),
     });
-    return openCab(null, null, poseFn, {
+    const opened = openCab(null, null, poseFn, {
         walkMode: ws,
         sessionPresetId: preset.id,
         sessionCapabilities: preset.capabilities,
@@ -6254,6 +6255,10 @@ function openFreeRoam(lat, lon, options, presetId) {
         onCampaignSessionReady: (options && options.onCampaignSessionReady) || null,
         shareRideUrlProvider: () => currentPositionShareUrl(state.cabState, poseFn()),
     });
+    // ?radio=1: the world's station plays from the start (worldProfile.radio),
+    // once openCab has closed any session before this one.
+    if (options?.radio === true) setRadioOn(true);
+    return opened;
 }
 
 export function openWalk(lat, lon, options) {
@@ -7493,6 +7498,7 @@ export function closeCab() {
     if (!cabState) return;
     cabState.passengerLiftRide?.cancel();
     leaveBuildingInterior(cabState);
+    setRadioOn(false);
     endCampaignBakeStatus(cabState);
     stopCampaignFootPursuit();
     setFrameChunkSchedulerThroughput(false);

@@ -49,6 +49,8 @@
             proposalIds: (params.get('proposals') || '').split(',').map(value => value.trim()).filter(Boolean),
             // ?future=1: show the world's planned buildings (worldProfile.plannedBuildings).
             plannedBuildings: params.get('future') === '1',
+            // ?radio=1: play the world's radio station (worldProfile.radio).
+            radio: params.get('radio') === '1',
             campaignId: (params.get('campaign') || '').trim() || null,
             checkpointId: (params.get('checkpoint') || '').trim() || null,
         };

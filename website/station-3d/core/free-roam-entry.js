@@ -20,6 +20,8 @@ export async function prepareFreeRoamOptions(request, {
         proposalIds: request.proposalIds?.length ? request.proposalIds : null,
         // ?future=1: the world's planned buildings around the start (worldProfile.plannedBuildings).
         plannedBuildings: request.plannedBuildings === true,
+        // ?radio=1: the world's radio station plays from the start (worldProfile.radio).
+        radio: request.radio === true,
         otherTracks: [],
     };
     if (options.railProfileMode === 'osm') return options;

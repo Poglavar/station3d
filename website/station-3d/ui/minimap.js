@@ -13,6 +13,7 @@
 import { containerEl, titleEl } from './modal.js';
 import { getWorldStatusDotEl } from './world-status-dot.js';
 import { getSoundToggleEl, setSoundToggleVisible } from './sound-toggle.js';
+import { getRadioToggleEl, setRadioToggleVisible } from './radio.js';
 import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { MINIMAP_LAYOUT_EVENT } from '../core/hud-overlay-layout.js';
 import { navigationMapContext } from '../core/navigation-map-context.js';
@@ -171,6 +172,7 @@ function placeToggle() {
     const worldStatusEl = getWorldStatusDotEl();
     toggleBtn.insertAdjacentElement('afterend', worldStatusEl);
     worldStatusEl.insertAdjacentElement('afterend', getSoundToggleEl());
+    getSoundToggleEl().insertAdjacentElement('afterend', getRadioToggleEl());
 }
 
 function applyCollapsedState() {
@@ -805,6 +807,7 @@ export function showMinimap() {
     guideVisible = !!session?.guideTarget;
     applyGuideVisibility();
     setSoundToggleVisible(true);
+    setRadioToggleVisible(true);
     applyCollapsedState();
 }
 
@@ -814,6 +817,7 @@ export function hideMinimap() {
     guideVisible = false;
     applyGuideVisibility();
     setSoundToggleVisible(false);
+    setRadioToggleVisible(false);
     announceMinimapLayout();
 }
 
