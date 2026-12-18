@@ -4,6 +4,8 @@
 // conversion are provable under node; world/proposals.js fetches and ingests the result as an
 // ordinary building proposal (same substitution mask, same N display cycle).
 
+import { distanceToRing, insideRing } from './plan-ring.js';
+
 const DEFAULT_RADIUS_M = 1500;
 const METRES_PER_DEGREE_LAT = 111320;
 
@@ -30,6 +32,8 @@ export function plannedBuildingsUrl(provider, lat, lon) {
 // An outline may name a modelled mesh of the building (properties.model_url, a path below the
 // provider's apiBaseUrl or an absolute URL, answering in the /buildings-mesh feature format):
 // it is carried as `meshUrl`, and the outline still masks today's building and is the fallback.
+// properties.building_id, the provider's id of the building, is carried as `buildingId`: a walker
+// enters the building by it (core/building-interior-request.js buildingInteriorByIdUrl).
 export function plannedBuildingsProposal(collection, { apiBaseUrl = null } = {}) {
     const features = Array.isArray(collection?.features) ? collection.features : [];
     const buildings = [];
@@ -39,7 +43,11 @@ export function plannedBuildingsProposal(collection, { apiBaseUrl = null } = {})
         const height = feature.properties?.height_m;
         if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) continue;
         const meshUrl = plannedModelUrl(feature.properties.model_url, apiBaseUrl);
-        buildings.push({ type: 'Feature', geometry: feature.geometry, properties: { height, ...(meshUrl ? { meshUrl } : {}) } });
+        const buildingId = typeof feature.properties.building_id === 'string' && feature.properties.building_id.trim()
+            ? feature.properties.building_id.trim() : null;
+        buildings.push({ type: 'Feature', geometry: feature.geometry, properties: {
+            height, ...(meshUrl ? { meshUrl } : {}), ...(buildingId ? { buildingId } : {}),
+        } });
     }
     if (buildings.length === 0) return null;
     return { id: 'planned-buildings', goal: 'buildings', geometry: { buildings } };
@@ -77,4 +85,32 @@ export function plannedMeshFeatures(response, meshUrl) {
         });
     }
     return out.length ? out : null;
+}
+
+// The planned building a walker at (x, z) can enter: one with a building id whose outline
+// (sceneRing, scene XZ) they stand inside or within reachM of, the nearest. Each candidate is
+// { buildingId, sceneRing, minX, maxX, minZ, maxZ, ... }; returns { building, distanceM } or null.
+export function nearestPlannedBuilding(candidates, x, z, reachM) {
+    let best = null;
+    for (const building of candidates || []) {
+        if (!building?.buildingId || !Array.isArray(building.sceneRing) || building.sceneRing.length < 3) continue;
+        if (x < building.minX - reachM || x > building.maxX + reachM || z < building.minZ - reachM || z > building.maxZ + reachM) continue;
+        const distanceM = insideRing(building.sceneRing, x, z) ? 0 : distanceToRing(building.sceneRing, x, z);
+        if (distanceM <= reachM && (!best || distanceM < best.distanceM)) best = { building, distanceM };
+    }
+    return best;
+}
+
+// A planned building's outline in scene XZ with its bounds, for nearestPlannedBuilding.
+// ring: [lon, lat] points; toScene(lon, lat) → { x, z }.
+export function plannedSceneOutline(ring, toScene) {
+    const sceneRing = [];
+    for (const point of ring || []) {
+        if (!Array.isArray(point)) continue;
+        const p = toScene(point[0], point[1]);
+        if (Number.isFinite(p?.x) && Number.isFinite(p?.z)) sceneRing.push([p.x, p.z]);
+    }
+    if (sceneRing.length < 3) return null;
+    const xs = sceneRing.map(p => p[0]), zs = sceneRing.map(p => p[1]);
+    return { sceneRing, minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
 }

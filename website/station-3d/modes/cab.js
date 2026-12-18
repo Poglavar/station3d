@@ -291,6 +291,7 @@ import {
     getProposalsWalkableGroup,
     isPointInProposalLake,
     markTrackDemolitionPassed,
+    plannedBuildingNear,
 } from '../world/proposals.js';
 import { beginMinimapSession, updateMinimap, hideMinimap } from '../ui/minimap.js';
 import {
@@ -7725,10 +7726,18 @@ function nearbyWorldInteraction(cab) {
     if (shop) return { ...shop, kind: 'shop' };
     if (cab.buildingInterior) return null;
     const door = nearestBuildingDoor(p.x, p.z);
-    return door
-        ? { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, kind: 'enter', nameKey: 'world.enterBuilding' }
+    if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, kind: 'enter', nameKey: 'world.enterBuilding' };
+    // A planned building is entered wherever the walker stands at it: its
+    // street door, or a balcony reached with the jetpack.
+    const planned = plannedBuildingNear(p.x, p.z, PLANNED_BUILDING_REACH_M);
+    return planned
+        ? { id: `planned:${planned.buildingId}`, planned, kind: 'enter', nameKey: 'world.enterBuilding' }
         : null;
 }
+
+// How close to a planned building's outline the walker stands to enter it:
+// a balcony's depth from the facade, with room to spare.
+const PLANNED_BUILDING_REACH_M = 2.5;
 
 // A building's street door within reach (one indexed lookup; the interior
 // itself is loaded only when the player presses E there).
@@ -7746,7 +7755,10 @@ function nearestBuildingDoor(x, z) {
 // Enter a building by its door: the module that builds its interior loads
 // now, on the first entry, never for a player who walks past. The door takes
 // as long to open as the world provider takes to answer with the plans.
-async function enterBuildingInterior(cab, objectId, doorX, doorZ) {
+// target: the world interaction ({ objectId, doorX, doorZ } at a surveyed
+// building's door, { planned } at a planned building).
+async function enterBuildingInterior(cab, target) {
+    const { objectId, doorX, doorZ, planned } = target;
     if (cab.enteringBuilding) return;
     cab.enteringBuilding = true;
     showCabToast(t('world.openingDoor'), 2600);
@@ -7756,10 +7768,19 @@ async function enterBuildingInterior(cab, objectId, doorX, doorZ) {
         if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) return;
         cab.leaveBuildingInterior = interiors.leaveBuilding;
         const anchorLon = cab.anchorLon, anchorLat = cab.anchorLat;
-        const door = Number.isFinite(doorX) && Number.isFinite(doorZ)
-            ? { x: doorX, z: doorZ, ...localToGeo(doorX, doorZ, anchorLon, anchorLat) }
-            : null;
-        interior = await interiors.enterBuilding(objectId, { door, toScene: (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat) });
+        const toScene = (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat);
+        if (planned) {
+            const w = cab.walkMode;
+            const p = geoToLocal(w.lon, w.lat, anchorLon, anchorLat);
+            interior = await interiors.enterPlannedBuilding(planned.buildingId, {
+                exterior: planned.exterior, walker: { x: p.x, y: w.y, z: p.z }, toScene,
+            });
+        } else {
+            const door = Number.isFinite(doorX) && Number.isFinite(doorZ)
+                ? { x: doorX, z: doorZ, ...localToGeo(doorX, doorZ, anchorLon, anchorLat) }
+                : null;
+            interior = await interiors.enterBuilding(objectId, { door, toScene });
+        }
         // The player may have left the walk, or the session, while the door opened.
         if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) {
             if (interior && !interior.error) interiors.leaveBuilding();
@@ -7769,8 +7790,11 @@ async function enterBuildingInterior(cab, objectId, doorX, doorZ) {
         cab.enteringBuilding = false;
     }
     if (!interior || interior.error) {
-        console.warn(`[${new Date().toISOString()}] [building-interior] ${objectId} cannot be entered: ${interior?.error || 'unknown'}`);
-        showCabToast(t('world.enterFailed'), 2600);
+        const reason = interior?.error || 'unknown';
+        console.warn(`[${new Date().toISOString()}] [building-interior] ${planned?.buildingId ?? objectId} cannot be entered: ${reason}`);
+        // A planned building with plans for other storeys only.
+        const noPlanHere = planned && (reason.startsWith('entry-storey-without-plan') || reason.startsWith('no-storey-at-height'));
+        showCabToast(t(noPlanHere ? 'world.noPlanHere' : 'world.enterFailed'), 2600);
         return;
     }
     cab.buildingInterior = interior;
@@ -7838,7 +7862,7 @@ function interactWithWorld(cab) {
             },
         })) });
     } else if (target.kind === 'enter') {
-        enterBuildingInterior(cab, target.objectId, target.doorX, target.doorZ).catch((error) => {
+        enterBuildingInterior(cab, target).catch((error) => {
             console.error('[building-interior] entering failed', error);
             showCabToast(t('world.enterFailed'), 2600);
         });

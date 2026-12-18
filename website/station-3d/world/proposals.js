@@ -52,6 +52,7 @@ import {
     EARTH_RADIUS_M,
     cssColorToHex,
     finiteOrNull,
+    geoToLocal,
     haversineMeters,
 } from '../core/math.js';
 import { registerShared, disposeGroup } from '../core/dispose.js';
@@ -68,7 +69,9 @@ import {
     parseProposalBuildingDisplay,
     proposalBuildingDisplayPolicy,
 } from '../core/proposal-building-display.js';
-import { PROPOSAL_BUILDING_TILE_PREFIX, proposalBuildingFeaturesByTile } from '../core/proposal-building-features.js';
+import {
+    PROPOSAL_BUILDING_ID_PREFIX, PROPOSAL_BUILDING_TILE_PREFIX, proposalBuildingFeaturesByTile,
+} from '../core/proposal-building-features.js';
 import { proposalCourtyardRings } from '../core/proposal-block-massing.js';
 import { mergeProposalIds, parseEnsPlanParam } from '../core/ens-plan.js';
 import { refineTriangulatedSurface } from '../core/road-formation.js';
@@ -152,7 +155,9 @@ import {
 } from './proposal-corridor.js';
 import { getLocation } from '../core/locations.js';
 import { getWorldProvider } from '../core/api.js';
-import { plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures } from '../core/planned-buildings.js';
+import {
+    nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedSceneOutline,
+} from '../core/planned-buildings.js';
 import {
     loadRecordsById,
     shouldLoadLegacyGdiCarves,
@@ -227,7 +232,13 @@ const PROPOSAL_TRACK_CONSTRUCTION_CLEARANCE_M = 0.75;
 // Resolves once the proposals, track impact index, and road-carve verdicts are known. The buildings
 // layer waits on it, so it never renders a legacy building before its fate is established.
 let proposalsReadyPromise = Promise.resolve();
-let activeBuildings = [];   // Array<{ ring, heightM, colorHex, modelUrl, meshUrl }>
+let activeBuildings = [];   // Array<{ ring, heightM, colorHex, modelUrl, meshUrl, buildingId }>
+// A planned building's modelled mesh URL → what draws its outside, hidden while a walker is
+// inside: { tileKey } of the model (a tile of its own), or { objectIds } of its outlines when
+// the model could not be loaded.
+const plannedExteriors = new Map();
+// The planned buildings a walker can enter, in scene XZ for the anchor they were made for.
+let plannedEntryCandidates = null;
 let gltfLoader = null;      // lazily created; shared across loads
 let activeParks = [];       // Array<{ ring, holes, aabb, decorations, hasAuthoredDecorations }>
 let activeSquares = [];     // Array<{ ring, holes, aabb, decorations, hasAuthoredDecorations }>
@@ -771,6 +782,7 @@ function ingestBuildings(proposal) {
                 modelUrl: firstPiece ? modelUrl : null,
                 meshUrl,
                 proposalId: proposal.id ?? proposal.proposalId ?? null,
+                buildingId: typeof f.properties?.buildingId === 'string' ? f.properties.buildingId : null,
             });
             if (!courtyardAssigned && courtyardRings.length) courtyardAssigned = true;
             firstPiece = false;
@@ -1137,17 +1149,51 @@ function enqueuePlannedMeshes(anchorLat, anchorLon) {
     const urls = [...new Set(activeBuildings.map((b) => b.meshUrl).filter(Boolean))];
     const session = plannedMeshSession;
     urls.forEach((url, index) => {
-        loadPlannedMesh(url).then((features) => (session !== plannedMeshSession ? null : enqueueProposalBuildingTiles(features
-            ? new Map([[`${PROPOSAL_BUILDING_TILE_PREFIX}planned|${index}`, features]])
-            : proposalBuildingFeaturesByTile(activeBuildings, {
-                anchorLat,
-                anchorLon,
-                tileSizeM: PROPOSAL_BUILDING_TILE_SIZE_M,
-                select: (building) => building.meshUrl === url,
-            })))).catch((err) => {
+        loadPlannedMesh(url).then((features) => {
+            if (session !== plannedMeshSession) return null;
+            const modelTileKey = `${PROPOSAL_BUILDING_TILE_PREFIX}planned|${index}`;
+            const byTile = features
+                ? new Map([[modelTileKey, features]])
+                : proposalBuildingFeaturesByTile(activeBuildings, {
+                    anchorLat,
+                    anchorLon,
+                    tileSizeM: PROPOSAL_BUILDING_TILE_SIZE_M,
+                    select: (building) => building.meshUrl === url,
+                });
+            plannedExteriors.set(url, features
+                ? { tileKey: modelTileKey }
+                : { objectIds: [...byTile.values()].flat().map(feature => String(feature.properties.object_id)) });
+            return enqueueProposalBuildingTiles(byTile);
+        }).catch((err) => {
             console.error('[proposals] planned building mesh failed to build', err);
         });
     });
+}
+
+// The planned building a walker at (localX, localZ) can enter (core/planned-buildings.js):
+// { buildingId, exterior, distanceM } or null. Only while planned buildings are drawn solid;
+// exterior ({ tileKey } or { objectIds }) is what to hide while inside, null before it is drawn.
+export function plannedBuildingNear(localX, localZ, reachM) {
+    if (!activeBuildings.length || !buildingsEmitAnchor) return null;
+    if (!proposalBuildingDisplayPolicy(buildingDisplayState).solid) return null;
+    const { anchorLat, anchorLon } = buildingsEmitAnchor;
+    if (plannedEntryCandidates?.anchorLat !== anchorLat || plannedEntryCandidates?.anchorLon !== anchorLon
+        || plannedEntryCandidates.count !== activeBuildings.length) {
+        const list = [];
+        activeBuildings.forEach((building, index) => {
+            if (!building.buildingId) return;
+            const outline = plannedSceneOutline(building.ring, (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat));
+            if (outline) list.push({ ...outline, buildingId: building.buildingId, meshUrl: building.meshUrl, index });
+        });
+        plannedEntryCandidates = { anchorLat, anchorLon, count: activeBuildings.length, list };
+    }
+    const near = nearestPlannedBuilding(plannedEntryCandidates.list, localX, localZ, reachM);
+    if (!near) return null;
+    const { building } = near;
+    const exterior = building.meshUrl
+        ? plannedExteriors.get(building.meshUrl) ?? null
+        : { objectIds: [`${PROPOSAL_BUILDING_ID_PREFIX}${building.index}`] };
+    return { buildingId: building.buildingId, exterior, distanceM: near.distanceM };
 }
 
 // ─── Shared materials ──────────────────────────────────────────────────────
@@ -3555,6 +3601,8 @@ export const proposalsLayer = {
         proposalTrackImpactSessionCtx = null;
         proposalsReadyPromise = Promise.resolve();
         activeBuildings = [];
+        plannedExteriors.clear();
+        plannedEntryCandidates = null;
         activeParks = [];
         activeSquares = [];
         activeLakes = [];

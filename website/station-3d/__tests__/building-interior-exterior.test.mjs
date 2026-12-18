@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
-import { buildLandmarkWalkIndex, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
+import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
@@ -38,8 +38,8 @@ function aggregate() {
     const mesh = new THREE.Mesh(geometry);
     mesh.userData.overtureAggregate = true;
     mesh.userData.ownerRanges = [
-        { ownerKey: 's|gdi:building:7', entity: entity(7), start: 0, count: 6 },
-        { ownerKey: 's|gdi:building:8', entity: entity(8), start: 6, count: 3 },
+        { ownerKey: 's|gdi:building:7', entity: entity(7), start: 0, count: 6, bounds: { minY: 2 } },
+        { ownerKey: 's|gdi:building:8', entity: entity(8), start: 6, count: 3, bounds: { minY: 9 } },
     ];
     return mesh;
 }
@@ -52,8 +52,10 @@ function context() {
     ownMesh.userData.objectId = 7;
     buildingsGroup.add(ownMesh);
     const grid = () => createMutableBoundsGrid({ cellM: 64, boundsOf: footprint => footprint });
-    const c = load(['rangeBelongsTo', 'blankBuildingRanges', 'restoreBlankedRanges', 'setBuildingExteriorHidden',
-        'getBuildingFootprintsNear', 'registerLandmarkWalkSurfaces'], {
+    const c = load(['rangeBelongsTo', 'exteriorOwnsRange', 'exteriorOwnsFootprint', 'footprintExteriorHidden',
+        'blankBuildingRanges', 'restoreBlankedRanges', 'setBuildingExteriorHidden', 'setPlannedTileHidden', 'setExteriorHidden',
+        'buildingExteriorBaseY', 'getBuildingFootprintsNear', 'getLandmarkSupportYNear', 'registerLandmarkWalkSurfaces'], {
+        overtureTileScope: tileKey => String(tileKey ?? 'radius'),
         hiddenBuildingExteriors: new Map(),
         overtureAggregates: new Map([['bucket', { mesh }]]),
         buildingsGroup,
@@ -66,6 +68,7 @@ function context() {
         authoritativeBuildingFootprintIndex: grid(),
         footprintMatchesRenderedBounds: () => true,
         landmarkWallFootprint,
+        landmarkSupportY,
         Number, Math, String, Array,
     });
     // Building 7's outline: a 4 m square whose west wall's outward side was
@@ -109,4 +112,34 @@ test('an entered building\'s outline does not shut the player in; its interior w
     c.registerLandmarkWalkSurfaces('interior:7', wall, null);
     assert.equal(walkOut().blocked, true, 'the interior wall holds');
     c.setBuildingExteriorHidden('7', false);
+});
+
+test('a planned building\'s model, whose batched parts carry no object id, is hidden by its tile with its floors and walls', () => {
+    const { c, mesh } = context();
+    // Building 8's triangles are the model drawn as tile 's' (its parts' owner keys start 's|'
+    // in the real batcher); here a model tile 'm' owns them instead, without an entity.
+    mesh.userData.ownerRanges[1] = { ownerKey: 'm|i0', entity: null, start: 6, count: 3, bounds: { minY: 5.3 } };
+    const before = mesh.geometry.attributes.position.array.slice();
+    assert.equal(c.buildingExteriorBaseY({ tileKey: 'm' }), 5.3, 'the model stands where its lowest part does');
+    assert.equal(c.buildingExteriorBaseY({ objectIds: ['7'] }), 2);
+    assert.equal(c.buildingExteriorBaseY({ tileKey: 'elsewhere' }), null);
+    // The model's balcony floor at y 5.3 with its facade wall at x = 10, registered under its
+    // stated key on tile 'm'.
+    const model = buildLandmarkWalkIndex(new Float32Array([
+        10, 5.3, 0, 12, 5.3, 2, 10, 5.3, 2, 10, 5.3, 0, 12, 5.3, 0, 12, 5.3, 2,
+        10, 5.3, 0, 10, 5.3, 2, 10, 8, 2, 10, 5.3, 0, 10, 8, 2, 10, 8, 0,
+    ]));
+    c.registerLandmarkWalkSurfaces('planned:m-part', model, 'm', 'model:part');
+    const near = () => c.getBuildingFootprintsNear(11, 1, 4, { minY: 5, maxY: 8 }).filter(f => f.objectId === 'planned:m-part').length;
+    assert.equal(near(), 1);
+    assert.ok(Math.abs(c.getLandmarkSupportYNear(11, 1, 5.8) - 5.3) < 1e-6, 'its balcony carries the walker');
+    assert.equal(c.setPlannedTileHidden('m', true), 1, 'one aggregate range');
+    assert.deepEqual([...mesh.geometry.attributes.position.array.slice(0, 18)], [...before.slice(0, 18)], 'building 7 is untouched');
+    const collapsed = mesh.geometry.attributes.position.array;
+    for (let i = 21; i < 27; i += 3) assert.deepEqual([...collapsed.slice(i, i + 3)], [...collapsed.slice(18, 21)], 'the model collapses to a point');
+    assert.equal(near(), 0, 'its walls are gone with it');
+    assert.equal(c.getLandmarkSupportYNear(11, 1, 5.8), null, 'and its floors');
+    c.setPlannedTileHidden('m', false);
+    assert.deepEqual([...mesh.geometry.attributes.position.array], [...before]);
+    assert.equal(near(), 1);
 });

@@ -2,9 +2,11 @@
 // and walked in its place until the walker leaves by the door. The inside is
 // the building's floor plans when the world provider has a full answer for it
 // (core/building-interior-plan.js: rooms, doors that open, stairs between the
-// storeys), else the empty shell (core/building-shell.js). Loaded on the first
-// E press at a door, so a player who never enters a building never loads,
-// asks for or runs any of it.
+// storeys), else the empty shell (core/building-shell.js). A planned building
+// (core/planned-buildings.js) is entered by its plans only, from its street
+// door or from a balcony, on the storey the walker stands at. Loaded on the
+// first E press at a door, so a player who never enters a building never
+// loads, asks for or runs any of it.
 
 import * as THREE from 'three';
 import { camera, scene } from '../scene/setup.js';
@@ -15,22 +17,26 @@ import {
     planBuildingShell,
     pointInsideShell,
 } from '../core/building-shell.js';
-import { buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
+import {
+    buildingInteriorByIdUrl, buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer,
+} from '../core/building-interior-request.js';
 import {
     buildPlanStorey,
     distanceToRing,
     nextDoorOpening,
     planFrame,
     planSpawn,
-    planStreetDoor,
+    planOutsideDoor,
     pointInsideOutline,
     storeyFloorYs,
 } from '../core/building-interior-plan.js';
 import { buildLandmarkWalkIndex } from '../core/landmark-walk-surfaces.js';
 import {
+    buildingExteriorBaseY,
     getBuildingShellSource,
     registerBuildingInteriorWalkSurfaces,
     setBuildingExteriorHidden,
+    setPlannedTileHidden,
     unregisterBuildingInteriorWalkSurfaces,
 } from './buildings.js';
 import { terrainEvidenceSceneYAt } from './terrain.js';
@@ -76,10 +82,9 @@ function wallMaterial() {
     return new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.9, metalness: 0 });
 }
 
-// The provider's plans for the building at this door, as the storeys to draw,
-// or { reason } (no plans offered, not ready, not reachable).
-async function loadPlans(objectId, door) {
-    const url = buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 });
+// The provider's plans at url, as the storeys to draw, or { reason } (no plans
+// offered, not ready, not reachable). readAnswer: the answer → storeys or reason.
+async function loadPlans(url, readAnswer = answer => interiorStoreysFromAnswer(answer)) {
     if (!url) return { reason: 'no-provider' };
     const started = performance.now();
     const signal = AbortSignal.timeout(PLANS_WAIT_MS);
@@ -88,7 +93,7 @@ async function loadPlans(objectId, door) {
         try {
             const response = await fetch(url, { signal });
             if (!response.ok) return { reason: `http-${response.status}` };
-            read = interiorStoreysFromAnswer(await response.json());
+            read = readAnswer(await response.json());
         } catch (error) {
             return { reason: error?.name === 'TimeoutError' ? 'timeout' : `fetch-failed: ${error?.message || error}` };
         }
@@ -112,10 +117,10 @@ export async function enterBuilding(objectId, { door = null, toScene = null } = 
     if (!shellPlan) return { error: 'no-shell' };
     if (door && toScene) {
         const started = performance.now();
-        const plans = await loadPlans(objectId, door);
+        const plans = await loadPlans(buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 }));
         if (active) leaveBuilding();
         if (plans.storeys) {
-            const entered = enterByPlans(objectId, shellPlan, plans, door, toScene);
+            const entered = enterByPlans({ key: String(objectId), exterior: { objectIds: [objectId] }, entryFloorY: shellPlan.levels[0], near: door }, plans, toScene);
             if (!entered.error) {
                 log(`${objectId}: ${plans.storeys.length} storeys from plans (${plans.storeys.map(storey => `${storey.key} ${storey.source}`).join(', ')}), answer in ${Math.round(performance.now() - started)} ms`);
                 return entered;
@@ -128,15 +133,48 @@ export async function enterBuilding(objectId, { door = null, toScene = null } = 
     return enterAsShell(objectId, shellPlan);
 }
 
+// Enters a planned building (core/planned-buildings.js) by its plans, on the
+// storey the walker stands at: its street door's, or a balcony's. Resolves to
+// the entered interior or { error } (no plans offered, none for this storey).
+// walker: { x, y, z } in the scene; exterior: what draws its outside ({ tileKey }
+// of its model, or { objectIds }); toScene(lon, lat) → { x, z }.
+export async function enterPlannedBuilding(buildingId, { exterior, walker, toScene } = {}) {
+    if (active) leaveBuilding();
+    if (!exterior) return { error: 'not-drawn' };
+    // Its ground floor: where its outside stands.
+    const baseY = buildingExteriorBaseY(exterior);
+    if (!Number.isFinite(baseY)) return { error: 'no-ground' };
+    const started = performance.now();
+    const plans = await loadPlans(buildingInteriorByIdUrl(getWorldProvider(), { buildingId }),
+        answer => interiorStoreysFromAnswer(answer, { entryElevationM: walker.y - baseY }));
+    if (active) leaveBuilding();
+    if (!plans.storeys) {
+        log(`${buildingId}: no plans to enter by (${plans.reason})`);
+        return { error: plans.reason };
+    }
+    const { storeys, entry } = plans;
+    const entered = enterByPlans({
+        key: buildingId, exterior, entryFloorY: baseY + storeys[entry].elevationM, near: walker,
+    }, plans, toScene);
+    if (entered.error) {
+        log(`${buildingId}: plans not drawn (${entered.error})`);
+        return entered;
+    }
+    log(`${buildingId}: storeys ${storeys.map(storey => storey.key).join(', ')} from plans, in on ${storeys[entry].key}, answer in ${Math.round(performance.now() - started)} ms`);
+    return entered;
+}
+
 // The storeys of the plans, the door's storey built at once and the others
-// one per frame (update), so a tall block never builds in one frame.
-function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
+// one per frame (update), so a tall block never builds in one frame. key: the
+// building's own key; exterior: what draws its outside ({ objectIds } or
+// { tileKey }); entryFloorY: the scene Y of the entry storey's floor; near:
+// { x, z }, where the walker comes in.
+function enterByPlans({ key, exterior, entryFloorY, near }, { storeys, entry }, toScene) {
     const frames = storeys.map(storey => planFrame(storey.plan, toScene));
     if (frames.some(frame => !frame)) return { error: 'no-frame' };
-    const entryFloorY = shellPlan.levels[0];
     const floorYs = storeyFloorYs(storeys, entry, entryFloorY);
-    const streetDoor = planStreetDoor(storeys[entry].plan, frames[entry], door);
-    if (!streetDoor) return { error: 'no-street-door' };
+    const outsideDoor = planOutsideDoor(storeys[entry].plan, frames[entry], near);
+    if (!outsideDoor) return { error: 'no-outside-door' };
 
     const material = wallMaterial();
     const glassMaterial = new THREE.MeshStandardMaterial({
@@ -144,7 +182,7 @@ function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
     });
     const group = new THREE.Group();
     group.name = 'BuildingInteriorPlans';
-    group.userData.buildingInterior = String(objectId);
+    group.userData.buildingInterior = key;
     const built = new Map();
     const leaves = [];
     let outline = null;
@@ -173,7 +211,7 @@ function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
             leaves.push({ pivot, hingeX: leaf.hinge[0], hingeZ: leaf.hinge[1], floorY: floorYs[index], openYaw: leaf.openYaw, opening: 0 });
         }
         for (const piece of pieces) group.add(piece);
-        const walkKey = `interior:${objectId}:${storey.key}`;
+        const walkKey = `interior:${key}:${storey.key}`;
         registerBuildingInteriorWalkSurfaces(walkKey, buildLandmarkWalkIndex(result.collision));
         built.set(index, { pieces, walkKey });
         if (index === entry) outline = result.outline;
@@ -190,19 +228,20 @@ function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
     const pending = storeys.map((_, index) => index).filter(index => index !== entry)
         .sort((a, b) => Math.abs(a - entry) - Math.abs(b - entry));
 
-    const hiddenPieces = setBuildingExteriorHidden(objectId, true);
+    const hiddenPieces = setExteriorHidden(exterior, true);
     scene.add(group);
     const previousNear = camera.near;
     camera.near = Math.min(previousNear, INSIDE_NEAR_M);
     camera.updateProjectionMatrix();
 
     active = {
-        objectId: String(objectId),
+        objectId: key,
         storeys: storeys.length,
+        entryStorey: storeys[entry].key,
         fromPlans: true,
         stepUpM: INSIDE_STEP_UP_M,
         hiddenPieces,
-        spawn: planSpawn(streetDoor, floorYs[entry]),
+        spawn: planSpawn(outsideDoor, floorYs[entry]),
         hasLeft(x, z) {
             return !pointInsideOutline(outline, x, z) && distanceToRing(outline, x, z) > LEAVE_DISTANCE_M;
         },
@@ -227,12 +266,20 @@ function enterByPlans(objectId, shellPlan, { storeys, entry }, door, toScene) {
             material.dispose();
             glassMaterial.dispose();
             for (const { walkKey } of built.values()) unregisterBuildingInteriorWalkSurfaces(walkKey);
-            setBuildingExteriorHidden(objectId, false);
+            setExteriorHidden(exterior, false);
             camera.near = previousNear;
             camera.updateProjectionMatrix();
         },
     };
     return active;
+}
+
+// Hides or restores what draws a building's outside; how many pieces.
+function setExteriorHidden(exterior, hidden) {
+    if (exterior.tileKey != null) return setPlannedTileHidden(exterior.tileKey, hidden);
+    let pieces = 0;
+    for (const id of exterior.objectIds || []) pieces += setBuildingExteriorHidden(id, hidden);
+    return pieces;
 }
 
 // The empty shell of a building the provider has no plans for.

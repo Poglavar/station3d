@@ -3411,20 +3411,46 @@ export function getBuildingEntrancesNear(localX, localZ, radiusM = 60) {
 // the shared regional aggregates are collapsed in place (no bucket rebuild, one
 // sub-range upload) and its own meshes are switched off, then restored on the
 // way out. An aggregate rebuilt meanwhile is collapsed again as it commits.
-const hiddenBuildingExteriors = new Map(); // String(objectId) → { restores }
+// A building is named by its object id, or, for a planned building's model
+// (world/proposals.js), by the tile it was drawn as: each model is a tile of
+// its own, and its batched parts carry no object id.
+const hiddenBuildingExteriors = new Map(); // key → { owner, restores, meshes }
 
 function rangeBelongsTo(range, objectId) {
     const metadata = range?.entity?.metadata;
     return metadata != null && String(metadata.objectId) === objectId;
 }
 
-function blankBuildingRanges(mesh, ranges, objectId, restores) {
+// owner: { objectId } or { tileScope }.
+function exteriorOwnsRange(owner, range) {
+    return owner.objectId != null
+        ? rangeBelongsTo(range, owner.objectId)
+        : String(range?.ownerKey ?? '').startsWith(`${owner.tileScope}|`);
+}
+
+function exteriorOwnsFootprint(owner, footprint) {
+    return owner.objectId != null
+        ? String(footprint.ownerObjectId ?? footprint.objectId) === owner.objectId
+        : footprint.tileKey != null && overtureTileScope(footprint.tileKey) === owner.tileScope;
+}
+
+// Whether a footprint's walls and floors belong to an entered building's
+// hidden outside: its interior's own stand there instead.
+function footprintExteriorHidden(footprint) {
+    if (!hiddenBuildingExteriors.size) return false;
+    for (const { owner } of hiddenBuildingExteriors.values()) {
+        if (exteriorOwnsFootprint(owner, footprint)) return true;
+    }
+    return false;
+}
+
+function blankBuildingRanges(mesh, ranges, owner, restores) {
     const geometry = mesh?.geometry;
     if (!geometry || !Array.isArray(ranges)) return;
     const index = geometry.index;
     const position = geometry.getAttribute('position');
     for (const range of ranges) {
-        if (!rangeBelongsTo(range, objectId)) continue;
+        if (!exteriorOwnsRange(owner, range)) continue;
         // Ranges count index entries when the bucket is indexed, vertices
         // otherwise. Every triangle becomes one point: nothing is drawn,
         // shadowed or hit by a ray, and the buffers keep their size.
@@ -3456,7 +3482,16 @@ function restoreBlankedRanges(restores) {
 // regional aggregates, its unmerged overlays and its close facade detail.
 // Returns how many pieces were hidden, so a caller can tell an empty hide.
 export function setBuildingExteriorHidden(objectId, hidden) {
-    const id = String(objectId);
+    return setExteriorHidden(String(objectId), { objectId: String(objectId) }, hidden);
+}
+
+// The same for a planned building's model, drawn as the tile tileKey.
+export function setPlannedTileHidden(tileKey, hidden) {
+    const tileScope = overtureTileScope(tileKey);
+    return setExteriorHidden(`tile:${tileScope}`, { tileScope }, hidden);
+}
+
+function setExteriorHidden(id, owner, hidden) {
     const current = hiddenBuildingExteriors.get(id);
     if (!hidden) {
         if (!current) return 0;
@@ -3466,21 +3501,39 @@ export function setBuildingExteriorHidden(objectId, hidden) {
         return current.restores.length + current.meshes.length;
     }
     if (current) return current.restores.length + current.meshes.length;
-    const record = { restores: [], meshes: [] };
+    const record = { owner, restores: [], meshes: [] };
     hiddenBuildingExteriors.set(id, record);
     for (const { mesh } of overtureAggregates.values()) {
-        blankBuildingRanges(mesh, mesh?.userData?.ownerRanges, id, record.restores);
+        blankBuildingRanges(mesh, mesh?.userData?.ownerRanges, owner, record.restores);
     }
     buildingsGroup?.traverse((object) => {
         if (!object.isMesh || !object.visible || object.userData?.overtureAggregate) return;
-        if (String(object.userData?.objectId) !== id) return;
+        if (owner.objectId == null || String(object.userData?.objectId) !== owner.objectId) return;
         object.visible = false;
         record.meshes.push(object);
     });
     for (const key of [...closeFacadeDetails.keys()]) {
-        if (String(overlayOwnersByKey.get(key)?.objectId) === id) removeCloseFacadeDetail(key);
+        if (owner.objectId != null && String(overlayOwnersByKey.get(key)?.objectId) === owner.objectId) removeCloseFacadeDetail(key);
     }
     return record.restores.length + record.meshes.length;
+}
+
+// The scene Y a building's outside stands on (the lowest of its batched
+// parts), or null when none of it is drawn: where a planned building's ground
+// floor is. exterior: { objectIds } or { tileKey }, as for hiding it.
+export function buildingExteriorBaseY(exterior) {
+    const owners = exterior?.tileKey != null
+        ? [{ tileScope: overtureTileScope(exterior.tileKey) }]
+        : (exterior?.objectIds || []).map(id => ({ objectId: String(id) }));
+    let baseY = null;
+    for (const { mesh } of overtureAggregates.values()) {
+        for (const range of mesh?.userData?.ownerRanges || []) {
+            const minY = range?.bounds?.minY;
+            if (!Number.isFinite(minY) || !owners.some(owner => exteriorOwnsRange(owner, range))) continue;
+            if (baseY === null || minY < baseY) baseY = minY;
+        }
+    }
+    return baseY;
 }
 
 // Plan rings from an outline's segments, chained in the order they were
@@ -3576,7 +3629,7 @@ export function getBuildingFootprintsNear(localX, localZ, radiusM = 60, vertical
         // its interior's own walls (registered under another key) stand there,
         // with the door open. An outline wall whose outward side was read
         // wrongly from the mesh would otherwise shut the player in.
-        if (hiddenBuildingExteriors.size && hiddenBuildingExteriors.has(String(footprint.objectId))) return;
+        if (footprintExteriorHidden(footprint)) return;
         if (footprint.landmarkWalk) {
             const cut = landmarkWallFootprint(footprint, localX, localZ, radius, verticalRange);
             if (cut) footprints.push(cut);
@@ -6505,8 +6558,8 @@ function disposeOvertureAggregateMesh(mesh) {
 }
 
 function commitOvertureAggregate(bucketKey, mesh, assembled) {
-    for (const [objectId, hidden] of hiddenBuildingExteriors) {
-        blankBuildingRanges(mesh, assembled.ranges, objectId, hidden.restores);
+    for (const hidden of hiddenBuildingExteriors.values()) {
+        blankBuildingRanges(mesh, assembled.ranges, hidden.owner, hidden.restores);
     }
     let unregisterEntities = null;
     if (assembled.ranges.some(range => range.entity)) {
@@ -8826,7 +8879,7 @@ function createStatedBuildingTask(feature, tileKey) {
         const before = buildingsGroup.children.length;
         buildingsGroup.add(mesh);
         if (key != null) {
-            registerLandmarkWalkSurfaces(key, part.index, tileKey);
+            registerLandmarkWalkSurfaces(key, part.index, tileKey, properties.object_id);
             loadedBuildingIds.add(key);
             recordTileBuilding(tileKey, key);
         }
@@ -8843,10 +8896,14 @@ function createStatedBuildingTask(feature, tileKey) {
     });
 }
 
-function registerLandmarkWalkSurfaces(statedKey, index, tileKey) {
+// ownerObjectId: the object id its meshes carry, when it differs from the
+// stated key, so hiding the building's outside (setBuildingExteriorHidden)
+// also takes away its floors and walls.
+function registerLandmarkWalkSurfaces(statedKey, index, tileKey, ownerObjectId = null) {
     if (index.walls.count + index.floors.count === 0) return;
     const footprint = {
         objectId: statedKey,
+        ...(ownerObjectId != null ? { ownerObjectId: String(ownerObjectId) } : {}),
         tileKey,
         source: 'landmark-faces',
         closed: false,
@@ -8867,6 +8924,8 @@ export function getLandmarkSupportYNear(localX, localZ, maxY) {
     let best = null;
     for (const footprint of buildingFootprintIndex.candidatesInBox(localX, localZ, localX, localZ)) {
         if (!footprint.landmarkWalk) continue;
+        // An entered building's outside carries nobody: its interior's floors do.
+        if (footprintExteriorHidden(footprint)) continue;
         const y = landmarkSupportY(footprint.landmarkWalk, localX, localZ, maxY);
         if (y !== null && (best === null || y > best)) best = y;
     }

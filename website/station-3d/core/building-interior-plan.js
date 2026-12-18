@@ -17,6 +17,9 @@
 // Pure: no THREE, so the geometry is unit-tested without a renderer.
 
 import earcut from 'earcut';
+import { distanceToRing, insideRing } from './plan-ring.js';
+
+export { distanceToRing };
 
 export const INTERIOR_COLORS = Object.freeze({
     wall: [0.86, 0.83, 0.78],
@@ -35,11 +38,11 @@ const SOLID = new Set(['wall', 'slab', 'stair', 'glass']);
 const RAILING_COLLISION_M = 2;
 // The roof over the top storey drawn, as thick as a plan's slab.
 const TOP_SLAB_M = 0.2;
-// A door opening lies this close to the plan's outline to be a way in from the street.
+// A door opening lies this close to the plan's outline to be a way in from outside.
 const STREET_DOOR_SNAP_M = 0.45;
 // A door leaf belongs to the opening whose middle is this close to its own.
 const LEAF_MATCH_M = 1.2;
-// Where the walker appears: this far in from the street door.
+// Where the walker appears: this far in from the door they came in by.
 const SPAWN_INSIDE_M = 0.9;
 
 function finite(value) {
@@ -265,36 +268,14 @@ export function buildPlanStorey({ plan, frame, floorY, heightM, top = false }) {
     };
 }
 
-function insideRing(ring, x, z) {
-    let hit = false;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-        const [xi, zi] = ring[i];
-        const [xj, zj] = ring[j];
-        if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
-    }
-    return hit;
-}
-
-export function distanceToRing(ring, x, z) {
-    let best = Infinity;
-    for (let i = 0; i < ring.length; i++) {
-        const [ax, az] = ring[i];
-        const [bx, bz] = ring[(i + 1) % ring.length];
-        const length2 = (bx - ax) ** 2 + (bz - az) ** 2;
-        const t = length2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / length2)) : 0;
-        best = Math.min(best, Math.hypot(x - (ax + (bx - ax) * t), z - (az + (bz - az) * t)));
-    }
-    return best;
-}
-
 export function pointInsideOutline(ring, x, z) {
     return Array.isArray(ring) && ring.length >= 3 && insideRing(ring, x, z);
 }
 
-// The plan's street door nearest the door the player stands at: a door or a
-// glazed door in the outline, with the direction into the building. null when
-// the plan has no door to the street. near: { x, z } in scene metres.
-export function planStreetDoor(plan, frame, near) {
+// The plan's door to the outside nearest the walker: a door or a glazed door
+// in the outline (a street door, or a balcony's), with the direction into the
+// building. null when the plan has none. near: { x, z } in scene metres.
+export function planOutsideDoor(plan, frame, near) {
     const outline = sceneRings([plan.outline], frame)[0];
     if (!outline) return null;
     let best = null;
@@ -316,7 +297,7 @@ export function planStreetDoor(plan, frame, near) {
 }
 
 // Where the walker appears in a building entered by its plans: just inside
-// the street door, facing in (heading 0 looks along -z).
+// the door they came in by, facing in (heading 0 looks along -z).
 export function planSpawn(door, floorY) {
     return {
         x: door.x + door.inwardX * SPAWN_INSIDE_M,

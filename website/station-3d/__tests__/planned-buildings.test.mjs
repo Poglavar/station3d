@@ -2,7 +2,9 @@
 // becoming one building proposal — drawn only at a known height.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedModelUrl } from '../core/planned-buildings.js';
+import {
+    nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedModelUrl, plannedSceneOutline,
+} from '../core/planned-buildings.js';
 import { proposalBuildingFeaturesByTile } from '../core/proposal-building-features.js';
 
 const provider = (plannedBuildings, apiBaseUrl = 'https://world.example/api/') => ({
@@ -96,4 +98,19 @@ test('mesh-backed outlines leave the solid extrusion unless picked out as the fa
     assert.deepEqual(ids(proposalBuildingFeaturesByTile(buildings, options)), ['proposal-building:1']);
     assert.deepEqual(ids(proposalBuildingFeaturesByTile(buildings, { ...options, select: b => b.meshUrl === 'm' })),
         ['proposal-building:0', 'proposal-building:2']);
+});
+
+test('a planned building keeps its building id, and a walker at its outline or a balcony depth from it can enter it', () => {
+    const proposal = plannedBuildingsProposal({ features: [
+        { type: 'Feature', geometry: { type: 'Polygon', coordinates: square }, properties: { height_m: 40, building_id: 'b7' } },
+        { type: 'Feature', geometry: { type: 'Polygon', coordinates: square }, properties: { height_m: 12 } },
+    ] });
+    assert.deepEqual(proposal.geometry.buildings.map(b => b.properties.buildingId ?? null), ['b7', null]);
+    const toScene = (lon, lat) => ({ x: lon, z: lat });
+    const tower = { buildingId: 'b7', ...plannedSceneOutline([[0, 0], [20, 0], [20, 20], [0, 20]], toScene) };
+    const unnamed = { buildingId: null, ...plannedSceneOutline([[30, 0], [40, 0], [40, 10], [30, 10]], toScene) };
+    assert.equal(nearestPlannedBuilding([tower, unnamed], 10, 10, 2.5).distanceM, 0, 'inside');
+    assert.equal(nearestPlannedBuilding([tower, unnamed], 22, 10, 2.5).building, tower, 'on a 2 m balcony');
+    assert.equal(nearestPlannedBuilding([tower, unnamed], 23, 10, 2.5), null, 'beyond reach');
+    assert.equal(nearestPlannedBuilding([tower, unnamed], 35, 5, 2.5), null, 'a building without an id cannot be entered');
 });

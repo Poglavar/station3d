@@ -6,14 +6,16 @@
 // carry them, railings are not stepped over and the doors swing open.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer } from '../core/building-interior-request.js';
+import {
+    buildingInteriorByIdUrl, buildingInteriorUrl, interiorRetryDelayMs, interiorStoreysFromAnswer,
+} from '../core/building-interior-request.js';
 import {
     DOOR_REACH_M,
     buildPlanStorey,
     nextDoorOpening,
     planFrame,
     planSpawn,
-    planStreetDoor,
+    planOutsideDoor,
     pointInsideOutline,
     storeyFloorYs,
 } from '../core/building-interior-plan.js';
@@ -99,6 +101,34 @@ test('only a full answer is drawn, the planned storeys around the door, a repeat
     assert.equal(noEntry.reason, 'entry-storey-without-plan');
 });
 
+test('a planned building is asked for by its building id, only where the world offers that', () => {
+    const provider = { apiBaseUrl: 'https://world.example/api/', worldProfile: { buildingInteriors: { endpoint: 'by-object/{objectId}/interior', buildingEndpoint: '/building/{buildingId}/interior' } } };
+    assert.equal(buildingInteriorByIdUrl(provider, { buildingId: 'b42' }), 'https://world.example/api/building/b42/interior');
+    assert.equal(buildingInteriorByIdUrl(provider, { buildingId: '' }), null);
+    assert.equal(buildingInteriorByIdUrl({ ...provider, worldProfile: { buildingInteriors: { endpoint: 'by-object/{objectId}/interior' } } }, { buildingId: 'b42' }), null,
+        'a world without the field offers no way into planned buildings');
+});
+
+test('from a balcony the walker comes in on the storey at their height, and the planned run is drawn around it', () => {
+    const upper = storeyPlan('upper');
+    const level = (key, elevationM, planKey) => ({ key, elevationM, heightM: 3, planKey, planSource: 'published' });
+    const answer = {
+        status: 'full',
+        // A tower whose two lowest storeys have no plan, as a building not yet built may have.
+        storeys: { levels: [level(0, 0, null), level(1, 3, null), level(2, 6, 'upper'), level(3, 9, 'upper'), level(4, 12, 'upper')] },
+        published: [upper],
+    };
+    assert.equal(interiorStoreysFromAnswer(answer).reason, 'entry-storey-without-plan', 'the street door opens on a storey with no plan');
+    const balcony = interiorStoreysFromAnswer(answer, { entryElevationM: 9.1 });
+    assert.deepEqual(balcony.storeys.map(storey => storey.key), [2, 3, 4]);
+    assert.equal(balcony.entry, 1, 'storey 3, whose floor is 9 m up');
+    assert.equal(interiorStoreysFromAnswer(answer, { entryElevationM: 3.2 }).reason, 'entry-storey-without-plan');
+    assert.equal(interiorStoreysFromAnswer(answer, { entryElevationM: 30 }).reason, 'no-storey-at-height', 'a walker above the roof is on no storey');
+    const noOutline = { ...upper, key: 'no-outline', outline: [] };
+    assert.equal(interiorStoreysFromAnswer({ ...answer, published: [noOutline], storeys: { levels: answer.storeys.levels.map(l => ({ ...l, planKey: l.planKey && 'no-outline' })) } },
+        { entryElevationM: 9 }).reason, 'entry-storey-without-plan', 'a plan without an outline has no way in or out');
+});
+
 test('a provider still estimating is asked again when it says, while the door has time', () => {
     assert.equal(interiorRetryDelayMs({ reason: 'status-floor', retryAfterS: 3 }, 1000, 10000), 3000);
     assert.equal(interiorRetryDelayMs({ reason: 'status-estimating', retryAfterS: 3 }, 8000, 10000), null, 'no answer could come in time');
@@ -155,12 +185,12 @@ test('a door leaf turns on its hinge to the side the plan opens it to, and opens
 test('panes are drawn apart from the walls, and the street door is where the walker comes in', () => {
     assert.ok(built.glass.positions.length > 0);
     assert.equal(built.render.positions.length, built.render.colors.length);
-    const door = planStreetDoor(storeyPlan(), frame, { x: 4.6, z: -1 });
+    const door = planOutsideDoor(storeyPlan(), frame, { x: 4.6, z: -1 });
     assert.ok(door, 'the door in the street wall');
     assert.ok(Math.abs(door.x - 4.5) < 1e-6 && door.inwardZ > 0.99, 'facing into the building');
     const spawn = planSpawn(door, FLOOR_Y);
     assert.ok(pointInsideOutline(built.outline, spawn.x, spawn.z));
     assert.equal(spawn.y, FLOOR_Y);
     const noDoor = { ...storeyPlan(), openings: [] };
-    assert.equal(planStreetDoor(noDoor, frame, { x: 0, z: 0 }), null);
+    assert.equal(planOutsideDoor(noDoor, frame, { x: 0, z: 0 }), null);
 });
