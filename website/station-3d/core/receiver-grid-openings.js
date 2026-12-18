@@ -1,8 +1,7 @@
-// Store a receiver cut by 3D openings on one Float32-exact grid. Every vertex
-// of a changed receiver lands on that grid, each shared source edge owns one
-// ordered chain of stored points that all its faces follow, and every face is
-// triangulated on the coordinates it will be stored with. What this accepts
-// cannot collapse, reverse or tear when written to the Float32 buffer.
+// Store receiver cuts on one Float32-exact grid. Each shared source edge owns
+// one ordered chain of stored points that all its faces follow. Uncut geometry
+// too fine for this grid can retain its original precision away from the cut.
+// Every face is checked on its stored values.
 import { buildGridRegionSteps, gridRound, segmentMeetsPixel } from './grid-region.js';
 import { createReceiverSourceVertexIdsSteps, createReceiverTopologyVertexIdsSteps } from './receiver-connectivity.js';
 
@@ -77,8 +76,7 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
         return result;
     }
 
-    // 2. Connectivity and edge identity come from the source, then every
-    // source vertex moves onto the grid.
+    // 2. Determine connectivity before computing candidate grid positions.
     const sourceVertexIds = yield* createReceiverSourceVertexIdsSteps({ geometry, now, isCurrent });
     const canonical = id => sourceVertexIds ? sourceVertexIds[id] : id;
     const unit = receiverGridUnit(source);
@@ -373,20 +371,40 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
     stored.set(positions, sourceCount * 3);
     // Exact acceptance on the stored values: every written face keeps its
     // source face's orientation in that face's dominant projection.
-    for (let face = 0; face < faceCount; face++) {
-        if (!projection[face]) continue;
-        const [u, v] = AXES[Math.abs(projection[face]) - 1], sign = Math.sign(projection[face]);
-        for (let at = sourceTriangleOffsets[face]; at < sourceTriangleOffsets[face + 1]; at += 3) {
-            yield* budget('ground-topology-acceptance');
-            const a = outputIndices[at] * 3, b = outputIndices[at + 1] * 3, c = outputIndices[at + 2] * 3;
-            const area = (stored[b + u] - stored[a + u]) * (stored[c + v] - stored[a + v])
-                - (stored[b + v] - stored[a + v]) * (stored[c + u] - stored[a + u]);
-            if (Math.sign(area) !== sign) {
-                const i = outputIndices[at];
-                fail('ground-topology-precision', 'Float32 receiver storage collapses or reverses a face',
-                    { x: stored[i * 3] + originX, z: stored[i * 3 + 2] + originZ, sourceTriangle: face });
+    function* firstInvalidFace() {
+        for (let face = 0; face < faceCount; face++) {
+            if (!projection[face]) continue;
+            const [u, v] = AXES[Math.abs(projection[face]) - 1], sign = Math.sign(projection[face]);
+            for (let at = sourceTriangleOffsets[face]; at < sourceTriangleOffsets[face + 1]; at += 3) {
+                yield* budget('ground-topology-acceptance');
+                const a = outputIndices[at] * 3, b = outputIndices[at + 1] * 3, c = outputIndices[at + 2] * 3;
+                const area = (stored[b + u] - stored[a + u]) * (stored[c + v] - stored[a + v])
+                    - (stored[b + v] - stored[a + v]) * (stored[c + u] - stored[a + u]);
+                if (Math.sign(area) !== sign) return { face, a };
             }
         }
+        return null;
+    }
+    let invalid = yield* firstInvalidFace();
+    if (invalid && !built.has(invalid.face)) {
+        // A distant cut can collapse a thin, untouched source face. Keep all
+        // rebuilt corners fixed, including coincident copies split for UVs or
+        // normals. Restore the other source positions and recheck every face.
+        const fixed = new Set();
+        for (const face of built.keys()) {
+            yield* budget('ground-topology-grid');
+            for (const id of faceIds(face)) fixed.add(pointKey(local(id)));
+        }
+        for (let id = 0; id < sourceCount; id++) {
+            yield* budget('ground-topology-grid');
+            if (!fixed.has(pointKey(local(id)))) stored.set(local(id), id * 3);
+        }
+        invalid = yield* firstInvalidFace();
+    }
+    if (invalid) {
+        const { face, a } = invalid;
+        fail('ground-topology-precision', 'Float32 receiver storage collapses or reverses a face',
+            { x: stored[a] + originX, z: stored[a + 2] + originZ, sourceTriangle: face });
     }
     result.positions = stored;
     for (const [name, size] of attributes) if (name !== 'positions') {

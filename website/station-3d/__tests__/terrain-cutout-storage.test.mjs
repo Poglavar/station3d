@@ -22,7 +22,7 @@ function complete(generator) {
     return step.value;
 }
 
-test('a remote cut cannot silently collapse or flip an uncut source face on the shared grid', () => {
+test('a remote cut preserves thin uncut faces at their original precision', () => {
     const ring = [{ x: 999, z: -1 }, { x: 1001, z: -1 }, { x: 1001, z: 1 }, { x: 999, z: 1 }];
     const topology = complete(createTerrainCutoutTopologySteps({ layers: [{ operation: 'subtract', regions: [{ ring }] }], limits }));
     const cut = face => complete(clipReceiverGeometrySteps({
@@ -35,10 +35,32 @@ test('a remote cut cannot silently collapse or flip an uncut source face on the 
         [0, 0, 0, 0, 0, 1, .00002, 0, 0],
         [0, 0, 0, unit, 0, .51 * unit, 2 * unit, 0, 1.49 * unit],
     ]) {
-        assert.throws(() => cut(face), error => error.code === 'ground-topology-precision' && error.details.sourceTriangle === 0);
+        const result = cut(face);
+        assert.equal(result.topology.changedTriangles, 1);
+        assert.deepEqual(result.positions.slice(0, 9), new Float32Array(face));
+        assert.deepEqual([...result.indices.slice(0, 3)], [0, 1, 2]);
     }
     // Coincident corners in the original input still preserve connectivity.
     assert.equal(cut([0, 0, 0, 0, 0, 1, 0, 0, 0]).topology.degenerateSourceTriangles, 1);
+});
+
+test('a snapped corner shared across a UV split still checks its uncut neighbour', () => {
+    const ring = [{ x: 999, z: -1 }, { x: 1001, z: -1 }, { x: 1001, z: 1 }, { x: 999, z: 1 }];
+    const topology = complete(createTerrainCutoutTopologySteps({ layers: [{ operation: 'subtract', regions: [{ ring }] }], limits }));
+    const cut = x => complete(clipReceiverGeometrySteps({
+        geometry: {
+            positions: new Float32Array([x, 0, 0, x, 0, 1, .00002, 0, 0, .00002, 0, 0, 1000, 0, 10, 1010, 0, 0]),
+            indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+            topologyVertexIds: new Uint32Array([0, 1, 2, 2, 4, 5]),
+        },
+        topology, maxVertices: 128, maxTriangles: 128,
+    }));
+    const result = cut(-1);
+    assert.equal(result.positions[6], 0);
+    assert.equal(result.positions[9], result.positions[6]);
+    for (const x of [0, .00001]) {
+        assert.throws(() => cut(x), error => error.code === 'ground-topology-precision' && error.details.sourceTriangle === 0);
+    }
 });
 
 test('a densified-edge sliver leaves the receiver whole', () => {
