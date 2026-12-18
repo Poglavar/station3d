@@ -12,8 +12,8 @@
 // checkout or any directory with `playwright`/`@playwright/test` installed) or from --playwright.
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
 import os from 'node:os';
 import {
     displayPeriodMs, hostWindowVerdict, parseProcVmstat, parseVmStat, summarizeGpuMs, summarizeIntervals,
@@ -33,6 +33,7 @@ const USAGE = `Usage: node tools/perf-probe.mjs --run --url URL [options]
   --dsf N               device scale factor (default 1)
   --quality high|medium|low   localStorage station3dQuality (default: page default)
   --init-script FILE    script injected before page load (host/provider configuration)
+  --engine-dist DIR     serve the page's vendored Station3D (/vendor/station3d*/) from this built dist
   --cpu-profile         write a V8 CPU profile per window
   --screenshot          save a PNG after each window
   --playwright PATH     module to load Playwright from`;
@@ -52,6 +53,8 @@ if (!/^[A-Za-z0-9._-]+$/.test(config.label)) throw new Error('Label must be path
 const outDir = resolve(arg('--out', 'perf-probe-results'));
 mkdirSync(outDir, { recursive: true });
 const initScript = arg('--init-script') ? readFileSync(resolve(arg('--init-script')), 'utf8') : null;
+// A deployed host page can run a local engine build, so two builds compare on the same page.
+const engineDist = arg('--engine-dist') ? resolve(arg('--engine-dist')) : null;
 
 function loadPlaywright() {
     const explicit = arg('--playwright');
@@ -204,6 +207,15 @@ try {
     const cdp = await page.context().newCDPSession(page);
     page.on('pageerror', error => result.errors.push({ type: 'page', message: error.message }));
     if (initScript) await page.addInitScript(initScript);
+    if (engineDist) {
+        const types = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
+        await page.route(/\/vendor\/station3d(?:-[a-z]+)?\/.*$/, route => {
+            const rel = decodeURIComponent(new URL(route.request().url()).pathname.replace(/^.*\/vendor\/station3d(?:-[a-z]+)?\//, ''));
+            const file = resolve(engineDist, rel);
+            if (!file.startsWith(engineDist + '/') || !existsSync(file) || statSync(file).isDirectory()) return route.continue();
+            return route.fulfill({ status: 200, contentType: types[extname(file)] || 'application/octet-stream', body: readFileSync(file) });
+        });
+    }
     await page.addInitScript(pageInstrumentation, config.quality);
     const started = Date.now();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
