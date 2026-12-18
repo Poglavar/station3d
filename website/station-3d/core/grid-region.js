@@ -14,6 +14,54 @@ export const gridRound = value => Math.round(value);
 
 function* noStep() {}
 
+// A uniform bucket index over boxes [minU, minV, maxU, maxV]. Coastlines reach
+// thousands of segments; every pairwise question here asks only near boxes.
+function createBoxIndex(boxes) {
+    let minU = Infinity, minV = Infinity, maxU = -Infinity, maxV = -Infinity;
+    for (const box of boxes) {
+        minU = Math.min(minU, box[0]); minV = Math.min(minV, box[1]);
+        maxU = Math.max(maxU, box[2]); maxV = Math.max(maxV, box[3]);
+    }
+    const count = Math.max(1, Math.ceil(Math.sqrt(boxes.length)));
+    const size = Math.max((maxU - minU) / count, (maxV - minV) / count) || 1;
+    const cell = (value, low) => Math.min(count - 1, Math.max(0, Math.floor((value - low) / size)));
+    const buckets = new Map(), seen = new Int32Array(boxes.length);
+    let stamp = 0;
+    boxes.forEach((box, index) => {
+        for (let i = cell(box[0], minU); i <= cell(box[2], minU); i++) for (let j = cell(box[1], minV); j <= cell(box[3], minV); j++) {
+            const key = i * count + j;
+            if (!buckets.has(key)) buckets.set(key, []);
+            buckets.get(key).push(index);
+        }
+    });
+    return {
+        // Indices of boxes that may overlap `box`, each once.
+        query(box) {
+            const found = [];
+            if (!boxes.length || box[2] < minU || box[0] > maxU || box[3] < minV || box[1] > maxV) return found;
+            stamp++;
+            for (let i = cell(box[0], minU); i <= cell(box[2], minU); i++) for (let j = cell(box[1], minV); j <= cell(box[3], minV); j++) {
+                for (const index of buckets.get(i * count + j) || []) {
+                    if (seen[index] === stamp) continue;
+                    seen[index] = stamp;
+                    const other = boxes[index];
+                    if (other[2] < box[0] || other[0] > box[2] || other[3] < box[1] || other[1] > box[3]) continue;
+                    found.push(index);
+                }
+            }
+            return found;
+        },
+    };
+}
+const segmentBox = ([a, b]) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+const pointBox = p => [p[0], p[1], p[0], p[1]];
+
+const properCrossing = (a, b, c, d) => {
+    const o1 = orient2d(a[0], a[1], b[0], b[1], c[0], c[1]), o2 = orient2d(a[0], a[1], b[0], b[1], d[0], d[1]);
+    const o3 = orient2d(c[0], c[1], d[0], d[1], a[0], a[1]), o4 = orient2d(c[0], c[1], d[0], d[1], b[0], b[1]);
+    return o1 * o2 < 0 && o3 * o4 < 0 ? o3 / (o3 - o4) : null;
+};
+
 // Rounded endpoints plus rounded proper crossings of a set of segments. This
 // is the hot pixel set of snap rounding for these segments.
 export function* gridHotPixelsSteps(segments, { step = noStep } = {}) {
@@ -23,16 +71,15 @@ export function* gridHotPixelsSteps(segments, { step = noStep } = {}) {
         yield* step('grid-hot-pixels');
         add(gridRound(a[0]), gridRound(a[1])); add(gridRound(b[0]), gridRound(b[1]));
     }
-    for (let i = 0; i < segments.length; i++) for (let j = i + 1; j < segments.length; j++) {
+    const index = createBoxIndex(segments.map(segmentBox));
+    for (let i = 0; i < segments.length; i++) {
         yield* step('grid-hot-pixels');
-        const [a, b] = segments[i], [c, d] = segments[j];
-        if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) || Math.max(c[0], d[0]) < Math.min(a[0], b[0])
-            || Math.max(a[1], b[1]) < Math.min(c[1], d[1]) || Math.max(c[1], d[1]) < Math.min(a[1], b[1])) continue;
-        const o1 = orient2d(a[0], a[1], b[0], b[1], c[0], c[1]), o2 = orient2d(a[0], a[1], b[0], b[1], d[0], d[1]);
-        const o3 = orient2d(c[0], c[1], d[0], d[1], a[0], a[1]), o4 = orient2d(c[0], c[1], d[0], d[1], b[0], b[1]);
-        if (!(o1 * o2 < 0 && o3 * o4 < 0)) continue;
-        const t = o3 / (o3 - o4);
-        add(gridRound(a[0] + (b[0] - a[0]) * t), gridRound(a[1] + (b[1] - a[1]) * t));
+        const [a, b] = segments[i];
+        for (const j of index.query(segmentBox(segments[i]))) {
+            if (j <= i) continue;
+            const t = properCrossing(a, b, ...segments[j]);
+            if (t !== null) add(gridRound(a[0] + (b[0] - a[0]) * t), gridRound(a[1] + (b[1] - a[1]) * t));
+        }
     }
     return [...pixels.values()];
 }
@@ -51,13 +98,14 @@ export function segmentMeetsPixel(a, b, c) {
     return positive && negative;
 }
 
+const pixelBox = p => [p[0] - .5, p[1] - .5, p[0] + .5, p[1] + .5];
+
 // Route one segment through the hot pixels it meets, in order along it.
-export function* routeSegmentSteps(a, b, pixels, { step = noStep } = {}) {
+function routeSegment(a, b, pixels, pixelIndex) {
     const du = b[0] - a[0], dv = b[1] - a[1], visits = [];
-    for (const pixel of pixels) {
-        yield* step('grid-route');
-        if (!segmentMeetsPixel(a, b, pixel)) continue;
-        visits.push({ pixel, t: (pixel[0] - a[0]) * du + (pixel[1] - a[1]) * dv });
+    for (const i of pixelIndex.query(segmentBox([a, b]))) {
+        const pixel = pixels[i];
+        if (segmentMeetsPixel(a, b, pixel)) visits.push({ pixel, t: (pixel[0] - a[0]) * du + (pixel[1] - a[1]) * dv });
     }
     visits.sort((p, q) => p.t - q.t || p.pixel[0] - q.pixel[0] || p.pixel[1] - q.pixel[1]);
     const route = [[gridRound(a[0]), gridRound(a[1])]];
@@ -73,11 +121,11 @@ const onSegment = (p, a, b) => !(p[0] === a[0] && p[1] === a[1]) && !(p[0] === b
     && orient2d(a[0], a[1], b[0], b[1], p[0], p[1]) === 0;
 
 // Split every directed integer edge at every node lying exactly on it.
-function* nodeEdgesSteps(edges, nodes, step) {
+function* nodeEdgesSteps(edges, nodes, nodeIndex, step) {
     const out = [];
     for (const [a, b] of edges) {
-        const inside = [];
-        for (const p of nodes) { yield* step('grid-noding'); if (onSegment(p, a, b)) inside.push(p); }
+        yield* step('grid-noding');
+        const inside = nodeIndex.query(segmentBox([a, b])).map(i => nodes[i]).filter(p => onSegment(p, a, b));
         const du = b[0] - a[0], dv = b[1] - a[1];
         inside.sort((p, q) => ((p[0] - a[0]) * du + (p[1] - a[1]) * dv) - ((q[0] - a[0]) * du + (q[1] - a[1]) * dv));
         let previous = a;
@@ -87,21 +135,22 @@ function* nodeEdgesSteps(edges, nodes, step) {
     return out;
 }
 
-// Winding number just to the left of directed edge e (a→b), from the net
-// multiplicities of all edges. Coordinates are doubled so e's midpoint is an
-// integer point; "just left" is resolved symbolically, never by an epsilon.
-function windingLeftOf(a, b, edges) {
+// Winding number just to the left of directed edge a→b, from the net
+// multiplicities of all edges. Coordinates are doubled so the edge's midpoint
+// is an integer point; "just left" is resolved symbolically, not by epsilon.
+function windingLeftOf(a, b, edges, edgeIndex, maxU) {
     const mu = a[0] + b[0], mv = a[1] + b[1], du = b[0] - a[0], dv = b[1] - a[1];
     let winding = 0;
-    for (const { a: p0, b: q0, m } of edges) {
+    // The ray runs to +u at height mv + δ·du (δ → 0+).
+    const below = y => y < mv || (y === mv && du >= 0);
+    const above = y => y > mv || (y === mv && du < 0);
+    for (const index of edgeIndex.query([mu / 2, mv / 2, maxU, mv / 2])) {
+        const { a: p0, b: q0, m } = edges[index];
         const p = [2 * p0[0], 2 * p0[1]], q = [2 * q0[0], 2 * q0[1]];
-        // The ray runs to +u at height mv + δ·du (δ → 0+).
-        const below = y => y < mv || (y === mv && du >= 0);
-        const above = y => y > mv || (y === mv && du < 0);
         const side = () => {
             const o = orient2d(p[0], p[1], q[0], q[1], mu, mv);
             if (o !== 0) return o;
-            // M on the line of p-q: the left shift (-dv, du) decides.
+            // The midpoint is on the line of p-q: the left shift (-dv, du) decides.
             return -((q[0] - p[0]) * du + (q[1] - p[1]) * dv);
         };
         if (below(p[1]) && above(q[1])) { if (side() < 0) winding += m; }
@@ -110,17 +159,44 @@ function windingLeftOf(a, b, edges) {
     return winding;
 }
 
-// orient2d is positive for clockwise in its own convention; the left of an
-// edge in the conventional cross product is where cross(b-a, p-a) > 0.
 const crossInt = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+
+// An integer path ({x, y} points) without the parts that run back along
+// themselves. Such a spike adds nothing to any winding number, so removing it
+// is exact; clipper2-ts 2.0.1-18 never returns from a union of a path like
+// (10,0) (5,0) (0,0) (0,10) (0,0) (5,0), which a sliver collapsed onto the
+// grid produces. Returns an empty path when nothing but spikes is left.
+export function withoutSpikes(path) {
+    const turnsBack = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) === 0
+        && (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) <= 0;
+    const same = (a, b) => a.x === b.x && a.y === b.y;
+    const out = [];
+    const push = p => {
+        if (out.length && same(out.at(-1), p)) return;
+        while (out.length >= 2 && turnsBack(out.at(-2), out.at(-1), p)) {
+            out.pop();
+            if (same(out.at(-1), p)) return;
+        }
+        out.push(p);
+    };
+    for (const p of path) push(p);
+    // Close the ring: the join may turn back at either end.
+    for (let changed = true; changed && out.length >= 3;) {
+        changed = false;
+        if (same(out[0], out.at(-1))) { out.pop(); changed = true; continue; }
+        if (turnsBack(out.at(-2), out.at(-1), out[0])) { out.pop(); changed = true; continue; }
+        if (turnsBack(out.at(-1), out[0], out[1])) { out.shift(); changed = true; }
+    }
+    return out.length >= 3 ? out : [];
+}
 
 // The exact NonZero boundary of a noded arrangement, as directed unit edges
 // with the filled side on their left.
-function* filledBoundarySteps(edges, step) {
+function* filledBoundarySteps(edges, edgeIndex, maxU, step) {
     const boundary = new Set();
     for (const edge of edges) {
         yield* step('grid-winding');
-        const left = windingLeftOf(edge.a, edge.b, edges), right = left - edge.m;
+        const left = windingLeftOf(edge.a, edge.b, edges, edgeIndex, maxU), right = left - edge.m;
         if ((left !== 0) === (right !== 0)) continue;
         const [from, to] = left !== 0 ? [edge.a, edge.b] : [edge.b, edge.a];
         boundary.add(`${keyOf(...from)}>${keyOf(...to)}`);
@@ -128,7 +204,7 @@ function* filledBoundarySteps(edges, step) {
     return boundary;
 }
 
-function* triangulateSteps(rings, nodes, step) {
+function* triangulateSteps(rings, step) {
     const points = [], flat = [], holes = [];
     const add = (map, a, b, sign) => {
         const key = `${keyOf(...a)}>${keyOf(...b)}`, reverse = `${keyOf(...b)}>${keyOf(...a)}`;
@@ -139,6 +215,9 @@ function* triangulateSteps(rings, nodes, step) {
         if (index) holes.push(points.length);
         for (const p of ring) { points.push(p); flat.push(p[0], p[1]); }
     }
+    // Only ring vertices can lie on a diagonal: isolated interior nodes are
+    // not part of any boundary another face must match.
+    const vertexIndex = createBoxIndex(points.map(pointBox));
     const boundary = new Map();
     for (const ring of rings) for (let i = 0; i < ring.length; i++) add(boundary, ring[i], ring[(i + 1) % ring.length], -1);
     const triangles = [], indices = earcut(flat, holes, 2);
@@ -148,12 +227,13 @@ function* triangulateSteps(rings, nodes, step) {
         if (area === 0) fail('ground-grid-triangulation', 'Grid triangulation contains a degenerate face');
         const pending = [area > 0 ? face : [face[0], face[2], face[1]]];
         while (pending.length) {
+            yield* step('grid-triangle-junction');
             const [a, b, c] = pending.pop();
             let split = null;
             for (let edge = 0; edge < 3 && !split; edge++) {
                 const f = [a, b, c], p0 = f[edge], p1 = f[(edge + 1) % 3], p2 = f[(edge + 2) % 3];
-                for (const p of nodes) {
-                    yield* step('grid-triangle-junction');
+                for (const index of vertexIndex.query(segmentBox([p0, p1]))) {
+                    const p = points[index];
                     if (onSegment(p, p0, p1)) { split = [[p0, p, p2], [p, p1, p2]]; break; }
                 }
             }
@@ -177,25 +257,24 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
     for (const p of yield* gridHotPixelsSteps(segments, { step })) pixelMap.set(keyOf(...p), p);
     const fixed = rings.map((ring, r) => ring.map((_, e) => fixedRoute(r, e)));
     for (const p of [...extraPixels, ...fixed.flat().filter(Boolean).flat()]) pixelMap.set(keyOf(...p), p);
-    const pixels = [...pixelMap.values()], ringRoutes = [];
+    const pixels = [...pixelMap.values()], pixelIndex = createBoxIndex(pixels.map(pixelBox)), ringRoutes = [];
     for (const [r, ring] of rings.entries()) {
         const closed = [];
         for (let e = 0; e < ring.length; e++) {
             yield* step('grid-route');
-            const route = fixed[r][e] || (yield* routeSegmentSteps(ring[e], ring[(e + 1) % ring.length], pixels, { step }));
+            const route = fixed[r][e] || routeSegment(ring[e], ring[(e + 1) % ring.length], pixels, pixelIndex);
             for (const p of closed.length ? route.slice(1) : route) closed.push(p);
         }
         if (closed.length > 1 && closed[0][0] === closed.at(-1)[0] && closed[0][1] === closed.at(-1)[1]) closed.pop();
         ringRoutes.push(closed);
     }
-    const nodeMap = new Map();
-    const raw = [];
+    const nodeMap = new Map(), raw = [];
     for (const ring of ringRoutes) for (let i = 0; i < ring.length; i++) {
         nodeMap.set(keyOf(...ring[i]), ring[i]);
         if (ring.length >= 2) raw.push([ring[i], ring[(i + 1) % ring.length]]);
     }
-    const nodes = [...nodeMap.values()];
-    const noded = yield* nodeEdgesSteps(raw, nodes, step);
+    const nodes = [...nodeMap.values()], nodeIndex = createBoxIndex(nodes.map(pointBox));
+    const noded = yield* nodeEdgesSteps(raw, nodes, nodeIndex, step);
     // Net directed multiplicity per undirected edge.
     const byKey = new Map();
     for (const [a, b] of noded) {
@@ -206,20 +285,24 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
         edge.m += forward ? 1 : -1; byKey.set(key, edge);
     }
     const edges = [...byKey.values()].filter(edge => edge.m !== 0);
+    const edgeIndex = createBoxIndex(edges.map(({ a, b }) => segmentBox([a, b])));
     // Snap rounding never crosses edges; prove it instead of assuming it.
-    for (let i = 0; i < edges.length; i++) for (let j = i + 1; j < edges.length; j++) {
+    for (let i = 0; i < edges.length; i++) {
         yield* step('grid-crossings');
-        const { a, b } = edges[i], { a: c, b: d } = edges[j];
-        const o1 = orient2d(a[0], a[1], b[0], b[1], c[0], c[1]), o2 = orient2d(a[0], a[1], b[0], b[1], d[0], d[1]);
-        const o3 = orient2d(c[0], c[1], d[0], d[1], a[0], a[1]), o4 = orient2d(c[0], c[1], d[0], d[1], b[0], b[1]);
-        if (o1 * o2 < 0 && o3 * o4 < 0) fail('ground-grid-crossing', 'Snap-rounded grid edges cross', { a, b, c, d });
+        const { a, b } = edges[i];
+        for (const j of edgeIndex.query(segmentBox([a, b]))) {
+            if (j <= i) continue;
+            const { a: c, b: d } = edges[j];
+            if (properCrossing(a, b, c, d) !== null) fail('ground-grid-crossing', 'Snap-rounded grid edges cross', { a, b, c, d });
+        }
     }
-    const truth = yield* filledBoundarySteps(edges, step);
+    const maxU = nodes.reduce((max, p) => Math.max(max, p[0]), -Infinity);
+    const truth = yield* filledBoundarySteps(edges, edgeIndex, maxU, step);
     if (!truth.size) return { triangles: [], nodes, pixels };
     // Clipper assembles rings and holes; two Clipper units per grid unit keep
     // its small-triangle cleanup from discarding a one-unit feature.
     const clipper = new Clipper64(), tree = new PolyTree64();
-    clipper.addSubject(ringRoutes.filter(ring => ring.length >= 3).map(ring => ring.map(([u, v]) => ({ x: 2 * u, y: 2 * v }))));
+    clipper.addSubject(ringRoutes.map(ring => withoutSpikes(ring.map(([u, v]) => ({ x: 2 * u, y: 2 * v })))).filter(ring => ring.length));
     if (!clipper.execute(ClipType.Union, FillRule.NonZero, tree)) fail('ground-grid-fill', 'Grid ring assembly failed');
     const polygons = [], pending = [{ node: tree, polygon: null }];
     while (pending.length) {
@@ -244,8 +327,7 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
     for (const polygon of polygons) for (const [ringIndex, ring] of polygon.entries()) {
         const closed = [];
         for (let i = 0; i < ring.length; i++) closed.push([ring[i], ring[(i + 1) % ring.length]]);
-        const split = yield* nodeEdgesSteps(closed, nodes, step);
-        const rebuilt = split.map(([a]) => a);
+        const rebuilt = (yield* nodeEdgesSteps(closed, nodes, nodeIndex, step)).map(([a]) => a);
         let twice = 0;
         for (let i = 0; i < rebuilt.length; i++) {
             const p = rebuilt[i], q = rebuilt[(i + 1) % rebuilt.length];
@@ -261,8 +343,6 @@ export function* buildGridRegionSteps({ rings, fixedRoute = () => null, extraPix
         fail('ground-grid-fill', 'Assembled grid rings differ from the exact filled boundary');
     }
     const triangles = [];
-    // Only ring vertices can lie on a diagonal: isolated interior nodes are
-    // not part of any boundary another face must match.
-    for (const polygon of polygons) for (const triangle of yield* triangulateSteps(polygon, polygon.flat(), step)) triangles.push(triangle);
+    for (const polygon of polygons) for (const triangle of yield* triangulateSteps(polygon, step)) triangles.push(triangle);
     return { triangles, nodes, pixels };
 }

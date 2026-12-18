@@ -645,7 +645,6 @@
     "__tests__/terrain-snapshot-cooperative.test.mjs",
     "__tests__/terrain-snapshot-delivery.test.mjs",
     "__tests__/terrain-storage-operands.test.mjs",
-    "__tests__/terrain-storage-rounding.test.mjs",
     "__tests__/terrain-tile-geometry.test.mjs",
     "__tests__/terrain-viewer-model.test.mjs",
     "__tests__/terrain-viewer-sources.test.mjs",

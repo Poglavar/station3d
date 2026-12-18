@@ -1532,10 +1532,9 @@ function* prepareCoastWaterGroundSteps({ data, cutoutLayers, openings, registry,
             const geometry = mesh.geometry;
             const clipped = yield* clipReceiverGeometrySteps({ geometry: { positions: geometry.attributes.position.array,
                 normals: geometry.attributes.normal.array, uvs: geometry.attributes.uv?.array, indices: geometry.index?.array },
+                // Extended collar quads cross each other at bends by design; each
+                // face is stored on its own, and only shared edges are matched.
                 topology, originX: data.geometry.originX, originZ: data.geometry.originZ,
-                // Extended collar quads cross each other at bends by design; the
-                // sampler picks the upper face, so the cut must not demand a seam.
-                overlappingFaces: true,
                 ...GROUND_GENERATION_LIMITS.openingSupport, isCurrent: current });
             if (clipped.topology.changedTriangles) {
                 mesh.geometry = geometryFromCoastData(clipped.positions, clipped.normals, clipped.uvs);

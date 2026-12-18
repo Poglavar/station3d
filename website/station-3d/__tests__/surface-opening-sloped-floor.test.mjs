@@ -19,22 +19,19 @@ const area = faces => faces.reduce((sum, [a, ...rest]) => sum + rest.slice(1).re
     total + Math.abs((rest[i].x - a.x) * (c.z - a.z) - (rest[i].z - a.z) * (c.x - a.x)) * .5, 0), 0);
 const faceAt = (x, z, y) => [{ x, z, y }, { x: x + 8, z, y }, { x, z: z + 8, y }];
 
-test('sloping excavation bottoms preserve lower ground in both compilers and translated terrain storage', () => {
+test('sloping excavation bottoms preserve lower ground in both compilers, also far from the origin', () => {
     for (const [x, z] of [[0, 0], [8192, -4096]]) {
         const source = regionAt(x, z), before = structuredClone(source);
         const surface = drain(createSurfaceOpeningTopologySteps({ regions: [source], limits: surfaceLimits }));
-        let terrain = drain(createTerrainCutoutTopologySteps({ layers: [{ operation: 'subtract', regions: [source] }], limits: terrainLimits }));
-        const storageOrigin = { x, z };
-        terrain = drain(terrain.prepareReceiverStorageSteps({ bounds: { minX: x, minZ: z, maxX: x + 8, maxZ: z + 8 }, storageOrigin }));
+        const terrain = drain(createTerrainCutoutTopologySteps({ layers: [{ operation: 'subtract', regions: [source] }], limits: terrainLimits }));
         for (const topology of [surface, terrain]) {
-            const options = topology === terrain ? { storageOrigin } : {};
-            for (const y of [-5, 1, 3]) assert.equal(drain(topology.clipTriangleSteps(...faceAt(x, z, y), options)).unchanged, true);
+            for (const y of [-5, 1, 3]) assert.equal(drain(topology.clipTriangleSteps(...faceAt(x, z, y))).unchanged, true);
             // At y=-2, the removed area is .5*4*8 = 16 m² (x/2+z/4<=2).
             // The original triangle is 32 m². This is an independent analytic
             // answer, not one compiler serving as the oracle for the other.
-            const cut = drain(topology.clipTriangleSteps(...faceAt(x, z, -2), options));
+            const cut = drain(topology.clipTriangleSteps(...faceAt(x, z, -2)));
             assert.equal(cut.unchanged, false);
-            const faces = cut.fragments ?? cut.triangles;
+            const faces = cut.fragments;
             assert.ok(Math.abs(area(faces) - 16) < 1e-9);
             for (const p of faces.flat()) assert.ok(.5 * (p.x - x) + .25 * (p.z - z) >= 2 - 1e-9);
         }

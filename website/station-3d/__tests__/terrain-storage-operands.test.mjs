@@ -43,21 +43,13 @@ function boundaryDistance(point,ring) {
     return distance;
 }
 
-test('Kambelovac overlapping road cuts terminate in storage and preserve receiver coverage',()=>{
+test('Kambelovac overlapping road cuts are stored and preserve receiver coverage',()=>{
     // Two operands reduced from project 64, offset 11390, on 2026-09-15.
     // Vertex-only rounding followed by union still failed after 64 passes.
     // The full receiver bounds matter: they determine source-ring clipping
     // before these individual 4 m faces are intersected.
     const captured=JSON.parse(readFileSync(new URL('./fixtures/terrain-storage-kambelovac.json',import.meta.url)));
     const {triangle,bounds,storageOrigin,layers}=captured;
-    const topology=drain(createTerrainCutoutTopologySteps({layers,limits:fixture.limits}));
-    const stored=drain(topology.prepareReceiverStorageSteps({bounds,storageOrigin}));
-    const boundary=drain(stored.clipTriangleSteps(...triangle,{storageOrigin}));
-    assert.ok(boundary.triangles.length>0);
-    for(const face of boundary.triangles)for(const p of face) {
-        assert.equal(Math.fround(p.x-storageOrigin.x)+storageOrigin.x,p.x);
-        assert.equal(Math.fround(p.z-storageOrigin.z)+storageOrigin.z,p.z);
-    }
     const [a,b,c]=triangle,d={x:c.x,y:b.y,z:b.z};
     // The last two unreferenced vertices retain the actual tile's storage
     // domain while only the affected adjacent source faces need compilation.
@@ -197,10 +189,9 @@ test('the native driving ring exactly retraces its boundary and has no opening o
     assert.deepEqual(source,original);
 });
 
-// Since the extraction (793f76b, terrain-cutout-topology.js hasStorageResolvableWidthSteps), an operand
-// narrower than the displacement the storage contract already permits (0.2 mm) is discarded as a sliver
-// rather than failing the receiver; terrain-cutout-storage.test.mjs covers the densified-edge case.
-test('storage discards sub-tolerance holes and islands without touching the source buffers',()=>{
+// An operand far below the receiver's grid (1e-9 m here) stores as nothing:
+// a hole is not cut and an island supplies no ground.
+test('storage discards sub-grid holes and islands without touching the source buffers',()=>{
     const source={positions:new Float32Array([0,0,0,0,0,6,6,0,0]),indices:new Uint32Array([0,1,2])};
     const tiny=rect(1,1,1+1e-9,1+1e-9),big=rect(-1,-1,7,7);
     const bowtie=[tiny[0],tiny[2],tiny[3],tiny[1]];
@@ -218,19 +209,31 @@ test('storage discards sub-tolerance holes and islands without touching the sour
     }
 });
 
-test('a collapsed operand wider than the storage tolerance still fails the receiver',()=>{
-    // 0.3 mm square 5 km out: wider than the 0.2 mm width rule, but Float32 storage there cannot keep it.
+test('an opening near the Float32 spacing 5 km out is stored on the receiver grid',()=>{
+    // A 0.3 mm square where the receiver's grid unit is 2^-11 m (0.49 mm).
+    // The old storage contract rejected the receiver; on the grid the hole
+    // is snapped, and the faces stay upward with their area exact to the grid.
     const source={positions:new Float32Array([4990,0,4990,4990,0,5010,5010,0,4990]),indices:new Uint32Array([0,1,2])};
     const h=.00015,tiny=rect(5000-h,4995-h,5000+h,4995+h);
-    assert.throws(()=>compile(source,[{operation:'subtract',regions:[{ring:tiny}]}]),{code:'ground-topology-precision'});
+    const result=compile(source,[{operation:'subtract',regions:[{ring:tiny}]}]);
+    let area=0;
+    for(let i=0;i<result.indices.length;i+=3) {
+        const face=Array.from(result.indices.subarray(i,i+3),n=>({x:result.positions[n*3],z:result.positions[n*3+2]}));
+        assert.ok(cross(...face)<0,'every stored face faces upward');area-=cross(...face)/2;
+    }
+    assert.ok(Math.abs(area-200)<=4*(2*h+2**-11)*2**-11,`stored area ${area}`);
 });
 
 test('cell-edge fragments outside the receiver vanish',()=>{
     const source={positions:new Float32Array([0,0,0,0,0,6,6,0,0,6,0,6]),indices:new Uint32Array([0,1,2,2,1,3])};
     const outside=rect(6-1e-9,-1,7,7),big=rect(-1,-1,7,7);
+    // The 1e-9 m strip inside the receiver is cut exactly and vanishes on the
+    // grid: the face is stored again as the same triangle.
     const unchanged=compile(source,[{operation:'subtract',regions:[{ring:outside}]}]);
-    assert.deepEqual(unchanged.indices,source.indices);
-    assert.equal(unchanged.positions,source.positions);
+    const faces=geometry=>Array.from({length:geometry.indices.length/3},(_,f)=>
+        Array.from(geometry.indices.subarray(f*3,f*3+3),n=>Array.from(geometry.positions.subarray(n*3,n*3+3)).join(','))
+            .map((_,k,face)=>face.slice(k).concat(face.slice(0,k)).join(' ')).sort()[0]).sort();
+    assert.deepEqual(faces(unchanged),faces(source));
     const empty=compile(source,[{operation:'subtract',regions:[{ring:big}]},
         {operation:'restore',regions:[{ring:outside}]}]);
     assert.equal(empty.indices.length,0,'a stored island wholly outside the receiver supplies no faces');
@@ -243,7 +246,7 @@ test('operand storage is cooperative and cancellation keeps source buffers intac
     const steps=clipReceiverGeometrySteps({geometry:source,topology,maxVertices:4096,maxTriangles:4096,
         now:()=>time+=.1,isCurrent:()=>current});
     let reached=false;
-    for(;;){const next=steps.next();assert.equal(next.done,false);if(next.value.phase==='ground-topology-operand-storage'){reached=true;break;}}
+    for(;;){const next=steps.next();assert.equal(next.done,false);if(next.value.phase==='ground-topology-grid'){reached=true;break;}}
     assert.ok(reached);current=false;
     assert.throws(()=>steps.next(),{code:'ground-topology-stale'});
     assert.deepEqual(source,before);

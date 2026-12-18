@@ -99,7 +99,9 @@ test('locally representable submillimetre shoreline detail retains valid stored 
         const up = (p[i+5]-p[i+2])*(p[i+6]-p[i])-(p[i+3]-p[i])*(p[i+8]-p[i+2]);
         assert.ok(up > 0); area += up/2;
     }
-    assert.ok(Math.abs(area-(8-2e-5)) < 1e-7);
+    // The 10 µm notch is stored on the window's grid (2^-20 m, about 1 µm),
+    // so its area is exact to a grid unit along its 2 m width.
+    assert.ok(Math.abs(area-(8-2e-5)) < 2 * 2 ** -20);
     const read = openings([surface]);
     assert.equal(read.contains(500, 0, 501, claim), true);
     assert.equal(read.contains(500, 0, 499, claim), false);

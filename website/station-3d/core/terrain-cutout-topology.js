@@ -3,23 +3,23 @@
 // Window clipping is cooperative. Boolean operations and triangulation receive
 // explicitly capped local operands, never the loaded world or a complete DTM.
 import { Clipper64, PolyTree64, ClipType, FillRule } from 'clipper2-ts';
-import earcut from 'earcut';
 import { orient2d } from 'robust-predicates';
 import { createBoundsGridSteps } from './bounds-grid.js';
+import { withoutSpikes } from './grid-region.js';
 import { clipRingToWindowSteps } from './render-budgets.js';
 import { captureOpeningLowerPlane, openingLowerPlaneHeight } from './surface-opening-plane.js';
-import { roundTerrainBoundarySteps, TERRAIN_BOOLEAN_LATTICE_M } from './terrain-storage-rounding.js';
 
 function fail(code, message, details = null) { throw Object.assign(new Error(message), { code, details }); }
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const cross = (a,b,c) => (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
 const same = (a,b) => a[0]===b[0] && a[1]===b[1];
-const pointKey = p => `${p[0]},${p[1]}`;
-const edgeKey = (a,b) => `${pointKey(a)}:${pointKey(b)}`;
 const overlaps = (a,b) => a.minX<=b.maxX && a.maxX>=b.minX && a.minZ<=b.maxZ && a.maxZ>=b.minZ;
-const overlapsWithArea = (a,b) => Math.min(a.maxX,b.maxX)>Math.max(a.minX,b.minX)
-    && Math.min(a.maxZ,b.maxZ)>Math.max(a.minZ,b.minZ);
-const TERRAIN_STORAGE_STEP_TOLERANCE_M=.001/5;
+// The Boolean kernel's integer lattice. Its results are exact pieces in
+// double precision; the receiver alone decides what is stored.
+export const TERRAIN_BOOLEAN_LATTICE_M=2**-40;
+// A piece vertex this close to a source edge lies on it: the lattice rounds
+// edges and crossings by a few units. Far below any storage grid.
+const ON_EDGE_M=16*TERRAIN_BOOLEAN_LATTICE_M;
 
 function clockFor(now, isCurrent) {
     let deadline=now()+.5;
@@ -27,78 +27,6 @@ function clockFor(now, isCurrent) {
     return {check,
         *step(phase) { check(); if(now()>=deadline){yield {phase};check();deadline=now()+.5;} },
     };
-}
-
-// Exact directed boundary cancellation is stronger than area agreement alone:
-// consistently wound triangles must have precisely the polygon's boundary.
-// Split exact collinear junctions before validation. Unmatched internal edges
-// then reject the candidate rather than spanning a hole or leaving a crack.
-function* triangulatePolygonSteps(polygon, clock, limits) {
-    const points=[],flat=[],holes=[],boundary=new Map(),edges=[];
-    const onSegment=(p,a,b)=>!same(p,a)&&!same(p,b)
-        &&p[0]>=Math.min(a[0],b[0])&&p[0]<=Math.max(a[0],b[0])
-        &&p[1]>=Math.min(a[1],b[1])&&p[1]<=Math.max(a[1],b[1])
-        &&orient2d(...a,...b,...p)===0;
-    function addEdge(a,b,sign) {
-        if(same(a,b))return;
-        const key=edgeKey(a,b), reverse=edgeKey(b,a);
-        if(boundary.has(reverse)) {
-            const next=boundary.get(reverse)-sign;
-            if(next===0)boundary.delete(reverse);else boundary.set(reverse,next);
-        } else {
-            const next=(boundary.get(key)||0)+sign;
-            if(next===0)boundary.delete(key);else boundary.set(key,next);
-        }
-    }
-    for(const [ringIndex,ring] of polygon.entries()) {
-        if(ringIndex)holes.push(points.length);
-        const end=ring.length>1&&same(ring[0],ring.at(-1))?ring.length-1:ring.length;
-        for(let i=0;i<end;i++) {
-            yield* clock.step('ground-topology-polygon');
-            const point=ring[i]; points.push(point);flat.push(point[0],point[1]);
-            edges.push([point,ring[(i+1)%end]]);
-        }
-    }
-    if(points.length>limits.maxOperandVertices)fail('ground-topology-capacity','Terrain polygon exceeds triangulation capacity');
-    // A hole may touch an outer edge at a point which is not already an outer
-    // vertex. Subdivide boundary segments without moving any coordinate.
-    for(const edge of edges) {
-        const pending=[edge];
-        while(pending.length) {
-            const [a,b]=pending.pop();let split=null;
-            for(const p of points) {
-                yield* clock.step('ground-topology-boundary-junction');
-                if(onSegment(p,a,b)){split=p;break;}
-            }
-            if(split)pending.push([a,split],[split,b]);else addEdge(a,b,-1);
-        }
-    }
-    yield* clock.step('ground-topology-triangulate');
-    const indices=earcut(flat,holes,2), triangles=[];
-    if(indices.length/3>limits.maxOutputTriangles)fail('ground-topology-capacity','Terrain polygon exceeds triangle capacity');
-    for(let i=0;i<indices.length;i+=3) {
-        const a=points[indices[i]],b=points[indices[i+1]],c=points[indices[i+2]];
-        if(!a||!b||!c)fail('ground-topology-triangulation','Terrain triangulation contains an invalid index');
-        const area=cross(a,b,c);
-        if(!finite(area)||area===0)fail('ground-topology-triangulation','Terrain triangulation contains a degenerate face');
-        const pending=[area>0?[a,b,c]:[a,c,b]];
-        while(pending.length) {
-            const face=pending.pop();let split=false;
-            for(let edge=0;edge<3&&!split;edge++)for(const p of points) {
-                yield* clock.step('ground-topology-triangle-junction');
-                const a=face[edge],b=face[(edge+1)%3],c=face[(edge+2)%3];
-                if(!onSegment(p,a,b))continue;
-                pending.push([a,p,c],[p,b,c]);split=true;break;
-            }
-            if(triangles.length+pending.length>limits.maxOutputTriangles)fail('ground-topology-capacity','Terrain junction repair exceeds triangle capacity');
-            if(split)continue;
-            yield* clock.step('ground-topology-verify');
-            addEdge(face[0],face[1],1);addEdge(face[1],face[2],1);addEdge(face[2],face[0],1);
-            triangles.push(face);
-        }
-    }
-    if(boundary.size)fail('ground-topology-triangulation','Terrain triangulation does not preserve its complete boundary');
-    return triangles;
 }
 
 function* checkOperandsSteps(operands, clock, limits) {
@@ -147,10 +75,10 @@ function* booleanSteps(operation, operands, clock, limits) {
                 area+=p[0]*q[1]-p[1]*q[0];
                 if(!path.length||path.at(-1).x!==x||path.at(-1).y!==y)path.push({x,y});
             }
-            if(path.length>1&&path[0].x===path.at(-1).x&&path[0].y===path.at(-1).y)path.pop();
-            if(path.length<3)continue;
-            if(ringIndex?area>0:area<0)path.reverse();
-            paths.push(path);
+            const clean=withoutSpikes(path);
+            if(!clean.length)continue;
+            if(ringIndex?area>0:area<0)clean.reverse();
+            paths.push(clean);
         }
         return paths;
     }
@@ -177,65 +105,10 @@ function* booleanSteps(operation, operands, clock, limits) {
         vertices+=ring.length;
         if(vertices>limits.maxOperandVertices)fail('ground-topology-capacity','Terrain Boolean result exceeds vertex capacity');
     }
-    // Clipper rounds every intersection onto the lattice, so a vertex within a
-    // lattice unit or two of its neighbours' chord is the kernel's own rounding,
-    // not shape: such a one-unit notch can be crossed by the next edge, which
-    // earcut drops and the boundary proof then rejects. 32 ulps of the
-    // coordinate scale alone is finer than the lattice below ~128 m.
-    const normalized=[],tolerance=Math.max(32*Number.EPSILON*Math.max(scale,clock.coordinateScale||1),
-        2*TERRAIN_BOOLEAN_LATTICE_M);
-    for(const polygon of result) {
-        const rings=[];
-        for(const ring of polygon) {
-            const points=same(ring[0],ring.at(-1))?ring.slice(0,-1):ring;
-            const n=points.length,previous=new Int32Array(n),next=new Int32Array(n),removed=new Uint8Array(n),pending=[];
-            for(let i=0;i<n;i++) {
-                yield* clock.step('ground-topology-roundoff');
-                previous[i]=(i+n-1)%n;next[i]=(i+1)%n;pending.push(i);
-            }
-            let count=n;
-            while(pending.length&&count>=3) {
-                yield* clock.step('ground-topology-roundoff');
-                const index=pending.pop();if(removed[index])continue;
-                const left=previous[index],right=next[index],a=points[left],b=points[index],c=points[right];
-                const length=Math.hypot(c[0]-a[0],c[1]-a[1]);
-                if(length&&Math.abs(cross(a,b,c))>tolerance*length)continue;
-                removed[index]=1;count--;next[left]=right;previous[right]=left;
-                pending.push(left,right);
-            }
-            if(count<3) {
-                if(!rings.length)break;
-                continue;
-            }
-            const clean=[];
-            for(let i=0;i<n;i++) { yield* clock.step('ground-topology-roundoff'); if(!removed[i])clean.push(points[i]); }
-            clean.push(clean[0]);rings.push(clean);
-        }
-        if(rings.length)normalized.push(rings);
-    }
-    return normalized;
+    return result;
 }
 
-// A volume clip can partition one planar face into adjacent convex pieces.
-// Dissolve those artificial internal edges before triangulation, using the
-// same bounded Boolean kernel and directed-boundary proof as terrain cuts.
-export function* triangulateReceiverPolygonsSteps({polygons,limits,coordinateScale=1,
-    now=()=>performance.now(),isCurrent=()=>true}={}) {
-    if(!Array.isArray(polygons)||!['maxOperandVertices','maxIntersections','maxOutputTriangles']
-        .every(key=>Number.isSafeInteger(limits?.[key])&&limits[key]>0)
-        ||!finite(coordinateScale)||coordinateScale<1)throw new TypeError('Receiver polygon triangulation requires bounded local inputs');
-    const clock=clockFor(now,isCurrent);clock.coordinateScale=coordinateScale;
-    const normalized=yield* booleanSteps('union',[polygons],clock,limits),triangles=[];
-    for(const polygon of normalized)for(const triangle of yield* triangulatePolygonSteps(polygon,clock,limits)) {
-        yield* clock.step('ground-receiver-polygon-triangles');
-        if(triangles.length>=limits.maxOutputTriangles)fail('ground-topology-capacity','Receiver exceeds output triangle capacity');
-        triangles.push(triangle);
-    }
-    clock.check();return triangles;
-}
-
-export function* createTerrainCutoutTopologySteps({ layers, limits, now=()=>performance.now(), isCurrent=()=>true,
-    receiverStorage=null }={}) {
+export function* createTerrainCutoutTopologySteps({ layers, limits, now=()=>performance.now(), isCurrent=()=>true }={}) {
     for(const key of ['maxSources','maxSourceVertices','maxIndexEntries','maxCellCandidates','maxOperandVertices','maxIntersections','maxOutputTriangles']) {
         if(!Number.isSafeInteger(limits?.[key])||limits[key]<=0)throw new TypeError(`Explicit terrain topology limit required: ${key}`);
     }
@@ -309,161 +182,21 @@ export function* createTerrainCutoutTopologySteps({ layers, limits, now=()=>perf
         const grid=yield* gridFor(entries);
         prepared.push({operation:layer.operation,grid});
     }
-    // One source-coordinate normalization per receiver, before individual
-    // lattice cells intersect those paths. Rounding a windowed path anew in
-    // each cell changes its edge slope on either side of the cell boundary.
-    // A 1 mm halo keeps that window's artificial edges outside the receiver;
-    // large remote source coordinates never enter its Float32 storage domain.
-    function* prepareReceiverStorageSteps({bounds,storageOrigin,now=()=>performance.now(),isCurrent=()=>true}) {
-        if(!bounds||!['minX','minZ','maxX','maxZ'].every(key=>finite(bounds[key]))
-            ||bounds.minX>bounds.maxX||bounds.minZ>bounds.maxZ
-            ||!finite(storageOrigin?.x)||!finite(storageOrigin?.z))throw new TypeError('Invalid terrain receiver storage domain');
-        if(receiverStorage) {
-            if(receiverStorage.x!==storageOrigin.x||receiverStorage.z!==storageOrigin.z
-                ||['minX','minZ','maxX','maxZ'].some(key=>receiverStorage.bounds[key]!==bounds[key])) {
-                throw new TypeError('Terrain storage domain changed');
-            }
-            return api;
-        }
-        const clock=clockFor(now,isCurrent),storedLayers=[],copies=new Map();
-        const centerX=(bounds.minX+bounds.maxX)*.5,centerZ=(bounds.minZ+bounds.maxZ)*.5;
-        const half=Math.max(bounds.maxX-bounds.minX,bounds.maxZ-bounds.minZ)*.5+.001;
-        const window={minX:centerX-half,minZ:centerZ-half,maxX:centerX+half,maxZ:centerZ+half};
-        let storedVertices=0;
-        function* hasAreaSteps(ring) {
-            const a=ring[0];let b=null;
-            for(const p of ring) {
-                yield* clock.step('ground-topology-operand-dimension');
-                if(!b){if(p.x!==a.x||p.z!==a.z)b=p;}
-                else if(orient2d(a.x,a.z,b.x,b.z,p.x,p.z)!==0)return true;
-            }
-            return false;
-        }
-        function* hasUncancelledBoundarySteps(ring) {
-            // NonZero fill gives an exactly retraced path no interior, even
-            // when interpolation has made its intermediate points slightly
-            // noncollinear. This is exact edge cancellation, not an area or
-            // distance tolerance that could erase a small real opening.
-            const edges=new Map();
-            for(let i=0;i<ring.length;i++) {
-                yield* clock.step('ground-topology-operand-boundary');
-                const a=ring[i],b=ring[(i+1)%ring.length];
-                if(a.x===b.x&&a.z===b.z)continue;
-                const key=`${a.x},${a.z}:${b.x},${b.z}`,reverse=`${b.x},${b.z}:${a.x},${a.z}`;
-                const opposite=edges.get(reverse)||0;
-                if(opposite===1)edges.delete(reverse);
-                else if(opposite>1)edges.set(reverse,opposite-1);
-                else edges.set(key,(edges.get(key)||0)+1);
-            }
-            return edges.size>0;
-        }
-        function* hasStorageResolvableWidthSteps(ring) {
-            const a=ring[0];let b=a,maxDistanceSquared=0;
-            for(const point of ring) {
-                yield* clock.step('ground-topology-operand-width');
-                const dx=point.x-a.x,dz=point.z-a.z,distanceSquared=dx*dx+dz*dz;
-                if(distanceSquared>maxDistanceSquared){maxDistanceSquared=distanceSquared;b=point;}
-            }
-            if(maxDistanceSquared<=TERRAIN_STORAGE_STEP_TOLERANCE_M*TERRAIN_STORAGE_STEP_TOLERANCE_M)return false;
-            const length=Math.sqrt(maxDistanceSquared);
-            for(const point of ring) {
-                yield* clock.step('ground-topology-operand-width');
-                if(Math.abs(orient2d(a.x,a.z,b.x,b.z,point.x,point.z))/length
-                    >TERRAIN_STORAGE_STEP_TOLERANCE_M)return true;
-            }
-            return false;
-        }
-        function* storedRingSteps(source) {
-            if(copies.has(source))return copies.get(source);
-            if(!overlaps(source.bounds,window)){copies.set(source,null);return null;}
-            const clipped=yield* clipRingToWindowSteps(source.ring,centerX,centerZ,half,{now,isCurrent});
-            if(clipped.length<3){copies.set(source,null);return null;}
-            const stored=[],clippedBounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
-            for(const p of clipped) {
-                yield* clock.step('ground-topology-operand-storage');
-                if(++storedVertices>limits.maxSourceVertices)fail('ground-topology-capacity','Stored terrain operands exceed source capacity');
-                const x=Math.fround(p.x-storageOrigin.x)+storageOrigin.x,z=Math.fround(p.z-storageOrigin.z)+storageOrigin.z;
-                // One source rounding plus at most four output rounds share
-                // the same 1 mm displacement allowance.
-                if(!finite(x)||!finite(z)||Math.hypot(x-p.x,z-p.z)>TERRAIN_STORAGE_STEP_TOLERANCE_M) {
-                    fail('ground-topology-precision','Terrain operand exceeds the 1 mm storage tolerance');
-                }
-                clippedBounds.minX=Math.min(clippedBounds.minX,p.x);clippedBounds.maxX=Math.max(clippedBounds.maxX,p.x);
-                clippedBounds.minZ=Math.min(clippedBounds.minZ,p.z);clippedBounds.maxZ=Math.max(clippedBounds.maxZ,p.z);
-                if(!stored.length||stored.at(-1).x!==x||stored.at(-1).z!==z)stored.push({x,z});
-            }
-            if(!(yield* hasAreaSteps(stored))) {
-                // The 1 mm storage halo deliberately includes operands that
-                // only touch the receiver edge. Clipping can give that contact
-                // a tiny double-precision triangle outside the receiver, which
-                // correctly collapses when stored. Diagnose loss only when the
-                // clipped source owns positive area inside the actual receiver.
-                // A source can contain a micrometre-wide triangle made by a
-                // densified midpoint that is numerically just off its parent
-                // edge. It has exact double-precision area, but it is narrower
-                // than the displacement this storage contract already permits
-                // and has no representable interior. Discard that sliver. A
-                // collapsed operand wider than the contract still fails rather
-                // than silently removing a real opening or island.
-                if(overlapsWithArea(clippedBounds,bounds)&&(yield* hasAreaSteps(clipped))
-                    &&(yield* hasUncancelledBoundarySteps(source.ring))
-                    &&(yield* hasStorageResolvableWidthSteps(clipped)))fail('ground-topology-precision',
-                    'Float32 terrain storage collapses an input opening or island', {terrainStorage:{
-                        kind:'operand-collapse',bounds:{...bounds},storageOrigin:{...storageOrigin},
-                        sourceBounds:{...source.bounds},sourceVertices:source.ring.length,
-                        ring:source.ring.length<=128?source.ring.map(p=>({...p})):null,
-                        clipped:clipped.length<=128?clipped.map(p=>({...p})):null,
-                        stored:stored.length<=128?stored.map(p=>({...p})):null,
-                    }});
-                copies.set(source,null);return null;
-            }
-            copies.set(source,stored);return stored;
-        }
-        for(const layer of prepared) {
-            const regions=[],seen=new Set();
-            for(const region of layer.grid.candidateItemsInBox(window.minX,window.minZ,window.maxX,window.maxZ)) {
-                yield* clock.step('ground-topology-stored-regions');
-                if(seen.has(region)||!overlaps(region.bounds,window))continue;
-                seen.add(region);
-                const ring=yield* storedRingSteps(region);if(!ring)continue;
-                const clipRings=[],holeRings=[];
-                for(const source of region.clips){const part=yield* storedRingSteps(source);if(part)clipRings.push(part);}
-                if(region.clips.length&&!clipRings.length)continue;
-                for(const source of region.holes){const part=yield* storedRingSteps(source);if(part)holeRings.push(part);}
-                regions.push({ring,clipRings,holeRings,minY:region.minY,maxY:region.maxY,maxYExclusive:region.maxYExclusive,
-                    minPlane:region.minPlane});
-            }
-            storedLayers.push({operation:layer.operation,regions});
-        }
-        return yield* createTerrainCutoutTopologySteps({layers:storedLayers,limits,now,isCurrent,
-            receiverStorage:Object.freeze({x:storageOrigin.x,z:storageOrigin.z,bounds:Object.freeze({...bounds})})});
-    }
     clock.check();
     const api=Object.freeze({contract:'station3d-terrain-cutout-topology-v1',sourceCount,sourceVertices,indexEntries,
-        prepareReceiverStorageSteps,
-        *clipTriangleSteps(a,b,c,{now=()=>performance.now(),isCurrent=()=>true,storageOrigin=null}={}) {
+        *clipTriangleSteps(a,b,c,{now=()=>performance.now(),isCurrent=()=>true}={}) {
             const clock=clockFor(now,isCurrent);
             for(const point of [a,b,c])if(!finite(point?.x)||!finite(point?.z))fail('ground-topology-coordinate','Terrain triangle contains an absent coordinate');
-            if(storageOrigin&&(!finite(storageOrigin.x)||!finite(storageOrigin.z)))throw new TypeError('Invalid terrain storage origin');
-            if(receiverStorage&&(!storageOrigin||storageOrigin.x!==receiverStorage.x||storageOrigin.z!==receiverStorage.z
-                ||[a,b,c].some(p=>p.x<receiverStorage.bounds.minX||p.x>receiverStorage.bounds.maxX
-                    ||p.z<receiverStorage.bounds.minZ||p.z>receiverStorage.bounds.maxZ))) {
-                throw new TypeError('Terrain triangle is outside its captured storage domain');
-            }
             // The local operands were subtracted from session coordinates;
             // their cancellation error follows that coordinate scale too.
             clock.coordinateScale=Math.max(1,...[a,b,c].flatMap(p=>[Math.abs(p.x),Math.abs(p.z)]));
             clock.check();
-            if(!sourceCount)return Object.freeze({unchanged:true,triangles:null});
+            if(!sourceCount)return Object.freeze({unchanged:true,fragments:null});
             const bounds={minX:Math.min(a.x,b.x,c.x),minZ:Math.min(a.z,b.z,c.z),
                 maxX:Math.max(a.x,b.x,c.x),maxZ:Math.max(a.z,b.z,c.z)};
-            if(storageOrigin&&!receiverStorage) {
-                const stored=yield* prepareReceiverStorageSteps({bounds,storageOrigin,now,isCurrent});
-                return yield* stored.clipTriangleSteps(a,b,c,{now,isCurrent,storageOrigin});
-            }
             const originX=bounds.minX,originZ=bounds.minZ;
             const triangle=[a,b,c].map(p=>[p.x-originX,p.z-originZ]);
-            if(cross(...triangle)===0)return Object.freeze({unchanged:true,triangles:null});
+            if(cross(...triangle)===0)return Object.freeze({unchanged:true,fragments:null});
             const trianglePolygon=[[triangle]],half=Math.max(bounds.maxX-bounds.minX,bounds.maxZ-bounds.minZ)*.5;
             const centerX=(bounds.minX+bounds.maxX)*.5,centerZ=(bounds.minZ+bounds.maxZ)*.5;
             const windowPolygon=[[[[centerX-half-originX,centerZ-half-originZ],
@@ -471,7 +204,6 @@ export function* createTerrainCutoutTopologySteps({ layers, limits, now=()=>perf
                 [centerX-half-originX,centerZ+half-originZ]]]];
             let removed=[],candidates=0;
             const normalized=new Map();
-            const storageStepTolerance=TERRAIN_STORAGE_STEP_TOLERANCE_M;
             // A bounded opening intersects this source face's actual plane.
             // Clipping its convex window by the height half-planes preserves
             // roofs/decks outside the volume; the remaining XZ Boolean and
@@ -591,56 +323,41 @@ export function* createTerrainCutoutTopologySteps({ layers, limits, now=()=>perf
                         :yield* booleanSteps(layer.operation==='restore'?'difference':'union',[removed,cut],clock,limits);
                 }
             }
-            if(!removed.length)return Object.freeze({unchanged:true,triangles:null});
-            if(removed===windowPolygon)return Object.freeze({unchanged:false,triangles:[]});
+            if(!removed.length)return Object.freeze({unchanged:true,fragments:null});
+            if(removed===windowPolygon)return Object.freeze({unchanged:false,fragments:[]});
             // Normalize source paths before Boolean composition, then intersect
             // the source triangle only once. Re-intersecting an already clipped
             // sloping edge creates nearly coincident double-precision edges.
             let retained=yield* booleanSteps('difference',[trianglePolygon,removed],clock,limits);
             if(retained.length===1&&retained[0].length===1) {
                 const ring=retained[0][0],unique=same(ring[0],ring.at(-1))?ring.slice(0,-1):ring;
-                if(unique.length===3&&triangle.every(point=>unique.some(other=>same(point,other))))return Object.freeze({unchanged:true,triangles:null});
+                if(unique.length===3&&triangle.every(point=>unique.some(other=>same(point,other))))return Object.freeze({unchanged:true,fragments:null});
             }
-            if(storageOrigin&&retained.length) {
-                // Normalize at the coordinates the receiver can actually store,
-                // before triangulating. Resolving a rounded self-touch can add
-                // an intersection; admit at most four normalization passes and
-                // 1 mm total displacement, never an unbounded repair/retry loop.
-                const maxPasses=4;
-                // Keep a bounded numerical counterexample on failure. This
-                // travels through the Worker instead of requiring another
-                // browser run merely to discover the rejected cell boundary.
-                const diagnostic = () => {
-                    const copy = polygons => {
-                        let count=0;
-                        for(const polygon of polygons)for(const ring of polygon)count+=ring.length;
-                        return count<=128?polygons.map(polygon=>polygon.map(ring=>ring.map(p=>[...p]))):null;
-                    };
-                    return {triangle:[a,b,c].map(p=>({...p})),storageOrigin:{...storageOrigin},
-                        originX,originZ,retained:copy(retained)};
-                };
-                // Four normalization operations permit a final stability
-                // check. Rejecting immediately after operation four used to
-                // reject even a boundary that had just become exactly stored.
-                for(let pass=0;pass<=maxPasses;pass++) {
-                    const {polygons:stored,moved}=yield* roundTerrainBoundarySteps(retained,{
-                        offsetX:originX-storageOrigin.x,offsetZ:originZ-storageOrigin.z,
-                        tolerance:storageStepTolerance,clock,limits});
-                    if(!moved){retained=stored;break;}
-                    if(pass===maxPasses)fail('ground-topology-precision','Terrain storage boundary did not stabilize',
-                        {terrainStorage:diagnostic()});
-                    // A hole touching the cell boundary can become an outer
-                    // notch. Ring counts are not a coverage/topology invariant.
-                    retained=yield* booleanSteps('union',[stored],clock,limits);
+            // Exact pieces with their place on the source face. A vertex on a
+            // source edge or corner says so exactly through zero weights, so
+            // the receiver can give every face of that edge the same points.
+            const faceArea=cross(...triangle),fragments=[];
+            const altitude=[0,1,2].map(i=>{const p=triangle[(i+1)%3],q=triangle[(i+2)%3];
+                return Math.abs(faceArea)/Math.hypot(q[0]-p[0],q[1]-p[1]);});
+            const heights=[a,b,c].every(p=>finite(p.y));
+            for(const polygon of retained)for(const ring of polygon) {
+                const points=same(ring[0],ring.at(-1))?ring.slice(0,-1):ring,fragment=[];
+                for(const q of points) {
+                    yield* clock.step('ground-topology-fragments');
+                    const w=[cross(q,triangle[1],triangle[2])/faceArea,cross(triangle[0],q,triangle[2])/faceArea];
+                    w.push(1-w[0]-w[1]);
+                    for(let i=0;i<3;i++) {
+                        const distance=w[i]*altitude[i];
+                        if(distance<-ON_EDGE_M)fail('ground-topology-boolean','Terrain piece leaves its source face');
+                        if(distance<=ON_EDGE_M)w[i]=0;
+                    }
+                    const sum=w[0]+w[1]+w[2],weights=w.map(value=>value/sum);
+                    const at=key=>weights.reduce((total,value,i)=>total+value*[a,b,c][i][key],0);
+                    fragment.push({x:at('x'),z:at('z'),...(heights?{y:at('y')}:{}),weights});
                 }
+                if(fragment.length>=3)fragments.push(fragment);
             }
-            const triangles=[];
-            for(const polygon of retained)for(const face of yield* triangulatePolygonSteps(polygon,clock,limits)) {
-                yield* clock.step('ground-topology-triangles');
-                if(triangles.length>=limits.maxOutputTriangles)fail('ground-topology-capacity','Terrain cell exceeds output triangle capacity');
-                triangles.push(face.map(p=>({x:p[0]+originX,z:p[1]+originZ})));
-            }
-            clock.check();return Object.freeze({unchanged:false,triangles});
+                        clock.check();return Object.freeze({unchanged:false,fragments});
         },
     });
     return api;
