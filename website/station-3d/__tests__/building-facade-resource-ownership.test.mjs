@@ -10,6 +10,7 @@ import { createOwnedResourceCache, createMeshResourceBindings } from '../core/ow
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
 import { sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
 import { closeFacadeTextureScale } from '../core/facade-close-lod.js';
+import { facadeDimensions, facadeTotalM } from '../core/facade-opening-layout.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
 function load(names, collaborators) {
@@ -286,11 +287,12 @@ test('capturing a replacement retires only its individual geometry, after acquir
 test('close material shares the day/night mask, observes its allocation budget and retires both maps', () => {
     const base = new THREE.MeshStandardMaterial({ alphaTest: 0.04 });
     const context = load([
-        'facadeDimensions', 'facadeTotalM', 'closeFacadeMaterialArgs', 'facadeTextureKey',
+        'closeFacadeMaterialArgs', 'facadeTextureKey',
         'makeRoomInCloseFacadeCache', 'makeFacadeTexture', 'applyNightModeToMaterial',
         'acquireCloseFacadeMaterial', 'releaseCloseFacadeMaterial', 'disposeCloseFacadeCacheEntry',
     ], {
         THREE, sampleCloseFacade, closeFacadeTextureScale, buildingNowMs: () => 0,
+        facadeDimensions, facadeTotalM,
         FACADE_PX_PER_BAY: 52, FACADE_PX_PER_M_V: 18, FACADE_GROUND_M: 5, FACADE_FLOOR_M: 4.2,
         CLOSE_FACADE_MAX_MATERIALS: 12, CLOSE_FACADE_MAX_CACHED_TEXELS: 6_500_000,
         windowEmissiveMapByMaterial: new WeakMap(), isNightMode: false,

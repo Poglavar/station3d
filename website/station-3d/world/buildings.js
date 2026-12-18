@@ -194,6 +194,21 @@ import {
     unregisterEntityTree,
 } from '../core/entity-interaction.js';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
+import {
+    FACADE_BAY_M,
+    FACADE_FLOOR_M,
+    FACADE_GROUND_M,
+    FACADE_PX_PER_BAY,
+    FACADE_PX_PER_M_V,
+    WINDOW_H_M,
+    WINDOW_W_M,
+    createSeededRandom,
+    facadeDimensions,
+    facadeTotalM,
+    floorsForHeight,
+    getFacadeOpeningLayout,
+    getGroundFloorBayTypes,
+} from '../core/facade-opening-layout.js';
 import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
 import { createAggregateGate } from '../core/aggregate-gate.js';
 import { prewarmDetachedObject } from '../core/detached-gpu-prewarm.js';
@@ -1140,14 +1155,6 @@ function getDalmatianStoneSurface(style, variant) {
     return surface;
 }
 
-function createSeededRandom(seed) {
-    let state = seed >>> 0;
-    return function seededRandom() {
-        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-        return state / 0x100000000;
-    };
-}
-
 function applyPixelNoise(ctx, size, amp, rand = Math.random) {
     const iterator = applyPixelNoiseCooperative(ctx, size, amp, rand);
     while (!iterator.next().done) { /* synchronous callers are startup-only */ }
@@ -1798,19 +1805,10 @@ function getWallNormalVariant(idx) {
 // floors anchored to V=0 at the ground. The surface-grain normal map keeps
 // its own tiled transform — three.js r150+ supports per-map UV transforms.
 const FACADE_WINDOWS = true;
-// Tuned for Zagreb's old-town stock: high ceilings → tall storeys → fewer
-// floors, and wide window bays → fewer windows per facade.
-const FACADE_FLOOR_M = 4.2;        // upper-storey height (high ceilings)
-const FACADE_GROUND_M = 5.0;       // taller ground-floor band
-const FACADE_FLOORS_CAP = 40;
-const FACADE_BAY_M = 4.6;          // horizontal window-to-window pitch (wide)
+// The storey and window grid (FACADE_FLOOR_M, FACADE_GROUND_M, FACADE_BAY_M,
+// WINDOW_W_M, WINDOW_H_M and the layout) lives in core/facade-opening-layout.js,
+// shared with the empty interior of an entered building.
 const FACADE_BAYS_PER_TILE = 4;    // (legacy) bays per repeat — superseded by per-face bay count
-// Real-world opening sizes. The facade texture is now generated per wall face at
-// its own bay/floor count and mapped 1:1 (UV 0..1), so a window is drawn at a
-// fixed metric size instead of a fraction of a stretched bay — no more squished
-// or oversized windows, and whole bays/floors mean nothing gets sliced.
-const WINDOW_W_M = 1.35;           // window width
-const WINDOW_H_M = 2.0;            // window height (tall — high-ceiling old-town stock)
 const FACADE_MIN_FACE_W_M = 2.0;   // narrower wall faces stay blank plaster (no 1-window sliver)
 // Footprint-size gates for openings (wall-bbox m², a mild over-estimate for
 // L-shapes — fine for this coarse split): below the first, a structure is a
@@ -1823,9 +1821,6 @@ const FACADE_SINGLE_OPENING_FOOTPRINT_M2 = 55;
 // logical-surface test itself is exact; this margin prevents texture filtering
 // at a roof edge from making an otherwise tangent window look clipped.
 const FACADE_OPENING_SURFACE_MARGIN_M = 0.03;
-const FACADE_PX_PER_M_V = 18;
-const FACADE_PX_PER_BAY = 52;
-const FACADE_SHOPFRONT_BAY_CHANCE = 0.55;
 const FACADE_ENTRANCE_FRAME = '#302a25';
 const _facadeTextures = new Map();           // variant/floors/bays/fit-mask → openings-only texture
 const _facadeEmissiveTextures = new Map();   // matching fit-mask → emissive texture
@@ -1849,15 +1844,6 @@ function retainBuildingFacadeMaterial(material, owner) {
 // Storeys from height: first storey is the taller ground band, the rest are
 // regular floors. Clamped to a sane range so degenerate heights don't make
 // a 0-floor or absurdly tall texture.
-function floorsForHeight(h) {
-    if (!(h > 0)) return 1;
-    const f = Math.round((h - FACADE_GROUND_M) / FACADE_FLOOR_M) + 1;
-    return Math.max(1, Math.min(FACADE_FLOORS_CAP, f));
-}
-
-function facadeTotalM(floors) {
-    return FACADE_GROUND_M + Math.max(0, floors - 1) * FACADE_FLOOR_M;
-}
 
 // Per-building window look. The four original styles differed only in two
 // colours, so every facade in the city read as the same stamped window; these
@@ -1881,10 +1867,6 @@ const FACADE_WINDOW_STYLES = [
     // Modern flush glazing: thin dark frame, one pane, no sill.
     { frame: '#4a4f55', glass: '#4c5a64', wScale: 1.08, hScale: 1.02, panes: 'single', sill: 'flush', head: 'none' },
 ];
-// The mask envelope must cover the largest window ANY style can paint, or a
-// building drawing small windows would be told a big one overhangs the roof.
-const WINDOW_MAX_W_SCALE = 1.15;
-const WINDOW_MAX_H_SCALE = 1.12;
 
 function getFacadeWindowStyle(styleIdx, architectureId = architecturalLocationId()) {
     // The new-build namespace sits above the base: proposal buildings draw from
@@ -2554,82 +2536,6 @@ function paintShopGlass(ctx, x, y, w, hh, fill = null) {
     ctx.restore();
 }
 
-// Stable per-facade variation: one entrance, with the other ground-floor bays
-// independently split between commercial fronts and ordinary windows. Keeping
-// this seeded prevents storefronts from changing whenever a tile is rebuilt.
-//
-// Only a STREET-FACING facade earns them (world/street-facing.js decides). A
-// courtyard wall gets ordinary windows on its ground floor: it has no shop and
-// no front door onto a street that isn't there.
-export function getGroundFloorBayTypes(variantIdx, bays, storefronts = true) {
-    const count = Math.max(1, Math.floor(bays));
-    if (!storefronts) return Array.from({ length: count }, () => 'window');
-    const rand = createSeededRandom(((variantIdx + 1) * 1597334677) ^ (count * 3812015801));
-    const entranceBay = Math.floor(rand() * count);
-    return Array.from({ length: count }, (_, bay) => {
-        if (bay === entranceBay) return 'entrance';
-        return rand() < FACADE_SHOPFRONT_BAY_CHANCE ? 'shopfront' : 'window';
-    });
-}
-
-function facadeDimensions(floors, bays) {
-    return {
-        widthPx: Math.max(1, bays * FACADE_PX_PER_BAY),
-        heightPx: Math.max(1, Math.round(facadeTotalM(floors) * FACADE_PX_PER_M_V)),
-    };
-}
-
-// Returns the complete painted envelope of every desired opening in texture
-// coordinates. The mask and the painter consume the same ordering: upper
-// storeys bottom-to-top, then the ground-floor bays left-to-right.
-function getFacadeOpeningLayout(floors, bays) {
-    const bayPx = FACADE_PX_PER_BAY;
-    const { widthPx, heightPx } = facadeDimensions(floors, bays);
-    const groundPx = Math.round(FACADE_GROUND_M * FACADE_PX_PER_M_V);
-    const upperPx = FACADE_FLOOR_M * FACADE_PX_PER_M_V;
-    const winW = (WINDOW_W_M / FACADE_BAY_M) * bayPx;
-    const winH = Math.min(WINDOW_H_M * FACADE_PX_PER_M_V, upperPx * 0.82);
-    // Envelope of the biggest window on offer, plus room for a sill or an
-    // arched head. Painting stays inside it whichever style is drawn.
-    const envW = winW * WINDOW_MAX_W_SCALE;
-    const envH = Math.min(winH * WINDOW_MAX_H_SCALE, upperPx * 0.82);
-    const openings = [];
-
-    for (let floor = 1; floor < floors; floor++) {
-        const bandBottom = heightPx - groundPx - (floor - 1) * upperPx;
-        const bandTop = bandBottom - upperPx;
-        const top = bandTop + (upperPx - envH) / 2;
-        for (let bay = 0; bay < bays; bay++) {
-            const cx = bay * bayPx + bayPx / 2;
-            openings.push({
-                minX: cx - envW / 2 - 5,
-                maxX: cx + envW / 2 + 5,
-                minY: top - 6,
-                maxY: top + envH + 5,
-            });
-        }
-    }
-
-    // The shopfront is wider than the entrance that may replace it, so this
-    // envelope safely covers either deterministic ground-floor treatment.
-    const groundTop = heightPx - groundPx;
-    const openTop = groundTop + groundPx * 0.15;
-    const openH = groundPx * 0.72;
-    const sillH = Math.max(2, Math.round(groundPx * 0.05));
-    const doorTop = groundTop + groundPx * 0.11;
-    const doorH = groundPx * 0.82;
-    for (let bay = 0; bay < bays; bay++) {
-        const margin = bayPx * 0.14;
-        const gx = bay * bayPx + margin, gw = bayPx - margin * 2;
-        openings.push({
-            minX: gx - 3,
-            maxX: gx + gw + 3,
-            minY: Math.min(openTop - 3, doorTop - 3),
-            maxY: Math.max(openTop + openH + sillH, doorTop + doorH + 3),
-        });
-    }
-    return { widthPx, heightPx, groundPx, upperPx, winW, winH, openings };
-}
 
 // minOpeningV: the height a neighbouring building buries this wall to (see
 // world/street-facing.js). Openings whose frame reaches below it are dropped —
@@ -3500,6 +3406,161 @@ export function getBuildingEntrancesNear(localX, localZ, radiusM = 60) {
     return entrances;
 }
 
+// ── Entered buildings (world/building-interiors.js) ─────────────────────────
+// While the player is inside a building its outside is hidden: its triangles in
+// the shared regional aggregates are collapsed in place (no bucket rebuild, one
+// sub-range upload) and its own meshes are switched off, then restored on the
+// way out. An aggregate rebuilt meanwhile is collapsed again as it commits.
+const hiddenBuildingExteriors = new Map(); // String(objectId) → { restores }
+
+function rangeBelongsTo(range, objectId) {
+    const metadata = range?.entity?.metadata;
+    return metadata != null && String(metadata.objectId) === objectId;
+}
+
+function blankBuildingRanges(mesh, ranges, objectId, restores) {
+    const geometry = mesh?.geometry;
+    if (!geometry || !Array.isArray(ranges)) return;
+    const index = geometry.index;
+    const position = geometry.getAttribute('position');
+    for (const range of ranges) {
+        if (!rangeBelongsTo(range, objectId)) continue;
+        // Ranges count index entries when the bucket is indexed, vertices
+        // otherwise. Every triangle becomes one point: nothing is drawn,
+        // shadowed or hit by a ray, and the buffers keep their size.
+        const attribute = index || position;
+        const itemSize = index ? 1 : 3;
+        const from = range.start * itemSize;
+        const length = range.count * itemSize;
+        const array = attribute?.array;
+        if (!array || from + length > array.length) continue;
+        restores.push({ attribute, from, saved: array.slice(from, from + length) });
+        for (let i = from + itemSize; i < from + length; i += itemSize) {
+            for (let k = 0; k < itemSize; k++) array[i + k] = array[from + k];
+        }
+        attribute.addUpdateRange(from, length);
+        attribute.needsUpdate = true;
+    }
+}
+
+function restoreBlankedRanges(restores) {
+    for (const { attribute, from, saved } of restores) {
+        if (!attribute?.array || from + saved.length > attribute.array.length) continue;
+        attribute.array.set(saved, from);
+        attribute.addUpdateRange(from, saved.length);
+        attribute.needsUpdate = true;
+    }
+}
+
+// Hides (or restores) everything drawn for one building: its share of the
+// regional aggregates, its unmerged overlays and its close facade detail.
+// Returns how many pieces were hidden, so a caller can tell an empty hide.
+export function setBuildingExteriorHidden(objectId, hidden) {
+    const id = String(objectId);
+    const current = hiddenBuildingExteriors.get(id);
+    if (!hidden) {
+        if (!current) return 0;
+        hiddenBuildingExteriors.delete(id);
+        restoreBlankedRanges(current.restores);
+        for (const mesh of current.meshes) mesh.visible = true;
+        return current.restores.length + current.meshes.length;
+    }
+    if (current) return current.restores.length + current.meshes.length;
+    const record = { restores: [], meshes: [] };
+    hiddenBuildingExteriors.set(id, record);
+    for (const { mesh } of overtureAggregates.values()) {
+        blankBuildingRanges(mesh, mesh?.userData?.ownerRanges, id, record.restores);
+    }
+    buildingsGroup?.traverse((object) => {
+        if (!object.isMesh || !object.visible || object.userData?.overtureAggregate) return;
+        if (String(object.userData?.objectId) !== id) return;
+        object.visible = false;
+        record.meshes.push(object);
+    });
+    for (const key of [...closeFacadeDetails.keys()]) {
+        if (String(overlayOwnersByKey.get(key)?.objectId) === id) removeCloseFacadeDetail(key);
+    }
+    return record.restores.length + record.meshes.length;
+}
+
+// Plan rings from an outline's segments, chained in the order they were
+// written (a ring closes where the next segment does not continue it).
+function ringsFromFootprintSegments(segments) {
+    const rings = [];
+    let ring = null;
+    for (const segment of segments || []) {
+        if (ring) {
+            const last = ring[ring.length - 1];
+            if (Math.hypot(last[0] - segment.ax, last[1] - segment.az) > 0.01) {
+                rings.push(ring);
+                ring = null;
+            }
+        }
+        if (!ring) ring = [[segment.ax, segment.az]];
+        ring.push([segment.bx, segment.bz]);
+    }
+    if (ring) rings.push(ring);
+    return rings.filter(candidate => candidate.length >= 4
+        && Math.hypot(candidate[0][0] - candidate[candidate.length - 1][0],
+            candidate[0][1] - candidate[candidate.length - 1][1]) <= 0.01);
+}
+
+// What an empty interior is built from: the building's outline, its base and
+// head in scene Y, its door, and every painted wall with the openings the
+// painter lays out on it. Null when the building is not loaded near the player
+// or has no closed outline.
+export function getBuildingShellSource(objectId) {
+    const id = String(objectId);
+    const near = buildingFootprints.get(objectId) ?? buildingFootprints.get(id) ?? null;
+    const outline = authoritativeBuildingFootprints.get(objectId) ?? authoritativeBuildingFootprints.get(id) ?? null;
+    const entrance = buildingEntrances.get(objectId) ?? buildingEntrances.get(id) ?? null;
+    let rings = ringsFromFootprintSegments(outline?.segments);
+    if (!rings.length) rings = ringsFromFootprintSegments(near?.segments);
+    const baseY = Number.isFinite(near?.baseY) ? near.baseY : outline?.baseY;
+    const topY = Number.isFinite(near?.topY) ? near.topY : outline?.topY;
+    if (!rings.length || !Number.isFinite(baseY)) return null;
+    const walls = [];
+    for (const record of overlayOwnersByKey.values()) {
+        if (String(record?.objectId) !== id || !Array.isArray(record.segments)) continue;
+        const source = record.facadeSource || null;
+        for (const segment of record.segments) {
+            const surface = segment?.surface;
+            if (!surface || !Number.isFinite(segment.headM)) continue;
+            walls.push({
+                surface,
+                floors: segment.floors,
+                bays: segment.bays,
+                headM: segment.headM,
+                storefronts: segment.storefronts !== false,
+                glassTower: !!segment.glassTower,
+                openingMask: source?.openingMask ?? null,
+                styleIdx: Number.isFinite(source?.styleIdx)
+                    ? source.styleIdx
+                    : getFacadeStyleIndex(objectId, !!segment.glassTower),
+            });
+        }
+    }
+    return {
+        objectId: id,
+        rings,
+        baseY,
+        topY: Number.isFinite(topY) ? topY : null,
+        entrance: entrance ? { ...entrance, y: baseY + (Number.isFinite(entrance.y) ? entrance.y : 0) } : null,
+        walls,
+    };
+}
+
+// The walls and floors of an entered building's interior, as a walkable model
+// (core/landmark-walk-surfaces.js), under a key of its own.
+export function registerBuildingInteriorWalkSurfaces(key, index) {
+    registerLandmarkWalkSurfaces(key, index, null);
+}
+
+export function unregisterBuildingInteriorWalkSurfaces(key) {
+    buildingFootprints.delete(key);
+    buildingFootprintIndex.delete(key);
+}
+
 // Pedestrian routing uses the footprint belonging to the same GDI survey as
 // the rendered mesh. This avoids crossing a cadastral outline that may not
 // describe the building the player actually sees.
@@ -3511,6 +3572,11 @@ export function getBuildingFootprintsNear(localX, localZ, radiusM = 60, vertical
     const radius = Math.max(0, Number(radiusM) || 0);
     const radiusSq = radius * radius;
     const appendNearby = (footprint) => {
+        // An entered building's outside is hidden and so are its outline walls:
+        // its interior's own walls (registered under another key) stand there,
+        // with the door open. An outline wall whose outward side was read
+        // wrongly from the mesh would otherwise shut the player in.
+        if (hiddenBuildingExteriors.size && hiddenBuildingExteriors.has(String(footprint.objectId))) return;
         if (footprint.landmarkWalk) {
             const cut = landmarkWallFootprint(footprint, localX, localZ, radius, verticalRange);
             if (cut) footprints.push(cut);
@@ -6439,6 +6505,9 @@ function disposeOvertureAggregateMesh(mesh) {
 }
 
 function commitOvertureAggregate(bucketKey, mesh, assembled) {
+    for (const [objectId, hidden] of hiddenBuildingExteriors) {
+        blankBuildingRanges(mesh, assembled.ranges, objectId, hidden.restores);
+    }
     let unregisterEntities = null;
     if (assembled.ranges.some(range => range.entity)) {
         unregisterEntities = registerAggregateEntityRanges(mesh, assembled.ranges);
@@ -7190,6 +7259,7 @@ function removeCloseFacadeDetail(key) {
 
 function addCloseFacadeDetail(key, record) {
     if (!buildingsGroup || closeFacadeDetails.has(key)) return false;
+    if (hiddenBuildingExteriors.has(String(record.objectId))) return false;
     const acquired = acquireCloseFacadeMaterial(record);
     if (!acquired) return false;
     const geometry = new THREE.BufferGeometry();
@@ -7723,6 +7793,9 @@ function buildOvertureAggregateMesh({
         }
         const mesh = new THREE.Mesh(geometry, descriptor.material);
         mesh.raycast = createOwnerRangeRaycast(assembled.ranges);
+        // Which triangles belong to which building: hiding an entered
+        // building's outside collapses exactly its own (setBuildingExteriorHidden).
+        mesh.userData.ownerRanges = assembled.ranges;
         mesh.name = descriptor.material?.name
             ? `OvertureAggregate:${descriptor.material.name}`
             : 'OvertureAggregate';

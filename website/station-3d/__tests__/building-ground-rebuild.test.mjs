@@ -158,7 +158,7 @@ function replacingTile() {
         buildingFootprints: new Map(), buildingFootprintIndex: grid(), authoritativeBuildingFootprintIndex: grid(),
         unregisterRoofActivityOwner() {}, roofActivityOwnerId: id => id,
         tileBuildings: new Map([['0_0', new Set(['part', 'removed'])]]),
-        landmarkSupportY, landmarkWallFootprint,
+        landmarkSupportY, landmarkWallFootprint, hiddenBuildingExteriors: new Map(),
     });
     for (const name of ['registerLandmarkWalkSurfaces', 'getLandmarkSupportYNear', 'getBuildingFootprintsNear',
         'releaseTileBuildingRecords', 'beginTileVisualReplacement', 'finishTileVisualReplacement',

@@ -265,6 +265,7 @@ import {
 } from '../core/station-departure.js';
 import {
     buildingsLayer,
+    getBuildingEntrancesNear,
     getBuildingFootprintsNear,
     getLandmarkSupportYNear,
     getBuildingsGroup,
@@ -4683,6 +4684,7 @@ function cabStep() {
             });
         }
     }
+    if (cabState.buildingInterior) updateBuildingInterior(cabState);
     const worldInteraction = nearbyWorldInteraction(cabState);
     const gtaInteraction = worldInteraction ? { key: 'world.interactPrompt', label: t(worldInteraction.nameKey), vehicleId: worldInteraction.id } : hasEnterableVehicleCapability(cabState.sessionCapabilities)
         ? getUnifiedGtaInteraction(cabState, local)
@@ -7472,6 +7474,7 @@ export function closeCab() {
     const cabState = state.cabState;
     if (!cabState) return;
     cabState.passengerLiftRide?.cancel();
+    leaveBuildingInterior(cabState);
     endCampaignBakeStatus(cabState);
     stopCampaignFootPursuit();
     setFrameChunkSchedulerThroughput(false);
@@ -7694,6 +7697,12 @@ if (typeof window !== 'undefined'
         // Profilers that open their own GPU timer query pause the auto-DPR one.
         setGpuFrameTimerEnabled,
         getWalkGroundY,
+        // Doors that can be entered, and scene ↔ map coordinates, so a probe
+        // can stand the walker at one.
+        getBuildingEntrancesNear,
+        walkBuildingFootprintsNear,
+        geoToLocal,
+        localToGeo,
         THREE,
     };
 }
@@ -7709,7 +7718,66 @@ function nearbyWorldInteraction(cab) {
     const lift = nearestLiftLanding(p.x, p.z, w.y);
     if (lift) return { ...lift, kind: 'lift' };
     const shop = getNearbyJetpackShop(p.x, p.z, w.y);
-    return shop ? { ...shop, kind: 'shop' } : null;
+    if (shop) return { ...shop, kind: 'shop' };
+    if (cab.buildingInterior) return null;
+    const door = nearestBuildingDoor(p.x, p.z);
+    return door
+        ? { id: `building:${door.objectId}`, objectId: door.objectId, kind: 'enter', nameKey: 'world.enterBuilding' }
+        : null;
+}
+
+// A building's street door within reach (one indexed lookup; the interior
+// itself is loaded only when the player presses E there).
+const BUILDING_DOOR_REACH_M = 2.5;
+function nearestBuildingDoor(x, z) {
+    let nearest = null;
+    let best = Infinity;
+    for (const entrance of getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M)) {
+        const distance = Math.hypot(entrance.x - x, entrance.z - z);
+        if (distance < best) { best = distance; nearest = entrance; }
+    }
+    return nearest;
+}
+
+// Enter a building by its door: the module that builds its empty interior
+// loads now, on the first entry, never for a player who walks past.
+async function enterBuildingInterior(cab, objectId) {
+    const interiors = await import('../world/building-interiors.js');
+    if (state.cabState !== cab || !cab.walkMode || cab.buildingInterior) return;
+    const interior = interiors.enterBuilding(objectId);
+    if (!interior || interior.error) {
+        console.warn(`[${new Date().toISOString()}] [building-interior] ${objectId} cannot be entered: ${interior?.error || 'unknown'}`);
+        showCabToast(t('world.enterFailed'), 2600);
+        return;
+    }
+    cab.buildingInterior = interior;
+    cab.leaveBuildingInterior = interiors.leaveBuilding;
+    const w = cab.walkMode;
+    const { spawn } = interior;
+    const geo = localToGeo(spawn.x, spawn.z, cab.anchorLon, cab.anchorLat);
+    Object.assign(w, geo, {
+        y: spawn.y, vy: 0, airborne: false, parachute: false,
+        initialGroundY: spawn.y, initialSupportLat: geo.lat, initialSupportLon: geo.lon,
+        lastDetectedGroundY: spawn.y, floorGuardActive: false, groundMissSeconds: 0,
+        yaw: spawn.yaw,
+    });
+    cab.walkCameraMode = 'first';
+    showCabToast(t('world.enteredBuilding'), 2600);
+}
+
+// Leaves the entered building once the walker is out of its door (or no
+// longer on foot): the shell goes and the outside comes back.
+function updateBuildingInterior(cab) {
+    const w = cab.walkMode;
+    const p = w && geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
+    if (p && !cab.buildingInterior.hasLeft(p.x, p.z)) return;
+    leaveBuildingInterior(cab);
+}
+
+function leaveBuildingInterior(cab) {
+    if (!cab?.buildingInterior) return;
+    cab.leaveBuildingInterior?.();
+    cab.buildingInterior = null;
 }
 
 function interactWithWorld(cab) {
@@ -7743,6 +7811,11 @@ function interactWithWorld(cab) {
                 if (arrived && state.cabState === cab) showCabToast(t('world.liftArrived'), 2200);
             },
         })) });
+    } else if (target.kind === 'enter') {
+        enterBuildingInterior(cab, target.objectId).catch((error) => {
+            console.error('[building-interior] entering failed', error);
+            showCabToast(t('world.enterFailed'), 2600);
+        });
     } else {
         let shopState = { phase: 'offer', jetpackOwned: readFreeRoamProgress(localStorage).jetpackOwned };
         const render = () => showWorldChoices({ title,
