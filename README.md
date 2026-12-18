@@ -217,6 +217,7 @@ The common entry points are:
 | `getSessionSnapshot()` | Read the current cab/walk/drive session state, or `null`. |
 | `getWorldProvider()` | Read the normalized immutable provider configuration. |
 | `getWorldAttributions()` | Read the provider's attribution entries. |
+| `linkSessionOptions(search)` | The session options a link switches on (`?future=1` → `plannedBuildings`, `?radio=1` → `radio`), to spread into `openWalk` options as they are: `openWalk(lat, lon, { ...station3d.linkSessionOptions(location.search), ...yours })`. A host that passes them on needs no change when an option is added. Available before the runtime loads. |
 
 `openCab()` is intentionally an advanced adapter boundary. Applications that
 do not already own live rail state should begin with `open()`, `openWalk()` or

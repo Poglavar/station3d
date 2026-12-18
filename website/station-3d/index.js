@@ -6,6 +6,7 @@
 // See README.md for the module graph + state flow.
 
 import * as THREE from 'three';
+import '../station3d-links.js';
 
 import {
     initScene,
@@ -598,6 +599,7 @@ const publicApi = {
     configureWorld: configureWorldProvider,
     getWorldProvider,
     getWorldAttributions,
+    linkSessionOptions: search => globalThis.__station3DLinks.linkSessionOptions(search),
     open, openCab, openWalk, openGta, close, setGrade, setQuality,
     setWeather: setWeatherPreset,
     getWeather: getWeatherSnapshot,

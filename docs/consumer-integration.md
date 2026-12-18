@@ -89,6 +89,16 @@ station3d.openWalk(lat, lon);       // walking
 station3d.openGta(lat, lon);        // road/free-roam
 ```
 
+A host that opens a walk from its own link passes the engine's options on
+without naming them, so options added later work without a host change:
+
+```js
+station3d.openWalk(lat, lon, { ...station3d.linkSessionOptions(location.search) });
+```
+
+The host keeps its own routing (which session, where); the engine reads only
+its own session options (`?future=1`, `?radio=1`) from the link.
+
 `openCab(train, line, poseFn, options)` is for an application that already owns
 live rail state. It should be wrapped by a product adapter rather than called
 directly throughout product UI code.

@@ -56,6 +56,13 @@
         };
     }
 
+    // The session options a link switches on, for a host to spread into
+    // openWalk options as they are: a new option then needs no host change.
+    function linkSessionOptions(search = '') {
+        const { plannedBuildings, radio } = parseSessionQuery(search);
+        return { plannedBuildings, radio };
+    }
+
     function canonicalCampaignId(value) {
         return Object.hasOwn(CAMPAIGN_ALIASES, value) ? CAMPAIGN_ALIASES[value]
             : (Object.values(CAMPAIGN_ALIASES).includes(value) ? value : null);
@@ -173,6 +180,6 @@
         return buildExplorerUrl({ currentUrl, basePath, ...route });
     }
 
-    return { DEFAULT_BASE_PATH, CAMPAIGN_ALIASES, parseSessionQuery, parseExplorerUrl, explorerAddressOpensSession,
+    return { DEFAULT_BASE_PATH, CAMPAIGN_ALIASES, parseSessionQuery, linkSessionOptions, parseExplorerUrl, explorerAddressOpensSession,
         buildExplorerUrl, legacyExplorerRedirect, normalizeBasePath, validCoordinates, TRANSPORT_KEYS };
 }));

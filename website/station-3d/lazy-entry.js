@@ -3,6 +3,7 @@
 // when a 3D action (or an explicit preload) actually needs them.
 
 import { configureSessionHost } from './core/session-host.js';
+import '../station3d-links.js';
 import {
     configureWorldProvider,
     getWorldAttributions,
@@ -152,6 +153,8 @@ const facade = {
     configureWorld: configureWorldProvider,
     getWorldProvider,
     getWorldAttributions,
+    // The session options a link (location.search) switches on, for openWalk.
+    linkSessionOptions: search => globalThis.__station3DLinks.linkSessionOptions(search),
     preload: loadRuntime,
     ready: loadRuntime,
     open: (...args) => queueOpen('open', args),
