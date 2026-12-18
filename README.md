@@ -50,7 +50,8 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.4.0** lets a walker enter a planned building at its door or
+> **Station3D v1.4.1** fixes ground building in Split, which failed in v1.3.0
+> and v1.4.0. v1.4.0 lets a walker enter a planned building at its door or
 > from a balcony and ride its lifts between storeys. A world can offer a radio
 > station (`worldProfile.radio`), and `linkSessionOptions()` hands a host the
 > session options a link switches on. Install the exact Git tag below or
@@ -86,19 +87,19 @@ browser distribution before packing the Git dependency.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.4.0
+  git+https://github.com/Poglavar/station3d.git#v1.4.1
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.4.0
+# In Station3D at v1.4.1
 npm ci
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.4.0.tgz
+npm install --save-exact /absolute/path/to/station3d-1.4.1.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and
