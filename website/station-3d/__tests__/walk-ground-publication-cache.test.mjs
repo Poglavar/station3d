@@ -16,7 +16,7 @@ function makeGuard(boundary){
   const context={state,performance:{now:()=>1},_walkGroundCacheSession:null,
     _walkGroundCachePublication:null,_walkGroundCacheStamp:0,_WALK_GROUND_CACHE_LIFETIME_MS:500,
     _walkGroundCache:walkGroundCache,_walkGroundPositionCache:walkGroundPositionCache,
-    _WALK_GROUND_CACHE_QUANT:.25};
+    _WALK_GROUND_CACHE_QUANT:.25,_WALK_MAX_STEP_UP_M:.45};
   const run=new Function('ctx',`with(ctx){const now=performance.now();${guard} return {session:_walkGroundCacheSession,publication:_walkGroundCachePublication,stamp:_walkGroundCacheStamp};}`);
   return {state,walkGroundCache,walkGroundPositionCache,run:()=>run(context)};
 }

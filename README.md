@@ -98,7 +98,7 @@ npm ci
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.2.0.tgz
+npm install --save-exact /absolute/path/to/station3d-1.3.0.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and
