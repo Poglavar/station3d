@@ -7,7 +7,7 @@ import { bindRenderOriginShader } from '../core/render-origin.js';
 
 const STREET_LAMP_COUNT = 8;
 const STREET_LAMP_MOVE_REFRESH_M = 4;
-const DEFAULT_RADIUS_M = 7;
+const DEFAULT_RADIUS_M = 8;
 const DEFAULT_STRENGTH = 0.2;
 
 const streetLampUniforms = {
@@ -56,21 +56,27 @@ uniform float streetLampEnabled;`,
             .replace(
                 '#include <tonemapping_fragment>',
                 `float streetLampSurfaceFalloff = 0.0;
+float streetLampSurfaceCore = 0.0;
 for (int streetLampIndex = 0; streetLampIndex < ${STREET_LAMP_COUNT}; streetLampIndex++) {
     if (streetLampIndex >= streetLampCount) break;
     vec2 streetLampSurfaceAbsoluteXZ = vStreetLampSurfaceWorldPosition.xz + uRenderOriginXZ;
     float streetLampDistance = distance(streetLampSurfaceAbsoluteXZ, streetLampPositions[streetLampIndex].xz);
-    float streetLampFalloff = clamp(1.0 - streetLampDistance / streetLampRadius, 0.0, 1.0);
-    streetLampFalloff = streetLampFalloff * streetLampFalloff * (3.0 - 2.0 * streetLampFalloff);
+    float streetLampFalloff = 1.0 - smoothstep(0.0, streetLampRadius, streetLampDistance);
+    float streetLampCore = 1.0 - smoothstep(0.0, streetLampRadius * 0.42, streetLampDistance);
     // XZ-only falloff painted the glow disc onto ANY surface stacked above or
     // below the lamp — a viaduct deck 7.5 m over a street lamp caught a full
     // light spot. The vertical band keeps the glow on the level the lamp
     // actually serves (its own ground plane, ± a curb's worth).
     float streetLampVerticalM = abs(vStreetLampSurfaceWorldPosition.y - streetLampPositions[streetLampIndex].y);
-    streetLampFalloff *= 1.0 - smoothstep(2.5, 5.0, streetLampVerticalM);
+    streetLampFalloff *= 1.0 - smoothstep(1.8, 4.2, streetLampVerticalM);
+    streetLampCore *= 1.0 - smoothstep(1.0, 2.4, streetLampVerticalM);
     streetLampSurfaceFalloff = max(streetLampSurfaceFalloff, streetLampFalloff);
+    streetLampSurfaceCore = max(streetLampSurfaceCore, streetLampCore);
 }
+// Broad warm penumbra plus a restrained inner pool; both remain conformal to
+// the visible surface height and are masked by the existing material pipeline.
 gl_FragColor.rgb += vec3(1.0, 0.70, 0.38) * streetLampSurfaceFalloff * streetLampEnabled * ${lampStrength.toFixed(4)};
+gl_FragColor.rgb += vec3(1.0, 0.82, 0.58) * streetLampSurfaceCore * streetLampEnabled * ${(lampStrength * 0.28).toFixed(4)};
 #include <tonemapping_fragment>`,
             );
     };

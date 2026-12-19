@@ -4,7 +4,8 @@ import { jetpackShopLayer, getNearbyJetpackShop } from '../world/jetpack-shop.js
 import { readFreeRoamProgress, purchaseJetpack, reduceJetpackShop } from '../core/free-roam-progress.js';
 import { showWorldChoices, closeWorldChoices, worldChoicesOpen } from '../ui/world-interaction.js';
 import { nearestLiftLanding } from '../world/lifts.js';
-import { setRadioOn } from '../ui/radio.js';
+import { setRadioOn, isRadioOn } from '../ui/radio.js';
+import { explorerViewChange, parseTimeOfDayOverride } from '../core/time-of-day.js';
 import { setTrafficSessionCapabilities } from '../world/cars.js';
 import { setDecorSessionCapabilities, getDecorReadinessSnapshot } from '../world/decor.js';
 // Cab-mode orchestrator. Owns the cabState lifecycle, the per-frame update
@@ -96,7 +97,7 @@ import { filmEngineAudioSegment, filmEngineMix } from '../core/film-engine-audio
 import { setAircraftEngineFilmMix } from '../ui/gta-special-vehicle-audio.js';
 import { buildPositionShareUrl } from '../core/position-share.js';
 import { getSessionHost } from '../core/session-host.js';
-import { worldProviderContains } from '../core/api.js';
+import { worldProviderContains, getWorldProvider } from '../core/api.js';
 import { captureCampaignPackScene } from '../core/campaign-pack-capture-three.js';
 import { isSolvedRailFeature } from '../core/rail-profile-source.js';
 import { encodeCampaignPackArchiveBlob } from '../core/campaign-pack-archive.js';
@@ -158,6 +159,7 @@ import {
     getSunDirection,
     isSceneNight,
     isSceneClockRealTime,
+    getCurrentHour, setExplorerHour,
     setSceneTimeOfDayOverride,
     toggleNightLights,
 } from '../scene/sky.js';
@@ -206,7 +208,7 @@ import {
 } from '../core/semantic-actions.js';
 import { selectNearestVehicleProvider } from '../core/vehicle-provider.js';
 import {
-    renderCabTitle, showModal, showWorldBuildFailure, clearInfo,
+    renderCabTitle, showModal, showWorldBuildFailure, clearInfo, setExplorerControls,
     setRideShareUrl, setRideShareUrlProvider, setLineBadgeLongPressHandler,
     setCampaignButtonHandler, setCampaignButtonVisible, setCampaignButtonEnabled,
     setWalkModeButtonHandler, setWalkModeButtonVisible, setWalkModeButtonEnabled,
@@ -272,7 +274,7 @@ import {
     getBuildingsGroup,
     isPointInsideBuildingPassageVolume,
 } from '../world/buildings.js';
-import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
+import { resolveWalkAgainstBuildingWalls, exteriorSpawnPoint } from '../core/walk-building-collision.js';
 import { findPlatformDeckLanding, platformLandingPoint } from '../core/campaign-rail-disembark.js';
 import { resolvePrimaryPlatformExtent } from '../core/platform-extents.js';
 import { buildFormationTerrainCutoutQuery } from '../core/formation-terrain-cutout-query.js';
@@ -975,6 +977,7 @@ async function startSessionLayers(cabState, ctx, entries) {
             // chapter leaves it to the director, which drops it once the scene
             // has opened (core/campaign-director.js).
             if (!cabState.campaignScene) dropLoadingCurtain();
+            recoverAccidentalBuildingSpawn(cabState);
             offerDaylightIfNight(cabState);
             if (state.cabState === cabState) cabState.pendingCampaignReadyReason = reason;
             if (cabState.outsideSuspended) cabState.initialSourceLoadPending = false;
@@ -3790,7 +3793,10 @@ const DAYLIGHT_HOUR = 12;
 function offerDaylightIfNight(cabState) {
     if (state.cabState !== cabState || !cabState.walkMode || cabState.campaignScene) return;
     if (!isSceneClockRealTime() || !isSceneNight()) return;
-    ensureNightNotice({ onDaylight: () => setSceneTimeOfDayOverride(DAYLIGHT_HOUR) });
+    ensureNightNotice({ onDaylight: () => {
+        if (cabState.explorerHour) cabState.explorerHour(DAYLIGHT_HOUR, true);
+        else setSceneTimeOfDayOverride(DAYLIGHT_HOUR);
+    } });
 }
 
 function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
@@ -3804,6 +3810,29 @@ function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
         return campaignWorldPackBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
     }
     return getBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
+}
+
+function recoverAccidentalBuildingSpawn(cabState) {
+    const walk = cabState.walkMode;
+    if (!walk || cabState.campaignScene || cabState.campaignWorldPack || cabState.buildingInterior
+        || cabState.isUndergroundSession || isPhotoWorld() || walk.airborne || walk.spawnY !== 0
+        || walk.initialGroundY != null || state.cabState !== cabState) return;
+    const { x, z } = geoToLocal(walk.lon, walk.lat, cabState.anchorLon, cabState.anchorLat);
+    if (Math.hypot(x, z) > 0.5 || isPointInsideBuildingPassageVolume(x, walk.y + 1, z)) return;
+    const band = { minY: walk.y - 1, maxY: walk.y + 3 };
+    const nearby = getBuildingFootprintsNear(x, z, 35, band);
+    let groundY;
+    const point = exteriorSpawnPoint(x, z, nearby, {
+        feetY: walk.y, heading: walk.yaw,
+        accept(px, pz) {
+            groundY = getWalkGroundY(px, pz, walk.y);
+            return Number.isFinite(groundY) && Math.abs(groundY - walk.y) < 1.75;
+        },
+    });
+    if (point) {
+        const { lat, lon } = localToGeo(point.x, point.z, cabState.anchorLon, cabState.anchorLat);
+        Object.assign(walk, { lat, lon, y: groundY, lastDetectedGroundY: groundY, vy: 0 });
+    }
 }
 
 // Slides a walk step along whatever it runs into, in lat/lon terms: first the
@@ -5729,6 +5758,27 @@ export function openCab(train, line, poseFn, options) {
     // A campaign has no ride to share: its own address is a checkpoint the
     // story writes into the URL bar, so the header drops the link icon.
     const inCampaign = !!(options && (options.campaignScene || options.campaignDefinition));
+    const controls = getSessionHost().explorerControls;
+    if (controls && !inCampaign && cabState.sessionPresetId === 'gta') {
+        setExplorerHour(parseTimeOfDayOverride(window.location.search));
+        cabState.explorerHour = (hour, commit) => {
+            hideNightNotice();
+            setExplorerHour(hour);
+            if (commit) controls.onChange(explorerViewChange(window.location.href, { hour }));
+        };
+        setExplorerControls({
+            available: !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
+            plannedBuildingsLabel: controls.plannedBuildingsLabel,
+            planned: options?.plannedBuildings === true,
+            hour: getCurrentHour,
+            realTime: isSceneClockRealTime,
+            setHour: cabState.explorerHour,
+            compare(plannedBuildings) {
+                const url = currentPositionShareUrl(cabState, cabState.lastRenderedPose || poseFn());
+                if (url) controls.onChange(explorerViewChange(url, { plannedBuildings, radio: isRadioOn() }));
+            },
+        });
+    }
     const suppliedShareUrl = (!inCampaign && options && options.shareRideUrl) || '';
     const suppliedShareProvider = (!inCampaign && options && options.shareRideUrlProvider) || null;
     setRideShareUrl(suppliedShareUrl);
@@ -7495,6 +7545,7 @@ export function stopCabCampaignEncounter() {
 
 export function closeCab() {
     closeWorldChoices();
+    setExplorerControls(null);
     setSceneTimeOfDayOverride(null);
     const cabState = state.cabState;
     if (!cabState) return;

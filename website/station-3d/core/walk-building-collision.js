@@ -78,6 +78,65 @@ export function walkerWallsFromFootprints(footprints, feetY, { groundY = null, s
     return walls;
 }
 
+// A custom model has one wall slice per material. Only treat those open
+// fragments as a shell if the body is surrounded in every sampled direction.
+// Closed survey outlines use even/odd containment (including courtyards).
+function wallRay(walls, x, z, dx, dz) {
+    let count = 0, nearest = Infinity;
+    for (const w of walls) {
+        const ax = w.ax - x, az = w.az - z;
+        const u = dx * az - dz * ax;
+        const v = dx * (w.bz - z) - dz * (w.bx - x);
+        if ((u > 0) === (v > 0)) continue;
+        const t = u / (u - v);
+        const d = dx * (ax + w.ex * t) + dz * (az + w.ez * t);
+        if (d > 0) {
+            count++;
+            nearest = Math.min(nearest, d);
+        }
+    }
+    return { count, nearest };
+}
+
+export function exteriorSpawnPoint(x, z, footprints, { feetY = 0, heading = 0, accept = () => true } = {}) {
+    const rings = [], slices = [], all = [];
+    for (const footprint of footprints || []) {
+        const walls = walkerWallsFromFootprints([footprint], feetY, { stepUpM: 0.3 });
+        if (footprint.closed && walls.length >= 3) rings.push(walls);
+        if (footprint.landmarkWalk) {
+            for (const wall of walls) slices.push(wall);
+        }
+        for (const wall of walls) all.push(wall);
+    }
+    const inRing = (px, pz) => rings.some(ring => wallRay(ring, px, pz, 1, 0).count % 2);
+    const inside = inRing(x, z);
+    if (!inside && !slices.length) return null;
+    const exits = [];
+    for (let i = 0; i < 16; i++) {
+        const angle = heading + i * Math.PI / 8;
+        const dx = -Math.sin(angle), dz = Math.cos(angle);
+        const d = wallRay(inside ? all : slices, x, z, dx, dz).nearest;
+        if (!inside && d > 30) return null;
+        if (d <= 30) exits.push({ dx, dz, d, cost: d + 18 * (1 - Math.cos(angle - heading)) });
+    }
+    // Leave room to see the facade, preferably looking back towards it.
+    // Reject a second facade, an unsupported step or a point still indoors.
+    exits.sort((a, b) => a.cost - b.cost);
+    for (const { dx, dz, d } of exits) {
+        // Leave extra viewing distance for towers. Keep the closer option
+        // on narrow streets and never jump across another facade to get it.
+        const offsets = slices.length ? [9, 4] : [4];
+        for (const offset of offsets) {
+            const px = x + dx * (d + offset), pz = z + dz * (d + offset);
+            if (inRing(px, pz) || all.some(w => distanceToWall(w, px, pz) < 1.1)) continue;
+            if (wallRay(all, px, pz, -dx, -dz).nearest < offset - 1.5) continue;
+            if (slices.length && wallRay(slices, px, pz, dx, dz).nearest < 3) continue;
+            if (accept(px, pz)) return { x: px, z: pz };
+        }
+    }
+    return null;
+}
+
 // Distance from a point to a wall segment.
 function distanceToWall(wall, x, z) {
     const tl = ((x - wall.ax) * wall.ex + (z - wall.az) * wall.ez) / wall.lengthSq;

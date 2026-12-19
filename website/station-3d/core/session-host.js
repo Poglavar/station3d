@@ -24,6 +24,12 @@ export function configureSessionHost(options = {}) {
         basePath: options.basePath || null,
         name: options.name || null,
         onExit: typeof options.onExit === 'function' ? options.onExit : null,
+        ...(typeof options.explorerControls?.onChange === 'function' ? {
+            explorerControls: Object.freeze({
+                plannedBuildingsLabel: optionalString(options.explorerControls.plannedBuildingsLabel),
+                onChange: options.explorerControls.onChange,
+            }),
+        } : {}),
         // Loading-screen presentation belongs to the embedding product. The
         // engine supplies the layout and progress behavior, but no regional
         // logo or product palette of its own.

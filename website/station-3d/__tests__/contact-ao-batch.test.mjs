@@ -6,6 +6,31 @@ import {
     createRevisionGuardedContactAoTask,
 } from '../core/contact-ao-batch.js';
 import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
+import { pushContactAoSkirt } from '../world/contact-ao.js';
+import { applyStreetLampSurfaceLighting } from '../world/streetlamp-lighting.js';
+import { MeshStandardMaterial, ShaderLib } from 'three';
+
+test('the two ground bands meet with identical colour and elevation and fade to zero', () => {
+    const p = [], c = [];
+    pushContactAoSkirt(p, c, { originX: 2, originZ: 5, ux: 1, uz: 0, nx: 0, nz: 1, width: 7, vMin: 3 });
+    assert.equal(p.length, 18 * 3);
+    const node = i => [...p.slice(i * 3, i * 3 + 3), c[i * 4 + 3]];
+    assert.deepEqual(node(11), node(12));
+    assert.deepEqual(node(8), node(13));
+    assert.ok(node(6)[3] > node(12)[3] && node(12)[3] > 0);
+    assert.equal(node(17)[3], 0);
+});
+
+test('pavement light uses two height-gated bands with the same bounded lamp set', () => {
+    const material = new MeshStandardMaterial();
+    const shader = { ...ShaderLib.standard, uniforms: {} };
+    applyStreetLampSurfaceLighting(material);
+    material.onBeforeCompile(shader);
+    assert.equal(shader.uniforms.streetLampPositions.value.length, 8);
+    assert.match(shader.fragmentShader, /streetLampCore \*= .*streetLampVerticalM/);
+    assert.match(shader.fragmentShader, /streetLampFalloff \*= .*streetLampVerticalM/);
+    assert.match(shader.fragmentShader, /streetLampSurfaceCore \* streetLampEnabled/);
+});
 
 function contribution(id, vertexCount, baseY = 0) {
     const positions = [];

@@ -183,6 +183,7 @@
     "__tests__/entity-metadata.test.mjs",
     "__tests__/entity-registry.test.mjs",
     "__tests__/entity-selection-store.test.mjs",
+    "__tests__/explorer-audit.test.mjs",
     "__tests__/explorer-session-controller.test.mjs",
     "__tests__/facade-atlas-layout.test.mjs",
     "__tests__/facade-close-lod.test.mjs",

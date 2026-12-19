@@ -6,6 +6,8 @@ import { escapeHtml } from '../core/text.js';
 import { t, onLangChange, getLang, toggleLang } from '../core/i18n.js';
 import { getSessionHost } from '../core/session-host.js';
 import { dropLoadingCurtain, raiseLoadingCurtain } from './loading-curtain.js';
+import { mountExplorerControls } from './explorer-controls.js';
+import { getRadioToggleEl } from './radio.js';
 
 export let modalEl = null;
 export let containerEl = null;
@@ -33,6 +35,14 @@ let appliedAutopilotBtnEnabled = null;
 let appliedAutopilotBtnEngaged = null;
 let currentRideShareUrl = '';
 let currentRideShareUrlProvider = null;
+let explorerControls = null;
+
+export function setExplorerControls(view) {
+    explorerControls?.dispose();
+    explorerControls = view && closeBtnEl ? mountExplorerControls(closeBtnEl, [
+        getRadioToggleEl(), rideShareBtnEl, controlsHintBtnEl, campaignBtnEl, langBtnEl,
+    ], view) : null;
+}
 let domListenersBound = false;
 let onCloseRequested = null;
 let shouldConfirmClose = null;
@@ -254,6 +264,11 @@ export function ensureModalDom(onClose, options = {}) {
         });
         document.addEventListener('keydown', (e) => {
             if (e.key !== 'Escape' || modalEl.classList.contains('hidden')) return;
+            if (explorerControls?.escape()) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
             if (exitConfirmPromise) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
@@ -408,6 +423,7 @@ export function renderCabTitle(titleText, fallbackLineLabel) {
 }
 
 onLangChange(() => {
+    restoreRideShareButtonLabel();
     if (lastTitleInput) renderCabTitle(lastTitleInput.titleText, lastTitleInput.fallbackLineLabel);
 });
 

@@ -122,3 +122,14 @@ test('auto DPR steps up on predicted headroom and probes past DVFS-inflated GPU 
     assert.equal(governor.snapshot().probing, false);
     assert.equal(governor.snapshot().probeWait, 6);
 });
+
+test('auto DPR uses a half-step near the pressure threshold but a full step under overload', () => {
+    const smooth = createAutoDprGovernor({ initialDpr: 1.4, minDpr: 1, maxDpr: 1.5, downWindows: 1 });
+    assert.deepEqual(smooth.observe({ frameAvgMs: 17.6, gpuMs: 15 }), {
+        changed: true, dpr: 1.35, reason: 'gpu-pressure-smooth',
+    });
+    const urgent = createAutoDprGovernor({ initialDpr: 1.4, minDpr: 1, maxDpr: 1.5, downWindows: 1 });
+    assert.deepEqual(urgent.observe({ frameAvgMs: 30, gpuMs: 22 }), {
+        changed: true, dpr: 1.3, reason: 'gpu-pressure',
+    });
+});

@@ -190,10 +190,16 @@ export function getSkyColorForHour(hour, sunHours = getApproximateZagrebSunHours
     return cachedSkyColor;
 }
 
-const linkedTimeOfDayOverride = typeof window !== 'undefined'
+let linkedTimeOfDayOverride = typeof window !== 'undefined'
     ? parseTimeOfDayOverride(window.location.search)
     : null;
 let sessionTimeOfDayOverride = null;
+
+// The explorer edits the shareable clock. Authored sessions keep their own override.
+export function setExplorerHour(hour) {
+    linkedTimeOfDayOverride = hour;
+    setSceneTimeOfDayOverride(null);
+}
 
 export function setSceneTimeOfDayOverride(hour = null) {
     const numeric = hour == null || hour === '' ? null : Number(hour);
@@ -213,7 +219,7 @@ export function isSceneClockRealTime() {
         && !(typeof window !== 'undefined' && typeof window.simClock?.getSimHour === 'function');
 }
 
-function getCurrentHour() {
+export function getCurrentHour() {
     if (sessionTimeOfDayOverride != null) return sessionTimeOfDayOverride;
     if (linkedTimeOfDayOverride != null) return linkedTimeOfDayOverride;
     if (window.simClock && typeof window.simClock.getSimHour === 'function') {
@@ -504,7 +510,7 @@ export function updateSky() {
     // Sky colour / fog / sun follow the real hour; only the emissive "lights"
     // are additionally gated by the master toggle so L never changes daylight.
     const lightsOn = isNightHour(hour, sunHours) && nightLightsEnabled;
-    setBuildingNightMode(lightsOn);
+    setBuildingNightMode(lightsOn, hour);
     setCarNightMode(lightsOn);
     setTramNightMode(lightsOn);
     setStreetLampNightMode(lightsOn);

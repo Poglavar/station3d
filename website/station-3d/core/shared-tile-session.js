@@ -893,6 +893,7 @@ class SharedTileSource {
         distanceM = 1400,
         halfWidthM = 120,
         stepM = 100,
+        anticipateTurns = false,
     } = {}) {
         if (this.aborted) return;
         if (!this.fetchController || this.fetchController.signal.aborted) return;
@@ -921,6 +922,7 @@ class SharedTileSource {
             safeDistanceM,
             safeHalfWidthM,
             safeStepM,
+            anticipateTurns,
             signature,
         };
         const centerTileChanged = cx !== this.lastAheadCenterTx
@@ -993,6 +995,30 @@ class SharedTileSource {
                 const x = localX + forwardX * forwardM + rightX * lateralM;
                 const z = localZ + forwardZ * forwardM + rightZ * lateralM;
                 nextAheadTileKeys.add(`${tileIndex(x, this.tileM)}_${tileIndex(z, this.tileM)}`);
+            }
+        }
+        // The near ring covers the junction. Warm at most one block beyond
+        // it, only on committed views with evidence of actual travel.
+        if (request.anticipateTurns && safeDistanceM > 0) {
+            const previous = this.lastTravelView;
+            this.lastTravelView = request;
+            const travel = this.travelFocus;
+            const lead = Math.min(safeDistanceM, (this.keepRing + 0.5) * this.tileM);
+            let bearing = null;
+            if (Number.isFinite(travel?.x) && Number.isFinite(travel?.z)
+                && Math.hypot(travel.x - localX, travel.z - localZ) > 2) {
+                bearing = Math.atan2(travel.x - localX, localZ - travel.z);
+            } else if (previous && Math.hypot(localX - previous.localX, localZ - previous.localZ) > 1) {
+                const delta = (headingBucket - previous.headingBucket) * Math.PI / 180;
+                const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+                if (Math.abs(turn) > 0.1 && Math.abs(turn) < 1.75) {
+                    bearing = h + Math.sign(turn) * Math.min(0.65, Math.abs(turn) * 1.75);
+                }
+            }
+            if (bearing !== null) {
+                const tx = tileIndex(localX + Math.sin(bearing) * lead, this.tileM);
+                const tz = tileIndex(localZ - Math.cos(bearing) * lead, this.tileM);
+                nextAheadTileKeys.add(`${tx}_${tz}`);
             }
         }
         // Stamp tiles that just LEFT the corridor. Retention beyond keepRing is

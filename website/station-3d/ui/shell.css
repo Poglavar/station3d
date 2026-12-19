@@ -110,6 +110,102 @@
     outline: 2px solid #93c5fd;
     outline-offset: 2px;
 }
+.station-3d-header.with-explorer-options {
+    gap: 6px;
+    padding: 5px 10px;
+}
+.with-explorer-options .station-3d-info { min-width: 0; overflow: hidden; }
+.with-explorer-options > [data-cab-weapon-toggle] { min-width: 36px; min-height: 40px; }
+.with-explorer-options > [data-cab-walk-mode] { min-width: 36px; min-height: 40px; }
+.with-explorer-options .station-3d-close,
+.with-explorer-options .station-3d-more {
+    width: 42px;
+    height: 42px;
+    flex: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: #f1f5f9;
+    display: grid;
+    place-items: center;
+}
+.with-explorer-options .station-3d-more { background: #253448; }
+.with-explorer-options > :is([data-cab-weapon-toggle], [data-cab-walk-mode]):disabled { display: none !important; }
+.station-3d-more svg { width: 23px; height: 23px; }
+.station-3d-options {
+    position: fixed;
+    inset: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto auto;
+    margin: 0;
+    box-sizing: border-box;
+    width: min(328px, calc(100vw - 16px));
+    max-width: none;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+    padding: 8px 14px 12px;
+    overscroll-behavior: contain;
+    border: 1px solid #3b4b60;
+    background: #111d2e;
+    border-radius: 18px;
+    color: #f1f5f9;
+    font: 500 15px/1.35 system-ui, sans-serif;
+    box-shadow: 0 12px 40px #02061766;
+}
+.station-3d-options::backdrop { background: #030b182b; }
+.station-3d-options button {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    font: inherit;
+    border-radius: 10px;
+    min-height: 44px;
+    cursor: pointer;
+}
+.station-3d-options :focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
+.station-3d-options button:hover:not(:disabled) { background: #26374e !important; }
+.s3d-options-title, .s3d-options-clock > div, .station-3d-options .s3d-options-plan:not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.s3d-options-title { padding-left: 8px; font-size: 18px; }
+.s3d-options-title button { width: 44px; font-size: 26px; }
+.station-3d-options .s3d-options-plan { width: 100%; text-align: left; padding: 12px; background: #1d2c41; }
+.s3d-options-plan small { display: block; margin-top: 3px; color: #b6c8de; font-size: 12px; }
+.s3d-options-plan i { width: 40px; padding: 3px; border-radius: 20px; background: #53647b; flex: none; }
+.s3d-options-plan i::before { content: ''; display: block; width: 18px; height: 18px; background: white; border-radius: 50%; }
+.s3d-options-plan[aria-checked=true] i { background: #087c68; }
+.s3d-options-plan[aria-checked=true] i::before { margin-left: auto; }
+.s3d-options-clock { padding: 6px 8px 14px; border-bottom: 1px solid #324056; margin-bottom: 6px; }
+.s3d-options-clock output { margin-left: auto; font-variant-numeric: tabular-nums; }
+.s3d-options-clock button { width: auto; flex: none; color: #cbdaed; padding-inline: 8px; font-size: 13px; }
+.s3d-options-clock button[aria-pressed=true] { color: #78ebc5; }
+.s3d-options-clock input { appearance: none; width: 100%; margin: 0; height: 32px; border: 0; padding: 0; accent-color: white;
+    background: linear-gradient(90deg, #485a91, #e99e68 26%, #90d9ff 50%, #fbaf66 74%, #485a91) center / 100% 6px no-repeat; cursor: pointer; }
+.s3d-options-clock input::-webkit-slider-thumb { appearance: none; background: white; box-shadow: 0 2px 6px #0006; border-radius: 50%; width: 18px; height: 18px; }
+.s3d-options-clock > div:last-child { color: #a7bdd3; font-size: 11px; }
+.station-3d-options .s3d-options-actions button {
+    width: 100% !important;
+    padding-inline: 10px !important;
+    justify-content: start !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 10px !important;
+    gap: 12px;
+}
+.s3d-options-actions button::after {
+    content: attr(aria-label);
+    text-align: left;
+    font: 500 14px/1.25 system-ui, sans-serif;
+}
+@media (max-width: 480px) {
+    .station-3d-header.with-explorer-options { gap: 3px; padding-inline: 6px; }
+    .with-explorer-options > button { margin-inline: 0 !important; }
+    .with-explorer-options > h3 { min-width: 0; overflow: hidden; }
+}
 .station-3d-info {
     flex: 1 1 auto;
     display: flex;

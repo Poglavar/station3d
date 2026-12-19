@@ -12,3 +12,21 @@ export function parseTimeOfDayOverride(search) {
         : Number(match[1]) + Number(match[2] || 0) / 60;
     return hour >= 0 && hour < 24 ? hour : null;
 }
+
+export function clockLabel(hour) {
+    const minutes = Math.min(1439, Math.max(0, Math.round(hour * 60)));
+    return [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+// Time editing keeps the current history entry. A plan comparison starts
+// from the actual camera's share URL.
+export function explorerViewChange(currentUrl, { hour, plannedBuildings, radio }) {
+    const url = new URL(currentUrl);
+    if (hour === null) url.searchParams.delete('time');
+    else if (Number.isFinite(hour)) url.searchParams.set('time', clockLabel(hour));
+    for (const [key, value] of [['future', plannedBuildings], ['radio', radio]]) {
+        if (value === true) url.searchParams.set(key, '1');
+        if (value === false) url.searchParams.delete(key);
+    }
+    return { url: url.href, reopen: typeof plannedBuildings === 'boolean' };
+}

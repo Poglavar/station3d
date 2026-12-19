@@ -10,6 +10,7 @@ import { registerShared } from '../core/dispose.js';
 
 const AO_WALL_H = 1.1;      // gradient height up the wall (m)
 const AO_GROUND_W = 0.9;    // gradient reach outward on the ground (m)
+const AO_GROUND_PENUMBRA_W = 1.8;
 const AO_ALPHA = 0.32;      // peak darkening at the wall/ground seam
 const AO_FORWARD = 0.02;    // wall strip sits this far off the wall plane
 const AO_LIFT = 0.06;       // ground strip sits this far above ground level
@@ -32,7 +33,7 @@ function getAoMat() {
     return _aoMat;
 }
 
-// Appends the two skirt quads for one wall face into aoPos/aoCol.
+// Appends one wall quad and two ground quads for one wall face.
 // Face frame: origin = bottom start corner of the wall run, u = unit tangent
 // along the wall, n = unit OUTWARD horizontal normal, width = run length,
 // vMin = ground level of the face. Corner overlaps between adjacent faces
@@ -59,11 +60,16 @@ export function pushContactAoSkirt(aoPos, aoCol, { originX, originZ, ux, uz, nx,
         [width, vMin + AO_WALL_H, AO_FORWARD], [0, vMin + AO_WALL_H, AO_FORWARD],
         [AO_ALPHA, AO_ALPHA, 0, 0],
     );
-    // Ground strip: seam at the wall line, fades going outward.
+    // Both ground bands share the same position and opacity at the join.
     quad(
         [0, vMin + AO_LIFT, 0], [width, vMin + AO_LIFT, 0],
         [width, vMin + AO_LIFT, AO_GROUND_W], [0, vMin + AO_LIFT, AO_GROUND_W],
-        [AO_ALPHA, AO_ALPHA, 0, 0],
+        [AO_ALPHA, AO_ALPHA, 0.08, 0.08],
+    );
+    quad(
+        [0, vMin + AO_LIFT, AO_GROUND_W], [width, vMin + AO_LIFT, AO_GROUND_W],
+        [width, vMin + AO_LIFT, AO_GROUND_PENUMBRA_W], [0, vMin + AO_LIFT, AO_GROUND_PENUMBRA_W],
+        [0.08, 0.08, 0.0, 0.0],
     );
 }
 

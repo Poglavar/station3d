@@ -195,6 +195,9 @@ the lightweight facade available through `window.__station3DReady`.
 ```
 
 Call `configureWorld()` and `configureHost()` before opening the first session.
+To group secondary actions under More and expose the clock and planned building
+comparison, supply [explorerControls](docs/consumer-integration.md#free-roam-controls)
+in the host options.
 The facade queues an open request while the larger runtime is loading.
 
 ## Public browser API
@@ -204,7 +207,7 @@ The common entry points are:
 | Method | Purpose |
 | --- | --- |
 | `configureWorld(options)` | Select the data service, bounds, attribution and world profile. |
-| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability and development-overlay policy. |
+| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability development-overlay policy and optional `explorerControls` for free roam. |
 | `ready()` / `preload()` | Load the full runtime without opening a session. |
 | `open(lat, lon, name?, options?)` | Open a static 3D inspection view. |
 | `openWalk(lat, lon, options?)` | Start a first-person walking session. `{ plannedBuildings: true }` also shows the world's planned buildings around the start (see `worldProfile.plannedBuildings` in the provider contract); N cycles them solid, glass, hidden. At a building's street door, E enters it: its floor plans when the world offers them (`worldProfile.buildingInteriors`), else an empty shell. A planned building with plans is entered the same way at its street door or from a balcony, on the storey the walker stands at. Inside, E at a lift door rides it to another storey. `{ radio: true }` starts the world's radio station (`worldProfile.radio`), which the header button also turns on and off. |
@@ -355,6 +358,24 @@ For frame-time comparisons while the host is in ordinary use,
 pairs with confidence intervals. It also supports identical-build controls.
 See the [performance workflow](docs/performance/next-steps.md#comparisons-under-ordinary-host-load)
 for frozen-source preflights, capture commands and interpretation.
+
+To check a single custom building, run
+`node tools/audit-explorer.mjs --mesh model.json` with its surveyed
+`ground_z_m` and an array of material-bearing, closed 3D MultiPolygon
+`features`. The check flags a gap above 30 cm, repeated triangles at equal
+effective depth and glass with no lighting path. It cannot resolve partial
+overlaps, terrain slopes or architectural intent.
+
+For a headed Chrome check, run
+`node tools/audit-explorer.mjs --url URL --night --seconds 15`
+from a checkout with Playwright, or add `--playwright PATH` pointing to its
+module. Choose a free roam link with a clear path for the W key, custom
+buildings and ordinary façades. Omit `--night` by day. The check looks for
+blank frames, abrupt changes that reverse, loss of all custom surfaces,
+inactive lighting and shader errors while stationary and walking. Scene
+counts include off-camera objects. Pixel readback affects timing, so use
+the performance probes separately. Both checks print JSON and exit with
+a failure status for findings.
 
 ## Repository and product boundaries
 

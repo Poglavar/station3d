@@ -172,7 +172,8 @@ function placeToggle() {
     const worldStatusEl = getWorldStatusDotEl();
     toggleBtn.insertAdjacentElement('afterend', worldStatusEl);
     worldStatusEl.insertAdjacentElement('afterend', getSoundToggleEl());
-    getSoundToggleEl().insertAdjacentElement('afterend', getRadioToggleEl());
+    const radio = getRadioToggleEl();
+    if (!radio.closest('.s3d-options-actions')) getSoundToggleEl().insertAdjacentElement('afterend', radio);
 }
 
 function applyCollapsedState() {

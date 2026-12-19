@@ -113,6 +113,19 @@ project assets.
 
 ## Modelled surface depth
 
+For custom building meshes with plain `material.kind: "glass"`, the optional
+`properties.material.window_use` sets the visual schedule for night lighting.
+Recognized values are `residential` (also the fallback), `office`, `hotel`,
+`public` and `monument`. These presets convey no surveyed occupancy data.
+Only vertical, window-sized panes participate. Street glazing and upper
+floors of tall office and hotel glass parts get additional accent lighting.
+For a known continuous glass wall, set `material.window_layout` to `curtain`
+to generate a filtered grid of rooms. Use `accent` for explicitly identified
+decorative glazing that needs a single soft glow over its tessellated surface.
+Omit the field for ordinary panes. Textures and explicit emissive materials
+keep their authored treatment.
+Older consumers can ignore the hint.
+
 For detailed and planned meshes, an optional `properties.material.depth_lift_mm`
 array separates overlapping finishes. Each run is `[firstTriangle, count, mm]`
 in the expanded triangle order of this part, starting at zero. Runs must be

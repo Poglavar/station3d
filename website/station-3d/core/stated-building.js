@@ -7,6 +7,7 @@ import { meshPositionSteps } from './indexed-building-mesh.js';
 import { boxProjectedUvs } from './brick-texture.js';
 import { landmarkWalkIndexSteps } from './landmark-walk-surfaces.js';
 import { depthLiftSteps } from './mesh-depth.js';
+import { markCrownSteps, writePane } from './window-occupancy.js';
 
 const TRIANGLES_PER_STEP = 128;
 
@@ -30,7 +31,7 @@ function* statedPositions(geometry, zMin, aLat, aLon) {
 }
 
 export function* statedBuildingSteps(geometry, {
-    zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm,
+    zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm, windowProfile,
 }) {
     const raw = yield* statedPositions(geometry, zMin, anchorLat, anchorLon);
     if (!raw.length) return null;
@@ -38,7 +39,10 @@ export function* statedBuildingSteps(geometry, {
     const position = new Float32Array(raw.length);
     const colors = new Float32Array(raw.length);
     const normal = new Float32Array(raw.length);
-    const uv = texture ? new Float32Array(raw.length / 3 * 2) : null;
+    const uv = texture || windowProfile ? new Float32Array(raw.length / 3 * 2) : null;
+    const metres = DEG_TO_RAD * EARTH_RADIUS_M;
+    const originZ = -anchorLat * metres;
+    let highestPane = 0;
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
     // Independent triangles have one flat normal each. Match Three's cross
     // product and intermediate Float32 write before normalization, without
@@ -53,15 +57,24 @@ export function* statedBuildingSteps(geometry, {
             c.fromArray(position, i + 6);
             c.sub(b).cross(a.sub(b));
             c.set(Math.fround(c.x), Math.fround(c.y), Math.fround(c.z)).normalize();
+            if (windowProfile && !texture) {
+                // Use a world grid. Re-anchoring a session must not reshuffle rooms.
+                const midZ = (Math.min(raw[i + 2], raw[i + 5], raw[i + 8])
+                    + Math.max(raw[i + 2], raw[i + 5], raw[i + 8])) * 0.5;
+                const originX = anchorLon * metres * Math.cos((originZ + midZ) / EARTH_RADIUS_M);
+                writePane(uv, raw, i, c.y, windowProfile, originX, originZ);
+                if (uv[i / 3 * 2 + 1]) highestPane = Math.max(highestPane, raw[i + 1], raw[i + 4], raw[i + 7]);
+            }
             for (let j = i; j < i + 9; j += 3) {
                 c.toArray(normal, j);
                 colors[j] = color.r; colors[j + 1] = color.g; colors[j + 2] = color.b;
             }
         }
         // UV projection still uses the original double precision.
-        if (uv) uv.set(boxProjectedUvs(vertices, Number(texture.scale) || 1.8), start / 3 * 2);
+        if (texture) uv.set(boxProjectedUvs(vertices, Number(texture.scale) || 1.8), start / 3 * 2);
         if (end < raw.length) yield 'landmark-attributes';
     }
+    if (highestPane) yield* markCrownSteps(uv, raw, windowProfile, highestPane);
     const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY }) : null;
     return { position, colors, normal, uv, index, depthLift };
 }

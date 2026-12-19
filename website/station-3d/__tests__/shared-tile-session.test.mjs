@@ -1176,6 +1176,31 @@ test('stationary heading changes settle before replacing the ahead corridor', as
     }
 });
 
+test('a moving turn warms just one additional building tile, a stationary turn warms none', () => {
+    const fetchController = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 48, anchorLon: 10, fetchController });
+    const window = (anticipateTurns, travel, x) => {
+        const source = session.getSource({ key: 'bend-' + [anticipateTurns, travel, x].join('-'),
+            url: () => '/buildings', tileM: 100, ring: 2, keepRing: 3 });
+        source.fetchTile = () => {};
+        source.travelFocus = travel ? { x: 2000, z: 50 } : null;
+        const corridor = { safeDistanceM: 800, safeHalfWidthM: 100, safeStepM: 50,
+            cx: 0, cz: 0, localX: 50, localZ: 50, anticipateTurns };
+        source.applyAheadRequest({ ...corridor, headingBucket: 0 });
+        source.applyAheadRequest({ ...corridor, localX: x, headingBucket: 30 });
+        return source.aheadTileKeys;
+    };
+    try {
+        const extra = (moving, x) => {
+            const plain = window(false, moving, x);
+            return [...window(true, moving, x)].filter(key => !plain.has(key));
+        };
+        assert.deepEqual(extra(false, 50), []);
+        assert.equal(extra(false, 55).length, 1);
+        assert.deepEqual(extra(true, 56), ['4_0']);
+    } finally { session.abort(); }
+});
+
 test('tiles that leave the view corridor are cancelled before they ever publish', async () => {
     const originalFetch = globalThis.fetch;
     const originalDateNow = Date.now;

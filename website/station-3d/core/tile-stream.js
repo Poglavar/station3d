@@ -86,6 +86,7 @@ export const DETAILED_BUILDING_STREAM_OPTIONS = Object.freeze({
 //  - stepM 50: half a tile. A step larger than tileM would sample past whole
 //    tile columns and punch holes in the corridor.
 export const DETAILED_BUILDING_AHEAD = Object.freeze({
+    anticipateTurns: true,
     distanceM: 800,
     halfWidthM: 100,
     stepM: DETAILED_BUILDING_TILE_M / 2,
@@ -97,6 +98,7 @@ export const DETAILED_BUILDING_AHEAD = Object.freeze({
 // the first request slots. Once play starts, the same finite window advances
 // with the car under the interactive construction budget.
 export const GTA_DETAILED_BUILDING_AHEAD = Object.freeze({
+    anticipateTurns: true,
     distanceM: 900,
     halfWidthM: 125,
     stepM: DETAILED_BUILDING_TILE_M / 2,

@@ -8,6 +8,7 @@ import {
     resolveWalkAgainstBuildingWalls,
     walkerWallsFromFootprints,
     WALK_WALL_BODY_RADIUS_M,
+    exteriorSpawnPoint,
 } from '../core/walk-building-collision.js';
 
 // A 10 m square block centred on the origin with outward normals, like the
@@ -41,10 +42,31 @@ test('walking into a facade stops at the body radius and slides along it', () =>
     assert.ok(diagonal.z > 1.5, `slid to z=${diagonal.z}`);
 });
 
+test('an accidental spawn inside a closed outline is moved to its exterior', () => {
+    const point = exteriorSpawnPoint(0, 0, [squareBlock()]);
+    assert.ok(point);
+    assert.ok(point.x < -5 || point.x > 5 || point.z < -5 || point.z > 5);
+    assert.ok(Math.abs(Math.hypot(point.x, point.z)) > 5);
+});
+
 test('a long stride cannot tunnel through a thin wall', () => {
     const walls = [squareBlock()];
     const result = resolveWalkAgainstBuildingWalls(5.6, 1, -2, 1, 0, walls);
     assert.ok(result.x >= 5 + WALK_WALL_BODY_RADIUS_M - 1e-6, `x=${result.x}`);
+});
+
+test('a material-split shell needs walls on all sides and supported ground', () => {
+    const { segments } = squareBlock({ normals: false });
+    const parts = segments.map(segment => ({ landmarkWalk: {}, closed: false, segments: [segment] }));
+    assert.equal(exteriorSpawnPoint(0, 0, parts.slice(1)), null);
+    assert.equal(exteriorSpawnPoint(0, 0, parts, { accept: () => false }), null);
+    assert.equal(exteriorSpawnPoint(0, 0, parts, { feetY: 15 }), null);
+    const p = exteriorSpawnPoint(0, 0, parts, { heading: Math.PI / 2 });
+    assert.ok(p.x < -12 && Math.abs(p.z) < 0.01);
+    const narrow = exteriorSpawnPoint(0, 0, parts, { heading: Math.PI / 2, accept: x => x >= -10 });
+    assert.ok(narrow.x < -5 && narrow.x >= -10 && Math.abs(narrow.z) < 0.01);
+    assert.equal(exteriorSpawnPoint(p.x, p.z, parts), null);
+    assert.equal(exteriorSpawnPoint(6, 0, [squareBlock()]), null);
 });
 
 test('a walker already inside the block walks out, never sealed in', () => {

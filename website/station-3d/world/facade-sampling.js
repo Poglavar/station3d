@@ -1,3 +1,5 @@
+import { applyFacadeLighting } from '../core/window-occupancy.js';
+
 // Close openings are painted from rectangles. Align both ends to the same
 // pixel grid so a fractional edge doesn't become a wide grey stripe on a
 // magnified pane. Ordinary atlas sources keep their antialiased artwork.
@@ -19,10 +21,19 @@ export function facadeRectPainter(ctx, sx, sy, exterior = false) {
 // almost transparent, linearly filtered border would otherwise be drawn as
 // opaque black outside the sharper frame. Preserve the usual distant cutoff.
 export function trimNearbyFacadeFringe(shader) {
+    applyFacadeLighting(shader, false);
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
+        float facadeCoverage = diffuseColor.a;
         #include <alphatest_fragment>
         float facadeNear = 1.0 - smoothstep(64.0, 400.0, dot(vViewPosition, vViewPosition));
         if (diffuseColor.a < 0.46 * facadeNear) discard;
+        // A minified pane can cover only a fraction of a pixel. Preserve that
+        // coverage in MSAA instead of magnifying it to an opaque speck.
+        #ifdef ALPHA_TO_COVERAGE
+            float distant = smoothstep(160000.0, 562500.0, dot(vViewPosition, vViewPosition));
+            diffuseColor.a = mix(facadeCoverage, 1.0, facadeNear) * (1.0 - distant);
+            if (diffuseColor.a <= 0.0) discard;
+        #endif
     `);
 }
 
@@ -31,6 +42,7 @@ export function trimNearbyFacadeFringe(shader) {
 // UV. The unmodified gradients keep mip selection and anisotropy stable on
 // oblique walls. Both canvas maps use the same dimensions and transform.
 export function sampleCloseFacade(shader) {
+    applyFacadeLighting(shader, false);
     shader.fragmentShader = shader.fragmentShader
         .replace('#include <map_fragment>', `
             vec2 facadeSize = vec2(textureSize(map, 0));

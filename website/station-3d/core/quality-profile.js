@@ -215,7 +215,14 @@ export function createAutoDprGovernor({
             fastGpuWindows = quietWindows = 0;
             slowGpuWindows += 1;
             if (slowGpuWindows >= Math.max(1, downWindows) && dpr > minimum) {
-                return setDpr(dpr - step, 'gpu-pressure');
+                // Near-target pressure benefits from a half-step: a single
+                // busy streaming window should not make the render buffer
+                // visibly jump. Severe overload retains the full step so it
+                // can recover promptly.
+                const nearTarget = gpuMs <= targetFrameMs * 0.95
+                    && frameMs <= targetFrameMs * 1.15;
+                const downStep = nearTarget ? step / 2 : step;
+                return setDpr(dpr - downStep, nearTarget ? 'gpu-pressure-smooth' : 'gpu-pressure');
             }
             return { changed: false, dpr, reason: 'gpu-pressure-hysteresis' };
         }

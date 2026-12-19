@@ -4,6 +4,19 @@ import test from 'node:test';
 
 import { configureSessionHost, getSessionHost } from '../core/session-host.js';
 
+test('only an explorer with a routing callback gets view controls', () => {
+    assert.equal(configureSessionHost({ explorerControls: {} }).explorerControls, undefined);
+    const calls = [];
+    const config = { plannedBuildingsLabel: '  Developments ', onChange: view => calls.push(view) };
+    const { explorerControls } = configureSessionHost({ explorerControls: config });
+    config.plannedBuildingsLabel = 'overwritten';
+    assert.equal(explorerControls.plannedBuildingsLabel, 'Developments');
+    assert.ok(Object.isFrozen(explorerControls));
+    explorerControls.onChange({ reopen: true });
+    assert.deepEqual(calls, [{ reopen: true }]);
+    configureSessionHost({});
+});
+
 test('host configuration is immutable and preserves only supported callbacks', () => {
     const onExit = () => {};
     const host = configureSessionHost({

@@ -81,6 +81,34 @@ engine capability. Set it to `false` in planners and inspectors that do not
 offer authored play; this removes the campaign entry without forking or
 deleting engine behavior used by campaign hosts.
 
+### Free roam controls
+
+Set `explorerControls` in the options passed to `configureHost()` to opt into
+the compact More menu in free roam. Other modes and campaigns keep their own
+controls. The switch appears only when a planned buildings endpoint is configured
+and the world uses building meshes. The label is optional.
+
+```js
+explorerControls: {
+  plannedBuildingsLabel: 'Planned buildings',
+  onChange({ url, reopen }) {
+    const next = new URL(url)
+    if (next.origin !== location.origin) return
+    if (reopen) location.replace(next.href)
+    else history.replaceState(history.state, '', next)
+  }
+}
+```
+
+The example assumes the host can restore a free roam session from a camera
+share URL. The slider changes the sky in place. On release the callback
+receives an absolute URL with `time=HH:MM` (local time) and `reopen: false`.
+Live removes that parameter. Switching the plan sends the camera share URL
+with `future=1` or that flag removed and `reopen: true`. On opening the URL,
+pass `plannedBuildings: true` only when the flag is set. Reopening restores
+the underlying plots as well as swapping the planned meshes. A page reload
+starts a new session and drops transient vehicle state.
+
 ## 4. Open the appropriate mode
 
 ```js

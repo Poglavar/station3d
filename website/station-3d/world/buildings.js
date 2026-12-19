@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
 import { statedBuildingSteps } from '../core/stated-building.js';
+import { applyFacadeLighting, applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLevels } from '../core/window-occupancy.js';
 import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
@@ -3113,7 +3114,7 @@ export function paintFacade(
             fill(left - 2, top + wh, ww + 4, 2);
         }
 
-        if (lit && glassW > 1) { e.fillStyle = '#ffd9a0'; light(glassLeft, top, glassW, wh); }
+        if (lit && glassW > 1) { e.fillStyle = lit; light(glassLeft, top, glassW, wh); }
     };
 
     // Upper floors stacked above the ground band — one window centred per bay.
@@ -3121,10 +3122,13 @@ export function paintFacade(
     for (let f = 1; f < floors; f++) {
         const bandBottom = h - groundPx - (f - 1) * upperPx;
         const bandTop = bandBottom - upperPx;
+        let group = null;
         for (let b = 0; b < bays; b++) {
             const fits = !openingMask || openingMask[openingIndex] !== '0';
             openingIndex++;
-            if (fits) drawWindow(b * bayPx + bayPx / 2, bandTop, upperPx, rand() < 0.35);
+            const r = rand();
+            if (b % 2 === 0 || r > 0.45) group = r < 0.18 ? '#ff0000' : r < 0.68 ? '#00ff00' : null;
+            if (fits) drawWindow(b * bayPx + bayPx / 2, bandTop, upperPx, group);
         }
     }
 
@@ -3151,11 +3155,11 @@ export function paintFacade(
                 d.fillStyle = FACADE_ENTRANCE_FRAME;
                 fill(cx - dw / 2 - 1, dTop + dh * 0.16, dw + 2, 2);
                 d.fillStyle = 'rgba(40,40,44,0.7)'; fill(cx + dw * 0.26, dTop + dh * 0.42, 3, dh * 0.22);
-                e.fillStyle = '#ffe6b0'; light(cx - dw / 2, dTop, dw, dh);
+                e.fillStyle = '#0000ff'; light(cx - dw / 2, dTop, dw, dh);
                 continue;
             }
             if (bayType === 'window') {
-                drawWindow(cx, bandTop, groundPx, rand() < 0.35);
+                drawWindow(cx, bandTop, groundPx, rand() < 0.33 ? '#00ff00' : null);
                 continue;
             }
             const margin = bayPx * 0.14;
@@ -3165,7 +3169,8 @@ export function paintFacade(
             d.fillStyle = style.mullion || 'rgba(232,226,214,0.55)'; fill(gx + gw / 2 - 1, openTop, 2, openH);  // centre mullion
             d.fillStyle = 'rgba(118,108,94,0.5)'; fill(gx - 3, openTop + openH * 0.16, gw + 6, 2);
             d.fillStyle = 'rgba(95,88,78,0.55)'; fill(gx - 3, openTop + openH, gw + 6, sillH);
-            e.fillStyle = '#ffe6b0'; light(gx, openTop, gw, openH);
+            e.fillStyle = '#0000ff'; light(gx, openTop, gw * 0.48, openH);
+            light(gx + gw * 0.52, openTop, gw * 0.48, openH);
         }
     }
 
@@ -3224,10 +3229,12 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
         d.fillRect(0, bandTop + spandrelPx, w, 1);
         d.fillStyle = 'rgba(0,0,0,0.18)';
         d.fillRect(0, bandTop - 1, w, 1);
-        // Office lights: whole floors light up, not scattered flats.
-        if (rand() < 0.45) {
-            e.fillStyle = '#ffe3b4';
-            e.fillRect(0, bandTop + spandrelPx, w, bandPx - spandrelPx);
+        // Keep adjacent office bays together, including on the close overlay.
+        for (let bay = 0; bay < bays; bay += 2) {
+            const r = rand();
+            if (r >= 0.62) continue;
+            e.fillStyle = r < 0.08 ? '#ff0000' : '#00ff00';
+            e.fillRect(bay * bayPx, bandTop + spandrelPx, 2 * bayPx, bandPx - spandrelPx);
         }
     }
 
@@ -3237,6 +3244,8 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
     d.fillStyle = style.mullion;
     for (let x = mullionStep / 2; x < w; x += mullionStep) {
         d.fillRect(Math.round(x - mullionW / 2), 0, mullionW, lobbyTop);
+        e.fillStyle = '#000000';
+        e.fillRect(Math.round(x - mullionW / 2), 0, mullionW, lobbyTop);
     }
 
     // Glazed lobby: taller bays, brighter glass, one entrance on a street front.
@@ -3248,7 +3257,7 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
         const gx = bay * bayPx + bayPx * 0.06;
         const gw = bayPx * 0.88;
         paintShopGlass(d, gx, lobbyGlassTop, gw, lobbyGlassH);
-        e.fillStyle = '#ffe6b0';
+        e.fillStyle = '#0000ff';
         e.fillRect(gx, lobbyGlassTop, gw, lobbyGlassH);
     }
     d.fillStyle = style.mullion;
@@ -3266,7 +3275,7 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
         paintShopGlass(d, cx - dw / 2, dTop, dw, dh);
         d.fillStyle = FACADE_ENTRANCE_FRAME;
         d.fillRect(cx - 1, dTop, 2, dh);
-        e.fillStyle = '#fff0cf';
+        e.fillStyle = '#0000ff';
         e.fillRect(cx - dw / 2, dTop, dw, dh);
     }
     // The sill line where the skin meets the pavement.
@@ -3353,7 +3362,7 @@ function applyNightModeToMaterial(mat, isWall) {
         // plaster's, so it is not multiplied by mat.color.
         const windowMask = windowEmissiveMapByMaterial.get(mat) || null;
         if (windowMask) {
-            mat.emissive.setHex(NIGHT_WINDOW_EMISSIVE_HEX);
+            mat.emissive.setHex(mat.userData?.roomMask ? 0xffffff : NIGHT_WINDOW_EMISSIVE_HEX);
             if (mat.emissiveMap !== windowMask) {
                 mat.emissiveMap = windowMask;
                 mat.needsUpdate = true;
@@ -3750,7 +3759,8 @@ export function clearAuthoritativeBuildingFootprints() {
 
 // Called by scene/sky.js when the sim hour crosses dawn / dusk. Updates the
 // emissive on every cached wall material in one pass.
-export function setBuildingNightMode(night) {
+export function setBuildingNightMode(night, hour) {
+    updateRoomLevels(night, hour);
     if (night === isNightMode) return;
     isNightMode = night;
     for (const k of Object.keys(buildingMaterials)) {
@@ -4044,14 +4054,14 @@ function getFacadeOverlayMaterial(objectId, floors, bays, openingMask = null, st
             // cannot hide even one pixel of the base building mesh. The curtain
             // wall canvas is opaque throughout and needs no test.
             ...(glass ? {} : { alphaTest: 0.04 }),
+            alphaToCoverage: !glass,
             polygonOffset: true,
             polygonOffsetFactor: -2,
             polygonOffsetUnits: -2,
         });
-        if (!glass) {
-            mat.onBeforeCompile = trimNearbyFacadeFringe;
-            mat.customProgramCacheKey = () => 'facade-openings';
-        }
+        mat.userData.roomMask = true;
+        mat.onBeforeCompile = glass ? shader => applyFacadeLighting(shader, true) : trimNearbyFacadeFringe;
+        mat.customProgramCacheKey = () => glass ? 'office-rooms' : 'facade-openings';
         // Atlas slots belong to immutable pixels, not this evictable texture
         // instance. Recreating a source must reuse an already painted slot.
         mat.userData.facadeSourceKey = cacheKey;
@@ -7293,11 +7303,9 @@ function acquireCloseFacadeMaterial(record) {
         material.name = `CloseFacade:${lowKey}`;
         material.map = diffuseTexture;
         windowEmissiveMapByMaterial.set(material, emissiveTexture);
-        if (!args.glass) {
-            material.alphaTest = 0.38;
-            material.onBeforeCompile = sampleCloseFacade;
-            material.customProgramCacheKey = () => 'facade-close-openings';
-        }
+        if (!args.glass) material.alphaTest = 0.38;
+        material.onBeforeCompile = args.glass ? shader => applyFacadeLighting(shader, true) : sampleCloseFacade;
+        material.customProgramCacheKey = () => args.glass ? 'office-rooms' : 'facade-close-openings';
         material.polygonOffset = true;
         material.polygonOffsetFactor = -3;
         material.polygonOffsetUnits = -3;
@@ -8842,6 +8850,7 @@ function statedTextureConfig(stated) {
 
 function statedMaterialFamily(stated) {
     const texture = statedTextureConfig(stated);
+    const windowProfile = glassProfile(stated);
     const hasDepthLift = !!stated.depth_lift_mm?.length;
     // Textured parts paint their tones through the map, so the vertex colour
     // must stay white — a `#c9a183` vertex under a `#c9a183` map would square
@@ -8852,7 +8861,7 @@ function statedMaterialFamily(stated) {
         + (hasDepthLift ? '|lift' : '')
         + (texture ? `|brick:${stated.color}:${texture.accent}:${texture.mortar}:${texture.scale}` : '');
     let family = statedMaterialFamilies.get(key);
-    if (family) return { material: family.material, color };
+    if (family) return { material: family.material, color, windowProfile };
     const material = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
@@ -8873,15 +8882,27 @@ function statedMaterialFamily(stated) {
     // Survives batching and passage variants (Material.clone copies userData):
     // the walker's roof ray must not lift anyone onto a landmark, whose floors
     // support through getLandmarkSupportYNear instead.
-    if (hasDepthLift) {
-        material.onBeforeCompile = applyMeshDepthLift;
-        material.customProgramCacheKey = () => 'stated-depth-lift';
+    const filterGlints = !!windowProfile || stated.kind === 'metal';
+    if (hasDepthLift || filterGlints) {
+        material.onBeforeCompile = shader => {
+            if (hasDepthLift) applyMeshDepthLift(shader);
+            if (filterGlints) filterSpecularHighlights(shader);
+            if (windowProfile) applyPaneLighting(shader);
+        };
+        material.customProgramCacheKey = () => 'stated-' + !!windowProfile + '-' + hasDepthLift + '-' + filterGlints;
+    }
+    if (windowProfile) {
+        material.userData.roomGlass = true;
+        // Retain the supplied tint and reflection strength. Leave a diffuse
+        // component in high-metalness glass and filter pin-sharp highlights.
+        material.metalness = Math.min(material.metalness, 0.78);
+        material.roughness = Math.max(material.roughness, 0.16);
     }
     material.userData.landmarkSurface = true;
     registerShared(material);
     family = { material, kind: stated.kind, lightsUp: !!stated.emissive };
     statedMaterialFamilies.set(key, family);
-    return { material, color };
+    return { material, color, windowProfile };
 }
 
 function createStatedBuildingTask(feature, tileKey) {
@@ -8904,13 +8925,14 @@ function createStatedBuildingTask(feature, tileKey) {
             }
             reservedBuildingIds.set(key, reservation);
         }
-        const { material, color } = statedMaterialFamily(properties.material);
+        const { material, color, windowProfile } = statedMaterialFamily(properties.material);
         const zMin = Number(properties.z_min) || 0;
         const liftY = terrainReference && Number.isFinite(zMin)
             ? terrainReference.absoluteToSceneY(zMin) : 0;
         const part = yield* statedBuildingSteps(geometry, {
             anchorLat, anchorLon, zMin, liftY, color,
             texture: statedTextureConfig(properties.material),
+            windowProfile,
             depthLiftMm: properties.material.depth_lift_mm,
             walkable: key != null,
         });
