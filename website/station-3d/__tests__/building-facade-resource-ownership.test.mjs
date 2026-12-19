@@ -8,9 +8,10 @@ import * as THREE from 'three';
 import { createFacadeAtlasUpload } from '../world/facade-atlas-upload.js';
 import { createOwnedResourceCache, createMeshResourceBindings } from '../core/owned-resource-cache.js';
 import { createFacadeAtlasLayout, remapFacadeAtlasUvs } from '../core/facade-atlas-layout.js';
-import { sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
-import { closeFacadeTextureScale } from '../core/facade-close-lod.js';
-import { facadeDimensions, facadeTotalM } from '../core/facade-opening-layout.js';
+import { facadeRectPainter, sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
+import { CLOSE_GLASS_MIN_SCALE, closeFacadeTextureScale } from '../core/facade-close-lod.js';
+import { createSeededRandom, facadeDimensions, facadeTotalM, FACADE_BAY_M, FACADE_GROUND_M,
+    FACADE_PX_PER_BAY, FACADE_PX_PER_M_V } from '../core/facade-opening-layout.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
 function load(names, collaborators) {
@@ -282,6 +283,52 @@ test('capturing a replacement retires only its individual geometry, after acquir
     assert.equal(cache.trim(), 0, 'the remaining live mesh still owns its facade');
     sharedGeometry.dispose();
     assert.equal(cache.trim(), 1);
+});
+
+test('wide curtain walls paint matching, unlit mullions within the close map budget', () => {
+    const document = {
+        createElement() {
+            const rects = [];
+            const ctx = {
+                scale(x, y) { this.x = x; this.y = y; },
+                fillRect(x, y, w, h) {
+                    rects.push({ color: this.fillStyle, x: x * this.x, y: y * this.y,
+                        w: w * this.x, h: h * this.y });
+                },
+                createLinearGradient: () => ({ addColorStop() {} }),
+            };
+            return { rects, getContext: () => ctx };
+        },
+    };
+    const context = load(['closeFacadeMaterialArgs', 'paintGlassFacade'], {
+        document, facadeRectPainter, createSeededRandom, facadeDimensions, facadeTotalM,
+        CLOSE_GLASS_MIN_SCALE, closeFacadeTextureScale, FACADE_BAY_M, FACADE_GROUND_M,
+        FACADE_PX_PER_BAY, FACADE_PX_PER_M_V, FACADE_GLASS_STYLES: [{ mullion: 'frame' }],
+        FACADE_GLASS_FLOOR_M: 3.4, FACADE_GLASS_SPANDREL_M: 0.95, FACADE_GLASS_MULLION_M: 1.5,
+        paintShopGlass() {},
+    });
+    const segment = { floors: 10, bays: 29, glassTower: true, storefronts: false };
+    const record = { segments: [segment], facadeSource: { styleIdx: 0, architectureId: 'default' } };
+    const args = context.closeFacadeMaterialArgs(record);
+    assert.ok(args.scale < 0.5);
+    const { diffuse, emissive } = context.paintGlassFacade(0, 10, 29, false, args.scale);
+    for (const map of [diffuse, emissive]) {
+        assert.equal(map.width, args.outputWidth);
+        assert.equal(map.height, args.outputHeight);
+        assert.ok(map.width > 192 && map.width * map.height <= 256_000);
+    }
+    const grid = (map, color) => map.rects
+        .filter(r => r.color === color && r.y === 0 && r.w < map.width)
+        .map(r => [r.x, r.w]);
+    const frames = grid(diffuse, 'frame');
+    assert.equal(frames.length, 3 * segment.bays - 1);
+    assert.deepEqual(grid(emissive, '#000000'), frames);
+    for (const [x, w] of frames) {
+        assert.ok(Math.abs(x - Math.round(x)) < 1e-8);
+        assert.ok(Math.abs(w - 1) < 1e-8);
+    }
+    segment.floors = 40;
+    assert.equal(context.closeFacadeMaterialArgs(record), null);
 });
 
 test('close material shares the day/night mask, observes its allocation budget and retires both maps', () => {

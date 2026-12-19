@@ -60,6 +60,28 @@ test('close facade selection uses hysteresis and caps the nearest owners', () =>
     );
 });
 
+test('a broad glass front keeps a detail slot across a plaza without increasing the owner cap', () => {
+    const index = createCloseFacadeRecordIndex({ cellM: 20 });
+    const bounds = { minX: -66, maxX: 66, minZ: 57, maxZ: 58 };
+    const front = (bays, glassTower) => ({ bounds, segments: [{ bays, floors: 10, glassTower }] });
+    index.set('glass', front(29, true));
+    index.set('oversize', front(90, true));
+    index.set('plaster', front(29, false));
+    index.set('narrow', front(8, true));
+    const keys = (z, active = [], maxOwners = 8) =>
+        index.select(new Set(active), 0, z, { maxOwners }).map(({ key }) => key);
+    assert.deepEqual(keys(0), ['glass']);
+    assert.deepEqual(keys(-12), []);
+    assert.deepEqual(keys(-12, ['glass']), ['glass']);
+    assert.deepEqual(keys(-25, ['glass']), []);
+    for (let i = 1; i <= 10; i++) {
+        index.set('near' + i, { bounds: { minX: i, maxX: i + 1, minZ: -1, maxZ: 0 } });
+    }
+    assert.equal(keys(0).length, 8);
+    assert.deepEqual(keys(0, [], 3), ['near1', 'near2', 'glass']);
+    assert.deepEqual(keys(0, ['glass'], 0), []);
+});
+
 test('streamed facade selection queries only the local immutable-record neighborhood', () => {
     const index = createCloseFacadeRecordIndex({ cellM: 20 });
     let farBoundsReads = 0;

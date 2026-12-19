@@ -58,10 +58,30 @@ function activityGroup(label) {
     if (/terrain|ground|surface/.test(label)) return 'terrain';
     if (/^water/.test(label)) return 'water';
     if (/^decor|^tree/.test(label)) return 'decor';
-    if (/^tile/.test(label)) return 'tiles';
+    // A tile can send work to several layers. These are processing jobs,
+    // independent of the loaded / known source tile count.
+    if (/^tile/.test(label)) return 'data';
     if (/^startup/.test(label)) return 'layers';
     return 'scene';
 }
+
+// New tiles can enqueue more work as they decode. A denominator only
+// makes sense for the currently known source tiles, not for all work.
+export function worldLoadingProgress(entries, status) {
+    if (status.state !== 'loading') return null;
+    let loaded = 0;
+    let total = 0;
+    for (const entry of entries) {
+        if (entry.kind !== 'stream') continue;
+        loaded += count(entry.loaded);
+        total += count(entry.loaded) + outstanding(entry) + Math.max(errors(entry), count(entry.retrying));
+    }
+    return { remaining: status.pending + status.retrying, loaded, total };
+}
+
+const groupOrder = ['tiles', 'data', 'buildings', 'facades', 'plans', 'roads', 'curbs', 'terrain',
+    'rail', 'wires', 'water', 'decor', 'layers', 'scene'];
+const stageOrder = ['fetching', 'processing', 'building', 'queued', 'waiting', 'retrying', 'failed', 'loaded'];
 
 // Request idle readers only while the panel is open. The green summary counts
 // loaded source tiles and active layers separately from unfinished work.
@@ -87,13 +107,18 @@ export function worldStatusDetails(entries, status) {
         const remaining = outstanding(entry) - fetching - building;
         add(group, 'fetching', fetching);
         add(group, 'building', building);
-        add(group, entry.stalled ? 'waiting' : entry.kind === 'stream' ? 'queued' : 'building', remaining);
+        const pendingStage = entry.kind === 'stream' ? 'queued' : group === 'data' ? 'processing' : 'building';
+        add(group, entry.stalled ? 'waiting' : pendingStage, remaining);
         add(group, 'retrying', count(entry.retrying));
         // A failed tile being retried is one job, not two failures.
         add(group, 'failed', Math.max(0, errors(entry) - count(entry.retrying)));
     }
     // Keep each group's stages together as its pending count rises and falls.
-    return [...rows.values()].flatMap(stages => [...stages.values()]);
+    // Background readers are sorted by queue length, which changes every
+    // few frames. Keep labels in a predictable order as their totals fall.
+    return [...rows.values()].flatMap(stages => [...stages.values()]).sort((a, b) =>
+        groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group)
+        || stageOrder.indexOf(a.stage) - stageOrder.indexOf(b.stage));
 }
 
 // Tooltip text. Says what is outstanding rather than just that something is — the overlay is the

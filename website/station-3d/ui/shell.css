@@ -116,14 +116,20 @@
     box-shadow: 0 10px 28px #02061766;
     font: 500 14px/1.35 system-ui, sans-serif;
 }
-.s3d-world-details strong {
-    display: block;
+.s3d-world-details header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
     padding: 12px 0;
     position: sticky;
     top: 0;
     background: inherit;
     border-bottom: 1px solid #324056;
 }
+.s3d-world-details header b { color: #ffcb74; font-size: 13px; }
+.s3d-world-details header b:empty { display: none; }
 .s3d-world-details ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .s3d-world-details li { display: grid; align-items: center; grid-template-columns: 1fr auto minmax(4ch, max-content); gap: 8px; padding: 5px 0; }
 .s3d-world-details small { color: #b6c8de; font-size: 12px; }

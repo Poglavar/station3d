@@ -2,7 +2,7 @@
 // detail rows and request idle counters while the popover is visible.
 import { getBackgroundActivitySnapshot } from '../core/background-activity.js';
 import { t } from '../core/i18n.js';
-import { computeWorldStatus, worldStatusLabel, worldStatusDetails, WORLD_STATUS_COLORS } from '../core/world-status.js';
+import { computeWorldStatus, worldStatusLabel, worldStatusDetails, worldLoadingProgress, WORLD_STATUS_COLORS } from '../core/world-status.js';
 import { onBeforeRender } from '../scene/animate.js';
 
 const SAMPLE_INTERVAL_MS = 250;
@@ -40,8 +40,15 @@ export function refreshWorldStatusDot() {
     const heading = t('status.heading.' + status.state);
     const title = panel.querySelector('strong');
     if (title.textContent !== heading) title.textContent = heading;
+    const progress = worldLoadingProgress(entries, status);
+    const counter = panel.querySelector('header b');
+    const remaining = progress ? t('status.remaining', { n: progress.remaining }) : '';
+    if (counter.textContent !== remaining) counter.textContent = remaining;
     const list = panel.querySelector('ul');
     const rows = worldStatusDetails(entries, status);
+    if (progress?.total) {
+        rows.unshift({ group: 'tiles', stage: 'loaded', count: `${progress.loaded} / ${progress.total}` });
+    }
     // Keep the list and scroll position stable while the counts change.
     rows.forEach(({ group, stage, count }, i) => {
         let line = list.children[i];
@@ -69,7 +76,7 @@ function createStatusControl() {
     panel.popover = 'auto';
     panel.setAttribute('role', 'region');
     panel.setAttribute('aria-labelledby', 'station3DWorldHeading');
-    panel.innerHTML = '<strong id="station3DWorldHeading" aria-live="polite"></strong><ul></ul>';
+    panel.innerHTML = '<header><strong id="station3DWorldHeading" aria-live="polite"></strong><b></b></header><ul></ul>';
     dotEl.setAttribute('aria-controls', panel.id);
     dotEl.setAttribute('aria-expanded', 'false');
     dotEl.popoverTargetElement = panel;

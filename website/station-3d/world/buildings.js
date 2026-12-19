@@ -221,6 +221,7 @@ import {
     remapFacadeAtlasUvs,
 } from '../core/facade-atlas-layout.js';
 import {
+    CLOSE_GLASS_MIN_SCALE,
     closeFacadeTextureScale,
     createCloseFacadeRecordIndex,
 } from '../core/facade-close-lod.js';
@@ -3206,15 +3207,17 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
     const pxPerMU = bayPx / FACADE_BAY_M;
     const rand = createSeededRandom(((variantIdx + 1) * 40503) ^ (floors * 2654435761) ^ (bays * 2246822519));
 
-    const outputW = Math.max(1, Math.floor(w * Math.max(1, resolutionScale)));
-    const outputH = Math.max(1, Math.floor(h * Math.max(1, resolutionScale)));
+    const outputW = Math.max(1, Math.floor(w * resolutionScale));
+    const outputH = Math.max(1, Math.floor(h * resolutionScale));
     const dCanvas = document.createElement('canvas'); dCanvas.width = outputW; dCanvas.height = outputH;
     const eCanvas = document.createElement('canvas'); eCanvas.width = outputW; eCanvas.height = outputH;
     const d = dCanvas.getContext('2d', { willReadFrequently: true });
     const e = eCanvas.getContext('2d');
     d.scale(outputW / w, outputH / h);
     e.scale(outputW / w, outputH / h);
-    e.fillStyle = '#000000'; e.fillRect(0, 0, w, h);
+    const fill = facadeRectPainter(d, outputW / w, outputH / h);
+    const light = facadeRectPainter(e, outputW / w, outputH / h);
+    e.fillStyle = '#000000'; light(0, 0, w, h);
 
     // Glass, graded: it holds the sky at the top and the street at the bottom.
     const sky = d.createLinearGradient(0, 0, 0, h);
@@ -3222,7 +3225,7 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
     sky.addColorStop(0.45, style.glass);
     sky.addColorStop(1.0, style.spandrel);
     d.fillStyle = sky;
-    d.fillRect(0, 0, w, h);
+    fill(0, 0, w, h);
 
     const lobbyPx = Math.round(Math.min(FACADE_GROUND_M, totalM * 0.25) * pxPerMV);
     const lobbyTop = h - lobbyPx;
@@ -3236,45 +3239,45 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
     for (let band = 0; band < bandCount; band++) {
         const bandTop = band * bandPx;
         d.fillStyle = style.spandrel;
-        d.fillRect(0, bandTop, w, spandrelPx);
+        fill(0, bandTop, w, spandrelPx);
         d.fillStyle = 'rgba(255,255,255,0.10)';
-        d.fillRect(0, bandTop + spandrelPx, w, 1);
+        fill(0, bandTop + spandrelPx, w, 1);
         d.fillStyle = 'rgba(0,0,0,0.18)';
-        d.fillRect(0, bandTop - 1, w, 1);
+        fill(0, bandTop - 1, w, 1);
         // Keep adjacent office bays together, including on the close overlay.
         for (let bay = 0; bay < bays; bay += 2) {
             const r = rand();
             if (r >= 0.62) continue;
             e.fillStyle = r < 0.08 ? '#ff0000' : '#00ff00';
-            e.fillRect(bay * bayPx, bandTop + spandrelPx, 2 * bayPx, bandPx - spandrelPx);
+            light(bay * bayPx, bandTop + spandrelPx, 2 * bayPx, bandPx - spandrelPx);
         }
-    }
-
-    // Aluminium mullions on a fixed metric grid, straight through the spandrels.
-    const mullionStep = FACADE_GLASS_MULLION_M * pxPerMU;
-    const mullionW = Math.max(1, Math.round(0.09 * pxPerMU));
-    d.fillStyle = style.mullion;
-    for (let x = mullionStep / 2; x < w; x += mullionStep) {
-        d.fillRect(Math.round(x - mullionW / 2), 0, mullionW, lobbyTop);
-        e.fillStyle = '#000000';
-        e.fillRect(Math.round(x - mullionW / 2), 0, mullionW, lobbyTop);
     }
 
     // Glazed lobby: taller bays, brighter glass, one entrance on a street front.
     d.fillStyle = style.spandrel;
-    d.fillRect(0, lobbyTop - 2, w, 3);
+    fill(0, lobbyTop - 2, w, 3);
     const lobbyGlassTop = lobbyTop + Math.round(lobbyPx * 0.08);
     const lobbyGlassH = Math.round(lobbyPx * 0.80);
     for (let bay = 0; bay < bays; bay++) {
         const gx = bay * bayPx + bayPx * 0.06;
         const gw = bayPx * 0.88;
-        paintShopGlass(d, gx, lobbyGlassTop, gw, lobbyGlassH);
+        paintShopGlass(d, gx, lobbyGlassTop, gw, lobbyGlassH, fill);
         e.fillStyle = '#0000ff';
-        e.fillRect(gx, lobbyGlassTop, gw, lobbyGlassH);
+        light(gx, lobbyGlassTop, gw, lobbyGlassH);
     }
+    // Fit whole panes in each bay so lights end at a frame. Keep at least
+    // one output texel of unlit aluminium even on a downscaled close map.
+    const panes = Math.max(1, Math.round(FACADE_BAY_M / FACADE_GLASS_MULLION_M));
+    const mullionW = Math.max(w / outputW, Math.round(0.09 * pxPerMU));
     d.fillStyle = style.mullion;
-    for (let x = mullionStep / 2; x < w; x += mullionStep) {
-        d.fillRect(Math.round(x - mullionW / 2), lobbyGlassTop, mullionW, lobbyGlassH);
+    e.fillStyle = '#000000';
+    for (let i = 1; i < bays * panes; i++) {
+        const left = i * bayPx / panes - mullionW / 2;
+        fill(left, 0, mullionW, lobbyTop - 2);
+        light(left, 0, mullionW, lobbyTop);
+        if (i % panes === 0) continue; // Lobby bays already have jambs.
+        fill(left, lobbyGlassTop, mullionW, lobbyGlassH);
+        light(left, lobbyGlassTop, mullionW, lobbyGlassH);
     }
     if (storefronts && bays > 0) {
         const entranceBay = Math.floor(rand() * bays);
@@ -3283,16 +3286,19 @@ function paintGlassFacade(variantIdx, floors, bays, storefronts = true, resoluti
         const dh = lobbyPx * 0.72;
         const dTop = h - dh;
         d.fillStyle = FACADE_ENTRANCE_FRAME;
-        d.fillRect(cx - dw / 2 - 3, dTop - 3, dw + 6, dh + 3);
-        paintShopGlass(d, cx - dw / 2, dTop, dw, dh);
-        d.fillStyle = FACADE_ENTRANCE_FRAME;
-        d.fillRect(cx - 1, dTop, 2, dh);
+        fill(cx - dw / 2 - 3, dTop - 3, dw + 6, dh + 3);
+        light(cx - dw / 2 - 3, dTop - 3, dw + 6, dh + 3);
+        paintShopGlass(d, cx - dw / 2, dTop, dw, dh, fill);
         e.fillStyle = '#0000ff';
-        e.fillRect(cx - dw / 2, dTop, dw, dh);
+        light(cx - dw / 2, dTop, dw, dh);
+        d.fillStyle = FACADE_ENTRANCE_FRAME;
+        e.fillStyle = '#000000';
+        fill(cx - 1, dTop, 2, dh);
+        light(cx - 1, dTop, 2, dh);
     }
     // The sill line where the skin meets the pavement.
     d.fillStyle = 'rgba(30,34,38,0.85)';
-    d.fillRect(0, h - Math.max(2, Math.round(0.25 * pxPerMV)), w, Math.max(2, Math.round(0.25 * pxPerMV)));
+    fill(0, h - Math.max(2, Math.round(0.25 * pxPerMV)), w, Math.max(2, Math.round(0.25 * pxPerMV)));
 
     return { diffuse: dCanvas, emissive: eCanvas };
 }
@@ -7244,11 +7250,11 @@ function closeFacadeMaterialArgs(record) {
     if (!segment) return null;
     const layout = facadeDimensions(segment.floors, segment.bays);
     const scale = closeFacadeTextureScale(layout.widthPx, layout.heightPx, {
-        allowDownscale: !segment.glassTower,
+        allowDownscale: true,
     });
-    // Reject oversized walls before doing any geometric mask work. Below
-    // half resolution a two-pixel mullion can disappear entirely.
-    if (segment.glassTower ? scale <= 1.05 : scale < 0.5) return null;
+    // Reject oversized walls before doing any geometric mask work. Glass
+    // keeps a full texel per mullion even at six texels per pane.
+    if (scale < (segment.glassTower ? CLOSE_GLASS_MIN_SCALE : 0.5)) return null;
     const openingMask = Object.prototype.hasOwnProperty.call(segment, 'openingMask')
         ? segment.openingMask
         : segment.glassTower

@@ -3,6 +3,7 @@
 // headless-testable without a DOM, canvas, or three.js renderer.
 
 import { createMutableBoundsGrid } from './bounds-grid.js';
+import { FACADE_BAY_M, facadeDimensions } from './facade-opening-layout.js';
 
 export const CLOSE_FACADE_ENTER_M = 28;
 export const CLOSE_FACADE_EXIT_M = 40;
@@ -39,6 +40,33 @@ function closeFacadeSelectionRadii(options = {}) {
     };
 }
 
+// About six pixels per pane on the curtain wall's three-pane bays.
+export const CLOSE_GLASS_MIN_SCALE = 0.35;
+
+// A curtain wall can span the view from across a plaza. Allow detail out
+// to half its width (a 90° view straight on), retaining the same hysteresis,
+// nearest-owner priority and texture budgets. Limit the reach of long walls.
+function glassReach(record) {
+    const wall = record?.segments?.[0];
+    if (!wall?.glassTower) return 0;
+    const extra = Math.min(72, wall.bays * FACADE_BAY_M / 2) - CLOSE_FACADE_ENTER_M;
+    if (!(extra > 0)) return 0;
+    // Do not displace a nearby wall for a map too large to paint.
+    const { widthPx, heightPx } = facadeDimensions(wall.floors, wall.bays);
+    return closeFacadeTextureScale(widthPx, heightPx, { allowDownscale: true }) >= CLOSE_GLASS_MIN_SCALE
+        ? extra : 0;
+}
+
+// Enlarge only those records in the broad phase, not every spatial query.
+function selectionBounds({ record }) {
+    const b = record.bounds;
+    const extra = glassReach(record);
+    return !b || !extra ? b : {
+        minX: b.minX - extra, maxX: b.maxX + extra,
+        minZ: b.minZ - extra, maxZ: b.maxZ + extra,
+    };
+}
+
 // `records` is any iterable of [key, { bounds }]. Active records use the wider
 // exit radius, which prevents rapid add/remove churn around the threshold.
 export function selectCloseFacadeRecords(records, activeKeys, x, z, options = {}) {
@@ -49,12 +77,20 @@ export function selectCloseFacadeRecords(records, activeKeys, x, z, options = {}
     const selected = [];
     for (const [key, record] of records || []) {
         const active = !!activeKeys?.has(key);
-        const limit = active ? exitM : enterM;
+        const limit = (active ? exitM : enterM) + glassReach(record);
         const distanceSq = distanceSqToFacadeBounds(record?.bounds, x, z);
         if (distanceSq <= limit * limit) selected.push({ key, record, distanceSq });
     }
     selected.sort((a, b) => a.distanceSq - b.distanceSq || String(a.key).localeCompare(String(b.key)));
-    return selected.slice(0, maxOwners);
+    const nearest = selected.slice(0, maxOwners);
+    // A row of small walls on one side of the street can exhaust every
+    // slot while the opposite glass wall fills the view. Spend at most one
+    // slot on the nearest wide curtain wall, keeping all other slots local.
+    if (selected.length > maxOwners && maxOwners > 1) {
+        const wide = selected.find(({ record }) => glassReach(record) > 0);
+        if (wide && !nearest.includes(wide)) nearest[maxOwners - 1] = wide;
+    }
+    return nearest;
 }
 
 // Streamed facade records are immutable after publication but arrive and leave
@@ -65,7 +101,7 @@ export function createCloseFacadeRecordIndex({ cellM = CLOSE_FACADE_EXIT_M } = {
     const records = new Map();
     const spatial = createMutableBoundsGrid({
         cellM,
-        boundsOf: entry => entry?.record?.bounds,
+        boundsOf: selectionBounds,
     });
     let lastCandidateCount = 0;
     const api = {

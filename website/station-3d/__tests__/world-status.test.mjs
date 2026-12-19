@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeWorldStatus, worldStatusLabel, worldStatusDetails, WORLD_STATUS_COLORS } from '../core/world-status.js';
+import { computeWorldStatus, worldStatusLabel, worldStatusDetails, worldLoadingProgress, WORLD_STATUS_COLORS } from '../core/world-status.js';
 
 test('stream totals count each tile once and explain its current stage', () => {
     const entries = [
@@ -20,6 +20,42 @@ test('stream totals count each tile once and explain its current stage', () => {
         { group: 'buildings', stage: 'queued', count: 5 },
         { group: 'roads', stage: 'waiting', count: 1 },
         { group: 'terrain', stage: 'retrying', count: 1 },
+    ]);
+});
+
+test('loading counts down known work and tracks tile progress separately from new construction', () => {
+    const tiles = { kind: 'stream', label: 'buildings', loaded: 4, pending: 3, fetching: 2, building: 1 };
+    const roads = { kind: 'stream', label: 'roads', loaded: 2, fetchFailed: 1, retrying: 1 };
+    const entries = [tiles, roads];
+    const read = () => worldLoadingProgress(entries, computeWorldStatus(entries));
+    assert.deepEqual(read(), { remaining: 4, loaded: 6, total: 10 });
+    Object.assign(tiles, { loaded: 6, pending: 1, fetching: 0 });
+    assert.deepEqual(read(), { remaining: 2, loaded: 8, total: 10 });
+    const terrain = { kind: 'build', label: 'terrain', pending: 15 };
+    entries.unshift(terrain);
+    assert.deepEqual(read(), { remaining: 17, loaded: 8, total: 10 });
+    const rows = () => worldStatusDetails(entries, computeWorldStatus(entries));
+    const order = rows();
+    entries.reverse();
+    assert.deepEqual(rows(), order, 'the largest queue can change without rearranging labels');
+    Object.assign(tiles, { loaded: 7, pending: 0, building: 0 });
+    Object.assign(roads, { loaded: 3, fetchFailed: 0, retrying: 0 });
+    assert.deepEqual(read(), { remaining: 15, loaded: 10, total: 10 });
+    terrain.pending = 0;
+    assert.equal(read(), null);
+    roads.fetchFailed = 1;
+    assert.equal(read(), null);
+});
+
+test('delivery to multiple layers counts processing jobs separately from source tiles', () => {
+    const entries = [
+        { kind: 'stream', label: 'roads', loaded: 2 },
+        { kind: 'build', label: 'tile-delivery', pending: 5 },
+    ];
+    const status = computeWorldStatus(entries);
+    assert.deepEqual(worldLoadingProgress(entries, status), { remaining: 5, loaded: 2, total: 2 });
+    assert.deepEqual(worldStatusDetails(entries, status), [
+        { group: 'data', stage: 'processing', count: 5 },
     ]);
 });
 
