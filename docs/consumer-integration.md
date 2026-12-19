@@ -140,6 +140,10 @@ The engine owns terrain/surface rules, movement, collision, streaming and
 generic rendering. Fix those once in Station3D and upgrade consumers to a new
 exact version.
 
+For modelled buildings, keep the provider's [optional triangle depth runs](provider-contract.md#modelled-surface-depth)
+with their material and preserve face order when indexing. Mesh and planned-building
+worlds use logarithmic depth automatically. No host configuration change is needed.
+
 ## Upgrade procedure
 
 1. Change the exact Station3D dependency version.

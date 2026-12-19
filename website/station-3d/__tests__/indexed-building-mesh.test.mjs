@@ -101,6 +101,26 @@ test('one indexed packet preserves selection metadata, bounds, absolute heights,
     assert.equal(tile.features[0].geometry.type, 'IndexedMesh');
 });
 
+test('inline and indexed triangle depth runs leave the physical model intact', async () => {
+    const feature = model();
+    feature.properties.material.depth_lift_mm = [[1, 1, 2]];
+    const { packets, tile } = await bake(feature);
+    const data = await source(packets).request(tile);
+    for (const { properties, geometry } of [feature, data.features[0]]) {
+        const options = { zMin: 2, anchorLat, anchorLon, liftY: 3, color: new THREE.Color(), walkable: true };
+        const build = depthLiftMm => {
+            const steps = statedBuildingSteps(geometry, { ...options, depthLiftMm });
+            let step;
+            do { step = steps.next(); } while (!step.done);
+            return step.value;
+        };
+        const original = build();
+        const { depthLift, ...physical } = build(properties.material.depth_lift_mm);
+        assert.deepEqual(depthLift, Float32Array.from([0, 0, 0, 0.002, 0.002, 0.002]));
+        assert.deepEqual({ ...physical, depthLift: null }, original);
+    }
+});
+
 test('large inline and indexed landmarks yield throughout and preserve render and walk buffers', async () => {
     const feature = model();
     const faces = feature.geometry.coordinates;

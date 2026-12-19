@@ -29,7 +29,7 @@
 // each publication: if any part has indices, assemble one indexed output and
 // emit sequential indices for its implicit neighbours. Clipping can therefore
 // change a part's tessellation without splitting a material into more draws.
-const ATTRIBUTE_ITEM_SIZES = { position: 3, normal: 3, uv: 2, color: 3 };
+const ATTRIBUTE_ITEM_SIZES = { position: 3, normal: 3, uv: 2, color: 3, depthLift: 1 };
 const DEFAULT_ASSEMBLY_VALUES_PER_STAGE = 16384;
 const DEFAULT_ASSEMBLY_PARTS_PER_STAGE = 128;
 

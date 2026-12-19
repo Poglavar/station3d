@@ -272,6 +272,9 @@ For streamed mesh worlds, `worldProfile.buildingMeshFormat: 'indexed-v1'`
 opts into [shared binary building parts](docs/provider-contract.md#shared-building-parts).
 This experimental option requires provider support. The default stays GeoJSON.
 
+Providers can specify [depth lifts for overlapping finishes](docs/provider-contract.md#modelled-surface-depth)
+on individual triangles in a modelled building. The renderer keeps their original physical geometry.
+
 The v0.1 provider boundary configures an HTTP base URL; it is not yet a set of
 JavaScript callback methods. A custom application therefore has two choices:
 

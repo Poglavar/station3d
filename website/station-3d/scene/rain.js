@@ -17,6 +17,8 @@ const FALL_SPEED_MPS = 19;
 const EXPOSURE_RATE_PER_S = 5;
 
 const VERTEX_SHADER = /* glsl */`
+#include <common>
+#include <logdepthbuf_pars_vertex>
 uniform float uTime;
 uniform float uIntensity;
 uniform float uPixelRatio;
@@ -45,6 +47,7 @@ void main() {
     );
     vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
     gl_Position = projectionMatrix * viewPosition;
+    #include <logdepthbuf_vertex>
     float distanceM = max(1.0, -viewPosition.z);
     float perspective = clamp(18.0 / distanceM, 0.58, 1.45);
     gl_PointSize = clamp((5.0 + 9.0 * aScale) * uPixelRatio * perspective, 2.0, 28.0);
@@ -56,6 +59,7 @@ void main() {
 `;
 
 const FRAGMENT_SHADER = /* glsl */`
+#include <logdepthbuf_pars_fragment>
 uniform vec3 uColor;
 uniform float uSlant;
 varying float vAlpha;
@@ -69,6 +73,7 @@ void main() {
     float cap = smoothstep(0.0, 0.13, uv.y) * (1.0 - smoothstep(0.78, 1.0, uv.y));
     float alpha = vAlpha * streak * cap;
     if (alpha < 0.008) discard;
+    #include <logdepthbuf_fragment>
     gl_FragColor = vec4(uColor, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

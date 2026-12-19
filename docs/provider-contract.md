@@ -111,6 +111,18 @@ OSM-derived databases and produced works remain subject to ODbL requirements;
 the Station3D MIT licence applies only to the engine and explicitly MIT-licensed
 project assets.
 
+## Modelled surface depth
+
+For detailed and planned meshes, an optional `properties.material.depth_lift_mm`
+array separates overlapping finishes. Each run is `[firstTriangle, count, mm]`
+in the expanded triangle order of this part, starting at zero. Runs must be
+sorted and disjoint, with integer indices, positive integer counts and finite
+lifts from −12 to +12 mm. A positive lift puts the finish closer to the camera
+for perspective depth testing. Unspecified triangles and older responses use
+zero. The field changes neither geometry nor pedestrian support. Old clients
+ignore it. Recompute runs when retessellating or reordering faces. The same
+order applies to inline and indexed parts.
+
 ## Shared building parts
 
 Opt in with `worldProfile: { buildings: 'mesh', buildingMeshFormat: 'indexed-v1' }`.

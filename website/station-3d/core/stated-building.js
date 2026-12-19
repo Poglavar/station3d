@@ -6,6 +6,7 @@ import { localizeGdiFaceCooperative } from './gdi-face-localization.js';
 import { meshPositionSteps } from './indexed-building-mesh.js';
 import { boxProjectedUvs } from './brick-texture.js';
 import { landmarkWalkIndexSteps } from './landmark-walk-surfaces.js';
+import { depthLiftSteps } from './mesh-depth.js';
 
 const TRIANGLES_PER_STEP = 128;
 
@@ -29,10 +30,11 @@ function* statedPositions(geometry, zMin, aLat, aLon) {
 }
 
 export function* statedBuildingSteps(geometry, {
-    zMin, anchorLat, anchorLon, liftY, color, texture, walkable,
+    zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm,
 }) {
     const raw = yield* statedPositions(geometry, zMin, anchorLat, anchorLon);
     if (!raw.length) return null;
+    const depthLift = yield* depthLiftSteps(depthLiftMm, raw.length / 9);
     const position = new Float32Array(raw.length);
     const colors = new Float32Array(raw.length);
     const normal = new Float32Array(raw.length);
@@ -61,5 +63,5 @@ export function* statedBuildingSteps(geometry, {
         if (end < raw.length) yield 'landmark-attributes';
     }
     const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY }) : null;
-    return { position, colors, normal, uv, index };
+    return { position, colors, normal, uv, index, depthLift };
 }

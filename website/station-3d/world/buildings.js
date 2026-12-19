@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
 import { statedBuildingSteps } from '../core/stated-building.js';
+import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
@@ -7735,6 +7736,8 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
             const vertexColor = geometry.getAttribute('color');
             if (vertexColor) attributes.color = vertexColor.array;
         }
+        const depthLift = geometry.getAttribute('depthLift');
+        if (depthLift) attributes.depthLift = depthLift.array;
         if (bucketMaterial.vertexColors && !attributes.color) {
             batchColorMismatches += 1;
             console.error('[Station3D] batch part has no colour attribute but its '
@@ -7746,7 +7749,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
             overtureMaterialIds.set(bucketMaterial, materialId);
         }
         const fingerprint = `${uv ? 'u' : ''}${normal ? 'n' : ''}`
-            + `${attributes.color ? 'k' : ''}${geometry.index ? 'i' : ''}`;
+            + `${attributes.color ? 'k' : ''}${depthLift ? 'd' : ''}${geometry.index ? 'i' : ''}`;
         const bucketKey = `ov#${materialId}@${Number(mesh.renderOrder) || 0}`
             + `${mesh.castShadow ? 'c' : ''}${mesh.receiveShadow ? 'r' : ''}`
             + `:${fingerprint}/${region}`;
@@ -7860,6 +7863,9 @@ function buildOvertureAggregateMesh({
         }
         if (assembled.attributes.color) {
             geometry.setAttribute('color', new THREE.BufferAttribute(assembled.attributes.color, 3));
+        }
+        if (assembled.attributes.depthLift) {
+            geometry.setAttribute('depthLift', new THREE.BufferAttribute(assembled.attributes.depthLift, 1));
         }
         if (assembled.index) geometry.setIndex(new THREE.BufferAttribute(assembled.index, 1));
         if (assembled.bounds) {
@@ -8836,12 +8842,14 @@ function statedTextureConfig(stated) {
 
 function statedMaterialFamily(stated) {
     const texture = statedTextureConfig(stated);
+    const hasDepthLift = !!stated.depth_lift_mm?.length;
     // Textured parts paint their tones through the map, so the vertex colour
     // must stay white — a `#c9a183` vertex under a `#c9a183` map would square
     // the tint. The base colour still keys the family: it is baked into the map.
     const color = new THREE.Color(texture ? '#ffffff' : `#${stated.color || 'ffffff'}`);
     const key = `${stated.kind}|${stated.metalness}|${stated.roughness}`
         + `|${stated.env_map_intensity}|${stated.emissive || ''}`
+        + (hasDepthLift ? '|lift' : '')
         + (texture ? `|brick:${stated.color}:${texture.accent}:${texture.mortar}:${texture.scale}` : '');
     let family = statedMaterialFamilies.get(key);
     if (family) return { material: family.material, color };
@@ -8865,6 +8873,10 @@ function statedMaterialFamily(stated) {
     // Survives batching and passage variants (Material.clone copies userData):
     // the walker's roof ray must not lift anyone onto a landmark, whose floors
     // support through getLandmarkSupportYNear instead.
+    if (hasDepthLift) {
+        material.onBeforeCompile = applyMeshDepthLift;
+        material.customProgramCacheKey = () => 'stated-depth-lift';
+    }
     material.userData.landmarkSurface = true;
     registerShared(material);
     family = { material, kind: stated.kind, lightsUp: !!stated.emissive };
@@ -8899,6 +8911,7 @@ function createStatedBuildingTask(feature, tileKey) {
         const part = yield* statedBuildingSteps(geometry, {
             anchorLat, anchorLon, zMin, liftY, color,
             texture: statedTextureConfig(properties.material),
+            depthLiftMm: properties.material.depth_lift_mm,
             walkable: key != null,
         });
         return part && { ...part, material, liftY };
@@ -8912,6 +8925,7 @@ function createStatedBuildingTask(feature, tileKey) {
         geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
         geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
         if (part.uv) geo.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
+        if (part.depthLift) geo.setAttribute('depthLift', new THREE.BufferAttribute(part.depthLift, 1));
         const mesh = new THREE.Mesh(geo, part.material);
         mesh.castShadow = true;
         mesh.receiveShadow = true;

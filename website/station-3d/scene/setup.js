@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { registerShared } from '../core/dispose.js';
+import { getLocation } from '../core/locations.js';
+import { useCoveredDepthSamples } from '../core/mesh-depth.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { createCachedShadowMap } from '../core/cached-shadow-map.js';
 import { createProgramGroupedOpaqueSort, rendererProgramLookup } from '../core/opaque-sort.js';
@@ -651,13 +653,19 @@ export function initScene(container) {
     camera.position.set(0, 110, 130);
     camera.lookAt(0, 0, 0);
 
-    // The 0.5-2,000 m camera range retains ample precision with the normal
-    // depth buffer. Avoiding logarithmic depth also preserves early fragment
-    // testing, which measurably lowers render time in the full tram scene.
+    // At 900 m a conventional 24-bit buffer with a 0.5 m near plane
+    // quantizes depth in ~97 mm steps. Glazing, roof layers and deck
+    // markings have millimetre separations. Share one depth encoding
+    // across the world, including the rain and searchlight shaders.
+    const location = getLocation();
+    const logarithmicDepthBuffer = location.buildings === 'mesh' || !!location.plannedBuildings;
+    if (logarithmicDepthBuffer) useCoveredDepthSamples(THREE.ShaderChunk);
     // Ground ownership uses one stencil bit: road fragments mark their exact
     // screen footprint before passive landuse draws, so imprecise overlapping
     // OSM grass can never beat asphalt at long-distance depth precision.
-    renderer = createRenderer({ antialias: qualitySelection.profile.antialias, stencil: true });
+    renderer = createRenderer({
+        antialias: qualitySelection.profile.antialias, stencil: true, logarithmicDepthBuffer,
+    });
     rendererAntialias = renderer.getContextAttributes?.().antialias
         ?? qualitySelection.profile.antialias;
     renderer.setPixelRatio(getRendererPixelRatio());
