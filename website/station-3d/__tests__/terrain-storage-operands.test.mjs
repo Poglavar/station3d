@@ -43,6 +43,33 @@ function boundaryDistance(point,ring) {
     return distance;
 }
 
+test('a steep terrain face keeps the same upward road cut as flat ground', () => {
+    // Reduced from OSM Checker tile 0_0, face 3466. The unused corner keeps
+    // the 400 m tile's Float32 spacing. One thin piece flipped in XZ when
+    // the slope made the clipper triangulate the road edge in XY.
+    const ring = [
+        { x: 130, z: 65 },
+        { x: 130.9310302734375, z: 71.31903839111328 },
+        { x: 135.05792236328125, z: 68.59197998046875 },
+        { x: 137.12136840820312, z: 67.22845458984375 },
+    ];
+    function retainedArea(a, b, c) {
+        const source = typed({ positions: [132, a, 68, 132, b, 72, 136, c, 68, 400, 0, 400], indices: [0, 1, 2] });
+        const { positions, indices } = compile(source, [{ operation: 'subtract', regions: [{ ring }] }]);
+        let area = 0;
+        for (let i = 0; i < indices.length; i += 3) {
+            const points = Array.from(indices.subarray(i, i + 3), id => ({ x: positions[id * 3], z: positions[id * 3 + 2] }));
+            const twice = cross(...points);
+            assert.ok(twice < 0, 'every stored piece faces upward in XZ');
+            area -= twice / 2;
+        }
+        return area;
+    }
+    const flat = retainedArea(0, 0, 0);
+    assert.ok(flat > 2.83 && flat < 2.84, 'the road removes part of the 8 m² face');
+    assert.equal(retainedArea(1.616331696510315, -3.170619487762451, 0.3376431465148926), flat);
+});
+
 test('Kambelovac overlapping road cuts are stored and preserve receiver coverage',()=>{
     // Two operands reduced from project 64, offset 11390, on 2026-09-15.
     // Vertex-only rounding followed by union still failed after 64 passes.

@@ -39,9 +39,10 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
 
     // 1. Exact clipping of every face, in world metres, before anything moves.
     const clips = new Array(faceCount).fill(null);
-    // Signed one-based dominant axis. Zero marks an already degenerate source
+    // Signed one-based projection axis. Zero marks an already degenerate source
     // face. Even an uncut face can move when another face requires the grid.
     const projection = new Int8Array(faceCount);
+    const terrainCut = topology.contract === 'station3d-terrain-cutout-topology-v1';
     let changedTriangles = 0, degenerateSourceTriangles = 0, edgeOnlyFragments = 0;
     for (let face = 0; face < faceCount; face++) {
         yield* budget('ground-topology-source-triangles');
@@ -56,7 +57,11 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
         // Refined source rings can contain coincident-vertex faces. They draw
         // no area but retain indexed connectivity; keep their source indices.
         if (normal.every(value => value === 0)) { degenerateSourceTriangles++; continue; }
-        const drop = [0, 1, 2].reduce((best, k) => Math.abs(normal[k]) > Math.abs(normal[best]) ? k : best, 0);
+        // Terrain cuts and support queries use XZ. On steep slopes a thin
+        // triangle valid in a side view can flip in XZ after grid rounding.
+        // Vertical faces and volume openings still need the dominant axis.
+        const drop = terrainCut && normal[1] !== 0 ? 1
+            : [0, 1, 2].reduce((best, k) => Math.abs(normal[k]) > Math.abs(normal[best]) ? k : best, 0);
         // The XZ projection reverses the sign of the Y normal.
         projection[face] = (drop + 1) * Math.sign(normal[drop]) * (drop === 1 ? -1 : 1);
         const clipped = yield* topology.clipTriangleSteps(a, b, c, { now, isCurrent });
@@ -370,7 +375,7 @@ export function* clipVolumeReceiverSteps({ geometry, topology, originX = 0, orig
     for (let i = 0; i < snapped.length; i++) stored[i] = snapped[i] * unit;
     stored.set(positions, sourceCount * 3);
     // Exact acceptance on the stored values: every written face keeps its
-    // source face's orientation in that face's dominant projection.
+    // source face's orientation in the projection used for triangulation.
     function* firstInvalidFace() {
         for (let face = 0; face < faceCount; face++) {
             if (!projection[face]) continue;
