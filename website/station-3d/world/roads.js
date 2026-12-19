@@ -4017,7 +4017,7 @@ function appendRoadRingSurface(ctx, readyGeometry, footprint = null) {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = `RoadSurface:${type}`;
     mesh.userData.surfaceType = type;
-    const props = ctx.feature.properties;
+    const props = ctx.feature?.properties;
     mesh.userData.surfaceMaterial = props?.surface || props?.tags?.surface || null;
     mesh.userData.groundCoverRing = footprint;
     markRoadSurfaceClaim(mesh, ctx, {

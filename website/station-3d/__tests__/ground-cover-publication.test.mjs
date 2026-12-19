@@ -89,6 +89,7 @@ test('the real road ring stage carries the once-projected footprint only on a co
     assert.equal(ctx.featureGroup.children.length, 0);
     assert.equal(task.step(), 'done');
     const mesh = ctx.featureGroup.children[0];
+    assert.equal(mesh.userData.surfaceMaterial, null, 'a ring without a source feature has no material tag');
     assert.equal(mesh.geometry.attributes.position.count, 3);
     assert.equal(mesh.userData.groundCoverRing.length, 3, 'closing point is not duplicated');
     for (let i = 0; i < 3; i++) {
@@ -99,12 +100,14 @@ test('the real road ring stage carries the once-projected footprint only on a co
     assert.ok(Math.abs(mesh.userData.groundCoverRing[0].x) < 1e-8, 'footprint owns projected coordinates');
     assert.equal(mesh.userData.terrainCutoutRegions, undefined, 'an ineligible receiver grants no terrain cut');
     const physical = { ...ctx, terrainCutoutRequired: true, featureGroup: new THREE.Group(),
+        feature: { properties: { tags: { surface: 'cobblestone' } } },
         rings: [points.map(([x,z])=>[16+x/lonScale,45.8-z/latScale])], ground: { ...ctx.ground, isCurrent:()=>true } };
     const physicalTask = runtime.createRoadRingTask(physical,0);
     let visits=0,status;
     do { status=physicalTask.step(); assert.ok(++visits<100,'bounded ring work must settle'); } while(status==='more');
     assert.equal(status,'done');assert.ok(visits>1,'physical cut preparation uses cooperative stages');
     const receiver=physical.featureGroup.children[0],cuts=receiver.userData.terrainCutoutRegions;
+    assert.equal(receiver.userData.surfaceMaterial, 'cobblestone');
     assert.equal(cuts.length,1);
     assert.equal(pointInRingNonZero(2,1,cuts[0].ring),true);
     assert.equal(pointInRingNonZero(7,5,cuts[0].ring),false);
