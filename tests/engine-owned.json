@@ -608,6 +608,7 @@
     "__tests__/street-label-geometry.test.mjs",
     "__tests__/street-name-frame-budget.test.mjs",
     "__tests__/street-prop-grounding.test.mjs",
+    "__tests__/street-sound.test.mjs",
     "__tests__/strip-geometry-cache.test.mjs",
     "__tests__/structural-tram-corridor.test.mjs",
     "__tests__/structure-clearance.test.mjs",

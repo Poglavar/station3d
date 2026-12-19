@@ -24,6 +24,7 @@ import {
     resumeUnlockedAudioContext,
     whenAudioUnlocked,
 } from '../core/audio-unlock.js';
+import { footstepProfile } from '../core/street-sound.js';
 import { station3dOptionalAssetUrl } from '../core/asset-url.js';
 
 const STEP_DISTANCE_M = 1.6;     // one step every 1.6 m of horizontal travel
@@ -48,8 +49,7 @@ let footCtx = null;
 let footRunning = false;
 let footAccumDistM = 0;
 let footLastInWater = false;
-// Pre-built noise buffer for the high-frequency click. Reused across all
-// footstep instances; ~50 ms of white noise is plenty.
+// Room for a long wet grass scuff and a different offset on every step.
 let footNoiseBuffer = null;
 let waterLoadStarted = false;
 let waterWadeLoopBuffer = null;
@@ -74,7 +74,7 @@ function initFootAudio() {
     if (!footCtx) return false;
     resumeUnlockedAudioContext(footCtx);
     if (!footNoiseBuffer) {
-        const len = Math.floor(footCtx.sampleRate * 0.05);
+        const len = Math.floor(footCtx.sampleRate * 0.45);
         footNoiseBuffer = footCtx.createBuffer(1, len, footCtx.sampleRate);
         const data = footNoiseBuffer.getChannelData(0);
         for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
@@ -112,18 +112,21 @@ export function stopFootsteps() {
 }
 
 // Plays one footstep transient — short low thump + brief noise click.
-function playFootstep() {
+function playFootstep(sample) {
     if (!footCtx) return;
     const t = footCtx.currentTime;
+    const { surface, rain } = sample?.() || {};
+    const step = footstepProfile(surface, rain);
+    const pitch = step.hz * (0.95 + 0.1 * Math.random());
 
-    // Low thump: 80 Hz sine with fast attack + ~120 ms decay.
+    // Heel strike followed by a material-dependent scuff.
     const thump = footCtx.createOscillator();
     thump.type = 'sine';
-    thump.frequency.setValueAtTime(120, t);
-    thump.frequency.exponentialRampToValueAtTime(60, t + 0.10);
+    thump.frequency.setValueAtTime(pitch, t);
+    thump.frequency.exponentialRampToValueAtTime(pitch * 0.5, t + 0.10);
     const thumpGain = footCtx.createGain();
     thumpGain.gain.setValueAtTime(0, t);
-    thumpGain.gain.linearRampToValueAtTime(FOOTSTEP_GAIN, t + 0.005);
+    thumpGain.gain.linearRampToValueAtTime(FOOTSTEP_GAIN * step.weight, t + 0.005);
     thumpGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
     thump.connect(thumpGain).connect(getAudioDestination(footCtx));
     thump.start(t);
@@ -134,19 +137,19 @@ function playFootstep() {
     click.buffer = footNoiseBuffer;
     const clickHighpass = footCtx.createBiquadFilter();
     clickHighpass.type = 'highpass';
-    clickHighpass.frequency.value = 700;
+    clickHighpass.frequency.value = step.low;
     clickHighpass.Q.value = 0.7;
     const clickLowpass = footCtx.createBiquadFilter();
     clickLowpass.type = 'lowpass';
-    clickLowpass.frequency.value = 2600;
+    clickLowpass.frequency.value = step.high;
     clickLowpass.Q.value = 0.6;
     const clickGain = footCtx.createGain();
     clickGain.gain.setValueAtTime(0, t);
-    clickGain.gain.linearRampToValueAtTime(FOOTSTEP_SCUFF_GAIN, t + 0.004);
-    clickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+    clickGain.gain.linearRampToValueAtTime(FOOTSTEP_SCUFF_GAIN * step.gain, t + 0.004);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, t + step.duration);
     click.connect(clickHighpass).connect(clickLowpass).connect(clickGain).connect(getAudioDestination(footCtx));
-    click.start(t);
-    click.stop(t + 0.05);
+    click.start(t, Math.random() * 0.2);
+    click.stop(t + step.duration + 0.01);
 }
 
 function clamp(value, min, max) {
@@ -269,7 +272,7 @@ function splashIntensityFromImpactSpeed(impactSpeedMps) {
 
 // Called per frame from the walk path. `horizontalDistM` is metres
 // travelled this frame (set to 0 while airborne to suppress steps).
-export function updateFootsteps(horizontalDistM, dt, inWater = false) {
+export function updateFootsteps(horizontalDistM, dt, inWater = false, sample = null) {
     if (!footRunning) return;
     const distM = Number.isFinite(horizontalDistM) ? horizontalDistM : 0;
     const dtSafe = Number.isFinite(dt) ? dt : 0;
@@ -295,7 +298,7 @@ export function updateFootsteps(horizontalDistM, dt, inWater = false) {
     footAccumDistM += distM;
     while (footAccumDistM >= stepDistanceM) {
         footAccumDistM -= stepDistanceM;
-        playFootstep();
+        playFootstep(sample);
     }
     footLastInWater = !!inWater;
 }

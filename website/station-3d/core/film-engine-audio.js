@@ -22,6 +22,10 @@ export function filmEngineAudioSegment(track, elapsedMs) {
         && elapsedMs < (segment.toMs ?? Infinity)) || null;
 }
 
+export function dopplerRate(approachMps) {
+    return clamp(SPEED_OF_SOUND_MPS / (SPEED_OF_SOUND_MPS - clamp(approachMps, -150, 150)), 0.8, 1.25);
+}
+
 // Distance and Doppler for an engine passing the listener. Positions and the
 // velocity are scene metres (per second); `referenceM` is where the film hears
 // the engine at its flown level.
@@ -35,7 +39,7 @@ export function flybyEngineMix({ listener, source, velocity = null, referenceM =
     let rateScale = 1;
     if (finite(velocity?.x) && finite(velocity?.y) && finite(velocity?.z) && distanceM > 1e-3) {
         const approachMps = -(velocity.x * dx + velocity.y * dy + velocity.z * dz) / distanceM;
-        rateScale = clamp(SPEED_OF_SOUND_MPS / (SPEED_OF_SOUND_MPS - clamp(approachMps, -150, 150)), 0.8, 1.25);
+        rateScale = dopplerRate(approachMps);
     }
     return { gainScale, rateScale, distanceM };
 }

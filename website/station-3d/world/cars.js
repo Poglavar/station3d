@@ -966,7 +966,7 @@ export function getTrafficWorldDebugState() {
     };
 }
 
-export function getTrafficObstaclesNear(localX, localZ, radiusM = 120, excludeId = null) {
+export function getTrafficObstaclesNear(localX, localZ, radiusM = 120, excludeId = null, { movingOnly = false } = {}) {
     const radiusSq = Math.max(0, Number(radiusM) || 0) ** 2;
     const obstacles = [];
     const append = (car, state) => {
@@ -991,11 +991,22 @@ export function getTrafficObstaclesNear(localX, localZ, radiusM = 120, excludeId
             physicsControlled: !!car.physicsControlled,
             ...dimensions,
         });
+        if (movingOnly) {
+            const segment = globalGraph.segments[car.segIdx];
+            const source = obstacles[obstacles.length - 1];
+            source.highway = segment?.highway;
+            source.surface = segment?.surface;
+        }
     };
     for (const car of globalCars) append(car, 'moving');
-    for (const car of wreckedCars) append(car, 'wrecked');
-    for (const car of parkedCars.values()) append(car, car.abandoned ? 'abandoned' : 'parked');
+    if (!movingOnly) {
+        for (const car of wreckedCars) append(car, 'wrecked');
+        for (const car of parkedCars.values()) append(car, car.abandoned ? 'abandoned' : 'parked');
+    }
     for (const mesh of iterOtherTramMeshes(true)) {
+        // A vehicle can be hidden solely because it is close to the camera.
+        if (movingOnly && (mesh.userData.wreckedTram || mesh.userData.controlledTram
+            || mesh.userData.terrainReady === false)) continue;
         const id = String(mesh?.userData?.tramId || '');
         if (!id || id === excludeId) continue;
         const x = Number(mesh.position.x);
@@ -3133,7 +3144,7 @@ function segmentAllowsDirection(segIdx, forward) {
 
 function appendGraphSegment({
     x0, z0, x1, z1, speed, osmId, canForward, canBackward,
-    highway = null, chordIndex = null, formationOsmId = null,
+    highway = null, chordIndex = null, formationOsmId = null, surface = null,
     laneCentersForward = [LANE_OFFSET_M], laneCentersBackward = [LANE_OFFSET_M],
 }) {
     const dx = x1 - x0;
@@ -3156,7 +3167,7 @@ function appendGraphSegment({
     globalGraph.segments[segIdx] = {
         x0, z0, x1, z1, dx, dz, length, speed,
         startKey, endKey,
-        osmId, highway, chordIndex, formationOsmId,
+        osmId, highway, chordIndex, formationOsmId, surface,
         laneCentersForward: [...laneCentersForward],
         laneCentersBackward: [...laneCentersBackward],
         retired: false,
@@ -3248,6 +3259,7 @@ function splitGraphSegmentAt(segIdx, x, z) {
         z0: seg.z0,
         x1: x,
         z1: z,
+        surface: seg.surface,
         speed: seg.speed,
         osmId: seg.osmId,
         formationOsmId: seg.formationOsmId,
@@ -3264,6 +3276,7 @@ function splitGraphSegmentAt(segIdx, x, z) {
         z0: z,
         x1: seg.x1,
         z1: seg.z1,
+        surface: seg.surface,
         speed: seg.speed,
         osmId: seg.osmId,
         formationOsmId: seg.formationOsmId,
@@ -3361,6 +3374,7 @@ function appendFeatureToGlobalGraph(feature, segIndicesInBatch, ownerKey = 'prop
                 osmId: props.osm_id,
                 formationOsmId: props.formation_osm_id ?? null,
                 highway,
+                surface: props.surface || props.tags?.surface || null,
                 chordIndex: i,
                 canForward,
                 canBackward,

@@ -232,6 +232,7 @@ function normalizedPart(ownerId, part, index) {
         ownerId,
         osmId: part.osmId == null ? null : String(part.osmId),
         surfaceType: String(part.surfaceType || 'default'),
+        surfaceMaterial: part.surfaceMaterial || null,
         drivable: part.drivable === true,
         surfaceClaim: part.surfaceClaim || null,
         positions,
@@ -340,7 +341,8 @@ export function createRenderedRoadSurfaceRegistry({
         }
         return Array.from(found);
     }
-    function supportYAtIn(sourceCells, x, z, { maxY = Infinity, drivableOnly = false, acceptPart = null } = {}) {
+    function supportYAtIn(sourceCells, x, z, { maxY = Infinity, drivableOnly = false, acceptPart = null, hit = null } = {}) {
+        if (hit) hit.part = null;
         const localX = finiteNumberOrNull(x), localZ = finiteNumberOrNull(z);
         const ceilingY = finiteNumberOrNull(maxY) ?? Infinity;
         if (localX === null || localZ === null) return null;
@@ -353,7 +355,10 @@ export function createRenderedRoadSurfaceRegistry({
             const triangleIndex = part.triangleIndexByCell?.get(queryCellKey);
             if (part.triangleIndexByCell && !triangleIndex) continue;
             const y = surfaceSupportY(part, localX, localZ, ceilingY, triangleIndex);
-            if (y !== null && (bestY === null || y > bestY)) bestY = y;
+            if (y !== null && (bestY === null || y > bestY)) {
+                bestY = y;
+                if (hit) hit.part = part;
+            }
         }
         return bestY;
     }

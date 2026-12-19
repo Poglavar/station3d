@@ -378,6 +378,7 @@ function railTrackbedSurfaceQuad(segment, surfaceYOffsetM, structuralOnly) {
     const endJoin = endpointJoin(segment, 'end');
     return {
         osmIds: featureIdentities(segment),
+        heavyRail: segment.heavyRail === true,
         a: {
             x: segment.x1 - startJoin.x * startHalf,
             y: segment.yStart + surfaceYOffsetM,
@@ -442,7 +443,8 @@ function addTrackbedQuadToSupportGrid(cells, quad, cellM) {
 
 function trackbedSupportIndexFromGrid(cells, size, cellM) {
     return {
-        supportYAtLocal(x, z, { osmId = null } = {}) {
+        supportYAtLocal(x, z, { osmId = null, maxY = Infinity, hit = null } = {}) {
+            if (hit) hit.quad = null;
             const localX = Number(x);
             const localZ = Number(z);
             const requiredOsmId = osmId == null ? null : String(osmId);
@@ -455,7 +457,10 @@ function trackbedSupportIndexFromGrid(cells, size, cellM) {
                     ? triangleHeightAt(localX, localZ, quad.a, quad.c, quad.d)
                     : null;
                 const y = first ?? second;
-                if (Number.isFinite(y) && (best == null || y > best)) best = y;
+                if (Number.isFinite(y) && y <= maxY && (best == null || y > best)) {
+                    best = y;
+                    if (hit) hit.quad = quad;
+                }
             }
             return best;
         },

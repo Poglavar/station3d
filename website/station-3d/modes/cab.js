@@ -232,6 +232,9 @@ import {
     startWalkAudio, stopWalkAudio, updateFootsteps, updateJetpack,
     playLandingImpact,
 } from '../ui/walk-audio.js';
+import { startStreetAudio } from '../ui/street-audio.js';
+import { sampleStreetGround, SOUND_RADIUS_M } from '../core/street-sound.js';
+import { getRainIntensity } from '../core/weather.js';
 import {
     startTrackClangs, updateTrackClangs, stopTrackClangs,
 } from '../ui/track-clangs.js';
@@ -4270,6 +4273,12 @@ function createSessionControllerRouter(cabState) {
 
 // ─── Main frame hook ───────────────────────────────────────────────────────
 
+const soundRight = new THREE.Vector3();
+
+function streetGround(cab, x, z, y) {
+    return sampleStreetGround(renderedRoadSurfaceSupportYAtLocal, tramTrackbedSupportYAtLocal, cab.groundPaint, x, z, y);
+}
+
 function cabStep() {
     const cabState = state.cabState;
     if (!cabState) return;
@@ -4357,7 +4366,10 @@ function cabStep() {
     const controllerElapsedMs = performance.now() - controllerStartedAt;
     if (gtaDriving) recordLayerFrameMs('gta-physics', controllerElapsedMs);
     else recordLayerFrameMs(`controller:${activeControllerId || 'none'}`, controllerElapsedMs);
-    if (!pose) return;
+    if (!pose) {
+        cabState.streetAudio?.quiet();
+        return;
+    }
 
     const status = pose.status || (pose.status = {});
     status.controlsHintKey = controlsHintKeyFor(activeControllerId, {
@@ -4780,7 +4792,7 @@ function cabStep() {
         if (!cabState.suppressTrackClangs) updateTrackClangs(pose);
         updateStationPa(pose.status || null);
         updateStationCrowd(pose.status || null);
-        updateTramSounds(pose, cabState.otherTrainsFn || null);
+        updateTramSounds(pose);
     }
     if (cabState.walkMode && !gtaDriving) {
         const isNearWaterLevel = (Number.isFinite(pose.y) ? pose.y : 0) < 0.6;
@@ -4791,7 +4803,10 @@ function cabStep() {
         // Suppress footsteps while airborne (jetpack ascent or any free
         // fall) — you don't step on air. Cadence comes from horizontal
         // distance covered, so the sound naturally tracks walk speed.
-        updateFootsteps(pose.airborne ? 0 : (pose.horizontalDistM || 0), dt, inWater);
+        updateFootsteps(pose.airborne ? 0 : (pose.horizontalDistM || 0), dt, inWater, () => {
+            if (cabState.buildingInterior) return { surface: 'concrete' };
+            return { surface: streetGround(cabState, local.x, local.z, pose.y).surface, rain: getRainIntensity(nowMs) };
+        });
         // Story pace is a stroll; remind a walker now and then that Shift
         // (or ⚡ on a touch screen) runs, until they have run for real.
         if (cabState.campaignScene) {
@@ -5360,6 +5375,30 @@ function cabStep() {
         const t0 = performance.now();
         layer.onFrame(pose, local, dt);
         recordLayerFrameMs(entry.name || 'unnamed', performance.now() - t0);
+    }
+    // Sample after the camera and fleet have moved. A glance to the side
+    // must rotate the stereo field even while the player stands still.
+    if (modelLoading || photoLoading || cabState.simPaused || cabState.campaignFilmActive
+        || cabState.isUndergroundSession || cabState.insideTunnelSpan || outsideSuspended) {
+        cabState.streetAudio?.quiet();
+    } else {
+        const started = performance.now();
+        const mixed = cabState.streetAudio?.update(nowMs, () => {
+            soundRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+            const { x, y, z } = camera.position;
+            const onRoad = activeControllerId === 'road' && gtaPose && !gtaPose.airborne && gtaPose.grounded !== false;
+            return {
+                now: nowMs / 1000,
+                ear: { x, y, z, rightX: soundRight.x, rightZ: soundRight.z, groundY: vehicleGroundY },
+                exposure: cabState.buildingInterior ? 0.18 : status.walkMode ? 1 : 0.55,
+                traffic: getTrafficObstaclesNear(x, z, SOUND_RADIUS_M, cabState.ambientTramClaim?.id, { movingOnly: true }),
+                buildings: cabState.campaignWorldPack ? campaignWorldPackBuildingFootprintsNear : getBuildingFootprintsNear,
+                sample: (sx, sz, sy) => streetGround(cabState, sx, sz, sy),
+                rain: getRainIntensity(nowMs),
+                driving: onRoad ? { x: local.x, z: local.z, y: gtaPose.y, speed: Math.abs(gtaPose.speedMps) } : null,
+            };
+        });
+        if (mixed) recordLayerFrameMs('street-audio', performance.now() - started);
     }
     if (modelLoading && cabState.initialSourceLoadPending
         && cabState.pendingLayerEntries?.length === 0) {
@@ -6188,6 +6227,7 @@ export function openCab(train, line, poseFn, options) {
     if (!cabState.walkMode) preloadStationPa();
     if (!cabState.walkMode) preloadStationCrowd();
     bindEnemyMusicUnlock();
+    cabState.streetAudio = startStreetAudio();
     // Footstep + jetpack audio is only meaningful in walk mode. The shared
     // audio unlock helper defers actual AudioContext creation until the
     // first real user gesture, so URL-opened sessions stay quiet until then
@@ -7730,6 +7770,7 @@ export function closeCab() {
     setDashboardDoorState(false);
     stopCabVoice();
     stopWalkAudio();
+    cabState.streetAudio?.stop();
     hideWalkControls();
     setWalkControlsMode('walk');
     setWalkJetpackAvailable(true);

@@ -195,9 +195,9 @@ export function getRenderedRoadSurfacePartsNear(
 export function renderedRoadSurfaceSupportYAtLocal(
     x,
     z,
-    { maxY = Infinity, drivableOnly = false, acceptPart = null } = {},
+    { maxY = Infinity, drivableOnly = false, acceptPart = null, hit = null } = {},
 ) {
-    return renderedRoadSurfaces.supportYAt(x, z, { maxY, drivableOnly, acceptPart });
+    return renderedRoadSurfaces.supportYAt(x, z, { maxY, drivableOnly, acceptPart, hit });
 }
 
 // Plan-view record of paved pedestrian ground (promenades, squares) in the
@@ -2346,6 +2346,7 @@ function* collectRoadFeatureGroupSteps(group, featureKey, tileKey, openingRead =
                     ?? (String(featureKey).startsWith('osm:')
                         ? String(featureKey).slice(4) : null),
                 surfaceType,
+                surfaceMaterial: child.userData?.surfaceMaterial,
                 // Pedestrian/shared streets are still continuous paved tops
                 // and can carry an authorised/campaign vehicle. Sidewalk and
                 // paint polygons remain firm for feet but do not steer tyres.
@@ -4016,6 +4017,8 @@ function appendRoadRingSurface(ctx, readyGeometry, footprint = null) {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = `RoadSurface:${type}`;
     mesh.userData.surfaceType = type;
+    const props = ctx.feature.properties;
+    mesh.userData.surfaceMaterial = props?.surface || props?.tags?.surface || null;
     mesh.userData.groundCoverRing = footprint;
     markRoadSurfaceClaim(mesh, ctx, {
         coverageState: SURFACE_COVERAGE_STATE.BUILDING,
