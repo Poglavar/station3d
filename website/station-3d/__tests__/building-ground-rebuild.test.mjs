@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { isLivePlanTile, isProposalBuildingTileKey } from '../core/proposal-building-features.js';
 import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
@@ -50,6 +51,7 @@ function fixture({ tracked = true, samples = 4, formationChanges = null } = {}) 
     };
     const context = vm.createContext({
         finiteOrNull,
+        livePlotOwner: null, isLivePlanTile, isProposalBuildingTileKey, livePlanMeshesVisible: true, proposalBuildingMeshesVisible: true,
         terrainReference: terrain,
         terrainBuildingRebuildCheck: null,
         terrainBuildingRebuildQueue: [{ tileKey: '0_0', payload }],

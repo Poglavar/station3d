@@ -74,7 +74,7 @@ test('curtain walls interpolate room boundaries and decorative glass stays unifo
     const points = [0, 0, 0, 24, 0, 0, 24, 30, 0];
     const uv = new Float32Array(6);
     writePane(uv, points, 0, 0, glassProfile({ kind: 'glass' }), 0, 0);
-    assert.deepEqual([...uv], [0, 0, 0, 0, 0, 0]);
+    assert.deepEqual([...uv], [0, 21, 7.5, 21, 7.5, 21]);
     const profile = glassProfile({ kind: 'glass', window_use: 'hotel', window_layout: 'curtain' });
     writePane(uv, points, 0, 0, profile, 0, 0);
     assert.deepEqual([...uv], [0, 23, 7.5, 23, 7.5, 23]);
@@ -83,6 +83,21 @@ test('curtain walls interpolate room boundaries and decorative glass stays unifo
     writePane(facets, points, 0, 0.9, accent, 0, 0);
     assert.deepEqual([...facets], [0, 7, 0, 7, 0, 7]);
     assert.equal(glassProfile({ kind: 'glass', window_layout: 'accent', texture: {} }), 0);
+});
+
+test('untagged full-height glazing shares one room grid across the diagonal', () => {
+    const points = [0, 4, 0, 28.7, 4, 0, 28.7, 73.6, 0, 0, 4, 0, 28.7, 73.6, 0, 0, 73.6, 0];
+    const uv = new Float32Array(12);
+    for (const i of [0, 9]) writePane(uv, points, i, 0, 1, 0, 0);
+    assert.deepEqual([...uv], [0, 21, 8.96875, 21, 8.96875, 21, 0, 21, 8.96875, 21, 0, 21]);
+    for (const [width, height, normalY, use, tag] of [
+        [41, 2.6, 0, 2, 22], [3.3, 10, 0, 3, 23], [28, 0.8, 0, 1, 0],
+        [28, 20, 0.8, 1, 0], [1, 20, 0, 1, 0], [28, 20, 0, 5, 0],
+    ]) {
+        const sample = new Float32Array(6);
+        writePane(sample, [0, 0, 0, width, 0, 0, width, height, 0], 0, normalY, use, 0, 0);
+        assert.equal(sample[1], tag);
+    }
 });
 
 test('nothing glows by day', () => {

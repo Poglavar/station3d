@@ -37,10 +37,14 @@ let currentRideShareUrl = '';
 let currentRideShareUrlProvider = null;
 let explorerControls = null;
 
+export function updateExplorerPlan(state) {
+    explorerControls?.setPlan(state);
+}
+
 export function setExplorerControls(view) {
     explorerControls?.dispose();
     explorerControls = view && closeBtnEl ? mountExplorerControls(closeBtnEl, [
-        getRadioToggleEl(), rideShareBtnEl, controlsHintBtnEl, campaignBtnEl, langBtnEl,
+        getRadioToggleEl(), controlsHintBtnEl, campaignBtnEl, langBtnEl,
     ], view) : null;
 }
 let domListenersBound = false;

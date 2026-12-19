@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedModelUrl, plannedSceneOutline,
+    createPlannedBuildingSwitch, nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedModelUrl, plannedSceneOutline,
 } from '../core/planned-buildings.js';
-import { proposalBuildingFeaturesByTile } from '../core/proposal-building-features.js';
+import { buildingPipelineForFeature, PIPELINE_MESH, PIPELINE_STATED } from '../core/building-pipeline.js';
+import { isLivePlanTile, LIVE_PLAN_TILE_PREFIX, proposalBuildingFeaturesByTile } from '../core/proposal-building-features.js';
 
 const provider = (plannedBuildings, apiBaseUrl = 'https://world.example/api/') => ({
     apiBaseUrl,
@@ -47,6 +48,7 @@ test('outlines with a known height become one building proposal; unknown heights
     assert.equal(proposal.goal, 'buildings');
     assert.deepEqual(proposal.geometry.buildings.map(feature => feature.properties.height), [33, 21]);
     assert.equal(proposal.geometry.buildings[1].geometry.type, 'MultiPolygon');
+    assert.equal(proposal.geometry.buildings[0].properties.storeys, 9);
     assert.equal(plannedBuildingsProposal({ features: [] }), null);
     assert.equal(plannedBuildingsProposal(null), null);
 });
@@ -73,17 +75,108 @@ test('a modelled mesh answer becomes namespaced proposal-building features with 
         features: [
             { type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: triangle },
                 properties: { source: 'landmark', object_id: '17', z_min: 111.06, material: { kind: 'solid', color: 'eceee9' } } },
+            { type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: triangle },
+                properties: { object_id: '20', z_min: 111.06, material: { kind: 'glass' } } },
             { type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: triangle }, properties: { object_id: '18' } },
             { type: 'Feature', geometry: { type: 'Polygon', coordinates: square }, properties: { object_id: '19', material: {} } },
         ],
     }, 'https://world.example/api/buildings/towers/heinzelova-70a/mesh');
-    assert.equal(features.length, 1, 'only stated-material triangle sets are drawable');
+    assert.equal(features.length, 2, 'invalid parts are dropped');
+    assert.ok(features.every(f => buildingPipelineForFeature(f.properties) === PIPELINE_STATED));
     assert.deepEqual(features[0].properties, {
         source: 'planned', object_id: 'heinzelova-70a:17', z_min: 111.06,
         material: { kind: 'solid', color: 'eceee9' }, __proposalBuilding: true,
     });
     assert.equal(plannedMeshFeatures({ features: [] }, 'u'), null);
     assert.equal(plannedMeshFeatures(null, 'u'), null);
+});
+
+test('a plain planned volume keeps its shape and enters the survey facade pipeline', () => {
+    const geometry = { type: 'MultiPolygon', coordinates: [
+        [[[16, 45, 100], [16.0002, 45, 100], [16.0002, 45, 120], [16, 45, 100]]],
+    ] };
+    for (const material of [undefined, { kind: 'solid' }, { kind: 'concrete' }]) {
+        const [part] = plannedMeshFeatures({ features: [{ geometry, properties: {
+            object_id: 14, z_min: 100, material,
+        } }] }, 'volume');
+        assert.equal(part.geometry, geometry);
+        assert.equal(part.properties.z_min, 100);
+        assert.equal(part.properties.__proposalBuilding, true);
+        assert.equal(buildingPipelineForFeature(part.properties, 'overture'), PIPELINE_MESH);
+    }
+    for (const material of [{ kind: 'solid', texture: {} }, { kind: 'litGlass' }, { kind: 'stone', emissive: 'ffaa00' }]) {
+        const [part] = plannedMeshFeatures({ features: [{ geometry, properties: { object_id: 14, z_min: 100, material } }] }, 'model');
+        assert.equal(part.properties.material, material);
+    }
+});
+
+test('outlines with a storey count retain it in a separate live comparison bucket', () => {
+    const options = { anchorLat: 45.8, anchorLon: 16 };
+    const buildings = [{ ring: square[0], heightM: 33, storeys: 9 }];
+    const [[live, [feature]]] = proposalBuildingFeaturesByTile(buildings, { ...options, tilePrefix: LIVE_PLAN_TILE_PREFIX });
+    const [regular] = proposalBuildingFeaturesByTile(buildings, options).keys();
+    assert.equal(isLivePlanTile(live), true);
+    assert.equal(isLivePlanTile(regular), false);
+    assert.equal(feature.properties.storeys, 9);
+});
+
+test('live plans share a pending request, install once and toggle cached geometry in place', async () => {
+    const calls = [], changes = [];
+    const layer = createPlannedBuildingSwitch({
+        load: pose => { calls.push(pose); return 'outlines'; },
+        install: data => calls.push(data),
+        display: value => calls.push(value),
+        changed: state => changes.push([state.enabled, state.loading]),
+    });
+    const pose = { lat: 45, lon: 16 };
+    assert.deepEqual(calls, []);
+    layer.set(true, pose);
+    layer.set(false);
+    layer.set(true);
+    await layer.ready;
+    layer.set(false);
+    layer.set(true);
+    layer.set(true);
+    assert.deepEqual(calls, [pose, 'outlines', true, false, true]);
+    assert.deepEqual(changes, [[true, true], [false, false], [true, true], [true, false], [false, false], [true, false]]);
+});
+
+test('a disabled or disposed session ignores a late plan and disposal aborts the request', async () => {
+    for (const close of [false, true]) {
+        let signal, finish;
+        const calls = [];
+        const layer = createPlannedBuildingSwitch({
+            load: (_, s) => { signal = s; return new Promise(resolve => { finish = resolve; }); },
+            install: () => calls.push('install'), display: () => calls.push('display'),
+            changed: status => calls.push(status.enabled),
+        });
+        layer.set(true);
+        await Promise.resolve();
+        if (close) layer.dispose();
+        else layer.set(false);
+        finish('data');
+        await layer.ready;
+        assert.equal(signal.aborted, close);
+        assert.deepEqual(calls, close ? [true] : [true, false]);
+    }
+});
+
+test('missing plans and network errors leave the switch off and allow retry', async () => {
+    let count = 0, status;
+    const layer = createPlannedBuildingSwitch({
+        load() {
+            if (++count === 1) throw Error('offline');
+            return count === 2 ? null : 'data';
+        },
+        install() {}, display() {}, changed: state => { status = state; },
+    });
+    for (const expected of [false, false, true]) {
+        layer.set(true);
+        await layer.ready;
+        assert.equal(status.enabled, expected);
+        assert.equal(status.loading, false);
+        assert.equal(!!status.error, !expected);
+    }
 });
 
 test('mesh-backed outlines leave the solid extrusion unless picked out as the fallback, with stable ids', () => {

@@ -62,7 +62,7 @@ import {
     PROPOSAL_BUILDING_TILE_SIZE_M,
     enqueueProposalBuildingTiles,
     pruneBuildingsByMask,
-    setProposalBuildingMeshesVisible,
+    setProposalBuildingMeshesVisible, refreshPlannedBuildingPlots,
 } from './buildings.js';
 import {
     nextProposalBuildingDisplay,
@@ -70,7 +70,7 @@ import {
     proposalBuildingDisplayPolicy,
 } from '../core/proposal-building-display.js';
 import {
-    PROPOSAL_BUILDING_ID_PREFIX, PROPOSAL_BUILDING_TILE_PREFIX, proposalBuildingFeaturesByTile,
+    PROPOSAL_BUILDING_ID_PREFIX, PROPOSAL_BUILDING_TILE_PREFIX, LIVE_PLAN_TILE_PREFIX, proposalBuildingFeaturesByTile,
 } from '../core/proposal-building-features.js';
 import { proposalCourtyardRings } from '../core/proposal-block-massing.js';
 import { mergeProposalIds, parseEnsPlanParam } from '../core/ens-plan.js';
@@ -156,7 +156,7 @@ import {
 import { getLocation } from '../core/locations.js';
 import { getWorldProvider } from '../core/api.js';
 import {
-    nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedSceneOutline,
+    createPlannedBuildingSwitch, nearestPlannedBuilding, plannedBuildingsProposal, plannedBuildingsUrl, plannedMeshFeatures, plannedSceneOutline,
 } from '../core/planned-buildings.js';
 import {
     loadRecordsById,
@@ -283,6 +283,10 @@ let proposalGlassTexture = null;
 // their state, then toggled by visibility.
 let buildingDisplayState = 'solid';
 let solidBuildingsEnqueued = false;
+let livePlan = null;
+let livePlanPlots = [];
+let livePlanVisible = false;
+let liveSolidsEnqueued = false;
 let ghostBuildingsEmitted = false;
 let plannedMeshSession = 0;   // moves when the session closes; a planned mesh arriving after is dropped
 let buildingsEmitAnchor = null;   // { anchorLat, anchorLon } captured at emitAll
@@ -352,7 +356,7 @@ function ringAabb(ring) {
     return { minLat, maxLat, minLon, maxLon };
 }
 
-function addMaskPolygon(ring, aabb = null, holes = []) {
+function addMaskPolygon(ring, aabb = null, holes = [], target = maskPolygons) {
     if (!Array.isArray(ring) || ring.length < 3) return null;
     // Mask readers can outlive a proposal edit while their road/rail builders
     // yield. Own the coordinates once here; never freeze the author's arrays.
@@ -371,7 +375,8 @@ function addMaskPolygon(ring, aabb = null, holes = []) {
             ? Object.freeze(centroid)
             : null,
     });
-    maskPolygons.push(poly);
+    target.push(poly);
+    if (target !== maskPolygons) return poly;
     maskRevision++;
     maskReadSnapshot = null;
     return poly;
@@ -668,7 +673,12 @@ export function isMaskedByProposals(lat, lon) {
 // stood. Everything else a proposal does to an existing building — raze it, cut it, tunnel under
 // it — is the server's carve to decide, and blanket-masking those away is exactly the bug this
 // replaced (a tunnelled building vanished instead of surviving).
-export function isFeatureMaskedByProposalBuildings(feature) {
+export function isFeatureMaskedByProposalBuildings(feature, includeLive = true) {
+    if (feature?.properties?.__proposalBuilding) return false;
+    if (includeLive && livePlanVisible) {
+        const footprint = feature?.properties?.footprint;
+        if (isFeatureMaskedByProposals(footprint ? { geometry: footprint } : feature, livePlanPlots)) return true;
+    }
     return isFeatureMaskedByProposals(feature, buildingMaskPolygons);
 }
 
@@ -738,7 +748,7 @@ function legacyBlockGeometryOps() {
     };
 }
 
-function ingestBuildings(proposal) {
+function ingestBuildings(proposal, live = false) {
     const courtyardRings = proposalCourtyardRings(proposal, legacyBlockGeometryOps());
     let courtyardAssigned = false;
     for (const f of collectBuildingFeatures(proposal)) {
@@ -771,13 +781,17 @@ function ingestBuildings(proposal) {
             // A proposed building also goes into buildingMaskPolygons: it SUBSTITUTES for whatever
             // stood on its plot, which leaves no demolition record for the server carve to find, so
             // this is the one case where an existing building is still suppressed by a mask.
-            const poly = addMaskPolygon(outer);
-            if (poly) buildingMaskPolygons.push(poly);
+            // A live comparison owns a reversible building-only mask. Keep
+            // roads, tracks, terrain and unrelated authored plans intact.
+            const poly = addMaskPolygon(outer, null, [], live ? livePlanPlots : maskPolygons);
+            if (poly && !live) buildingMaskPolygons.push(poly);
             activeBuildings.push({
+                live,
                 ring: outer,
                 holes,
                 ...(!courtyardAssigned && courtyardRings.length ? { courtyardRings } : {}),
                 heightM,
+                storeys: f.properties?.storeys,
                 colorHex,
                 modelUrl: firstPiece ? modelUrl : null,
                 meshUrl,
@@ -1145,20 +1159,22 @@ async function loadPlannedMesh(url) {
 // Each planned mesh goes to the buildings layer as a proposal tile of its own, so it batches,
 // toggles (N) and takes walk surfaces like a landmark. A mesh that cannot be loaded leaves its
 // outlines to the ordinary solid extrusion: a planned building never simply vanishes.
-function enqueuePlannedMeshes(anchorLat, anchorLon) {
-    const urls = [...new Set(activeBuildings.map((b) => b.meshUrl).filter(Boolean))];
+function enqueuePlannedMeshes(anchorLat, anchorLon, live) {
+    const prefix = live ? LIVE_PLAN_TILE_PREFIX : PROPOSAL_BUILDING_TILE_PREFIX;
+    const urls = [...new Set(activeBuildings.filter(b => b.live === live).map(b => b.meshUrl).filter(Boolean))];
     const session = plannedMeshSession;
     urls.forEach((url, index) => {
         loadPlannedMesh(url).then((features) => {
             if (session !== plannedMeshSession) return null;
-            const modelTileKey = `${PROPOSAL_BUILDING_TILE_PREFIX}planned|${index}`;
+            const modelTileKey = `${prefix}planned|${index}`;
             const byTile = features
                 ? new Map([[modelTileKey, features]])
                 : proposalBuildingFeaturesByTile(activeBuildings, {
                     anchorLat,
                     anchorLon,
                     tileSizeM: PROPOSAL_BUILDING_TILE_SIZE_M,
-                    select: (building) => building.meshUrl === url,
+                    tilePrefix: modelTileKey + '|fallback|',
+                    select: (building) => building.live === live && building.meshUrl === url,
                 });
             plannedExteriors.set(url, features
                 ? { tileKey: modelTileKey }
@@ -1181,7 +1197,7 @@ export function plannedBuildingNear(localX, localZ, reachM) {
         || plannedEntryCandidates.count !== activeBuildings.length) {
         const list = [];
         activeBuildings.forEach((building, index) => {
-            if (!building.buildingId) return;
+            if (!building.buildingId || (building.live && !livePlanVisible)) return;
             const outline = plannedSceneOutline(building.ring, (lon, lat) => geoToLocal(lon, lat, anchorLon, anchorLat));
             if (outline) list.push({ ...outline, buildingId: building.buildingId, meshUrl: building.meshUrl, index });
         });
@@ -1970,6 +1986,10 @@ function emitBuildingExtrude(b, anchorLat, anchorLon, { asModelFallback = false 
         mesh.visible = proposalBuildingDisplayPolicy(buildingDisplayState).models;
         proposalsBuildingsGroup.add(mesh);
         return;
+    }
+    if (b.live) {
+        mesh.userData.livePlan = true;
+        mesh.visible = livePlanVisible;
     }
     proposalsGhostGroup.add(mesh);
 }
@@ -3047,28 +3067,34 @@ function ensureGroup() {
     }
 }
 
-// Build/show what the current display state wants, hide what it doesn't.
-// Both representations are lazy: the state that is never entered is never
-// built. Masking never varies with state — a proposed building substitutes
-// for the cadastre one on its plot in solid, ghost AND off.
+function enqueueSolidBuildings(anchorLat, anchorLon, live) {
+    // Keep the whole array so outline IDs stay stable when the other
+    // group loads later. The ordinary queue builds both groups near-first.
+    const byTile = proposalBuildingFeaturesByTile(activeBuildings, {
+        anchorLat, anchorLon,
+        tilePrefix: live ? LIVE_PLAN_TILE_PREFIX : PROPOSAL_BUILDING_TILE_PREFIX,
+        tileSizeM: PROPOSAL_BUILDING_TILE_SIZE_M,
+        select: b => b.live === live && !b.meshUrl && !b.modelUrl,
+    });
+    enqueueProposalBuildingTiles(byTile).catch((err) => {
+        console.error('[proposals] solid proposal buildings failed to build', err);
+    });
+    enqueuePlannedMeshes(anchorLat, anchorLon, live);
+}
+
+// Both representations are lazy. Authored plans always own their masks.
+// Live comparisons restore the existing buildings when turned off.
 function applyBuildingDisplayState() {
     const policy = proposalBuildingDisplayPolicy(buildingDisplayState);
     if (activeBuildings.length && buildingsEmitAnchor) {
         const { anchorLat, anchorLon } = buildingsEmitAnchor;
-        if (policy.solid && !solidBuildingsEnqueued) {
+        if (policy.solid && !solidBuildingsEnqueued && activeBuildings.some(b => !b.live)) {
             solidBuildingsEnqueued = true;
-            const byTile = proposalBuildingFeaturesByTile(activeBuildings, {
-                anchorLat,
-                anchorLon,
-                tileSizeM: PROPOSAL_BUILDING_TILE_SIZE_M,
-            });
-            // Frame-budgeted: the buildings queue schedules these like any
-            // streamed tile, near-first. Loud on failure, and only about the
-            // buildings — the rest of the overlay is already up.
-            enqueueProposalBuildingTiles(byTile).catch((err) => {
-                console.error('[proposals] solid proposal buildings failed to build', err);
-            });
-            enqueuePlannedMeshes(anchorLat, anchorLon);
+            enqueueSolidBuildings(anchorLat, anchorLon, false);
+        }
+        if (policy.solid && livePlanVisible && !liveSolidsEnqueued) {
+            liveSolidsEnqueued = true;
+            enqueueSolidBuildings(anchorLat, anchorLon, true);
         }
         if (policy.ghost && !ghostBuildingsEmitted) {
             ghostBuildingsEmitted = true;
@@ -3076,8 +3102,13 @@ function applyBuildingDisplayState() {
             emitGhostBuildings(anchorLat, anchorLon);
         }
     }
-    setProposalBuildingMeshesVisible(policy.solid);
-    if (proposalsGhostGroup) proposalsGhostGroup.visible = policy.ghost;
+    setProposalBuildingMeshesVisible(policy.solid, livePlanVisible && policy.solid);
+    if (proposalsGhostGroup) {
+        proposalsGhostGroup.visible = policy.ghost;
+        for (const child of proposalsGhostGroup.children) {
+            if (child.userData.livePlan) child.visible = livePlanVisible;
+        }
+    }
     if (proposalsBuildingsGroup) {
         for (const child of proposalsBuildingsGroup.children) {
             if (child.userData && child.userData.proposalBuildingModel) {
@@ -3087,12 +3118,63 @@ function applyBuildingDisplayState() {
     }
 }
 
+function syncLivePlan() {
+    const visible = !!livePlan?.enabled && buildingDisplayState !== 'off' && livePlanPlots.length > 0;
+    if (visible === livePlanVisible) return;
+    livePlanVisible = visible;
+    plannedEntryCandidates = null;
+    refreshPlannedBuildingPlots(livePlanPlots, visible);
+}
+
+export function setLivePlannedBuildings(enabled, pose) {
+    if (!livePlan) return;
+    if (enabled && buildingDisplayState === 'off') buildingDisplayState = 'solid';
+    if (enabled && livePlan.enabled) {
+        syncLivePlan();
+        applyBuildingDisplayState();
+        livePlan.notify();
+    } else livePlan.set(enabled, pose);
+}
+
+function beginLivePlan(ctx) {
+    const provider = getWorldProvider();
+    const { anchorLat, anchorLon } = ctx;
+    livePlan = createPlannedBuildingSwitch({
+        async load(pose, signal) {
+            const url = plannedBuildingsUrl(provider, pose?.lat ?? anchorLat, pose?.lon ?? anchorLon);
+            if (!url) return null;
+            const response = await fetch(url, { credentials: 'omit', signal });
+            if (!response.ok) throw Error('Planned buildings HTTP ' + response.status);
+            return plannedBuildingsProposal(await response.json(), { apiBaseUrl: provider.apiBaseUrl });
+        },
+        install(proposal) {
+            ingestBuildings(proposal, true);
+            buildingsEmitAnchor = { anchorLat, anchorLon };
+            if (ghostBuildingsEmitted) {
+                for (const b of activeBuildings) if (b.live) emitBuildingExtrude(b, anchorLat, anchorLon);
+            }
+        },
+        display() {
+            syncLivePlan();
+            applyBuildingDisplayState();
+        },
+        changed(status) {
+            ctx.onPlanChange({ ...status, enabled: status.enabled && buildingDisplayState !== 'off' });
+        },
+    });
+    if (ctx.plannedBuildings) livePlan.set(true);
+}
+
 // N in the cab/walk cycles solid → ghost → off. Returns the new state for the
 // toast, or null when there is nothing to toggle (no proposal buildings) so
 // the key stays inert on plain rides.
 export function cycleProposalBuildingDisplay() {
-    if (!activeBuildings.length) return null;
+    if (!activeBuildings.some(b => !b.live || livePlan?.enabled)) return null;
     buildingDisplayState = nextProposalBuildingDisplay(buildingDisplayState);
+    if (livePlan?.enabled) {
+        syncLivePlan();
+        livePlan.notify();
+    }
     applyBuildingDisplayState();
     return buildingDisplayState;
 }
@@ -3478,10 +3560,14 @@ export const proposalsLayer = {
         // ?proposals= list, explicit first.
         const planSlug = parseEnsPlanParam();
         // plannedBuildings: true asks the world provider for what will be built around the start.
-        const plannedUrl = ctx?.plannedBuildings === true
+        if (ctx?.onPlanChange) beginLivePlan(ctx);
+        const plannedUrl = !livePlan && ctx?.plannedBuildings === true
             ? plannedBuildingsUrl(getWorldProvider(), ctx.anchorLat, ctx.anchorLon)
             : null;
-        if ((!Array.isArray(ids) || ids.length === 0) && !planSlug && !plannedUrl) return;
+        if ((!Array.isArray(ids) || ids.length === 0) && !planSlug && !plannedUrl) {
+            if (livePlan) proposalsReadyPromise = livePlan.ready;
+            return;
+        }
         // With enumerated ids the fetches start immediately and in parallel,
         // exactly as before: the carve only needs the ids from the deeplink,
         // not the proposals themselves. A NAMED plan costs one resolving
@@ -3511,7 +3597,7 @@ export const proposalsLayer = {
         // The whole cadastre building layer is downstream of this promise: if it stayed pending or
         // rejected because emitting some proposal's geometry threw, the city would come up with no
         // buildings at all. A proposal that fails to draw must cost us that proposal, not the city.
-        proposalsReadyPromise = dataReady.catch(() => {});
+        proposalsReadyPromise = Promise.all([dataReady.catch(() => {}), livePlan?.ready]);
         dataReady.then(() => {
             // Roads own one shared grade/cut/fill model for the session. The
             // proposal fetch resolves after roads.js starts, so publish these
@@ -3585,6 +3671,11 @@ export const proposalsLayer = {
         proposalsGhostGroup = null;
         proposalsWalkableGroup = null;
         solidBuildingsEnqueued = false;
+        livePlan?.dispose();
+        livePlan = null;
+        livePlanPlots = [];
+        livePlanVisible = false;
+        liveSolidsEnqueued = false;
         ghostBuildingsEmitted = false;
         plannedMeshSession++;
         buildingsEmitAnchor = null;

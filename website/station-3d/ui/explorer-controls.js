@@ -47,14 +47,20 @@ export function mountExplorerControls(close, actions, view) {
         panel.setAttribute('aria-label', trigger.title);
         dismiss.setAttribute('aria-label', t('more.close'));
         get('b').textContent = view.plannedBuildingsLabel || t('more.plans');
-        get('small').textContent = t(view.planned ? 'more.present' : 'more.compare');
+        reflectPlan();
         get('label').textContent = t('more.time');
         live.textContent = t('more.now');
+    }
+    let planned = view.planned;
+    let loading = false;
+    function reflectPlan() {
+        plan.setAttribute('aria-checked', String(planned));
+        plan.setAttribute('aria-busy', String(loading));
+        get('small').textContent = t(loading ? 'more.loading' : planned ? 'more.present' : 'more.compare');
     }
     translate();
     const unsubscribe = onLangChange(translate);
     plan.hidden = !view.available;
-    plan.setAttribute('aria-checked', String(view.planned));
     function reflectClock() {
         const hour = view.hour();
         const text = clockLabel(hour);
@@ -83,10 +89,7 @@ export function mountExplorerControls(close, actions, view) {
         trigger.setAttribute('aria-expanded', 'true');
     });
     dismiss.addEventListener('click', hide);
-    plan.addEventListener('click', () => {
-        hide();
-        view.compare(!view.planned);
-    });
+    plan.addEventListener('click', () => view.compare(!planned));
     list.addEventListener('click', e => {
         if (e.target.closest('button:not([data-cab-lang-toggle],.station-3d-header-radio)')) hide();
     });
@@ -100,6 +103,11 @@ export function mountExplorerControls(close, actions, view) {
     header.classList.add('with-explorer-options');
     close.before(trigger, panel);
     return {
+        setPlan(state) {
+            planned = state.enabled;
+            loading = state.loading;
+            reflectPlan();
+        },
         escape() {
             if (!panel.open) return false;
             hide();

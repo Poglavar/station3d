@@ -12,8 +12,8 @@ test('only an explorer with a routing callback gets view controls', () => {
     config.plannedBuildingsLabel = 'overwritten';
     assert.equal(explorerControls.plannedBuildingsLabel, 'Developments');
     assert.ok(Object.isFrozen(explorerControls));
-    explorerControls.onChange({ reopen: true });
-    assert.deepEqual(calls, [{ reopen: true }]);
+    explorerControls.onChange({ reopen: false });
+    assert.deepEqual(calls, [{ reopen: false }]);
     configureSessionHost({});
 });
 

@@ -18,6 +18,26 @@ function fixture() {
     return runtime;
 }
 
+test('a live comparison replaces building plots without invalidating the road mask', () => {
+    const f = fixture();
+    const start = source.indexOf('export function isFeatureMaskedByProposalBuildings(');
+    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2).replace('export ', ''), f);
+    f.livePlanPlots = [];
+    f.buildingMaskPolygons = [];
+    const read = f.captureProposalMaskSnapshot();
+    f.addMaskPolygon(square(0, 10), null, [], f.livePlanPlots);
+    const original = feature(1, 2);
+    f.livePlanVisible = true;
+    assert.equal(f.isFeatureMaskedByProposalBuildings(original), true);
+    assert.equal(f.isFeatureMaskedByProposalBuildings(original, false), false);
+    assert.equal(f.isFeatureMaskedByProposalBuildings({ ...original, properties: { __proposalBuilding: true } }), false);
+    assert.equal(f.isFeatureMaskedByProposalBuildings(feature(11, 12)), false);
+    assert.equal(read.isCurrent(), true);
+    assert.equal(read.isFeatureMasked(original), false);
+    f.livePlanVisible = false;
+    assert.equal(f.isFeatureMaskedByProposalBuildings(original), false);
+});
+
 test('one immutable proposal read is shared until an edit; source coordinates and holes remain owned', () => {
     const f = fixture(), empty = f.captureProposalMaskSnapshot();
     assert.equal(f.captureProposalMaskSnapshot(), empty);

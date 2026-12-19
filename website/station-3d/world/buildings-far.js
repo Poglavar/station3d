@@ -41,6 +41,7 @@ import {
     registerPassageAwareGroup,
     unregisterPassageAwareGroup,
     applyPassageAwareMaterial,
+    farBuildingReplacedByPlan,
     registerAuthoritativeBuildingFootprints,
     unregisterAuthoritativeBuildingFootprints,
     clearAuthoritativeBuildingFootprints,
@@ -112,7 +113,10 @@ const tileRoots = new Map();            // tileKey → atomically published Grou
 const streamedFarTiles = new Map();     // tileKey → latest Feature[] payload
 // Index every border copy, by object ID and by the detailed 100 m tile of its
 // centroid. A single-ref map silently lost all but the last published copy.
-const farLodIndex = createFarBuildingLodIndex({ isDetailed, isDetailedTile });
+const farLodIndex = createFarBuildingLodIndex({
+    isDetailed: id => isDetailed(id) || farBuildingReplacedByPlan(id),
+    isDetailedTile,
+});
 const tileJobs = new Map();             // tileKey → Worker compile + upload job
 const pendingShaderLinks = new Set();
 // rAF-backed delivery, NOT requestIdleCallback: under a busy main thread (dense
@@ -320,7 +324,7 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
     ));
     // Authoritative footprints cover the WHOLE tile (the detailed layer's far→
     // near swap must know every building), even the ones the horizon LOD drops.
-    registerAuthoritativeBuildingFootprints(visibleFeatures, tileKey, anchorLat, anchorLon);
+    registerAuthoritativeBuildingFootprints(visibleFeatures, tileKey, anchorLat, anchorLon, onDetailed);
     if (!replaceExisting && tileRoots.has(tileKey)) {
         return undefined;   // already built (replay to late subscriber)
     }

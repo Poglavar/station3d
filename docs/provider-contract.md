@@ -54,7 +54,7 @@ The neutral profile currently recognizes these common capability fields:
 | `apiDecor` | `true` | Streams decor from the provider API. |
 | `passengers` | `false` | Enables passenger/fare systems when the product provides demand data. |
 | `water` | `true` | Streams water polygons. |
-| `plannedBuildings` | `{ endpoint: 'plans/future-buildings', radiusM: 1500 }` | Offers buildings that will be built. A session opened with `plannedBuildings: true` requests `<apiBaseUrl>/<endpoint>?bbox=…` once for the square of ±`radiusM` (default 1,500 m) around its start and shows them as proposed buildings. |
+| `plannedBuildings` | `{ endpoint: 'plans/future-buildings', radiusM: 1500 }` | Offers buildings that will be built. A session opened with `plannedBuildings: true` requests `<apiBaseUrl>/<endpoint>?bbox=…` once for the square of ±`radiusM` (default 1,500 m) around its start and shows them as proposed buildings. In free roam with explorer controls, the first activation can instead request the area around the current position. |
 | `radio` | `{ url: 'https://…/live.mp3', name: 'Station' }` | Offers a radio station: a live audio stream (`https`, played by an `<audio>` element) and its name for the header button. Off by default; the player turns it on with the button beside the sound button, or a walk opened with `radio: true` (`?radio=1` on an explorer link) starts with it on. Nothing is downloaded while it is off, and it follows the simulator's mute. Without it there is no radio button. |
 | `buildingInteriors` | `{ endpoint: 'building-by-object/{objectId}/interior', buildingEndpoint: 'building/{buildingId}/interior' }` | Offers the floor plans of buildings a walker enters. Asked for once per entry, never while walking or driving past. Without `endpoint` every building is entered as an empty shell built from what the engine draws. `buildingEndpoint` offers the same answer for a planned building by its `building_id` (see Planned buildings); without it planned buildings cannot be entered. |
 | `terrain.surfaceStyle` | `'grass'` | Selects the generic ground appearance. |
@@ -111,14 +111,30 @@ OSM-derived databases and produced works remain subject to ODbL requirements;
 the Station3D MIT licence applies only to the engine and explicitly MIT-licensed
 project assets.
 
+### Planned building openings
+
+For an outline, an optional positive integer `storeys` sets the number of
+window rows when the height allows at least two metres per floor. Otherwise
+the engine estimates the count from height. Outlines use the standard
+procedural façade, including when a model request fails.
+
+A planned model made entirely of bare `solid`, `concrete` or `stone` parts
+uses the survey mesh pipeline to fit openings to its actual wall faces.
+A plain MultiPolygon Z with an absolute `z_min` can also omit its material.
+Glazing, textures, explicit emission and layout hints preserve the model's
+authored materials. The decision covers the entire model so its opaque
+frames do not receive another set of windows.
+
 ## Modelled surface depth
 
 For custom building meshes with plain `material.kind: "glass"`, the optional
 `properties.material.window_use` sets the visual schedule for night lighting.
 Recognized values are `residential` (also the fallback), `office`, `hotel`,
 `public` and `monument`. These presets convey no surveyed occupancy data.
-Only vertical, window-sized panes participate. Street glazing and upper
-floors of tall office and hotel glass parts get additional accent lighting.
+Vertical panes participate. Broad glass walls and long horizontal window
+bands on ordinary buildings can also carry a grid of rooms without a hint.
+Street glazing and upper floors of tall office and hotel glass parts get
+additional accent lighting.
 For a known continuous glass wall, set `material.window_layout` to `curtain`
 to generate a filtered grid of rooms. Use `accent` for explicitly identified
 decorative glazing that needs a single soft glow over its tessellated surface.

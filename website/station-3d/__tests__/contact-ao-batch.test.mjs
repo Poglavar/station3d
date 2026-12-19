@@ -51,7 +51,7 @@ function contribution(id, vertexCount, baseY = 0) {
 test('contact AO assembly bounds every copy step and preserves entry ranges', () => {
     const iterator = assembleContactAoBatch([
         contribution(1, 7, 10),
-        contribution(2, 9, -2),
+        { ...contribution(2, 9, -2), objectId: 'original-plot' },
         contribution(3, 4, 3),
     ], {
         countPerStep: 2,
@@ -68,6 +68,7 @@ test('contact AO assembly bounds every copy step and preserves entry ranges', ()
     assert.ok(yielded
         .filter(step => step.phase === 'contact-ao-copy')
         .every(step => step.vertices <= 5));
+    assert.deepEqual(outcome.value.entries.map(e => e.ownerObjectId), [undefined, 'original-plot', undefined]);
     assert.equal(outcome.value.positions.length, 20 * 3);
     assert.equal(outcome.value.colors.length, 20 * 4);
     assert.deepEqual(outcome.value.entries.map(entry => [entry.start, entry.count]), [

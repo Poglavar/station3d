@@ -23,6 +23,14 @@ import { DEG_TO_RAD, EARTH_RADIUS_M } from './math.js';
 export const PROPOSAL_BUILDING_ID_PREFIX = 'proposal-building:';
 export const PROPOSAL_BUILDING_TILE_PREFIX = 'proposal|';
 
+// Live comparisons have separate buckets from authored proposals. This
+// is also the namespace for late model downloads and fallback extrusions.
+export const LIVE_PLAN_TILE_PREFIX = PROPOSAL_BUILDING_TILE_PREFIX + 'live|';
+
+export function isLivePlanTile(key) {
+    return typeof key === 'string' && key.startsWith(LIVE_PLAN_TILE_PREFIX);
+}
+
 export function isProposalBuildingFeature(feature) {
     return feature?.properties?.__proposalBuilding === true;
 }
@@ -85,6 +93,7 @@ export function proposalBuildingFeaturesByTile(buildings, {
     anchorLat,
     anchorLon,
     tileSizeM = 200,
+    tilePrefix = PROPOSAL_BUILDING_TILE_PREFIX,
     select = (building) => !building.modelUrl && !building.meshUrl,
 } = {}) {
     const byTile = new Map();
@@ -115,12 +124,13 @@ export function proposalBuildingFeaturesByTile(buildings, {
         // Local scene metres, same frame the renderer uses (x east, z south).
         const x = (centroid.lon - anchorLon) * scaleLon;
         const z = -(centroid.lat - anchorLat) * scaleLat;
-        const tileKey = `${PROPOSAL_BUILDING_TILE_PREFIX}${Math.floor(x / tileSizeM)}|${Math.floor(z / tileSizeM)}`;
+        const tileKey = `${tilePrefix}${Math.floor(x / tileSizeM)}|${Math.floor(z / tileSizeM)}`;
         const feature = {
             type: 'Feature',
             properties: {
                 object_id: `${PROPOSAL_BUILDING_ID_PREFIX}${index}`,
                 height,
+                ...(building.storeys ? { storeys: building.storeys } : {}),
                 __proposalBuilding: true,
                 ...(building.proposalId != null ? { proposalId: building.proposalId } : {}),
                 ...(courtyardRings.length ? { __proposalCourtyardRings: courtyardRings } : {}),

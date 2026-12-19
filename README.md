@@ -197,7 +197,8 @@ the lightweight facade available through `window.__station3DReady`.
 Call `configureWorld()` and `configureHost()` before opening the first session.
 To group secondary actions under More and expose the clock and planned building
 comparison, supply [explorerControls](docs/consumer-integration.md#free-roam-controls)
-in the host options.
+in the host options. The clock and comparison update the running world.
+Sharing stays in the header and includes the active time and comparison.
 The facade queues an open request while the larger runtime is loading.
 
 ## Public browser API

@@ -6,7 +6,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { isLivePlanTile, isProposalBuildingTileKey } from '../core/proposal-building-features.js';
 import * as THREE from 'three';
+import { geoToLocal } from '../core/math.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
@@ -58,6 +60,7 @@ function context() {
     const c = load(['rangeBelongsTo', 'exteriorOwnsRange', 'exteriorOwnsFootprint', 'footprintExteriorHidden',
         'blankBuildingRanges', 'restoreBlankedRanges', 'setBuildingExteriorHidden', 'setPlannedTileHidden', 'setExteriorHidden',
         'buildingExteriorBaseY', 'getBuildingFootprintsNear', 'getLandmarkSupportYNear', 'registerLandmarkWalkSurfaces'], {
+        livePlotOwner: null, isLivePlanTile, isProposalBuildingTileKey, livePlanMeshesVisible: true, proposalBuildingMeshesVisible: true,
         overtureTileScope: tileKey => String(tileKey ?? 'radius'),
         hiddenBuildingExteriors: new Map(),
         overtureAggregates: new Map([['bucket', { mesh }]]),
@@ -84,6 +87,54 @@ function context() {
     c.buildingFootprintIndex.set(7, outline);
     return { c, mesh, ownMesh };
 }
+
+test('a plan hides only the matching ranges, including late arrivals, then restores them immediately', () => {
+    const { c, mesh, ownMesh } = context();
+    const calls = [];
+    let showing = true;
+    const footprint = { objectId: 7, minX: 2, maxX: 8, minZ: 2, maxZ: 8, outline: {},
+        replacedByPlan: false, syncVisibility: id => calls.push(id) };
+    c.authoritativeBuildingFootprintIndex.set(7, footprint);
+    Object.assign(c, {
+        anchorLat: 45, anchorLon: 16, geoToLocal, livePlotRestores: new WeakMap(),
+        streamedBuildingTiles: new Map([['0_0', { features: [7, 8].map(object_id => ({ properties: { object_id } })) }]]),
+        isFeatureMaskedByProposalBuildings: f => showing && (f.geometry === footprint.outline || f.properties?.object_id === 7),
+    });
+    load(['collectLivePlotOwners', 'syncLivePlotMesh', 'refreshPlannedBuildingPlots'], c);
+    const plots = [{ aabb: { minLon: 16.00001, maxLon: 16.0001, minLat: 44.9999, maxLat: 44.99999 } }];
+    const original = mesh.geometry.attributes.position.array.slice();
+    c.refreshPlannedBuildingPlots(plots, true);
+    assert.equal(footprint.replacedByPlan, true);
+    assert.equal(ownMesh.visible, false);
+    assert.equal(c.footprintExteriorHidden({ objectId: 7 }), true);
+    const later = aggregate();
+    c.buildingsGroup.add(later);
+    c.syncLivePlotMesh(later);
+    for (const item of [mesh, later]) {
+        const positions = item.geometry.attributes.position.array;
+        assert.ok(positions.slice(0, 18).every(value => value === 0));
+        assert.deepEqual(positions.slice(18), original.slice(18));
+    }
+    showing = false;
+    c.refreshPlannedBuildingPlots(plots, false);
+    assert.equal(footprint.replacedByPlan, false);
+    assert.equal(ownMesh.visible, true);
+    assert.equal(c.footprintExteriorHidden({ objectId: 7 }), false);
+    assert.deepEqual(calls, [7, 7]);
+    for (const item of [mesh, later]) assert.deepEqual(item.geometry.attributes.position.array, original);
+});
+
+test('switching off live plans removes only their exterior walls and walkable floors', () => {
+    const { c } = context();
+    const live = { tileKey: 'proposal|live|planned|2' };
+    assert.equal(c.footprintExteriorHidden(live), false);
+    c.livePlanMeshesVisible = false;
+    assert.equal(c.footprintExteriorHidden(live), true);
+    assert.equal(c.footprintExteriorHidden({ tileKey: 'proposal|0|1' }), false);
+    assert.equal(c.footprintExteriorHidden({ tileKey: '0_1' }), false);
+    c.livePlanMeshesVisible = true;
+    assert.equal(c.footprintExteriorHidden(live), false);
+});
 
 test('two planned outlines in one batch keep distinct floors and can be hidden and restored independently', () => {
     const { c } = context();

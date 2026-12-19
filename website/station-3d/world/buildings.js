@@ -18,13 +18,13 @@
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
 import { statedBuildingSteps } from '../core/stated-building.js';
-import { applyFacadeLighting, applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLevels } from '../core/window-occupancy.js';
+import { applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLevels } from '../core/window-occupancy.js';
 import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import {
-    DEG_TO_RAD,
+    DEG_TO_RAD, geoToLocal,
     EARTH_RADIUS_M,
     finiteOrNull,
     makeCircleRing,
@@ -223,7 +223,7 @@ import {
     closeFacadeTextureScale,
     createCloseFacadeRecordIndex,
 } from '../core/facade-close-lod.js';
-import { facadeRectPainter, sampleCloseFacade, trimNearbyFacadeFringe } from './facade-sampling.js';
+import { facadeRectPainter, prepareFacadeOverlay, sampleCloseFacade, trimNearbyFacadeFringe } from './facade-sampling.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
 import { createDalmatianStoneRaster } from '../core/dalmatian-stone-texture.js';
 import { createFoundationWeatheringRaster } from '../core/foundation-weathering-texture.js';
@@ -249,7 +249,7 @@ import { dedupeTwinFeatures } from '../core/dedupe-twin-features.js';
 import { wallWindowLightAt } from '../core/facade-window-lights.js';
 import { isStaticallyBlockedBuildingObjectId } from '../core/building-suppression.js';
 import {
-    isProposalBuildingBucketKey,
+    isLivePlanTile, isProposalBuildingBucketKey,
     isProposalBuildingFeature,
     isProposalBuildingObjectId,
     isProposalBuildingTileKey,
@@ -370,11 +370,21 @@ let facadeSpecMode = true;
 // after a toggle lands in the right state. The proposals layer drives it via
 // setProposalBuildingMeshesVisible().
 let proposalBuildingMeshesVisible = true;
+let livePlanMeshesVisible = false;
+
+function tagProposalMesh(mesh, key) {
+    const live = isLivePlanTile(key.slice(key.lastIndexOf('/') + 1));
+    mesh.userData.proposalBuilding = true;
+    mesh.userData.livePlan = live;
+    mesh.visible = (live ? livePlanMeshesVisible : proposalBuildingMeshesVisible)
+        && (!mesh.userData.facadeCloseDetail || showOpenings);
+}
 function applyFacadeVisibility() {
     if (!buildingsGroup) return;
     buildingsGroup.traverse((m) => {
         const u = m.userData;
         if (!u) return;
+        if (u.proposalBuilding && !(u.livePlan ? livePlanMeshesVisible : proposalBuildingMeshesVisible)) return;
         if (u.facadeCloseDetail) m.visible = showOpenings;
         // Procedural window overlays are NOT toggled here any more: they merge
         // into shared aggregates, where per-building visibility does not exist.
@@ -3408,6 +3418,7 @@ export function getBuildingEntrancesNear(localX, localZ, radiusM = 60) {
         localX + radius,
         localZ + radius,
     )) {
+        if (footprintExteriorHidden(entrance)) continue;
         const dx = entrance.x - localX;
         const dz = entrance.z - localZ;
         if (dx * dx + dz * dz <= radiusSq) entrances.push(entrance);
@@ -3430,8 +3441,13 @@ function rangeBelongsTo(range, objectId) {
     return id != null && String(id) === objectId;
 }
 
-// owner: { objectId } or { tileScope }.
+// A single entered exterior, a whole planned model or a collection of
+// today's buildings on plots temporarily occupied by proposed buildings.
 function exteriorOwnsRange(owner, range) {
+    if (owner.objectIds) {
+        const id = range.ownerObjectId ?? range.entity?.metadata?.objectId;
+        return id != null && owner.objectIds.has(String(id));
+    }
     return owner.objectId != null
         ? rangeBelongsTo(range, owner.objectId)
         : String(range?.ownerKey ?? '').startsWith(`${owner.tileScope}|`);
@@ -3446,6 +3462,9 @@ function exteriorOwnsFootprint(owner, footprint) {
 // Whether a footprint's walls and floors belong to an entered building's
 // hidden outside: its interior's own stand there instead.
 function footprintExteriorHidden(footprint) {
+    if (footprint.replacedByPlan || livePlotOwner?.objectIds.has(String(footprint.ownerObjectId ?? footprint.objectId))) return true;
+    if (isProposalBuildingTileKey(footprint.tileKey)
+        && !(isLivePlanTile(footprint.tileKey) ? livePlanMeshesVisible : proposalBuildingMeshesVisible)) return true;
     if (!hiddenBuildingExteriors.size) return false;
     for (const { owner } of hiddenBuildingExteriors.values()) {
         if (exteriorOwnsFootprint(owner, footprint)) return true;
@@ -3697,7 +3716,7 @@ function localizeFootprintGeometry(objectId, geometry, tileKey, aLat, aLon) {
 // cleaned 2D outline belonging to the exact rendered mesh object_id. It is the
 // authoritative pedestrian obstacle for far LOD1 prisms. A loaded detailed
 // mesh still takes priority because its ground walls are the visible boundary.
-export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat, aLon) {
+export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat, aLon, syncVisibility) {
     let tileIds = authoritativeFootprintTiles.get(tileKey);
     if (!tileIds) {
         tileIds = new Set();
@@ -3727,6 +3746,11 @@ export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat,
         footprint.baseY = Number.isFinite(baseY) ? baseY : null;
         footprint.heightM = heightM;
         footprint.topY = Number.isFinite(baseY) && heightM !== null ? baseY + heightM : null;
+        // Keep the source outline so a live comparison can switch both
+        // the prism and its collision wall without recompiling the far tile.
+        footprint.outline = feature.geometry;
+        footprint.replacedByPlan = isFeatureMaskedByProposalBuildings(feature);
+        footprint.syncVisibility = syncVisibility;
         const existing = authoritativeBuildingFootprints.get(objectId);
         footprint.tileKeys = existing && existing.tileKeys ? existing.tileKeys : new Set();
         footprint.tileKeys.add(tileKey);
@@ -3734,6 +3758,10 @@ export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat,
         authoritativeBuildingFootprintIndex.set(objectId, footprint);
         tileIds.add(objectId);
     }
+}
+
+export function farBuildingReplacedByPlan(objectId) {
+    return authoritativeBuildingFootprints.get(objectId)?.replacedByPlan === true;
 }
 
 export function unregisterAuthoritativeBuildingFootprints(tileKey) {
@@ -4060,7 +4088,7 @@ function getFacadeOverlayMaterial(objectId, floors, bays, openingMask = null, st
             polygonOffsetUnits: -2,
         });
         mat.userData.roomMask = true;
-        mat.onBeforeCompile = glass ? shader => applyFacadeLighting(shader, true) : trimNearbyFacadeFringe;
+        mat.onBeforeCompile = glass ? shader => prepareFacadeOverlay(shader, true) : trimNearbyFacadeFringe;
         mat.customProgramCacheKey = () => glass ? 'office-rooms' : 'facade-openings';
         // Atlas slots belong to immutable pixels, not this evictable texture
         // instance. Recreating a source must reuse an already painted slot.
@@ -4433,7 +4461,7 @@ function addRoofDrainageBatch(buildContext, tileKey) {
     // inside the proposal mask by definition — the recheck below would strip
     // every one of them.
     const proposalTile = isProposalBuildingTileKey(tileKey);
-    const positions = [];
+    const positions = [], ownerRanges = [];
     for (const contribution of contributions) {
         // A proposal mask can resolve while this tile's chunk job is running.
         // Recheck at publication, exactly as the AO skirts do, so drainage
@@ -4442,16 +4470,16 @@ function addRoofDrainageBatch(buildContext, tileKey) {
         if (!proposalTile && c && isMaskedByProposals(c.lat, c.lon)) continue;
         const liftY = Number(contribution.baseY) || 0;
         const src = contribution.positions;
+        ownerRanges.push({ start: positions.length / 3, count: src.length / 3, ownerObjectId: contribution.objectId });
         for (let i = 0; i < src.length; i += 3) positions.push(src[i], src[i + 1] + liftY, src[i + 2]);
     }
     contributions.length = 0;
     const mesh = buildRoofDrainageMesh(positions);
     if (!mesh) return null;
     if (tileKey != null) mesh.userData.tileKey = tileKey;
-    if (proposalTile) {
-        mesh.userData.proposalBuilding = true;
-        mesh.visible = proposalBuildingMeshesVisible;
-    }
+    if (proposalTile) tagProposalMesh(mesh, tileKey);
+    mesh.userData.ownerRanges = ownerRanges;
+    if (livePlotOwner) syncLivePlotMesh(mesh);
     // Walls are shader-cut inside courtyard/track passages; their drainage has
     // to be cut with them or it hangs in the opening.
     setPassageAwareMaterial(mesh, getRoofDrainageMaterial());
@@ -4468,14 +4496,12 @@ function publishContactAoBatch(staged, tileKey) {
     const mesh = buildContactAoMesh(staged.positions, staged.colors);
     if (!mesh) return null;
     if (tileKey != null) mesh.userData.tileKey = tileKey;
-    if (proposalTile) {
-        mesh.userData.proposalBuilding = true;
-        mesh.visible = proposalBuildingMeshesVisible;
-    }
+    if (proposalTile) tagProposalMesh(mesh, tileKey);
     // Keep only vertex ranges and centroids after upload. This lets a late
     // proposal-mask sweep remove one building's contribution without giving
     // up the single AO draw call for the rest of the tile.
     mesh.userData.contactAoEntries = staged.entries;
+    if (livePlotOwner) syncLivePlotMesh(mesh);
     // Building walls are shader-cut inside courtyard/custom-track passages.
     // Give the independently batched contact shadow the same discard volumes
     // so a removed wall cannot leave its dark skirt floating on the roadbed.
@@ -4526,11 +4552,16 @@ function tagNewChildren(group, before, tileKey) {
     for (let i = before; i < group.children.length; i++) {
         const child = group.children[i];
         child.userData.tileKey = tileKey;
+        if (isProposalBuildingTileKey(tileKey)) tagProposalMesh(child, tileKey);
         hideTileReplacementChild(child, tileKey);
     }
 }
 
 function registerBuildingEntityTree(root, feature, fallbackSource = null) {
+    if (!feature.properties?.__proposalBuilding && feature.properties?.object_id != null) {
+        root.userData.objectId ??= feature.properties.object_id;
+        if (livePlotOwner) syncLivePlotMesh(root);
+    }
     const metadata = buildingEntityMetadata(feature, fallbackSource);
     if (!metadata) return;
     const meshes = stampEntityTree(root, metadata, {
@@ -4971,7 +5002,9 @@ function* collectFacadeBoundaryFaces(features, aLat, aLon, objectKeys, allWallFa
         // Only the proposal-BUILDINGS mask applies here: razed buildings never reach this list
         // (applyProposalCarve dropped them) and cut ones arrive already carved, so their facade
         // index is built from the remainder they actually have.
-        if (isFeatureMaskedByProposalBuildings(feature)) continue;
+        // The neighbourhood index is reused when comparing a plan with today.
+        // Leave today's entries in it so their facades can be restored.
+        if (isFeatureMaskedByProposalBuildings(feature, false)) continue;
         const geometry = feature.geometry;
         if (!geometry || geometry.type !== 'MultiPolygon') continue;
         const zMin = properties.z_min || 0;
@@ -5807,7 +5840,7 @@ function* stageBuildingFeatureGdi(
             // texture. A physically displaced flat quad can intersect a
             // slightly warped wall, land on the wrong side of a concave
             // footprint, or enter a courtyard-passage discard volume while
-            // its wall does not. Identical geometry plus polygonOffset keeps
+            // its wall does not. Identical geometry plus a depth bias keeps
             // the overlay visible without changing or replacing the base wall.
             // Clipped at the eaves, so the roof triangle above a gable end keeps
             // its plaster and no window is stretched up into it. Clipping the
@@ -6017,6 +6050,7 @@ function* stageBuildingFeatureGdi(
         const contributions = buildContext && buildContext.roofDrainageContributions;
         if (contributions) {
             contributions.push({
+                objectId: featureObjectId,
                 positions: drainagePositions,
                 baseY: foundationLiftY,
                 centroidLatLon: featureCentroidLatLon(feature),
@@ -6057,6 +6091,7 @@ function* stageBuildingFeatureGdi(
         }
         if (buildContext && buildContext.contactAoContributions) {
             buildContext.contactAoContributions.push({
+                objectId: featureObjectId,
                 positions: aoPos,
                 colors: aoCol,
                 baseY: foundationLiftY,
@@ -6241,7 +6276,7 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null, featu
     function* build() {
         if (isBlockedBuildingObjectId(objectId)) return 0;
         if (!feature?.geometry || feature.geometry.type !== 'MultiPolygon') return 0;
-        if (isFeatureMaskedByProposalBuildings(feature)) return 0;
+        if (isFeatureMaskedByProposalBuildings(feature, false)) return 0;
         if (objectId != null) {
             while (reservedBuildingIds.has(objectId)
                 && reservedBuildingIds.get(objectId) !== reservation) {
@@ -6274,7 +6309,7 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null, featu
     function publish(added) {
         if (!(added > 0)
             || !buildingsGroup
-            || isFeatureMaskedByProposalBuildings(feature)
+            || isFeatureMaskedByProposalBuildings(feature, false)
             || (objectId != null && loadedBuildingIds.has(objectId))) {
             discard();
             return 0;
@@ -6331,6 +6366,7 @@ function createGdiBuildingBuildTask(feature, tileKey, buildContext = null, featu
         // Merged geometry keeps its identity through the batcher's per-owner
         // face ranges instead (registerAggregateEntityRanges).
         for (let i = mergeStartIndex; i < buildingsGroup.children.length; i++) {
+            if (feature.properties.__proposalBuilding) tagProposalMesh(buildingsGroup.children[i], tileKey);
             registerBuildingEntityTree(buildingsGroup.children[i], feature, 'gdi');
         }
         if (objectId != null) {
@@ -6358,7 +6394,7 @@ function runBuildingBuildTaskToCompletion(task) {
     return outcome.result || 0;
 }
 
-function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY = 0) {
+function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY = 0, storeys = null) {
     const batches = buildOvertureFacadeBatches(
         polygon,
         height,
@@ -6367,7 +6403,7 @@ function addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey,
         { minFaceWidthM: FACADE_MIN_FACE_W_M, bayPitchM: FACADE_BAY_M },
     );
     if (batches.length === 0) return;
-    const floors = floorsForHeight(height);
+    const floors = storeys ?? floorsForHeight(height);
     for (const batch of batches) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
@@ -6568,6 +6604,7 @@ function disposeOvertureAggregateMesh(mesh) {
 }
 
 function commitOvertureAggregate(bucketKey, mesh, assembled) {
+    if (livePlotOwner) syncLivePlotMesh(mesh);
     for (const hidden of hiddenBuildingExteriors.values()) {
         blankBuildingRanges(mesh, assembled.ranges, hidden.owner, hidden.restores);
     }
@@ -7304,8 +7341,8 @@ function acquireCloseFacadeMaterial(record) {
         material.map = diffuseTexture;
         windowEmissiveMapByMaterial.set(material, emissiveTexture);
         if (!args.glass) material.alphaTest = 0.38;
-        material.onBeforeCompile = args.glass ? shader => applyFacadeLighting(shader, true) : sampleCloseFacade;
-        material.customProgramCacheKey = () => args.glass ? 'office-rooms' : 'facade-close-openings';
+        material.onBeforeCompile = args.glass ? shader => prepareFacadeOverlay(shader, true, true) : sampleCloseFacade;
+        material.customProgramCacheKey = () => args.glass ? 'office-rooms-close' : 'facade-close-openings';
         material.polygonOffset = true;
         material.polygonOffsetFactor = -3;
         material.polygonOffsetUnits = -3;
@@ -7358,7 +7395,7 @@ function removeCloseFacadeDetail(key) {
 
 function addCloseFacadeDetail(key, record) {
     if (!buildingsGroup || closeFacadeDetails.has(key)) return false;
-    if (hiddenBuildingExteriors.has(String(record.objectId))) return false;
+    if (hiddenBuildingExteriors.has(String(record.objectId)) || livePlotOwner?.objectIds.has(String(record.objectId))) return false;
     const acquired = acquireCloseFacadeMaterial(record);
     if (!acquired) return false;
     const geometry = new THREE.BufferGeometry();
@@ -7376,10 +7413,9 @@ function addCloseFacadeDetail(key, record) {
     mesh.renderOrder = (descriptor?.renderOrder || 0) + 0.01;
     mesh.castShadow = false;
     mesh.receiveShadow = true;
-    mesh.visible = showOpenings && (!isProposalBuildingBucketKey(record.bucketKey)
-        || proposalBuildingMeshesVisible);
+    mesh.visible = showOpenings;
     mesh.userData.facadeCloseDetail = true;
-    if (isProposalBuildingBucketKey(record.bucketKey)) mesh.userData.proposalBuilding = true;
+    if (isProposalBuildingBucketKey(record.bucketKey)) tagProposalMesh(mesh, record.bucketKey);
     // The low overlay's opening mask already removes pixels over passages, and
     // a late passage unmerges/removes this owner before repainting it. Keeping
     // the close material out of the passage-variant cache also lets its bounded
@@ -7764,7 +7800,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
         const part = {
             attributes,
             ...(geometry.index ? { index: geometry.index.array } : {}),
-            ...(outlineId ? { ownerObjectId: outlineId } : {}),
+            ...(!metadata && feature.properties?.object_id != null ? { ownerObjectId: String(feature.properties.object_id) } : {}),
             ...(metadata ? { entity: { key: metadata.key, metadata } } : {}),
         };
         // Keep what a late courtyard passage needs to re-mask this overlay. The
@@ -7913,8 +7949,7 @@ function buildOvertureAggregateMesh({
         mesh.receiveShadow = descriptor.receiveShadow;
         mesh.userData.overtureAggregate = true;
         if (isProposalBuildingBucketKey(bucketKey)) {
-            mesh.userData.proposalBuilding = true;
-            mesh.visible = proposalBuildingMeshesVisible;
+            tagProposalMesh(mesh, bucketKey);
             markInspectionLayer(mesh, {
                 id: 'proposal-buildings',
                 label: 'Proposal buildings (local style)',
@@ -8586,7 +8621,8 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey, dependencies, 
             // faces by bay count so a typical rectangle needs two facade draw
             // calls while retaining correct window density and the current
             // terrain foundation.
-            addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY);
+            addOvertureFacadeMeshes(polygon, height, objectId, aLat, aLon, tileKey, foundationY,
+                feature.properties?.__proposalBuilding ? feature.properties.storeys : null);
         }
         // A perimeter block's courtyard is a footprint HOLE, and nothing was
         // ever drawn inside it — the block enclosed bare ground. New-build
@@ -8941,7 +8977,8 @@ function createStatedBuildingTask(feature, tileKey) {
     function publish(part) {
         release();
         if (!part || !buildingsGroup || loadedBuildingIds.has(key)
-            || isBlockedBuildingObjectId(properties.object_id)) return 0;
+            || isBlockedBuildingObjectId(properties.object_id)
+            || (!properties.__proposalBuilding && isFeatureMaskedByProposalBuildings(feature, false))) return 0;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
         geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
@@ -9037,7 +9074,7 @@ function addBuildingFeature(feature, tileKey, buildContext = null, featureIndex 
     // its own substitution mask by definition, so the test would eat exactly
     // the thing the mask exists to make room for.
     const proposalBuilding = isProposalBuildingFeature(feature);
-    if (!demolishedByTrack && !proposalBuilding && isFeatureMaskedByProposalBuildings(feature)) return 0;
+    if (!demolishedByTrack && !proposalBuilding && isFeatureMaskedByProposalBuildings(feature, false)) return 0;
     const c = featureCentroidLatLon(feature);
     const before = buildingsGroup ? buildingsGroup.children.length : 0;
     let added;
@@ -9075,8 +9112,7 @@ function addBuildingFeature(feature, tileKey, buildContext = null, featureIndex 
     // aggregate is assembled (see assembleOvertureBuckets).
     if (added > 0 && proposalBuilding && buildingsGroup) {
         for (let i = before; i < buildingsGroup.children.length; i++) {
-            buildingsGroup.children[i].userData.proposalBuilding = true;
-            buildingsGroup.children[i].visible = proposalBuildingMeshesVisible;
+            tagProposalMesh(buildingsGroup.children[i], tileKey);
         }
     }
     if (added > 0 && buildingsGroup) {
@@ -9630,6 +9666,7 @@ function finishTileVisualReplacement(tileKey) {
     buildingsGroup.children = survivors;
     for (const [child, wasVisible] of replacement.newChildVisibility) {
         child.visible = wasVisible;
+        if (livePlotOwner) syncLivePlotMesh(child);
     }
     onCountChanged(buildingsGroup.children.length);
     return replacement;
@@ -9728,6 +9765,72 @@ function buildingTileIntersectsTerrainChange(tileKey, bounds) {
     ));
 }
 
+// Keep current buildings resident during comparison. The same range
+// operation used for entering a building is reversible in one frame, even
+// while moving. Retiring a tile releases its saved buffers with the mesh.
+let livePlotOwner = null;
+const livePlotRestores = new WeakMap();
+
+function collectLivePlotOwners(features) {
+    for (const feature of features) {
+        const id = feature.properties?.object_id;
+        if (id == null || feature.properties.__proposalBuilding || feature.properties.__proposalTrackDemolished) continue;
+        if (isFeatureMaskedByProposalBuildings(feature)) livePlotOwner.objectIds.add(String(id));
+    }
+}
+
+function syncLivePlotMesh(mesh) {
+    if (mesh.userData.proposalBuilding) return;
+    const saved = livePlotRestores.get(mesh);
+    if (!livePlotOwner) {
+        if (!saved) return;
+        livePlotRestores.delete(mesh);
+        if (saved.visible) mesh.visible = true;
+        if (saved.ranges) restoreBlankedRanges(saved.ranges);
+        return;
+    }
+    const ranges = mesh.userData.ownerRanges || mesh.userData.contactAoEntries;
+    if (ranges) {
+        if (saved) return;
+        const restores = [];
+        blankBuildingRanges(mesh, ranges, livePlotOwner, restores);
+        if (restores.length) livePlotRestores.set(mesh, { ranges: restores });
+    } else if (mesh.visible && livePlotOwner.objectIds.has(String(mesh.userData.objectId))) {
+        mesh.visible = false;
+        livePlotRestores.set(mesh, { visible: true });
+    }
+}
+
+export function refreshPlannedBuildingPlots(plots, visible) {
+    livePlotOwner = visible ? { objectIds: new Set() } : null;
+    if (visible) {
+        for (const tile of streamedBuildingTiles.values()) {
+            collectLivePlotOwners(tile.preparedBuildingInput?.safeFeatures ?? tile.features);
+        }
+        for (const key of closeFacadeDetails.keys()) {
+            if (livePlotOwner.objectIds.has(String(overlayOwnersByKey.get(key)?.objectId))) removeCloseFacadeDetail(key);
+        }
+    }
+    buildingsGroup?.traverse(syncLivePlotMesh);
+    const bounds = plots.map(({ aabb }) => {
+        const a = geoToLocal(aabb.minLon, aabb.maxLat, anchorLon, anchorLat);
+        const b = geoToLocal(aabb.maxLon, aabb.minLat, anchorLon, anchorLat);
+        return { minX: a.x, minZ: a.z, maxX: b.x, maxZ: b.z };
+    });
+    const affected = new Set();
+    for (const { minX, minZ, maxX, maxZ } of bounds) {
+        for (const fp of authoritativeBuildingFootprintIndex.candidatesInBox(minX, minZ, maxX, maxZ)) {
+            affected.add(fp);
+        }
+    }
+    for (const fp of affected) {
+        const replaced = isFeatureMaskedByProposalBuildings({ geometry: fp.outline });
+        if (fp.replacedByPlan === replaced) continue;
+        fp.replacedByPlan = replaced;
+        fp.syncVisibility?.(fp.objectId);
+    }
+}
+
 function queueTerrainBuildingRebuild(change) {
     const bounds = Array.isArray(change?.bounds) ? change.bounds : [];
     const replacementKeys = new Set();
@@ -9762,7 +9865,7 @@ function* prepareChangedFoundation(task, index, previous, recorder) {
     if (zMin === null) return null;
     const top = terrainReference.absoluteToSceneY(zMin);
     if (!Number.isFinite(top) || !tileBuildings.get(task.tileKey)?.has(id)
-        || !buildingEntityMetadata(feature, 'gdi') || isFeatureMaskedByProposalBuildings(feature)
+        || !buildingEntityMetadata(feature, 'gdi') || isFeatureMaskedByProposalBuildings(feature, false)
         || isBlockedBuildingObjectId(id)) return null;
     const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(anchorLat * DEG_TO_RAD);
     const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
@@ -10028,6 +10131,7 @@ function ensureBuildingsGroup() {
 }
 
 function clearBuildings() {
+    livePlotOwner = null;
     cancelStaticBuildJob();
     cancelAllTileBuildJobs();
     if (terrainBuildingRebuildCheck) buildQueue.cancel(terrainBuildingRebuildCheck.job);
@@ -10285,12 +10389,14 @@ export function enqueueProposalBuildingTiles(featuresByTile) {
 // AO/drainage batches, and the proposal-region aggregates. Meshes created
 // AFTER a toggle consult the flag at creation, so late frame-budgeted work
 // (an aggregate assembling, a tile completing) lands in the current state.
-export function setProposalBuildingMeshesVisible(visible) {
+export function setProposalBuildingMeshesVisible(visible, liveVisible = false) {
     proposalBuildingMeshesVisible = !!visible;
+    livePlanMeshesVisible = !!liveVisible;
     if (!buildingsGroup) return;
     for (const child of buildingsGroup.children) {
         if (child.userData && child.userData.proposalBuilding) {
-            child.visible = proposalBuildingMeshesVisible;
+            child.visible = (child.userData.livePlan ? livePlanMeshesVisible : proposalBuildingMeshesVisible)
+                && (!child.userData.facadeCloseDetail || showOpenings);
         }
     }
 }
@@ -10353,6 +10459,7 @@ function enqueueTileFeatures(
         if (preparationCache) preparationCache.preparedBuildingInput = prepared;
     }
     const { safeFeatures, contextTemplate } = prepared;
+    if (livePlotOwner && !isProposalBuildingTileKey(tileKey)) collectLivePlotOwners(safeFeatures);
     if (preparationCache) {
         preparationCache.skippedBuildingIds = null;
         preparationCache.releasedBuildingIds = null;
@@ -10467,6 +10574,7 @@ export const buildingsLayer = {
         // Sessions start solid; the proposals layer re-applies its own display
         // state (URL param / N key) right after its data resolves.
         proposalBuildingMeshesVisible = true;
+        livePlanMeshesVisible = false;
         ensureBuildingsGroup();
         clearBuildings();
         resetStreetFacingBuildStats();

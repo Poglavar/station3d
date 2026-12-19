@@ -117,6 +117,11 @@
 .with-explorer-options .station-3d-info { min-width: 0; overflow: hidden; }
 .with-explorer-options > [data-cab-weapon-toggle] { min-width: 36px; min-height: 40px; }
 .with-explorer-options > [data-cab-walk-mode] { min-width: 36px; min-height: 40px; }
+.with-explorer-options > [data-cab-share-ride] {
+    min-width: 40px;
+    min-height: 42px;
+    margin-right: 0 !important;
+}
 .with-explorer-options .station-3d-close,
 .with-explorer-options .station-3d-more {
     width: 42px;

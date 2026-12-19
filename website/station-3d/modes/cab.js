@@ -208,7 +208,7 @@ import {
 } from '../core/semantic-actions.js';
 import { selectNearestVehicleProvider } from '../core/vehicle-provider.js';
 import {
-    renderCabTitle, showModal, showWorldBuildFailure, clearInfo, setExplorerControls,
+    renderCabTitle, showModal, showWorldBuildFailure, clearInfo, setExplorerControls, updateExplorerPlan,
     setRideShareUrl, setRideShareUrlProvider, setLineBadgeLongPressHandler,
     setCampaignButtonHandler, setCampaignButtonVisible, setCampaignButtonEnabled,
     setWalkModeButtonHandler, setWalkModeButtonVisible, setWalkModeButtonEnabled,
@@ -289,7 +289,7 @@ import { attachStreetViewLink } from '../world/streetview-link.js';
 import { courtyardPassagesLayer } from '../world/courtyard-passages.js';
 import {
     proposalsLayer,
-    cycleProposalBuildingDisplay,
+    cycleProposalBuildingDisplay, setLivePlannedBuildings,
     getProposalsBuildingsGroup,
     getProposalsWalkableGroup,
     isPointInProposalLake,
@@ -5766,6 +5766,17 @@ export function openCab(train, line, poseFn, options) {
             setExplorerHour(hour);
             if (commit) controls.onChange(explorerViewChange(window.location.href, { hour }));
         };
+        cabState.onPlanChange = status => {
+            if (state.cabState !== cabState) return;
+            updateExplorerPlan(status);
+            if (status.error) showCabToast(t('more.unavailable'), 2400);
+            if (status.loading || cabState.walkLaunchOptions.plannedBuildings === status.enabled) return;
+            cabState.walkLaunchOptions.plannedBuildings = status.enabled;
+            const url = currentPositionShareUrl(cabState, cabState.lastRenderedPose || poseFn());
+            if (url) controls.onChange(explorerViewChange(url, {
+                plannedBuildings: status.enabled, radio: isRadioOn(),
+            }));
+        };
         setExplorerControls({
             available: !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
             plannedBuildingsLabel: controls.plannedBuildingsLabel,
@@ -5773,9 +5784,8 @@ export function openCab(train, line, poseFn, options) {
             hour: getCurrentHour,
             realTime: isSceneClockRealTime,
             setHour: cabState.explorerHour,
-            compare(plannedBuildings) {
-                const url = currentPositionShareUrl(cabState, cabState.lastRenderedPose || poseFn());
-                if (url) controls.onChange(explorerViewChange(url, { plannedBuildings, radio: isRadioOn() }));
+            compare(enabled) {
+                setLivePlannedBuildings(enabled, cabState.lastRenderedPose || poseFn());
             },
         });
     }
@@ -6010,6 +6020,7 @@ export function openCab(train, line, poseFn, options) {
         locationId: sessionLocation.regionalLocationId || sessionLocation.id,
         styleCityId: sessionLocation.styleCityId || sessionLocation.id,
         terrainPolicy,
+        onPlanChange: cabState.onPlanChange,
         proposalIds: (options && options.proposalIds) || null,
         prefetchedProposals: (options && options.prefetchedProposals) || null,
         plannedBuildings: options?.plannedBuildings === true,

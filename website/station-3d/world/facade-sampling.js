@@ -1,4 +1,10 @@
 import { applyFacadeLighting } from '../core/window-occupancy.js';
+import { applyFacadeDepth } from '../core/mesh-depth.js';
+
+export function prepareFacadeOverlay(shader, glass, close = false) {
+    applyFacadeDepth(shader, close);
+    applyFacadeLighting(shader, glass);
+}
 
 // Close openings are painted from rectangles. Align both ends to the same
 // pixel grid so a fractional edge doesn't become a wide grey stripe on a
@@ -21,7 +27,7 @@ export function facadeRectPainter(ctx, sx, sy, exterior = false) {
 // almost transparent, linearly filtered border would otherwise be drawn as
 // opaque black outside the sharper frame. Preserve the usual distant cutoff.
 export function trimNearbyFacadeFringe(shader) {
-    applyFacadeLighting(shader, false);
+    prepareFacadeOverlay(shader, false);
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
         float facadeCoverage = diffuseColor.a;
         #include <alphatest_fragment>
@@ -42,7 +48,7 @@ export function trimNearbyFacadeFringe(shader) {
 // UV. The unmodified gradients keep mip selection and anisotropy stable on
 // oblique walls. Both canvas maps use the same dimensions and transform.
 export function sampleCloseFacade(shader) {
-    applyFacadeLighting(shader, false);
+    prepareFacadeOverlay(shader, false, true);
     shader.fragmentShader = shader.fragmentShader
         .replace('#include <map_fragment>', `
             vec2 facadeSize = vec2(textureSize(map, 0));

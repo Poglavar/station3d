@@ -131,13 +131,20 @@ test('adjacent frame, glass and lighting rectangles meet on a texel boundary at 
 });
 
 test('the installed standard shader samples aligned close colour and night masks while retaining alpha tests', () => {
-    const close = { fragmentShader: ShaderLib.standard.fragmentShader };
+    const close = { ...ShaderLib.standard };
     sampleCloseFacade(close);
     assert.match(close.fragmentShader, /textureGrad\(map, facadeUv, facadeDx, facadeDy\)/);
     assert.match(close.fragmentShader, /textureGrad\(emissiveMap, facadeUv, facadeDx, facadeDy\)/);
     assert.match(close.fragmentShader, /#include <alphatest_fragment>/);
-    const base = { fragmentShader: ShaderLib.standard.fragmentShader };
+    const base = { ...ShaderLib.standard };
     trimNearbyFacadeFringe(base);
+    for (const [shader, extra] of [[base, '0.0'], [close, '0.002']]) {
+        assert.equal(shader.vertexShader, ShaderLib.standard.vertexShader);
+        assert.match(shader.fragmentShader, /#include <logdepthbuf_fragment>\s+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER/);
+        assert.ok(shader.fragmentShader.includes('min(fwidth(vFragDepth), 0.04)'));
+        assert.ok(shader.fragmentShader.includes(`max(slopeM, 0.002) + ${extra};`));
+        assert.match(shader.fragmentShader, /gl_FragDepth -=/);
+    }
     assert.match(base.fragmentShader, /facadeNear/);
     assert.match(base.fragmentShader, /#include <map_fragment>/);
     assert.match(base.fragmentShader, /#include <alphatest_fragment>/);

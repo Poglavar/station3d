@@ -45,12 +45,56 @@ export function plannedBuildingsProposal(collection, { apiBaseUrl = null } = {})
         const meshUrl = plannedModelUrl(feature.properties.model_url, apiBaseUrl);
         const buildingId = typeof feature.properties.building_id === 'string' && feature.properties.building_id.trim()
             ? feature.properties.building_id.trim() : null;
+        const storeys = feature.properties.storeys;
         buildings.push({ type: 'Feature', geometry: feature.geometry, properties: {
-            height, ...(meshUrl ? { meshUrl } : {}), ...(buildingId ? { buildingId } : {}),
+            height, ...(Number.isInteger(storeys) && storeys > 0 && storeys <= height / 2 ? { storeys } : {}),
+            ...(meshUrl ? { meshUrl } : {}), ...(buildingId ? { buildingId } : {}),
         } });
     }
     if (buildings.length === 0) return null;
     return { id: 'planned-buildings', goal: 'buildings', geometry: { buildings } };
+}
+
+// One provider result per free-roam session. Turning off during a request
+// must take effect immediately. The same pending request can serve the next
+// click, but neither a late answer nor a closed session may turn it back on.
+export function createPlannedBuildingSwitch({ load, install, display, changed }) {
+    let enabled = false, disposed = false, installed = false, request = null;
+    const controller = new AbortController();
+    function notify(error = null) {
+        changed({ enabled, loading: enabled && !installed, error });
+    }
+    function set(value, position) {
+        if (disposed || enabled === value) return;
+        enabled = value;
+        if (installed) display(enabled);
+        notify();
+        if (!enabled || installed || request) return;
+        request = Promise.resolve().then(() => load(position, controller.signal)).then(data => {
+            if (disposed) return;
+            request = null;
+            if (!enabled) return;
+            if (!data) throw Error('No planned buildings');
+            install(data);
+            installed = true;
+            display(true);
+            notify();
+        }).catch(error => {
+            request = null;
+            if (disposed || !enabled) return;
+            enabled = false;
+            notify(error);
+        });
+    }
+    return {
+        set, notify,
+        get ready() { return request || Promise.resolve(); },
+        get enabled() { return enabled; },
+        dispose() {
+            disposed = true;
+            controller.abort();
+        },
+    };
 }
 
 // A model reference resolved against the provider base: absolute http(s) URLs pass, a path is
@@ -63,23 +107,29 @@ export function plannedModelUrl(value, apiBaseUrl) {
 }
 
 // A modelled mesh's answer ({ features } in the /buildings-mesh format: one MultiPolygon Z of
-// triangles per material, absolute z_min, stated material) → the features the buildings layer
-// draws through its stated-material path, flagged as proposal buildings so the N toggle owns
-// them, and keyed apart from the streamed landmarks. Returns null when nothing can be drawn.
+// triangles per material, absolute z_min) can be a massing without any
+// authored openings. Decide for the whole model: an opaque wall or frame of
+// a glazed building must never receive a second layer of procedural windows. Returns null when nothing can be drawn.
 export function plannedMeshFeatures(response, meshUrl) {
     const features = Array.isArray(response?.features) ? response.features : [];
     const model = typeof response?.landmark_id === 'string' ? response.landmark_id : meshUrl;
+    const parts = features.filter(f => f?.geometry?.type === 'MultiPolygon' && f.properties
+        && (f.properties.material || (Number.isFinite(f.properties.z_min)
+            && Number.isFinite(f.geometry.coordinates?.[0]?.[0]?.[0]?.[2]))));
+    const massing = parts.every(({ properties: { material } }) => !material
+        || (['solid', 'concrete', 'stone'].includes(material.kind)
+            && !material.texture && !material.emissive && !material.window_layout));
     const out = [];
-    for (const feature of features) {
-        const properties = feature?.properties;
-        if (feature?.geometry?.type !== 'MultiPolygon' || !properties?.material) continue;
+    for (const feature of parts) {
+        const { material, ...properties } = feature.properties;
         out.push({
             type: 'Feature',
             geometry: feature.geometry,
             properties: {
                 ...properties,
+                ...(massing || !material ? { geometry_kind: 'mesh' } : { material }),
                 source: 'planned',
-                object_id: `${model}:${properties.object_id}`,
+                object_id: `${model}:${properties.object_id ?? 'part-' + out.length}`,
                 __proposalBuilding: true,
             },
         });

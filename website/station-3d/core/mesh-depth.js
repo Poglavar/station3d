@@ -22,6 +22,26 @@ export function applyMeshDepthLift(shader) {
     );
 }
 
+// Polygon offset cannot reliably order surfaces when the shader writes
+// logarithmic depth. At a shared diagonal the MSAA centroids on a clipped
+// opening and its wall can differ by a pixel. Allow one pixel of depth
+// slope, capped at 4 cm to avoid pulling windows through nearby geometry.
+// Close detail gets a further 2 mm. No geometry or shadow map is moved.
+export function applyFacadeDepth(shader, close = false) {
+    shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <logdepthbuf_fragment>',
+        `#include <logdepthbuf_fragment>
+        #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+            float slopeM = min(fwidth(vFragDepth), 0.04);
+            float liftM = max(slopeM, 0.002) + ${close ? '0.002' : '0.0'};
+            // Derivative of log2(depth) * logDepthBufFC / 2.
+            if (vIsPerspective != 0.0) {
+                gl_FragDepth -= max(0.0000005, 0.72134752 * logDepthBufFC * liftM / vFragDepth);
+            }
+        #endif`,
+    );
+}
+
 // Runs address the expanded, ordered triangle stream in one material part.
 // Require disjoint ranges to keep expansion bounded by the geometry size.
 export function* depthLiftSteps(runs, triangleCount) {

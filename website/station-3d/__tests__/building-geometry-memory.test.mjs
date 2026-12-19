@@ -27,7 +27,7 @@ function world() {
         bindGeometryMemory, publishGeometryMemory, overtureBatcher: batcher,
         buildingsGroup: new THREE.Group(), overtureBucketDescriptors: new Map([['a', descriptor]]),
         overtureAggregates: new Map(), overtureAggregateEntityUnregister: new WeakMap(),
-        hiddenBuildingExteriors: new Map(),
+        hiddenBuildingExteriors: new Map(), livePlotOwner: null,
         facadeAtlasPageByMaterial: new WeakMap(), activeOvertureAssembly: null,
         pendingOvertureBuckets: [], pendingOvertureBucketSet: new Set(), pendingOvertureBucketHead: 0,
         OVERTURE_ASSEMBLY_VALUES_PER_STAGE: 32768, OVERTURE_ASSEMBLY_PARTS_PER_STAGE: 128,

@@ -59,6 +59,12 @@ export function writePane(uv, points, i, normalY, profile, originX, originZ) {
     const near = Math.min(points[i + 2], points[i + 5], points[i + 8]);
     const far = Math.max(points[i + 2], points[i + 5], points[i + 8]);
     const widthSq = (right - left) ** 2 + (far - near) ** 2;
+    // Some models supply a whole facade or ribbon as a single glass
+    // rectangle, without a layout hint. Treat it as rooms, keeping narrow
+    // fins, low rails, decorative glass and monument glazing out of the grid.
+    if (profile >= 1 && profile <= 4 && (widthSq > 81 || (height >= 8 && widthSq >= 3.2 ** 2))) {
+        profile += 20;
+    }
     if (profile > 20) {
         if (height < 1.5 || widthSq < 0.25) return;
         // Interpolate distance along the dominant facade axis. Keep the
@@ -72,7 +78,7 @@ export function writePane(uv, points, i, normalY, profile, originX, originZ) {
         }
         return;
     }
-    // Leave rails, skylights, glass fins and continuous glass skins reflective.
+    // Leave rails, skylights and glass fins reflective.
     if (height < 0.9 || height > 5.5 || widthSq < 0.12 || widthSq > 81) return;
     const floor = Math.floor((bottom + top) / 6);
     const x = Math.floor((originX + (left + right) / 2 + floor * 1.37) / 4.2);

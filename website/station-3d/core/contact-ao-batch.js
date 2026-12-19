@@ -126,6 +126,7 @@ export function* assembleContactAoBatch(contributions, {
             keptEntries.push({
                 start: entry.start,
                 count: entry.count,
+                ...(entry.contribution.objectId != null ? { ownerObjectId: entry.contribution.objectId } : {}),
                 centroidLatLon: entry.centroidLatLon,
             });
         } else {

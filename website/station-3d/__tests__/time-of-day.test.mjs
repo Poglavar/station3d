@@ -4,13 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTimeOfDayOverride, explorerViewChange, clockLabel } from '../core/time-of-day.js';
 
-test('comparison preserves view and clock, live clock clears time without reopening', () => {
+test('comparison and time changes preserve the view without reopening', () => {
     const start = 'https://example.org/view/@48,9/?heading=90&pitch=7&lang=hr&radio=1#here';
     const pinned = explorerViewChange(start, { hour: 21.75 });
     assert.equal(parseTimeOfDayOverride(new URL(pinned.url).search), 21.75);
     assert.equal(pinned.reopen, false);
     const plans = explorerViewChange(pinned.url, { plannedBuildings: true, radio: false });
-    assert.equal(plans.reopen, true);
+    assert.equal(plans.reopen, false);
     const url = new URL(plans.url);
     assert.equal(url.pathname, '/view/@48,9/');
     assert.deepEqual(Object.fromEntries(url.searchParams), {

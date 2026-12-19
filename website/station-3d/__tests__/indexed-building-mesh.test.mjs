@@ -164,7 +164,7 @@ test('cancelling a staged part releases its ID for a neighbour without publishin
     const context = vm.createContext({
         THREE, reservedBuildingIds, loadedBuildingIds, buildingsGroup, anchorLat, anchorLon, streamedBuildingTiles,
         createCooperativeBuildTask, statedBuildingSteps, terrainReference: null, statedMaterialsDrawn: 0,
-        noteBuildingBuildPhase() {}, isBlockedBuildingObjectId: () => false,
+        noteBuildingBuildPhase() {}, isBlockedBuildingObjectId: () => false, isFeatureMaskedByProposalBuildings: () => false,
         statedMaterialFamily: () => ({ color: new THREE.Color(), material: new THREE.MeshBasicMaterial() }),
         statedTextureConfig: () => null, setPassageAwareMaterial() {}, recordTileBuilding() {},
         registerLandmarkWalkSurfaces(key, index, tile) { publications.push([key, index.walls.count, tile]); },

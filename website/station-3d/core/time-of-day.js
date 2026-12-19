@@ -18,8 +18,8 @@ export function clockLabel(hour) {
     return [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':');
 }
 
-// Time editing keeps the current history entry. A plan comparison starts
-// from the actual camera's share URL.
+// Both controls edit the current history entry in place. The host can
+// preserve a shareable address without restarting the simulation.
 export function explorerViewChange(currentUrl, { hour, plannedBuildings, radio }) {
     const url = new URL(currentUrl);
     if (hour === null) url.searchParams.delete('time');
@@ -28,5 +28,5 @@ export function explorerViewChange(currentUrl, { hour, plannedBuildings, radio }
         if (value === true) url.searchParams.set(key, '1');
         if (value === false) url.searchParams.delete(key);
     }
-    return { url: url.href, reopen: typeof plannedBuildings === 'boolean' };
+    return { url: url.href, reopen: false };
 }

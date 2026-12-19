@@ -63,6 +63,10 @@ test('cab sessions install position sharing when no ride share provider exists',
     // is a checkpoint the story writes into the URL bar.
     assert.match(cabSource, /suppliedShareProvider \|\| \(inCampaign \|\| suppliedShareUrl \? null : \(\) =>/);
     assert.match(cabSource, /const inCampaign = !!\(options && \(options\.campaignScene \|\| options\.campaignDefinition\)\);/);
+    const menu = modalSource.match(/mountExplorerControls\(closeBtnEl, \[([\s\S]+?)\], view\)/);
+    assert.ok(menu, 'the explorer groups secondary actions');
+    assert.doesNotMatch(menu[1], /rideShareBtnEl/);
+    assert.match(modalSource, /insertBefore\(rideShareBtnEl, closeBtnEl\)/);
     assert.match(modalSource, /rideShareBtnEl\.style\.display = available \? 'inline-flex' : 'none'/);
     assert.match(modalSource, /toastFn\(t\('share\.unavailable'\)\)/);
 });
