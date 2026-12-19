@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createProposalTerrainBacklog } from '../core/proposal-terrain.js';
 import {
     createFrameChunkQueue,
     FRAME_CHUNK_REPEAT_ITEM,
@@ -39,7 +40,8 @@ function realm() {
         FOUNDATION_FORMATION_REACH_M: 24,
         BUILDING_SOURCE: 'gdi',
         initialBuildingGroundCoordinator: null,
-        terrainReference: null,
+        terrainReference: { onChange() {} },
+        deferredProposals: createProposalTerrainBacklog(),
         buildingVisibilityBounds: feature => feature.bounds,
         buildingNowMs: () => performance.now(),
         withTileBuildingSource: (source, fn) => fn(),
@@ -68,6 +70,7 @@ function realm() {
     const fn = name => vm.runInContext(name, context);
     return {
         evidence,
+        deferred: context.deferredProposals,
         built,
         stepped,
         createItem: (id, score, context = {}) => fn('createBuildingFeatureWorkItem')(
@@ -140,6 +143,22 @@ test('a tile job builds its runnable features before revisiting one whose terrai
         assert.equal(completed, true, 'the tile job completes');
         assert.ok(stepsBeforeReady <= 2, `the pending feature is probed once per flush, not once per sibling (${stepsBeforeReady})`);
     });
+});
+
+test('an out-of-range proposal releases its tile and resumes only with published terrain', () => {
+    const { evidence, built, createItem, advance, deferred } = realm();
+    const far = createItem('far', 100), near = createItem('near', 10);
+    far.feature.properties.__proposalBuilding = true;
+    evidence.set('far', 'pending');
+    assert.equal(advance(far), undefined);
+    assert.equal(far.lastPhase(), 'outside-active-terrain');
+    assert.equal(far.isDone(), true);
+    advance(near);
+    assert.deepEqual(built, ['near']);
+    assert.equal(deferred.nextBatch(() => 'ready'), null);
+    deferred.publish();
+    const batch = deferred.nextBatch(() => 'ready');
+    assert.equal([...batch.values()][0][0], far.feature);
 });
 
 test('a feature with permanent no-data completes without pinning the tile', () => {

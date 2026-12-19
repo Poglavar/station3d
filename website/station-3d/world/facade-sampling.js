@@ -4,6 +4,9 @@ import { applyFacadeDepth } from '../core/mesh-depth.js';
 export function prepareFacadeOverlay(shader, glass, close = false) {
     applyFacadeDepth(shader, close);
     applyFacadeLighting(shader, glass);
+    // A wide curtain wall can fill the screen even beyond the close LOD.
+    // Keep its mullions and room edges aligned when magnifying the atlas.
+    if (glass) alignFacadeTexels(shader);
 }
 
 // Close openings are painted from rectangles. Align both ends to the same
@@ -49,6 +52,10 @@ export function trimNearbyFacadeFringe(shader) {
 // oblique walls. Both canvas maps use the same dimensions and transform.
 export function sampleCloseFacade(shader) {
     prepareFacadeOverlay(shader, false, true);
+    alignFacadeTexels(shader);
+}
+
+function alignFacadeTexels(shader) {
     shader.fragmentShader = shader.fragmentShader
         .replace('#include <map_fragment>', `
             vec2 facadeSize = vec2(textureSize(map, 0));

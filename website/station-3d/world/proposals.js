@@ -100,6 +100,7 @@ import {
     FRAME_CHUNK_REPEAT_ITEM,
 } from '../core/frame-chunk-queue.js';
 import { onWorldReady } from '../core/world-ready.js';
+import { registerBackgroundActivityReader } from '../core/background-activity.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { getGrassTexture, GRASS_UV_PER_M, rebuildDecorForProposalMask } from './decor.js';
 import {
@@ -1120,17 +1121,27 @@ async function loadProposals(ids, prefetchedRecords = null) {
     finalizeProposalRoadCorridors();
 }
 
+// These downloads precede construction, so the shared tile readers cannot
+// see them. Drop their status immediately if the session has ended.
+async function fetchPlannedData(url, signal) {
+    const session = plannedMeshSession;
+    const untrack = registerBackgroundActivityReader(() => session === plannedMeshSession
+        ? { kind: 'load', label: 'planned-buildings', fetching: 1 } : null);
+    try {
+        const response = await fetch(url, { credentials: 'omit', signal });
+        if (!response.ok) throw Error('Planned buildings HTTP ' + response.status);
+        return await response.json();
+    } finally {
+        untrack();
+    }
+}
+
 // The world's planned buildings around the session start (core/planned-buildings.js), ingested
 // like a building proposal. Never rejects: a provider that cannot answer costs these buildings,
 // never the session's proposals or the city.
 async function loadPlannedBuildings(url) {
     try {
-        const r = await fetch(url, { credentials: 'omit' });
-        if (!r.ok) {
-            console.error(`[${new Date().toISOString()}] [proposals] planned buildings: HTTP ${r.status}`);
-            return;
-        }
-        const proposal = plannedBuildingsProposal(await r.json(), { apiBaseUrl: getWorldProvider()?.apiBaseUrl });
+        const proposal = plannedBuildingsProposal(await fetchPlannedData(url), { apiBaseUrl: getWorldProvider()?.apiBaseUrl });
         if (proposal) ingestBuildings(proposal);
     } catch (err) {
         console.error(`[${new Date().toISOString()}] [proposals] planned buildings failed`, err);
@@ -1142,12 +1153,7 @@ async function loadPlannedBuildings(url) {
 // a multi-megabyte model. Resolves to drawable features, or null after saying why.
 async function loadPlannedMesh(url) {
     try {
-        const r = await fetch(url, { credentials: 'omit' });
-        if (!r.ok) {
-            console.error(`[${new Date().toISOString()}] [proposals] planned building mesh: HTTP ${r.status} ${url}`);
-            return null;
-        }
-        const features = plannedMeshFeatures(await r.json(), url);
+        const features = plannedMeshFeatures(await fetchPlannedData(url), url);
         if (!features) console.error(`[${new Date().toISOString()}] [proposals] planned building mesh has no drawable parts: ${url}`);
         return features;
     } catch (err) {
@@ -3143,9 +3149,7 @@ function beginLivePlan(ctx) {
         async load(pose, signal) {
             const url = plannedBuildingsUrl(provider, pose?.lat ?? anchorLat, pose?.lon ?? anchorLon);
             if (!url) return null;
-            const response = await fetch(url, { credentials: 'omit', signal });
-            if (!response.ok) throw Error('Planned buildings HTTP ' + response.status);
-            return plannedBuildingsProposal(await response.json(), { apiBaseUrl: provider.apiBaseUrl });
+            return plannedBuildingsProposal(await fetchPlannedData(url, signal), { apiBaseUrl: provider.apiBaseUrl });
         },
         install(proposal) {
             ingestBuildings(proposal, true);

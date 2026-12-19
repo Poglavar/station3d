@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createProposalTerrainBacklog } from '../core/proposal-terrain.js';
 import { isLivePlanTile, isProposalBuildingTileKey } from '../core/proposal-building-features.js';
 import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
@@ -523,6 +524,8 @@ test('initial ground gates construction once, while later publications use retai
     let published = 0, builds = 0;
     const context = vm.createContext({
         initialBuildingGroundCoordinator: { snapshot: () => ({ published }) },
+        deferredProposals: createProposalTerrainBacklog(),
+        buildingTerrainEvidenceState: () => assert.fail('no proposals pending'),
         buildingVisibilityBounds: () => null, buildingNowMs: () => 0,
         withTileBuildingSource: (_source, fn) => fn(),
         buildingFeatureNeedsTerrainEvidence: () => false,

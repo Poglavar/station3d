@@ -76,6 +76,58 @@
     -webkit-touch-callout: none;
     cursor: pointer;
 }
+.station-3d-world-status {
+    width: 30px;
+    height: 36px;
+    flex: none;
+    padding: 0;
+    margin: 0 -4px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    cursor: pointer;
+}
+.station-3d-world-status::before {
+    content: "";
+    display: block;
+    margin: auto;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--status-color);
+    box-shadow: 0 0 6px var(--status-color);
+}
+.station-3d-world-status:is(:hover, [aria-expanded=true]) { background: #253448; }
+.station-3d-world-status:focus-visible { outline: 2px solid #93c5fd; }
+.s3d-world-details {
+    position: fixed;
+    inset: var(--anchor-y) auto auto clamp(8px, calc(var(--anchor-x) - 48px), calc(100vw - 324px));
+    width: min(316px, calc(100vw - 16px));
+    max-height: min(340px, calc(100dvh - var(--anchor-y) - 12px));
+    box-sizing: border-box;
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 0 14px 10px;
+    border: 1px solid #3b4b60;
+    background: #111d2e;
+    color: #f1f5f9;
+    border-radius: 14px;
+    box-shadow: 0 10px 28px #02061766;
+    font: 500 14px/1.35 system-ui, sans-serif;
+}
+.s3d-world-details strong {
+    display: block;
+    padding: 12px 0;
+    position: sticky;
+    top: 0;
+    background: inherit;
+    border-bottom: 1px solid #324056;
+}
+.s3d-world-details ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.s3d-world-details li { display: grid; align-items: center; grid-template-columns: 1fr auto minmax(4ch, max-content); gap: 8px; padding: 5px 0; }
+.s3d-world-details small { color: #b6c8de; font-size: 12px; }
+.s3d-world-details b { font-variant-numeric: tabular-nums; justify-self: end; }
 .station-3d-header-sound {
     width: 30px;
     height: 30px;
@@ -178,6 +230,24 @@
 }
 .s3d-options-title { padding-left: 8px; font-size: 18px; }
 .s3d-options-title button { width: 44px; font-size: 26px; }
+.s3d-options-title [data-dismiss] { margin-left: auto; }
+.station-3d-options .s3d-about-button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-inline: 10px;
+    font-size: 14px;
+}
+.s3d-about-button span:first-child { width: 18px; font-size: 19px; }
+.s3d-about { padding: 2px 8px; line-height: 1.45; font-size: 14px; }
+.s3d-about p { margin: 4px 0 16px; color: #d3deeb; }
+.s3d-about h4 { margin: 12px 0 4px; font-size: 14px; }
+.s3d-about ul { list-style: none; padding: 0; margin: 0; }
+.s3d-about li { padding: 6px 0; overflow-wrap: anywhere; }
+.s3d-about a { color: #8ed3ff; text-decoration: underline; text-underline-offset: 3px; }
+/* Explorers credit live weather in About. Other hosts retain the in-view link. */
+.with-explorer-options ~ .station-3d-container .station-3d-weather-attribution { display: none; }
 .station-3d-options .s3d-options-plan { width: 100%; text-align: left; padding: 12px; background: #1d2c41; }
 .s3d-options-plan small { display: block; margin-top: 3px; color: #b6c8de; font-size: 12px; }
 .s3d-options-plan i { width: 40px; padding: 3px; border-radius: 20px; background: #53647b; flex: none; }

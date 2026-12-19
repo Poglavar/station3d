@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as groundReadEvidence from '../core/ground-read-evidence.js';
+import { getBackgroundActivitySnapshot, registerBackgroundActivityReader } from '../core/background-activity.js';
 import { retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
 
 const source = readFileSync(new URL('../world/proposals.js', import.meta.url), 'utf8');
@@ -17,6 +18,25 @@ function fixture() {
     vm.runInContext((declarations + helpers).replace(/^export /gm, ''), runtime);
     return runtime;
 }
+
+test('proposal downloads report activity through decoding and release it on exit or error', async () => {
+    const start = source.indexOf('async function fetchPlannedData(');
+    const runtime = vm.createContext({ plannedMeshSession: 1, registerBackgroundActivityReader });
+    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), runtime);
+    const activity = () => getBackgroundActivitySnapshot().find(e => e.label === 'planned-buildings');
+    const body = Promise.withResolvers();
+    runtime.fetch = () => ({ ok: true, json: () => body.promise });
+    const request = runtime.fetchPlannedData('model');
+    await Promise.resolve();
+    assert.equal(activity().fetching, 1);
+    runtime.plannedMeshSession++;
+    assert.equal(activity(), undefined);
+    body.resolve('decoded');
+    assert.equal(await request, 'decoded');
+    runtime.fetch = () => ({ ok: false, status: 503 });
+    await assert.rejects(runtime.fetchPlannedData('plan'), /503/);
+    assert.equal(activity(), undefined);
+});
 
 test('a live comparison replaces building plots without invalidating the road mask', () => {
     const f = fixture();

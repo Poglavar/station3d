@@ -7,6 +7,19 @@ import {
     registerBackgroundActivityReader,
 } from '../core/background-activity.js';
 
+test('work with only stage counters and dependency waits reach both status views', () => {
+    const dispose = [
+        registerBackgroundActivityReader(() => ({ label: 'staging', building: 2 })),
+        registerBackgroundActivityReader(() => ({ label: 'network', fetching: 1 })),
+        registerBackgroundActivityReader(() => ({ label: 'ground', pending: 1, stalled: 'terrain' })),
+    ];
+    try {
+        const entries = getBackgroundActivitySnapshot();
+        assert.equal(entries.length, 3);
+        assert.equal(entries.find(entry => entry.label === 'ground').stalled, 'terrain');
+    } finally { dispose.forEach(fn => fn()); }
+});
+
 test('aggregates active work by kind and label and omits completed work', () => {
     const unregisterA = registerBackgroundActivityReader(() => ({
         kind: 'build',

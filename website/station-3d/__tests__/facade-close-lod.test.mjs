@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ShaderLib } from 'three';
-import { facadeRectPainter, sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
+import { facadeRectPainter, prepareFacadeOverlay, sampleCloseFacade, trimNearbyFacadeFringe } from '../world/facade-sampling.js';
 
 import {
     CLOSE_FACADE_MAX_OWNERS,
@@ -131,6 +131,11 @@ test('adjacent frame, glass and lighting rectangles meet on a texel boundary at 
 });
 
 test('the installed standard shader samples aligned close colour and night masks while retaining alpha tests', () => {
+    const glass = { ...ShaderLib.standard };
+    prepareFacadeOverlay(glass, true);
+    assert.match(glass.fragmentShader, /textureGrad\(map, facadeUv/);
+    assert.match(glass.fragmentShader, /textureGrad\(emissiveMap, facadeUv/);
+    assert.match(glass.fragmentShader, /occupancy = uRooms.y/);
     const close = { ...ShaderLib.standard };
     sampleCloseFacade(close);
     assert.match(close.fragmentShader, /textureGrad\(map, facadeUv, facadeDx, facadeDy\)/);

@@ -4,11 +4,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    getFacadeHeadHeight,
     buildLogicalFacadeSurfaces,
     buildLogicalFacadeSurfacesCooperative,
     prepareFacadeCoverageIndexCooperative,
     rectangleFullyCoveredBySurface,
 } from '../world/facade-surfaces.js';
+
+test('a wide upper block keeps its storeys above stepped, sloping wings', () => {
+    function head(points) {
+        const triangles = [];
+        for (let i = 1; i < points.length; i++) {
+            const [u, v] = points[i - 1];
+            const [x, y] = points[i];
+            if (x === u) continue;
+            const a = { u, v: 0 }, b = { u: x, v: 0 }, c = { u: x, v: y }, d = { u, v };
+            triangles.push([a, b, c], [a, c, d]);
+        }
+        return getFacadeHeadHeight({ triangles, minU: 0, maxU: points.at(-1)[0],
+            maxV: Math.max(...points.map(p => p[1])) });
+    }
+    assert.equal(head([[0, 2.5], [16, 21], [16, 41], [96, 41], [96, 29], [132, 21]]), 41);
+    // A pitch and a gable still stop the grid at their eaves.
+    assert.ok(head([[0, 5], [12, 14]]) < 5.1);
+    assert.ok(head([[0, 8], [5, 14], [10, 8]]) < 8.1);
+});
 
 // A vertical wall strip x∈[x0,x1], height 10, at z = slope·x + offset,
 // as two triangles.

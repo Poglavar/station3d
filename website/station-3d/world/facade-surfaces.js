@@ -578,10 +578,20 @@ export function getFacadeHeadHeight(surface) {
     // Both drop the head, so height alone cannot tell them apart.
     const du = (surface.maxU - surface.minU) / (profile.length - 1);
     let levelRuns = 0;
+    let largestRise = 0;
     for (let i = 1; i < profile.length; i++) {
-        if (Math.abs(profile[i] - profile[i - 1]) <= HEAD_LEVEL_SLOPE * du) levelRuns++;
+        const rise = Math.abs(profile[i] - profile[i - 1]);
+        if (rise <= HEAD_LEVEL_SLOPE * du) levelRuns++;
+        largestRise = Math.max(largestRise, rise);
     }
     if (levelRuns >= (profile.length - 1) * HEAD_STEP_LEVEL_FRACTION) return headMax;
+    // A broad flat block can share its plane with sloping lower wings.
+    // The abrupt riser beside the plateau is a step, not a roof pitch.
+    // Using the lowest wing here can clip an entire tower at lobby height.
+    if (largestRise > du * 2
+        && profile.filter(h => headMax - h <= HEAD_LEVEL_TOLERANCE_M).length >= profile.length / 2) {
+        return headMax;
+    }
     return headMin;
 }
 

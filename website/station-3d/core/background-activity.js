@@ -54,6 +54,7 @@ export function getBackgroundActivitySnapshot({ includeIdle = false } = {}) {
             previous[field] = (previous[field] || 0)
                 + Math.max(0, Number(entry[field]) || 0);
         }
+        if (entry.stalled) previous.stalled = entry.stalled;
         if (entry?.oldestVisibleWaitMs != null) {
             previous.oldestVisibleWaitMs = Math.max(
                 previous.oldestVisibleWaitMs || 0,
@@ -65,6 +66,8 @@ export function getBackgroundActivitySnapshot({ includeIdle = false } = {}) {
     return [...aggregated.values()]
         .filter(entry => (
             entry.pending > 0
+            || entry.fetching > 0
+            || entry.building > 0
             || entry.retrying > 0
             || entry.fetchFailed > 0
             || entry.buildFailed > 0

@@ -7,6 +7,18 @@ function optionalString(value) {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+function projectLinks(entries = []) {
+    if (!Array.isArray(entries)) throw new TypeError('Explorer projects must be an array');
+    return Object.freeze(entries.map(entry => {
+        const name = optionalString(entry?.name);
+        const url = new URL(entry?.url);
+        if (!name || !['https:', 'http:'].includes(url.protocol)) {
+            throw new TypeError('Explorer projects require a name and an HTTP(S) URL');
+        }
+        return Object.freeze({ name, url: url.href });
+    }));
+}
+
 function loadingScreenConfiguration(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const loadingScreen = Object.freeze({
@@ -27,6 +39,7 @@ export function configureSessionHost(options = {}) {
         ...(typeof options.explorerControls?.onChange === 'function' ? {
             explorerControls: Object.freeze({
                 plannedBuildingsLabel: optionalString(options.explorerControls.plannedBuildingsLabel),
+                projects: projectLinks(options.explorerControls.projects),
                 onChange: options.explorerControls.onChange,
             }),
         } : {}),

@@ -457,6 +457,7 @@
     "__tests__/proposal-mask-snapshot.test.mjs",
     "__tests__/proposal-road-formation.test.mjs",
     "__tests__/proposal-road-surface.test.mjs",
+    "__tests__/proposal-terrain.test.mjs",
     "__tests__/proposal-track-impact.test.mjs",
     "__tests__/proposal-track.test.mjs",
     "__tests__/published-ground-read.test.mjs",

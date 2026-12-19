@@ -91,6 +91,7 @@ and the world uses building meshes. The label is optional.
 ```js
 explorerControls: {
   plannedBuildingsLabel: 'Planned buildings',
+  projects: [{ name: 'Transit explorer', url: 'https://example.org/transit/' }],
   onChange({ url }) {
     const next = new URL(url)
     if (next.origin !== location.origin) return
@@ -98,6 +99,16 @@ explorerControls: {
   }
 }
 ```
+
+The optional `projects` array supplies named absolute HTTP(S) links for
+More → About the simulator. The engine includes provider attributions
+and licence links from `configureWorld()` and credits Open-Meteo there.
+Hosts without the More menu retain the live-weather link in the scene.
+
+The header status light opens a live breakdown of downloads, queued work,
+construction and retries. Green gives a short summary of tiles and layers.
+Planned outlines beyond the available terrain await a matching terrain
+publication outside the active queue. Moving into range resumes placement.
 
 The example assumes the host can restore a free roam session from a camera
 share URL. The slider changes the sky in place. On release the callback

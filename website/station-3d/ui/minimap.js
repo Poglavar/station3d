@@ -11,7 +11,7 @@
 // panel's size instead of the whole viewport.
 
 import { containerEl, titleEl } from './modal.js';
-import { getWorldStatusDotEl } from './world-status-dot.js';
+import { getWorldStatusDotEl, stopWorldStatusDot } from './world-status-dot.js';
 import { getSoundToggleEl, setSoundToggleVisible } from './sound-toggle.js';
 import { getRadioToggleEl, setRadioToggleVisible } from './radio.js';
 import { finiteOrNull, geoToLocal } from '../core/math.js';
@@ -804,7 +804,10 @@ export function updateMinimap(pose, viewHeadingDeg = pose?.headingDeg) {
 export function showMinimap() {
     ensureMinimap();
     if (wrapEl) wrapEl.style.display = 'flex';
-    if (toggleBtn) toggleBtn.style.display = 'inline-flex';
+    if (toggleBtn) {
+        toggleBtn.style.display = 'inline-flex';
+        getWorldStatusDotEl();
+    }
     guideVisible = !!session?.guideTarget;
     applyGuideVisibility();
     setSoundToggleVisible(true);
@@ -815,6 +818,7 @@ export function showMinimap() {
 export function hideMinimap() {
     if (wrapEl) wrapEl.style.display = 'none';
     if (toggleBtn) toggleBtn.style.display = 'none';
+    stopWorldStatusDot();
     guideVisible = false;
     applyGuideVisibility();
     setSoundToggleVisible(false);

@@ -1,5 +1,28 @@
+import { getWorldAttributions } from '../core/api.js';
+import { getSessionHost } from '../core/session-host.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { clockLabel } from '../core/time-of-day.js';
+
+function creditList(list, entries) {
+    function appendText(parent, name, url) {
+        if (!url) return parent.append(name);
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = name;
+        parent.append(link);
+    }
+    for (const entry of entries) {
+        const item = document.createElement('li');
+        appendText(item, entry.name, entry.url);
+        if (entry.license) {
+            item.append(' · ');
+            appendText(item, entry.license, entry.licenseUrl);
+        }
+        list.append(item);
+    }
+}
 
 // Move the original controls so shortcuts, capabilities, mute and share
 // feedback still have one owner. Restore them on exit, including a switch
@@ -17,7 +40,11 @@ export function mountExplorerControls(close, actions, view) {
     panel.className = 'station-3d-options';
     trigger.setAttribute('aria-controls', panel.id);
     panel.innerHTML = `
-      <div class="s3d-options-title"><strong></strong><button type="button" data-dismiss>×</button></div>
+      <div class="s3d-options-title">
+        <button type="button" data-back hidden>‹</button><strong></strong>
+        <button type="button" data-dismiss>×</button>
+      </div>
+      <div data-settings>
       <button type="button" role="switch" class="s3d-options-plan">
         <span><b></b><small></small></span><i aria-hidden="true"></i>
       </button>
@@ -26,13 +53,26 @@ export function mountExplorerControls(close, actions, view) {
         <input id="station3DHour" type="range" min="0" max="1439" step="1">
         <div aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
       </div>
-      <div class="s3d-options-actions"></div>`;
+      <div class="s3d-options-actions"></div>
+      <button class="s3d-about-button" type="button"><span aria-hidden="true">ⓘ</span><span></span></button>
+      </div>
+      <section class="s3d-about" hidden>
+        <p></p>
+        <div data-projects><h4></h4><ul></ul></div>
+        <h4 data-sources></h4><ul data-credits></ul>
+      </section>`;
     const get = selector => panel.querySelector(selector);
     const plan = get('[role=switch]');
     const range = get('input');
     const live = get('[data-live]');
     const dismiss = get('[data-dismiss]');
     const list = get('.s3d-options-actions');
+    const about = get('.s3d-about');
+    const info = get('.s3d-about-button');
+    const back = get('[data-back]');
+    const projects = getSessionHost().explorerControls.projects;
+    get('[data-projects]').hidden = !projects.length;
+    creditList(get('[data-projects] ul'), projects);
     const previous = [];
     for (const action of actions) {
         if (!action) continue;
@@ -42,15 +82,38 @@ export function mountExplorerControls(close, actions, view) {
         list.append(action);
     }
     function translate() {
-        trigger.title = get('strong').textContent = t('more.title');
+        trigger.title = t('more.title');
         trigger.setAttribute('aria-label', trigger.title);
-        panel.setAttribute('aria-label', trigger.title);
+        reflectHeading();
+        info.lastElementChild.textContent = t('more.about');
+        back.setAttribute('aria-label', t('about.back'));
+        get('.s3d-about p').textContent = t('about.body');
+        get('[data-projects] h4').textContent = t('about.projects');
+        get('[data-sources]').textContent = t('about.sources');
+        const sources = get('[data-credits]');
+        sources.replaceChildren();
+        creditList(sources, [...getWorldAttributions(),
+            { name: 'Open-Meteo · ' + t('about.weather'), url: 'https://open-meteo.com/' }]);
         dismiss.setAttribute('aria-label', t('more.close'));
         get('b').textContent = view.plannedBuildingsLabel || t('more.plans');
         reflectPlan();
         get('label').textContent = t('more.time');
         live.textContent = t('more.now');
     }
+    function reflectHeading() {
+        const title = t(about.hidden ? 'more.title' : 'more.about');
+        get('strong').textContent = title;
+        panel.setAttribute('aria-label', title);
+    }
+    function showAbout(visible) {
+        about.hidden = back.hidden = !visible;
+        get('[data-settings]').hidden = visible;
+        panel.scrollTop = 0;
+        reflectHeading();
+        if (panel.open) (visible ? back : info).focus();
+    }
+    info.addEventListener('click', () => showAbout(true));
+    back.addEventListener('click', () => showAbout(false));
     let planned = view.planned;
     let loading = false;
     function reflectPlan() {
@@ -85,6 +148,7 @@ export function mountExplorerControls(close, actions, view) {
     trigger.addEventListener('click', () => {
         if (document.pointerLockElement) document.exitPointerLock();
         reflectClock();
+        showAbout(false);
         panel.showModal();
         trigger.setAttribute('aria-expanded', 'true');
     });
@@ -110,7 +174,8 @@ export function mountExplorerControls(close, actions, view) {
         },
         escape() {
             if (!panel.open) return false;
-            hide();
+            if (!about.hidden) showAbout(false);
+            else hide();
             return true;
         },
         dispose() {

@@ -3,7 +3,42 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeWorldStatus, worldStatusLabel, WORLD_STATUS_COLORS } from '../core/world-status.js';
+import { computeWorldStatus, worldStatusLabel, worldStatusDetails, WORLD_STATUS_COLORS } from '../core/world-status.js';
+
+test('stream totals count each tile once and explain its current stage', () => {
+    const entries = [
+        { kind: 'stream', label: 'buildings', pending: 9, fetching: 3, building: 1 },
+        { kind: 'build', label: 'buildings', pending: 2 },
+        { kind: 'build', label: 'road-formations', pending: 1, stalled: 'dependency' },
+        { kind: 'stream', label: 'terrain', retrying: 1, fetchFailed: 1 },
+    ];
+    const status = computeWorldStatus(entries);
+    assert.equal(status.pending, 12);
+    assert.deepEqual(worldStatusDetails(entries, status), [
+        { group: 'buildings', stage: 'fetching', count: 3 },
+        { group: 'buildings', stage: 'building', count: 3 },
+        { group: 'buildings', stage: 'queued', count: 5 },
+        { group: 'roads', stage: 'waiting', count: 1 },
+        { group: 'terrain', stage: 'retrying', count: 1 },
+    ]);
+});
+
+test('ready summary counts loaded tiles and layers, failed summary names the missing group', () => {
+    const entries = [
+        { kind: 'stream', label: 'buildings', loaded: 4 },
+        { kind: 'stream', label: 'roads', loaded: 6 },
+        { kind: 'layer', label: 'startup', loaded: 8 },
+        { kind: 'build', label: 'decor', jobs: 12 },
+    ];
+    assert.deepEqual(worldStatusDetails(entries, computeWorldStatus(entries)), [
+        { group: 'tiles', stage: 'loaded', count: 10 },
+        { group: 'layers', stage: 'loaded', count: 8 },
+    ]);
+    entries.push({ kind: 'build', label: 'facade-atlas-upload', buildFailed: 2 });
+    assert.deepEqual(worldStatusDetails(entries, computeWorldStatus(entries)), [
+        { group: 'facades', stage: 'failed', count: 2 },
+    ]);
+});
 
 test('nothing outstanding is ready', () => {
     assert.equal(computeWorldStatus([]).state, 'ready');

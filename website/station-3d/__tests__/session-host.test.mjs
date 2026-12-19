@@ -17,6 +17,18 @@ test('only an explorer with a routing callback gets view controls', () => {
     configureSessionHost({});
 });
 
+test('About links must be named HTTP links and cannot change after configuration', () => {
+    const projects = [{ name: ' Sample ', url: 'https://example.org' }];
+    const set = projects => configureSessionHost({ explorerControls: { onChange() {}, projects } });
+    const saved = set(projects).explorerControls.projects;
+    projects[0].name = 'Different';
+    assert.deepEqual(saved, [{ name: 'Sample', url: 'https://example.org/' }]);
+    assert.ok(Object.isFrozen(saved[0]) && Object.isFrozen(saved));
+    assert.throws(() => set([{ name: 'Malformed', url: 'javascript:alert(1)' }]), /HTTP/);
+    assert.throws(() => set([{ url: 'https://example.org' }]), /name/);
+    configureSessionHost({});
+});
+
 test('host configuration is immutable and preserves only supported callbacks', () => {
     const onExit = () => {};
     const host = configureSessionHost({

@@ -1,78 +1,106 @@
-// Small status light in the cab/walk header, right of the 🗺️ button: amber while the objects
-// the 3D world is built from are still being fetched or built, green once that work has caught
-// up, red if something never arrived. It is the one-glyph version of the FPS overlay's
-// "background" block, so you can tell a half-built world from a finished one without opening
-// the dev overlay.
-//
-// Sampled from the frame loop rather than a timer, but only ~4x a second: aggregating every
-// registered reader on every frame would be pure overhead for a dot that cannot change that fast.
-
+// Reuse the background readers of the performance overlay. Only build
+// detail rows and request idle counters while the popover is visible.
 import { getBackgroundActivitySnapshot } from '../core/background-activity.js';
 import { t } from '../core/i18n.js';
-import { computeWorldStatus, worldStatusLabel, WORLD_STATUS_COLORS } from '../core/world-status.js';
+import { computeWorldStatus, worldStatusLabel, worldStatusDetails, WORLD_STATUS_COLORS } from '../core/world-status.js';
 import { onBeforeRender } from '../scene/animate.js';
 
 const SAMPLE_INTERVAL_MS = 250;
-
-let dotEl = null;
-let unregisterHook = null;
+let dotEl, panel, unregisterHook;
 let lastSampleMs = 0;
-let lastState = null;
+let expanded = false;
 
-function applyStatus(status) {
-    if (!dotEl) return;
-    if (status.state !== lastState) {
-        lastState = status.state;
-        dotEl.style.background = WORLD_STATUS_COLORS[status.state] || WORLD_STATUS_COLORS.loading;
-        // A faint halo in the same colour so the state reads at a glance against the sky.
-        dotEl.style.boxShadow = `0 0 6px ${WORLD_STATUS_COLORS[status.state]}`;
-    }
-    dotEl.title = worldStatusLabel(status, t);
+function positionPanel() {
+    const rect = dotEl.getBoundingClientRect();
+    panel.style.setProperty('--anchor-x', (rect.left + rect.width / 2) + 'px');
+    panel.style.setProperty('--anchor-y', (rect.bottom + 8) + 'px');
 }
 
-function sample(nowMs) {
-    const now = Number.isFinite(nowMs) ? nowMs : performance.now();
+function sample() {
+    const now = performance.now();
     if (now - lastSampleMs < SAMPLE_INTERVAL_MS) return;
     lastSampleMs = now;
     refreshWorldStatusDot();
 }
 
-// Read the counters and repaint the dot now, skipping the sampling interval. The frame hook
-// throttles to this; exported so the state can be driven and observed without a running loop.
 export function refreshWorldStatusDot() {
-    const status = computeWorldStatus(getBackgroundActivitySnapshot());
-    applyStatus(status);
+    const entries = getBackgroundActivitySnapshot({ includeIdle: expanded });
+    const status = computeWorldStatus(entries);
+    if (!dotEl) return status;
+    if (dotEl.dataset.state !== status.state) {
+        dotEl.dataset.state = status.state;
+        dotEl.style.setProperty('--status-color', WORLD_STATUS_COLORS[status.state]);
+    }
+    const label = worldStatusLabel(status, t);
+    if (dotEl.title !== label) {
+        dotEl.title = label;
+        dotEl.setAttribute('aria-label', label);
+    }
+    if (!expanded) return status;
+    const heading = t('status.heading.' + status.state);
+    const title = panel.querySelector('strong');
+    if (title.textContent !== heading) title.textContent = heading;
+    const list = panel.querySelector('ul');
+    const rows = worldStatusDetails(entries, status);
+    // Keep the list and scroll position stable while the counts change.
+    rows.forEach(({ group, stage, count }, i) => {
+        let line = list.children[i];
+        if (!line) {
+            line = document.createElement('li');
+            line.innerHTML = '<span></span><small></small><b></b>';
+            list.append(line);
+        }
+        const text = [t('status.group.' + group), t('status.stage.' + stage), String(count)];
+        text.forEach((value, j) => {
+            if (line.children[j].textContent !== value) line.children[j].textContent = value;
+        });
+    });
+    while (list.children.length > rows.length) list.lastChild.remove();
     return status;
 }
 
-// Creates the element on first call and starts sampling. Returns the element so the caller can
-// place it; it is a singleton, so repeated calls hand back the same dot.
-export function getWorldStatusDotEl() {
-    if (dotEl) return dotEl;
-
-    dotEl = document.createElement('span');
+function createStatusControl() {
+    dotEl = document.createElement('button');
+    dotEl.type = 'button';
     dotEl.className = 'station-3d-world-status';
-    dotEl.style.cssText = [
-        'width:10px',
-        'height:10px',
-        'flex:0 0 10px',
-        'margin:0 0 0 6px',
-        'border-radius:50%',
-        'display:inline-block',
-        'pointer-events:auto',
-        'border:1px solid rgba(0,0,0,0.35)',
-        `background:${WORLD_STATUS_COLORS.loading}`,
-    ].join(';');
-    // Placeholder until the first sample lands; the dot starts amber.
-    dotEl.title = worldStatusLabel({ state: 'loading', pending: 0, retrying: 0, failed: 0 }, t);
+    panel = document.createElement('div');
+    panel.className = 's3d-world-details';
+    panel.id = 'station3DWorldDetails';
+    panel.popover = 'auto';
+    panel.setAttribute('role', 'region');
+    panel.setAttribute('aria-labelledby', 'station3DWorldHeading');
+    panel.innerHTML = '<strong id="station3DWorldHeading" aria-live="polite"></strong><ul></ul>';
+    dotEl.setAttribute('aria-controls', panel.id);
+    dotEl.setAttribute('aria-expanded', 'false');
+    dotEl.popoverTargetElement = panel;
+    panel.addEventListener('beforetoggle', event => {
+        expanded = event.newState === 'open';
+        dotEl.setAttribute('aria-expanded', String(expanded));
+        if (expanded) {
+            positionPanel();
+            window.addEventListener('resize', positionPanel);
+            refreshWorldStatusDot();
+        } else {
+            window.removeEventListener('resize', positionPanel);
+        }
+    });
+}
 
-    if (!unregisterHook) unregisterHook = onBeforeRender(sample);
+export function getWorldStatusDotEl() {
+    if (!dotEl) createStatusControl();
+    if (!panel.isConnected) document.getElementById('station3DModal').append(panel);
+    if (!unregisterHook) {
+        unregisterHook = onBeforeRender(sample);
+        refreshWorldStatusDot();
+    }
+    dotEl.hidden = false;
     return dotEl;
 }
 
 export function stopWorldStatusDot() {
-    if (unregisterHook) unregisterHook();
+    if (expanded) panel.hidePopover();
+    if (dotEl) dotEl.hidden = true;
+    unregisterHook?.();
     unregisterHook = null;
     lastSampleMs = 0;
-    lastState = null;
 }

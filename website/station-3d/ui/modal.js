@@ -268,6 +268,8 @@ export function ensureModalDom(onClose, options = {}) {
         });
         document.addEventListener('keydown', (e) => {
             if (e.key !== 'Escape' || modalEl.classList.contains('hidden')) return;
+            // The browser dismisses the status popover on Escape.
+            if (modalEl.querySelector('.station-3d-world-status[aria-expanded="true"]')) return;
             if (explorerControls?.escape()) {
                 e.preventDefault();
                 e.stopImmediatePropagation();

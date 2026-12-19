@@ -22,6 +22,7 @@ import { applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLe
 import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { appendArrayValues } from '../core/array-append.js';
+import { createProposalTerrainBacklog } from '../core/proposal-terrain.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import {
     DEG_TO_RAD, geoToLocal,
@@ -530,6 +531,7 @@ let staticBuildJob = null;
 // publication step, the whole detached task restarts on the new mask.
 let contactAoMaskRevision = 0;
 const tileBuildJobs = new Map();
+const deferredProposals = createProposalTerrainBacklog();
 const buildingGroundDependencies = createBuildingGroundDependencyCache();
 let terrainBuildingRebuildCheck = null;
 let reservedBuildingIds = new Map();
@@ -9216,6 +9218,14 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                         done = true;
                         return 'done';
                     }
+                    // Unlike streamed city tiles, synthetic proposal tiles span
+                    // the entire plan, including ground we have not requested.
+                    if (feature.properties?.__proposalBuilding && terrainReference?.onChange) {
+                        deferredProposals.hold(tileKey, feature, visibilityBounds);
+                        lastPhase = 'outside-active-terrain';
+                        done = true;
+                        return 'done';
+                    }
                     // Named, and ranked behind runnable siblings until the
                     // evidence lands (see buildingWorkItemPriority).
                     lastPhase = 'terrain-evidence-wait';
@@ -10557,7 +10567,10 @@ export const buildingsLayer = {
         buildingAggregatePublicationGeneration = 0;
         terrainChangeSubscription?.();
         terrainChangeSubscription = terrainReference?.onChange?.(
-            (_revision, change) => queueTerrainBuildingRebuild(change),
+            (_revision, change) => {
+                deferredProposals.publish(change);
+                queueTerrainBuildingRebuild(change);
+            },
         ) || null;
         lastFormationPublicationRevision = terrainReference?.roadFormation?.surfaceGeometryRevision ?? null;
         formationWaitPublishedRevision = null;
@@ -10606,6 +10619,12 @@ export const buildingsLayer = {
         // keeps the retained-generation/revalidation policy above.
         if (initialBuildingGroundCoordinator?.snapshot().published > 0) {
             initialBuildingGroundCoordinator = null;
+        }
+        if (!initialBuildingGroundCoordinator) {
+            const ready = deferredProposals.nextBatch(buildingTerrainEvidenceState);
+            if (ready) enqueueProposalBuildingTiles(ready).catch(error => {
+                console.error('[buildings] delayed proposal failed', error);
+            });
         }
         // A formation publication is not a terrain revision, yet it moves the
         // ground beside a facade that built on the previous generation after
@@ -10729,6 +10748,7 @@ export const buildingsLayer = {
             streetFacingFetchController = null;
         }
         buildQueue.clear();
+        deferredProposals.clear();
         tileBuildJobs.clear();
         clearTileVisualReplacements();
         streamedBuildingTiles.clear();
