@@ -45,6 +45,7 @@ function fixture() {
         cancelTileBuildJob: noop, buildingGroundDependencies: new Map(), terrainBuildingRebuildCheck: null,
         terrainBuildingRebuildQueue: [{ tileKey: 'old' }, { tileKey: 'other' }], streamedBuildingTiles: new Map(),
         tileVisualReplacements: new Map(), releaseTileReplacementResources: noop,
+        livePlotOwner: null, livePlotRestores: new WeakMap(),
         aggregateGate: { forget: noop }, dropOvertureTileState: noop,
         releaseTileBuildingRecords: () => new Set(), setDetailedTile: noop,
         cancelStaticBuildJob: noop, cancelAllTileBuildJobs: noop, clearTileVisualReplacements: noop,
@@ -53,7 +54,7 @@ function fixture() {
         resetBuildingBuildPhaseStats: noop, resetDetailed: noop,
     });
     for (const name of ['disposeBuildingGeometry', 'clearBuildings', 'removeTile', 'queueReleasedBuildingClaims',
-        'finishTileVisualReplacement', 'pruneBuildingsByMask']) {
+        'finishTileVisualReplacement', 'syncLivePlotMesh', 'pruneBuildingsByMask']) {
         const start = source.indexOf(`function ${name}(`);
         assert.ok(start >= 0, `Missing production function ${name}`);
         vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
@@ -92,6 +93,25 @@ for (const operation of ['close', 'evict', 'replace', 'mask']) {
         } finally { f.cleanup(); }
     });
 }
+
+test('a tile replacement reapplies an active plan mask and restores the new mesh when disabled', () => {
+    const f = fixture();
+    try {
+        f.retained.userData.objectId = 'shelter';
+        f.retained.visible = false;
+        f.context.livePlotOwner = { objectIds: new Set(['shelter']) };
+        f.context.tileVisualReplacements.set('old', {
+            retainedChildren: new Set([f.removed]), newChildVisibility: new Map([[f.retained, true]]),
+        });
+        f.context.finishTileVisualReplacement('old');
+        assert.equal(f.retained.visible, false);
+        assert.equal(f.context.buildingsGroup.children.includes(f.retained), true);
+        f.context.livePlotOwner = null;
+        f.context.syncLivePlotMesh(f.retained);
+        assert.equal(f.retained.visible, true);
+        assert.ok([...f.otherGeometries.values()].every(count => count === 0));
+    } finally { f.cleanup(); }
+});
 
 test('building geometry retirement preserves registered geometry owned outside the removed tree', () => {
     const f = fixture();
