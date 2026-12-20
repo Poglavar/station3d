@@ -50,11 +50,12 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.4.2** lets walkers enter planned buildings drawn from outlines
-> and keeps late floor plans from replacing another session’s interior.
-> It also fixes cleanup after a failed world load or radio playback error
-> and tightens ground and water geometry checks. Install the exact Git tag below or
-> build a tarball from that tag. The package is unavailable on the npm registry.
+> **Station3D v1.5.0** streams buildings progressively, reuses verified geometry
+> on return visits and reduces drawing work for hidden surfaces and shadows.
+> Free roam adds spatial street audio, live loading details and an optional
+> menu for changing the time and showing planned buildings in place.
+> Install the exact Git tag below or build a tarball from that tag.
+> The package is unavailable on the npm registry.
 
 ## What the package includes
 
@@ -86,19 +87,19 @@ browser distribution before packing the Git dependency.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.4.2
+  git+https://github.com/Poglavar/station3d.git#v1.5.0
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.4.2
+# In Station3D at v1.5.0
 npm ci
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.4.2.tgz
+npm install --save-exact /absolute/path/to/station3d-1.5.0.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and

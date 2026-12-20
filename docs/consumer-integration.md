@@ -9,7 +9,7 @@ Install the exact release from Git with npm.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.4.2
+  git+https://github.com/Poglavar/station3d.git#v1.5.0
 ```
 
 The Git package runs `prepare` to generate its ignored `dist/` before npm packs
