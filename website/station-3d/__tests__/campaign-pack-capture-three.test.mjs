@@ -14,6 +14,7 @@ import { markInspectionLayer } from '../core/scene-inspection.js';
 import { validateRenderPacket } from '../core/render-packet.js';
 import { campaignPackRailFeatures } from '../core/campaign-pack.js';
 import { markSurfaceClaim } from '../core/surface-claim.js';
+import { packStatedFinish } from '../core/stated-finish.js';
 
 function triangleGeometry(y = 0) {
     const geometry = new THREE.BufferGeometry();
@@ -31,6 +32,57 @@ function triangleGeometry(y = 0) {
     geometry.setIndex([0, 1, 2]);
     return geometry;
 }
+
+test('a live model batch exports the original tints, optics and contiguous owner ranges', async () => {
+    const scene = new THREE.Scene();
+    const buildings = markInspectionLayer(new THREE.Group(), { id: 'buildings' });
+    const material = new THREE.MeshStandardMaterial({ metalness: 1, roughness: 1 });
+    material.userData.landmarkSurface = true;
+    const geometry = new THREE.BufferGeometry();
+    const paint = packStatedFinish(0x9b4832, 0.125, 0.8);
+    const zinc = packStatedFinish(0x6699aa, 0.73, 0.24);
+    const white = packStatedFinish(0xffffff, 0.125, 0.8);
+    const finishes = [paint, paint, zinc, white];
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(
+        finishes.flatMap((_, y) => [0, y, 0, 0, y, 1, 1, y, 0]), 3));
+    geometry.setAttribute('statedFinish', new THREE.Float32BufferAttribute(
+        finishes.flatMap(f => [...f, ...f, ...f]), 2));
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.userData.ownerRanges = [
+        { start: 0, count: 3, ownerObjectId: 'one' },
+        { start: 3, count: 9, entity: { key: 'two' } },
+    ];
+    buildings.add(mesh);
+    scene.add(buildings);
+    const captured = await captureCampaignPackScene({
+        scene, packId: 'paint', releaseId: 'painted', sourceRevision: 'test',
+        anchor: { lat: 45.8, lon: 15.9, sceneDatumAslM: 110, verticalDatum: 'EVRF2000' },
+        packAnchorLocal: { x: 0, z: 0 },
+        bounds: { west: 15.8, south: 45.7, east: 16, north: 45.9 },
+        playArea: { type: 'Polygon', coordinates: [] }, railFeatures: [], cryptoImpl: webcrypto,
+    });
+    const chunks = await Promise.all(captured.chunks.map(async entry => decodeCampaignPackChunk(
+        await decompressCampaignPackPayload(entry.payload, { encoding: entry.encoding }),
+    )));
+    const materials = Object.assign({}, ...chunks.map(chunk => chunk.materials));
+    const primitives = chunks.flatMap(chunk => chunk.packets).flatMap(packet => packet.primitives);
+    assert.equal(primitives.length, 2);
+    const [walls, roof] = primitives;
+    assert.deepEqual([...walls.indices], [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(walls.entityRanges.map(range => range.entityId), ['one', 'two', 'two']);
+    assert.deepEqual(roof.entityRanges.map(range => range.entityId), ['two']);
+    assert.equal(materials[walls.materialKey].roughness, 0.8);
+    assert.equal(materials[walls.materialKey].metalness, 0.125);
+    assert.equal(materials[roof.materialKey].roughness, 0.24);
+    assert.equal(materials[roof.materialKey].metalness, 0.73);
+    for (const [part, offset, hex] of [[walls, 0, paint[0]], [walls, 6, white[0]], [roof, 0, zinc[0]]]) {
+        assert.ok(materials[part.materialKey].vertexColors);
+        const colour = new THREE.Color().fromArray(part.colors, offset * 3);
+        assert.equal(colour.getHex(), hex);
+    }
+    assert.equal(material.roughness, 1);
+    assert.equal(material.metalness, 1);
+});
 
 test('campaign capture emits only stable layers in one fixed anchor frame', async () => {
     const scene = new THREE.Scene();

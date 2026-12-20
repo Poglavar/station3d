@@ -11,6 +11,12 @@ export function packStatedFinish(rgb, metalness, roughness) {
     return [rgb, r * 1024 + m];
 }
 
+// Campaign packets use the original material factors and linear vertex
+// colours. The packed pair is internal to the live renderer.
+export function statedFinishFactors(optics) {
+    return { roughness: (optics >>> 10) / 1000, metalness: (optics & 1023) / 1000 };
+}
+
 // Each triangle has one finish. Interpolating a packed value across a face
 // would scramble its low bits. Use the same sRGB conversion as Three and
 // unpack after the ordinary map chunks, before the glint filter and lighting.

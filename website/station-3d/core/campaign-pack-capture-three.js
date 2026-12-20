@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { carveTerrainPrimitive } from './campaign-pack-terrain-carve.js';
+import { statedFinishFactors } from './stated-finish.js';
 
 import {
     CAMPAIGN_PACK_CHUNK_CONTRACT,
@@ -382,8 +383,46 @@ function materialAt(object, index = 0) {
     return Array.isArray(object.material) ? object.material[index] : object.material;
 }
 
+// Stated batches have one finish per triangle and no shared vertices. Keep
+// tints as ordinary vertex colours, splitting only at optical differences
+// that the campaign packet stores on its material. Retain ownership across
+// runs, including adjacent owners with the very same finish.
+function statedMeshBuilders(object, layerId, finish) {
+    const { geometry, material } = object;
+    const ranges = object.userData.ownerRanges || [];
+    const variants = new Map(), tint = new THREE.Color();
+    const { start, count } = geometry.drawRange;
+    const end = Math.min(start + count, finish.count);
+    let owner = 0;
+    for (let i = start; i + 3 <= end;) {
+        while (owner < ranges.length && ranges[owner].start + ranges[owner].count <= i) owner++;
+        const range = ranges[owner];
+        const limit = range ? Math.min(end, range.start + range.count) : end;
+        const rgb = finish.getX(i), optics = finish.getY(i);
+        let next = i + 3;
+        while (next + 3 <= limit && finish.getX(next) === rgb && finish.getY(next) === optics) next += 3;
+        let builder = variants.get(optics);
+        if (!builder) {
+            builder = createPrimitiveBuilder({ material, layerId, object });
+            builder.statedOptics = optics;
+            variants.set(optics, builder);
+        }
+        appendGeometryRange(builder, geometry, object.matrixWorld, {
+            vertexStart: i, vertexCount: next - i, indexCount: next - i,
+            instanceColor: tint.setHex(rgb),
+            entity: range?.entity?.key ?? range?.ownerObjectId ?? entityId(object),
+        });
+        i = next;
+    }
+    return [...variants.values()];
+}
+
 function regularMeshBuilders(object, layerId) {
     const geometry = object.geometry;
+    const finish = geometry.getAttribute('statedFinish');
+    if (finish && object.material?.userData?.landmarkSurface && !geometry.getIndex() && !geometry.groups.length) {
+        return statedMeshBuilders(object, layerId, finish);
+    }
     const indexCount = geometry.getIndex()?.count || geometry.getAttribute('position')?.count || 0;
     const groups = geometry.groups?.length
         ? geometry.groups
@@ -492,7 +531,7 @@ async function finalizeBuilder(builder, {
         ? new Uint16Array(builder.indices)
         : new Uint32Array(builder.indices);
     const semantic = LAYER_SURFACE_CLASSES[builder.layerId] || builder.layerId;
-    const descriptorCacheKey = `${semantic}:${builder.hasColors ? 'colors' : 'plain'}:${builder.multiplyBlend ? 'multiply' : 'normal'}`;
+    const descriptorCacheKey = `${semantic}:${builder.hasColors ? 'colors' : 'plain'}:${builder.multiplyBlend ? 'multiply' : 'normal'}:${builder.statedOptics ?? ''}`;
     let descriptors = materialCache.get(builder.material);
     if (!descriptors) materialCache.set(builder.material, descriptors = new Map());
     let cachedDescriptor = descriptors.get(descriptorCacheKey);
@@ -501,10 +540,10 @@ async function finalizeBuilder(builder, {
             semantic,
             vertexColors: builder.hasColors,
             blending: builder.multiplyBlend ? 'multiply' : 'normal',
-        }).then(descriptor => ({
-            descriptor,
-            materialKey: `${descriptor.semantic}:${fingerprint(descriptor)}`,
-        }));
+        }).then(descriptor => {
+            if (builder.statedOptics != null) Object.assign(descriptor, statedFinishFactors(builder.statedOptics));
+            return { descriptor, materialKey: `${descriptor.semantic}:${fingerprint(descriptor)}` };
+        });
         descriptors.set(descriptorCacheKey, cachedDescriptor);
     }
     const { descriptor, materialKey } = await cachedDescriptor;
