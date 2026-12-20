@@ -107,7 +107,10 @@ export function createGroundPaintPagePainter({ renderer, patternLibrary = null }
     idleGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
     const mesh = new THREE.Mesh(idleGeometry, material); mesh.frustumCulled = false;
     const scene = new THREE.Scene(); scene.add(mesh);
-    const camera = new THREE.Camera();
+    // The paint shader writes clip coordinates directly. Three still updates
+    // the camera's projection on the first reversed-depth draw, even when
+    // the target has no depth attachment. A bare Camera cannot do that.
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     let active = null, closed = false, compile = null, contextEpoch = 0, compileCalls = 0;
     const resetContext = () => { contextEpoch++; compile = null; active?.dispose(); };
     renderer.domElement?.addEventListener('webglcontextlost', resetContext);

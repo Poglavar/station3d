@@ -107,7 +107,15 @@ test('page clears and draws use exact target texels across canvas resolution cha
         setScissorTest(on) { enabled = on; },
         setRenderTarget(t) { region = t?.scissor.toArray(); enabled = t?.scissorTest; },
         clear() { calls.push(['clear', enabled, region]); },
-        render() { calls.push(['draw', enabled, region]); },
+        render(scene, camera) {
+            // Match Three's first program bind on a reversed-depth renderer.
+            if (!camera.reversedDepth) {
+                camera._reversedDepth = true;
+                camera.updateProjectionMatrix();
+            }
+            assert.ok(camera.projectionMatrix.elements.every(Number.isFinite));
+            calls.push(['draw', enabled, region]);
+        },
     };
     const painter = createGroundPaintPagePainter({ renderer });
     const pool = createGroundPaintTargetPool({ size: 64, maxTargets: 1, maxTextureBytes: 64*64 });
