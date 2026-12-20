@@ -7,14 +7,16 @@
 // A static/dynamic split (cache static depth, restore it and redraw only moving
 // casters) was built and measured first. On ANGLE/Metal every depth restore,
 // even small rectangles, cost +3–4 ms GPU per frame, more than the CPU saved, and
-// city traffic keeps casters moving almost every frame. So the map is either
-// reused untouched or rendered exactly as three renders it; no copies.
+// city traffic keeps casters moving almost every frame. With the verified
+// reverse-depth path, repair the old footprints directly in the existing map.
+// No depth copies or second shadow texture.
 //
 // It wraps renderer.shadowMap.render, so the decision uses the frame's current
 // matrices. Only the given directional light is handled; anything else falls
 // through to three's ordinary render.
 
 import { combineShadowSignatures } from './shadow-caster-cache.js';
+import { createShadowRepair } from './shadow-repair.js';
 
 function matrixHash(elements, hash) {
     for (let i = 0; i < 16; i++) hash = (Math.imul(hash, 31) + Math.round(elements[i] * 4096)) | 0;
@@ -61,6 +63,7 @@ export function createCachedShadowMap({ renderer, scene, light } = {}) {
     const originalRender = shadowMap.render;
     let lastSignature = null, lastMap = null, disposed = false, enabled = true;
     const stats = { renderedFrames: 0, skippedFrames: 0 };
+    const repair = createShadowRepair(renderer, scene, light, originalRender, stats);
     const signatures = [];
     let movingCaster = null, lastCasterHash = 0;
 
@@ -70,8 +73,10 @@ export function createCachedShadowMap({ renderer, scene, light } = {}) {
             || !(shadowMap.autoUpdate || shadowMap.needsUpdate) || !map) {
             lastSignature = null;
             movingCaster = null;
+            repair?.reset();
             return originalRender.call(this, lights, targetScene, camera);
         }
+        if (repair) return repair.render(lights, camera);
         // A caster that changed on the last pass can prove the map is
         // dirty by itself. It can never prove the map is reusable. After
         // skipping a scan, redraw once with a complete signature when
@@ -112,11 +117,17 @@ export function createCachedShadowMap({ renderer, scene, light } = {}) {
     return Object.freeze({
         snapshot: () => ({ enabled, ...stats }),
         // Diagnostic A/B switch: off renders the map every frame, as three does.
-        setEnabled(value) { enabled = value !== false; lastSignature = null; movingCaster = null; },
+        setEnabled(value) {
+            enabled = value !== false;
+            lastSignature = null;
+            movingCaster = null;
+            repair?.reset();
+        },
         dispose() {
             if (disposed) return;
             disposed = true;
             movingCaster = null;
+            repair?.reset();
             if (shadowMap.render.name === 'cachedShadowRender') shadowMap.render = originalRender;
         },
     });

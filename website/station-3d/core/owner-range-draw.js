@@ -81,6 +81,12 @@ function restore() {
     this.geometry.setDrawRange(this.savedOwnerStart, this.savedOwnerCount);
 }
 
+// These callbacks are a pure function of the shadow camera and model matrix
+// for the lifetime of a static owner batch. Other hooks may animate depth.
+export function hasOwnerRangeShadow(mesh) {
+    return mesh.onBeforeShadow === beforeShadow && mesh.onAfterShadow === restore;
+}
+
 // Only newly assembled, static, single-material building meshes with private
 // geometry use these callbacks. Each pass gets its own current frustum.
 export function installOwnerRangeDraw(mesh) {

@@ -4,6 +4,24 @@
 
 import * as THREE from 'three';
 
+const staticCasters = new WeakMap();
+const current = new THREE.Matrix4();
+
+// Only these fully populated batches have a fixed, bounded set of parts.
+// Check the public instance state in case a consumer has edited one since.
+export function isStaticShadowBatch(batch) {
+    const parts = staticCasters.get(batch);
+    if (!parts || batch.instanceCount !== parts.length || batch.maxInstanceCount !== parts.length
+        || batch.onBeforeShadow !== THREE.BatchedMesh.prototype.onBeforeShadow
+        || batch.onBeforeRender !== THREE.BatchedMesh.prototype.onBeforeRender
+        || batch.onAfterShadow !== THREE.BatchedMesh.prototype.onAfterShadow) return false;
+    for (let i = 0; i < parts.length; i++) {
+        if (!batch.getVisibleAt(i) || batch.getGeometryIdAt(i) !== i
+            || !parts[i].equals(batch.getMatrixAt(i, current))) return false;
+    }
+    return true;
+}
+
 function geometryCapacity(parts) {
     let vertices = 0;
     let indices = 0;
@@ -52,6 +70,9 @@ export function createStaticBatchedMesh(partsValue, {
         }
         batch.computeBoundingBox();
         batch.computeBoundingSphere();
+        if (castShadow && parts.length <= 32) {
+            staticCasters.set(batch, parts.map((_, i) => batch.getMatrixAt(i, new THREE.Matrix4())));
+        }
         return batch;
     } catch (error) {
         batch?.dispose?.();
