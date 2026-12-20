@@ -1604,6 +1604,43 @@ function* prepareUrbanWaterGroundSteps({ data, terrain, roads, openings, centerX
     } finally { if (!handedOff) discard(); }
 }
 
+// The first coastline is input to the common ground build. A response
+// arriving just after its snapshot would require a second physical pass.
+// Share only this session's identical read, never any published surfaces.
+const earlyCoastlines = new WeakMap();
+
+function readCoastline(lat, lon, originLat, signal, scheduler, early = false) {
+    const dLat = FETCH_RADIUS_M / (DEG_TO_RAD * EARTH_RADIUS_M);
+    const dLon = dLat / Math.cos(originLat * DEG_TO_RAD);
+    const bbox = [lon - dLon, lat - dLat, lon + dLon, lat + dLat].join(',');
+    const url = `${getApiBase()}/water?bbox=${bbox}`;
+    const existing = earlyCoastlines.get(signal);
+    if (!early) earlyCoastlines.delete(signal);
+    if (existing?.url === url) return existing.read;
+    const run = async () => {
+        const response = await fetch(url, signal ? { signal } : {});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    };
+    const read = typeof scheduler?.scheduleNetworkRequest === 'function'
+        ? scheduler.scheduleNetworkRequest({
+            label: 'water:coastline',
+            groupKey: 'water',
+            groupLimit: 1,
+            priority: { tier: 'support', score: 4e12 },
+            signal,
+            run,
+        })
+        : run();
+    if (early && signal) {
+        earlyCoastlines.set(signal, { url, read });
+        read.catch(() => {
+            if (earlyCoastlines.get(signal)?.read === read) earlyCoastlines.delete(signal);
+        });
+    }
+    return read;
+}
+
 // Fetch water + pavement around (lat, lon) and rebuild mask, sea plane, and
 // shoreline terrain. Serialized: a move during an in-flight refresh waits for the next
 // onFrame past the distance gate.
@@ -1619,30 +1656,7 @@ function refresh(lat, lon) {
     activeWaterPublicationTicket = publicationTicket;
     refreshing = true;
     let stagedMaskTexture = null;
-    const signal = fetchController && fetchController.signal;
-    const dLat = FETCH_RADIUS_M / (DEG_TO_RAD * EARTH_RADIUS_M);
-    const dLon = dLat / Math.cos(anchorLat * DEG_TO_RAD);
-    const bbox = [lon - dLon, lat - dLat, lon + dLon, lat + dLat].join(',');
-    const opts = signal ? { signal } : {};
-    const getJson = (url) => {
-        const run = async () => {
-            const response = await fetch(url, opts);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return response.json();
-        };
-        return typeof networkRequestScheduler?.scheduleNetworkRequest === 'function'
-            ? networkRequestScheduler.scheduleNetworkRequest({
-                label: 'water:coastline',
-                groupKey: 'water',
-                groupLimit: 1,
-                priority: { tier: 'support', score: 4e12 },
-                signal,
-                run,
-            })
-            : run();
-    };
-
-    getJson(`${getApiBase()}/water?bbox=${bbox}`)
+    readCoastline(lat, lon, anchorLat, fetchController?.signal, networkRequestScheduler)
         .then((waterData) => {
             if (myToken !== sessionToken) {
                 publicationTicket?.state === 'pending'
@@ -1853,6 +1867,10 @@ export function getWaterGroupForWalkColliders() {
 }
 
 export const waterLayer = {
+    prefetch({ initialPose, anchorLat: lat, anchorLon: lon, fetchController: ctrl, sharedTileSession }) {
+        if (!ctrl?.signal || ctrl.signal.aborted) return;
+        readCoastline(initialPose?.lat ?? lat, initialPose?.lon ?? lon, lat, ctrl.signal, sharedTileSession, true);
+    },
     beginSession(ctx) {
         const {
         anchorLat: lat,

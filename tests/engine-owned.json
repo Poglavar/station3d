@@ -136,6 +136,7 @@
     "__tests__/curb-build-input-snapshot.test.mjs",
     "__tests__/curb-ground-publication.test.mjs",
     "__tests__/curb-height.test.mjs",
+    "__tests__/curb-mask-coverage.test.mjs",
     "__tests__/curb-opening-mask.test.mjs",
     "__tests__/curb-profile.test.mjs",
     "__tests__/curb-publication-group.test.mjs",

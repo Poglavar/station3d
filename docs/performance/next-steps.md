@@ -128,14 +128,18 @@ aggregates. The comparison measures these together. Isolate their costs next.
 1. **Network contention.** The facade read starts when the mesh request wins
    admission. Both use the existing scheduler. Check cancellations, support
    latency and wasted bytes on a delayed link. Keep the join with proposal
-   and facade evidence. Loopback has little network latency to save.
+   evidence. Compare late frontage replacements against local classification
+   and track how often a second curb request wins.
 2. **Remaining long steps.** The face walk yields even inside a large mesh.
    The per-tile preparation cache still serves replacements.
    [Bounds](../../website/station-3d/core/view-priority.js) skip nested-array
    conversion. Inspect the tails of whole-index construction, synchronous
    feature work-item allocation and individual building stages. Compare
    loading and travel separately before further splitting.
-3. **Publication delays.** Small meshes now share bounded uploads. Repeat the
+3. **Publication delays.** [Individual shells](audit.md#progressive-building-coverage-and-initial-support)
+   can now cover their own coarse buildings. Measure the first visible pixels
+   on a turn and the extra upload bytes per early shell. Check whether splitting
+   opening preparation from walls and roofs is worth another upload. Repeat the
    [comparison](audit.md#startup-and-nearby-building-publication) at a stable
    30 Hz with a passing host probe. Check early tile counts at equal times
    from demand and from reveal, plus stationary p99 and bytes per frame.
@@ -151,7 +155,8 @@ aggregates. The comparison measures these together. Isolate their costs next.
    vertex, first visible draw and the slowest bucket holding a tile. Preserve
    cross-tile reservations, ownership and masks, support, cuts and selection.
 4. **Startup holds.** Keep road graph subscribers registered before the
-   first ground seal. Replay a warm cache with slow frame callbacks across
+   first ground seal. Compare early and late road clearance, delayed terrain
+   and curb masks. Replay a warm cache with slow frame callbacks across
    walk, road and rail. Check the actual release reason, pending observer
    deliveries, surface support and first rendered pose. Keep route-ahead
    admission separate. Profile the remaining 188–247 ms tasks near reveal

@@ -12,8 +12,11 @@ time spent on pedestrian support and much smaller building responses.
 The street can still be GPU-bound as more buildings arrive. Keep
 the provider choice local to the consumer.
 
-**[Startup](#what-holds-up-the-first-street) now prepares the nine required
-terrain tiles first and overlaps custom model preparation with ground work.**
+**[Startup](#progressive-building-coverage-and-initial-support) now overlaps
+water, curb masks and terrain.** Preparing viaduct clearance in the initial
+ground build saved a second generation on the night route. The dense rainy
+street still took longer to open in the paired comparison. Individual
+buildings can replace their coarse shapes before neighbouring work finishes.
 The [scheduler](#building-progress-during-travel-and-after-stopping) also gives
 waiting buildings a short turn while ground updates run. The
 [packed walk comparison](../../performance/station3d/building-progress-2026-12-20.summary.json)
@@ -115,8 +118,41 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Progressive building coverage and initial support
+
+The [packed walk comparisons and delayed responses](../../performance/station3d/progressive-street-2026-12-20.summary.json)
+track first shell, whole tile, street opening and settled movement separately.
+The [aggregate gate](../../website/station-3d/core/aggregate-gate.js) retires
+one coarse building only after the committed meshes include the matching
+owner in every required shell bucket. Sharing a bucket with a completed
+neighbour is insufficient. A large incoming tile can request one early
+upload after eight owners, within the normal frame budget. The complete tile
+still controls delivery, selection coverage and startup. Grouped models,
+proposal buildings and visual replacements retain their existing handoff.
+Walls and openings still share feature preparation. This change lets shell
+coverage advance independently of other buildings and later surface detail.
+
+The observer tiles can use local wall classification while waiting for
+street-facing data. The proposal cut and demolition decision still comes
+first. Late data updates the prepared input. Only a match against an already
+classified object needs a retained visual replacement. Give other tiles up
+to 250 ms to avoid repeating work. A timed-out frontage transfer retries
+once. Keep the existing surfaces if the read ultimately fails.
+
+Initial elevation includes the anchor, nearby sampling margin and any pinned
+route. Outer reads get up to 120 ms more and rejoin the ordinary streamed
+window, including arrivals during compilation. Water and the shared greenery
+index start alongside elevation. If the wide index is slow, a smaller request
+can satisfy just the four observer curb tiles and their neighbours. A pending
+ground change can be ignored at reveal only for strictly distant curb keys or
+terrain evictions. Unknown extents, road grades, rails and changes to local
+support still block. Viaducts use available road clearance in the first
+generation. A late road index retains the existing follow-up path. Refresh
+the walker's ground sample against published roofs before spawn recovery.
+
 ### What holds up the first street
 
+The following analysis predates progressive publication.
 The [building wait measurements](../../performance/station3d/building-waits-2026-12-20.summary.json)
 separate the first network request, inputs available to the builder, publication
 of detailed geometry, release of the loading screen and later work. They cover
@@ -124,7 +160,7 @@ two live starting locations on the packed engine after the rail snapshot fix. Th
 measure publication events. A separate pixel comparison is still needed for
 visibility and appearance.
 
-**Terrain preparation delays even the first request.**
+**Terrain preparation delayed even the first request.**
 [Terrain startup](../../website/station-3d/world/terrain.js) awaits the surrounding
 base cells and nine support meshes before the ordinary building layer starts.
 The bootstrap path processes one terrain mesh at a time. Previously its
@@ -190,20 +226,15 @@ control held one response after it reached the browser. Times start at world bui
 
 [Curbs](../../website/station-3d/world/curbs.js) need the parking and green
 surface boundaries in the [greenery index](../../website/station-3d/world/decor.js).
-A slow index keeps the ground transaction waiting. Prioritize those polygons
-separately from decoration. [Street-facing data](../../website/station-3d/world/street-facing.js)
+A slow index kept the ground transaction waiting. [Street-facing data](../../website/station-3d/world/street-facing.js)
 affects window placement. One delayed tile held the last near tile even after
-the other three had published. Both reads have cancellation signals but lack the
-ordinary JSON tile deadline. Test a bounded retry and an explicit late update
-before allowing a provisional façade. Keep proposal cuts and demolition
-decisions authoritative.
+the other three had published. Both reads previously lacked deadlines.
 
 The second location had 0.42 MB of initial meshes. All four tiles had inputs
 by 3.59 s. Nearby detail was ready at 12.80 s, but the street opened at 19.60 s
 after a second road, rail and curb generation. [Startup readiness](../../website/station-3d/core/initial-world-support.js)
-requires settled ground. Trace whether a successor affects the observer's
-support before narrowing that condition. Skipping a local change can leave
-a vehicle on a different surface from the visible road.
+previously required settled ground across the entire window. Skipping a
+local change could leave a vehicle on a different surface from the visible road.
 
 ### Building progress during travel and after stopping
 

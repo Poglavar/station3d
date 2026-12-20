@@ -112,6 +112,7 @@ function fixture() {
         streamedBuildingTiles: new Map(), removeTile() {}, proposalsReady: () => Promise.resolve(),
         offerBuildingPreview: (key, rows) => previews.push([key, rows]),
         streetFacingFetchController: new AbortController(), createTileFacadeReads: f => f,
+        initialNearTileKeys: new Set(['1_0']), setTimeout, clearTimeout,
         fetchTileStreetFacing: () => ['street'], enqueueTileFeatures: (...args) => builds.push(args[5]),
         buildQueue: {
             enqueue(items, step, options) {
@@ -134,7 +135,7 @@ function fixture() {
     vm.runInNewContext([
         'function finishBuildingPreparation(', 'function* prepareBuildingContextTemplate(',
         'function* collectFacadeBoundaryFaces(', 'function* prepareBuildingInput(',
-        'async function prepareStreamedBuildingTile(', 'function attachBuildingsTileSource(',
+        'async function prepareStreamedBuildingTile(', 'function applyLateFacades(', 'function attachBuildingsTileSource(',
     ].map(name => declaration(near, name)).join('\n'), context);
     context.attachBuildingsTileSource({}, { getSource: () => source });
     return { source, builds, jobs, indexed, context, previews };
@@ -230,4 +231,50 @@ test('terrain retries include interrupted distant tiles and ignore superseded pr
     streamedFarTiles.set('2_0', []);
     await Promise.all(pending);
     assert.deepEqual(built, ['0_0']);
+});
+
+test('a late read does not occupy delivery and refreshes only if already used by this visit', async () => {
+    for (const timing of ['before-wall', 'after-wall', 'unrelated', 'evicted']) {
+        const { source, jobs, builds, context } = fixture();
+        const { resolve, promise } = Promise.withResolvers();
+        const refreshes = [];
+        context.createTileFacadeReads = () => () => promise;
+        context.attachBuildingsTileSource({}, { getSource: () => source });
+        context.queueRegionalBuildingRebuild = key => refreshes.push(key);
+        const feature = { properties: { object_id: 14 }, geometry: { type: 'MultiPolygon', coordinates: [[]] } };
+        const job = source.onFetch([feature], '1_0');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(jobs.length, 1, 'preparation starts while the street request is unresolved');
+        while (jobs[0].advance()) {}
+        await job;
+        const tile = builds[0], slot = tile.pendingFacades;
+        assert.equal(slot.index, null);
+        const nextIndex = { objectCount: 1, byObject: new Map([['14', []]]) };
+        context.buildStreetFacingIndex = () => nextIndex;
+        if (timing === 'after-wall') slot.checked.add('14');
+        if (timing === 'unrelated') slot.checked.add('15');
+        resolve([feature]);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(jobs.length, 2);
+        if (timing === 'evicted') {
+            source.onEvict('1_0');
+            context.streamedBuildingTiles.set('1_0', { architectureId: 'new' });
+        }
+        jobs[1].advance();
+        assert.deepEqual(refreshes, timing === 'after-wall' ? ['style'] : []);
+        assert.equal(slot.index, ['before-wall', 'unrelated'].includes(timing) ? nextIndex : null);
+        assert.equal(tile.preparedBuildingInput.contextTemplate.streetFacingIndex === nextIndex, timing !== 'evicted');
+    }
+});
+
+test('coverage joins a pending neighbouring upload even when the dirty set was already taken', () => {
+    const context = {
+        overtureTileScope: key => key, overtureRegionForScope: () => 'shared',
+        overtureScopeOwners: new Map([['0_0', new Map([['walls'], ['roof'], ['old']])]]),
+        pendingOvertureBucketSet: new Set(['walls', 'other']),
+        activeOvertureAssembly: { bucketKey: 'roof' },
+        overtureDirtyTiles: new Set(),
+    };
+    vm.runInNewContext(declaration(near, 'function queueTileAggregates('), context);
+    assert.deepEqual([...context.queueTileAggregates('0_0')], ['walls', 'roof']);
 });

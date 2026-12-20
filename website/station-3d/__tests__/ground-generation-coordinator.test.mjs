@@ -639,3 +639,24 @@ test('a failed first generation cannot open the world; a later failure keeps the
     assert.deepEqual(later, [null], 'a published world stays open');
     assert.equal(k.coordinator.snapshot().lastPublication.generation, 1, 'and keeps its coherent generation');
 });
+
+test('only demonstrably distant receiver work can remain at first reveal', async t => {
+    const { initialGroundSupportReady } = await import('../core/initial-world-support.js');
+    const h = harness(t);
+    const g = h.coordinator;
+    g.invalidate('bootstrap');
+    g.onFrame({ x: 0, z: 0 });
+    h.pump(); h.pump(); h.boundary.publishReady();
+    await Promise.resolve();
+    g.invalidate('curbs', { keys: ['3_0'] });
+    assert.equal(g.isSettled(), false);
+    assert.equal(initialGroundSupportReady(g), true);
+    g.onFrame({ x: 0, z: 0 });
+    h.pump(); h.pump();
+    assert.equal(initialGroundSupportReady(g), true);
+    g.invalidate('curbs', { keys: ['0_-1'] });
+    assert.equal(initialGroundSupportReady(g), false, 'a successor in the same family still blocks');
+    h.boundary.publishReady();
+    await Promise.resolve();
+    assert.equal(initialGroundSupportReady(g), false);
+});

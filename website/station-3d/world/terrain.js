@@ -69,6 +69,7 @@ import {
     terrainGridTileDescriptor,
     terrainGridTileIndex,
     terrainGridTileLocalBounds,
+    startupGridRequired,
     terrainGridTileRingDistance,
     terrainGridTilesAround,
 } from '../core/terrain-grid-tiles.js';
@@ -2997,6 +2998,14 @@ function ensureStreamedTerrainWindow(state, pose, local, { force = false } = {})
         }
     }
     const changed = pruneStreamedTerrainTiles(state);
+    // Some outer reads may have landed during detail decoding / compilation,
+    // after the initial mosaic was frozen but before this forced first visit.
+    if (state.startupMosaicKeys) {
+        for (const [key, entry] of state.loadedTiles) {
+            if (!state.startupMosaicKeys.has(key)) changed.push(entry.descriptor);
+        }
+        state.startupMosaicKeys = null;
+    }
     const requested = desired.map(descriptor => (
         requestTerrainGridTile(state, descriptor)
     )).filter(Boolean);
@@ -3481,7 +3490,7 @@ export const terrainLayer = {
                 console.log(logStamp(), 
                     `[terrain] requesting startup cell ${centerDescriptor.key} `
                     + `(~${centerDescriptor.estimatedCells.toLocaleString()} cells); `
-                    + 'the surrounding fixed window will load before dependent layers',
+                    + 'nearby support cells load alongside it',
                 );
                 // Publish one complete initial terrain revision. Roads and
                 // buildings may require samples just outside the centre cell;
@@ -3508,14 +3517,24 @@ export const terrainLayer = {
                     centerDescriptor,
                     { critical: true },
                 );
-                const startupRequests = startupDescriptors
-                    .filter(descriptor => descriptor.key !== centerDescriptor.key)
-                    .map(descriptor => requestTerrainGridTile(streamState, descriptor))
-                    .filter(Boolean);
-                // The anchor cell remains mandatory. Surrounding support cells
-                // are best effort, exactly as before, but now transfer beside it.
-                await centerRequest;
-                const startupResults = await Promise.allSettled(startupRequests);
+                const support = [], outer = [];
+                for (const descriptor of startupDescriptors) {
+                    if (descriptor.key === centerDescriptor.key) continue;
+                    const required = startupGridRequired(descriptor, ctx.anchorLon, ctx.anchorLat,
+                        (TERRAIN_STARTUP_SUPPORT_RING + 1) * TILE_M, pinnedBaseTileKeys);
+                    const read = requestTerrainGridTile(streamState, descriptor);
+                    if (read) (required ? support : outer).push(read);
+                }
+                // Attach rejection handlers before awaiting the anchor. Give
+                // fast outer cells one short chance to share this revision.
+                const nearby = Promise.allSettled(support);
+                const distant = Promise.allSettled(outer);
+                const [, startupResults] = await Promise.all([centerRequest, nearby]);
+                if (outer.length) {
+                    let timer;
+                    await Promise.race([distant, new Promise(resolve => { timer = setTimeout(resolve, 120); })]);
+                    clearTimeout(timer);
+                }
                 for (const result of startupResults) {
                     if (result.status === 'rejected' && result.reason?.name !== 'AbortError') {
                         console.warn(logStamp(), 
@@ -3524,6 +3543,7 @@ export const terrainLayer = {
                         );
                     }
                 }
+                streamState.startupMosaicKeys = new Set(streamState.loadedTiles.keys());
                 baseGrid = streamedTerrainBaseGrid(streamState);
             }
             if (token !== generation || signal?.aborted) return;

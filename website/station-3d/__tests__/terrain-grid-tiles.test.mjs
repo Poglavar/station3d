@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    startupGridRequired,
     terrainGridTileDescriptor,
     terrainGridTileIndex,
     terrainGridTileRingDistance,
@@ -44,4 +45,14 @@ test('plans a bounded 3 by 3 terrain window from the camera tile outward', () =>
         tiles.reduce((sum, tile) => sum + tile.estimatedCells, 0) < 100000,
         'the startup window is orders of magnitude smaller than the old 16 km grid',
     );
+});
+
+test('startup waits for the support ring, padding and pinned cells, leaving distant cells to stream', () => {
+    const cell = terrainGridTileDescriptor(0, 0);
+    const needed = (x, y, pinned) => startupGridRequired(cell, x, y, 800, pinned);
+    assert.equal(needed(0, 0), true);
+    assert.equal(needed(-.0075, 0), true, '835 m is within the two-cell interpolation allowance');
+    assert.equal(needed(-.01, 0), false);
+    assert.equal(needed(0, .031), false);
+    assert.equal(needed(0, .031, new Set([cell.key])), true);
 });

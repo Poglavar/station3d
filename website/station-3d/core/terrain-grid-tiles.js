@@ -118,6 +118,17 @@ export function terrainGridTileLocalBounds(tile, anchorLon, anchorLat) {
     };
 }
 
+// The initial mesh ring reaches one tile farther on its positive side.
+// Include interpolation samples beyond both edges and retain every pinned
+// drive cell. A distant response can join the next moving mosaic.
+export function startupGridRequired(tile, anchorLon, anchorLat, reachM, pinnedKeys) {
+    if (pinnedKeys?.has(tile.key)) return true;
+    const bounds = terrainGridTileLocalBounds(tile, anchorLon, anchorLat);
+    const reach = reachM + TERRAIN_GRID_TILE_PADDING_CELLS * tile.resolutionDeg * METRES_PER_DEGREE_LAT;
+    if (!bounds || !Number.isFinite(reach)) return true;
+    return bounds.minX <= reach && bounds.maxX >= -reach && bounds.minZ <= reach && bounds.maxZ >= -reach;
+}
+
 export function terrainGridTileRingDistance(tile, center) {
     return Math.max(
         Math.abs(Number(tile?.tx) - Number(center?.tx)),

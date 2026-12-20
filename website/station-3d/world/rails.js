@@ -73,7 +73,7 @@ import {
     SESSION_CAPABILITY,
     sessionCapabilityEnabled,
 } from '../core/session-capabilities.js';
-import { ensureRoadIndex } from '../core/road-index.js';
+import { ensureRoadIndex, isRoadIndexReady } from '../core/road-index.js';
 import { getLocation } from '../core/locations.js';
 import { isPhotoWorld } from './photoreal.js';
 import { detectAtGradeLevelCrossingsSteps } from './level-crossing-detect.js';
@@ -563,7 +563,7 @@ import { applyUrbanGroundSurface } from './urban-ground-surface.js';
 import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
 import { applyJunctionEndpointLifts } from './junction-lifts.js';
-import { createPillarClearanceEvaluator } from '../core/pillar-clearance.js';
+import { createPillarClearanceEvaluator, createPillarClearanceEvaluatorSteps } from '../core/pillar-clearance.js';
 import { GROUND_SURFACE_LEVELS } from './ground-surface-levels.js';
 import {
     buildTrackCorridorVolumes,
@@ -1226,7 +1226,8 @@ function stepRailVisualPreparation(refresh, publish = true) {
             readyProperty: 'formationDressingGpuReady',
             label: 'rail-dressing-gpu-prewarm',
         });
-        return false;
+        // The structures read the same frozen ground snapshot and never
+        // consume the dressing GPU buffers. Prepare them while it uploads.
     }
     if (!refresh.structuresPrepared) {
         const structuresStarted = railStreamNowMs();
@@ -1247,6 +1248,7 @@ function stepRailVisualPreparation(refresh, publish = true) {
             lastMaxRadiusM,
             railPillarRoadSurfaceSignature(refresh.ground.railFormation, refresh.ground.roadFormation),
             refresh.ground.mappedWater,
+            refresh.formationPublication?.preparedClearance,
         );
         if (!railStructuresGroup
             || refresh.structuresKey !== railStructuresKey) {
@@ -1268,6 +1270,7 @@ function stepRailVisualPreparation(refresh, publish = true) {
                 },
                 refresh.ground.roadFormation,
                 refresh.ground.mappedWater,
+                refresh.formationPublication?.preparedClearance,
             );
         } else {
             refresh.structuresGpuReady = true;
@@ -1294,6 +1297,7 @@ function stepRailVisualPreparation(refresh, publish = true) {
         });
         return false;
     }
+    if (!refresh.formationDressingGpuReady) return false;
     if (!refresh.candidatePrepared) {
         const visualStarted = railStreamNowMs();
         refresh.candidate = prepareVisibleRails(
@@ -1566,8 +1570,20 @@ function* prepareRailOwnershipGroundSteps({ admission, construction, roadFormati
         const changedBounds = yield* changedCivilGroundDependencyBoundsSteps(publishedRailCivilGroundSnapshot.entries || [], civil.entries,
             { maxEntries: maxDependencyEntries, maxBounds: maxDependencyBounds, isCurrent: current });
         check();
+        // A ready road index used to trigger another complete ground pass
+        // immediately after publishing the first viaduct. Build the clearance
+        // read privately alongside its formation. Slow index I/O still uses
+        // the existing late refresh, without blocking this generation.
+        let preparedClearance = null;
+        if (model.getViaductRuns?.().length && !pillarClearanceReady && !pillarClearanceLoading
+            && isRoadIndexReady()) {
+            preparedClearance = yield* createPillarClearanceEvaluatorSteps(
+                lastAnchorLat, lastAnchorLon, admission.features, { isCurrent: current });
+            check();
+        }
         publication = prepareRailFormationPublication(model, admission.features,
-            { civilGroundSnapshot: civil, revisionPrepared: true, recordBuildTimings: false, owner: refresh });
+            { civilGroundSnapshot: civil, revisionPrepared: true, recordBuildTimings: false, owner: refresh,
+                preparedClearance });
         construction.bindPublication(publication);
         refresh.formationPublication = publication;
         const capture = model.captureReadSnapshotSteps({ baseSceneYAtLocal: model.baseSceneYAtLocal });
@@ -3899,7 +3915,8 @@ function addSteelBridgeDetailInstances(target, boxMatrices, boltMatrices, style)
     );
 }
 
-function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRadiusM, roadFormation = lastRoadFormation, mappedWater = null) {
+function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRadiusM,
+    roadFormation = lastRoadFormation, mappedWater = null, preparedClearance = null) {
     const runs = railFormation?.getViaductRuns?.() || [];
     if (runs.length === 0) return;
     const style = railBridgeStyleForLocation({
@@ -3924,7 +3941,7 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
     const parapetSlabs = [];
     const dummy = new THREE.Object3D();
     const clearance = (x, z, options) => railViaductPillarClearanceAtLocal(
-        lastPillarClearance, roadFormation, x, z, options,
+        preparedClearance || lastPillarClearance, roadFormation, x, z, options,
     );
     const visibleRadiusM = maxRadiusM + RAIL_WALL_WINDOW_PADDING_M;
     for (const run of runs) {
@@ -3990,7 +4007,7 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                 }
             }
         }
-        if (!pillarClearanceReady || !terrain) continue;
+        if (!(preparedClearance || pillarClearanceReady) || !terrain) continue;
         const firstRunStation = run.startStation + Math.min(
             VIADUCT_PIER_SPACING_M * 0.5,
             run.lengthM * 0.5,
@@ -4816,10 +4833,11 @@ function createRailStructuresGroup(
     phase = () => {},
     roadFormation = lastRoadFormation,
     mappedWater = null,
+    preparedClearance = null,
 ) {
     const structures = new THREE.Group();
     structures.name = 'RailStructures';
-    addRailViaducts(structures, railFormation, terrain, centerX, centerZ, maxRadiusM, roadFormation, mappedWater);
+    addRailViaducts(structures, railFormation, terrain, centerX, centerZ, maxRadiusM, roadFormation, mappedWater, preparedClearance);
     phase('viaducts');
     addRailTunnels(structures, railFormation, stationFlares, centerX, centerZ, maxRadiusM);
     phase('tunnels');
@@ -6227,6 +6245,7 @@ function stepPublishedRailCivilGroundSnapshot() {
 // acknowledgement and retirement, so a later member can roll the model back.
 function prepareRailFormationPublication(model, features, {
     recordBuildTimings = true, revisionPrepared = false, civilGroundSnapshot = null, owner = null,
+    preparedClearance = null,
 } = {}) {
     const previous = lastRailFormation, terrain = lastTerrain, context = streamedRailSessionContext;
     const session = railSessionToken;
@@ -6284,7 +6303,7 @@ function prepareRailFormationPublication(model, features, {
             if (model !== previous) model?.dispose?.();
         },
     };
-    return { entry, model: next, civilGroundSnapshot: snapshot, discard: entry.discard,
+    return { entry, model: next, preparedClearance, civilGroundSnapshot: snapshot, discard: entry.discard,
         get state() { return settled ? (committed ? 'published' : 'discarded') : committed ? 'committed' : 'prepared'; },
         finalize() {
             if (!committed || settled) return false;
@@ -6300,7 +6319,10 @@ function prepareRailFormationPublication(model, features, {
                 previous?.dispose?.();
             }
             if (model !== next) model?.dispose?.();
-            ensurePillarClearanceForFormation(features);
+            if (preparedClearance) {
+                lastPillarClearance = preparedClearance;
+                pillarClearanceReady = true;
+            } else ensurePillarClearanceForFormation(features);
             if (recordBuildTimings) for (const [stage, ms] of Object.entries(next?.buildTimings || {})) {
                 // Feature/reuse counters share the report, but are not durations.
                 if (stage.endsWith('Ms')) recordLayerFrameMs(`rails:formation:${stage}`, ms);
@@ -6565,11 +6587,12 @@ function railStructuresBuildKey(
     maxRadiusM,
     pillarRoadSignature = null,
     mappedWater = null,
+    preparedClearance = null,
 ) {
     const parts = [
         String(centerX), String(centerZ), String(maxRadiusM),
         String(lastBridgeStyleLocationId), String(lastBridgeStyleCityId),
-        pillarClearanceReady ? '1' : '0',
+        preparedClearance || pillarClearanceReady ? '1' : '0',
         isPhotoWorld() ? '1' : '0',
         String(photoStationStructureRevision),
         String(mappedWater?.signature ?? mappedSeaStructuresRevision),
@@ -6621,6 +6644,7 @@ function createRailGpuPrewarm(root, label = 'rail-gpu-prewarm') {
         // while the previous generation remains visible. A synchronous compile
         // deferred its real wait until the first 1x1 draw (158–434 ms cold).
         asyncShaders: true,
+        reuseLinkedPrograms: true,
         label,
         uploadBatch: 8,
         maxUploadBytes: 256 * 1024,
@@ -6823,9 +6847,17 @@ function enqueueRailGpuUploadStage(refresh, {
         }
     };
     job = ensureRailGpuUploadQueue().enqueue([iterator], (candidate) => {
-        const outcome = stepRailGpuPrewarm(candidate);
-        lastPhase = String(outcome.value?.phase || `${label}:complete`);
-        return outcome.done ? undefined : FRAME_CHUNK_REPEAT_ITEM;
+        const start = performance.now();
+        // Keep one upload visit per frame. Cheap scans can share a short
+        // slice of that visit up to the renderer's next explicit fence.
+        do {
+            const outcome = stepRailGpuPrewarm(candidate);
+            lastPhase = String(outcome.value?.phase || `${label}:complete`);
+            if (outcome.done) return undefined;
+            if (outcome.value?.deferFrame) return FRAME_CHUNK_DEFER_ITEM;
+            if (!lastPhase.endsWith(':scan') && outcome.value?.deferFrame !== false) break;
+        } while (performance.now() - start < 0.25);
+        return FRAME_CHUNK_REPEAT_ITEM;
     }, {
         maxItemsPerFrame: 1,
         describeItem: () => lastPhase,

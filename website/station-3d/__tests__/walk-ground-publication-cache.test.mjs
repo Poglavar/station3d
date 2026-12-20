@@ -38,3 +38,30 @@ test('walk support cache guard follows real ground publication revision',()=>{
   assert.ok(rejected); boundary.publishReady(); guard.run();
   assert.equal(boundary.revision,1); assert.equal(guard.walkGroundCache.size,1); assert.equal(guard.walkGroundPositionCache.size,1);
 });
+
+test('reveal samples the final roof before deciding whether a grounded walker needs an exit', () => {
+    const start = source.indexOf('function recoverAccidentalBuildingSpawn(');
+    const recover = source.slice(start, source.indexOf('\n}', start) + 2);
+    const cabState = { walkMode: { lat: 1, lon: 2, y: 0 } };
+    let floor, queries = 0;
+    const context = {
+        state: { cabState }, isPhotoWorld: () => false, geoToLocal: () => ({ x: 0, z: 0 }),
+        freeWalkSpawnFeetY: walk => walk.y, isPointInsideBuildingPassageVolume: () => false,
+        _walkGroundCache: new Map([['old', 0]]), _walkGroundPositionCache: new Map([['old', 0]]),
+        getWalkGroundY() {
+            queries++;
+            assert.equal(context._walkGroundCache.size + context._walkGroundPositionCache.size, 0);
+            return 10;
+        },
+        getBuildingFootprintsNear() { return []; },
+        exteriorSpawnPoint(x, z, nearby, options) { floor = options.feetY; },
+    };
+    const run = new Function('ctx', 'cab', 'with(ctx){' + recover + '\nrecoverAccidentalBuildingSpawn(cab)}');
+    run(context, cabState);
+    assert.equal(floor, 10);
+    assert.equal(cabState.walkMode.lastDetectedGroundY, 10);
+    Object.assign(cabState.walkMode, { airborne: true, y: 2 });
+    run(context, cabState);
+    assert.equal(floor, 2);
+    assert.equal(queries, 1, 'an airborne walker keeps the existing support rule');
+});

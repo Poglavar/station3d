@@ -60,23 +60,33 @@ export function createTileFacadeReads(fetchTile, sessionSignal) {
 export async function fetchStreetFacingFacades(bbox, signal, {
     requestScheduler = null,
     priority = null,
+    timeoutMs = 12000,
 } = {}) {
     if (!bbox) return [];
     const url = `${getApiBase()}/street-facing/facades` +
         `?bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}`;
     try {
         const run = async () => {
-            const response = await fetch(url, signal ? { signal } : undefined);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return response.json();
+            // Bound the transfer and parsing after scheduler admission. Retry a
+            // timed-out connection only once, without reserving another slot.
+            for (let attempt = 0; ; attempt++) {
+                const deadline = AbortSignal.timeout(timeoutMs);
+                const request = signal ? AbortSignal.any([signal, deadline]) : deadline;
+                try {
+                    const response = await fetch(url, { signal: request });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    return await response.json();
+                } catch (error) {
+                    if (signal?.aborted || !deadline.aborted || attempt) throw error;
+                }
+            }
         };
         const data = typeof requestScheduler?.scheduleNetworkRequest === 'function'
             ? await requestScheduler.scheduleNetworkRequest({
                 label: 'street-facing:facades',
                 groupKey: 'street-facing',
                 groupLimit: 2,
-                // Detailed-building tile publication awaits this response.
-                // Those parent tile requests themselves occupy the ordinary
+                // The parent building tiles occupy the ordinary
                 // network slots, so the facade dependency needs the scheduler's
                 // single bounded support lane or a busy six-connection stream
                 // can leave every visible tile waiting behind its own parents.

@@ -644,7 +644,7 @@ function querySpatialIndex(index, bounds) {
 // centerLat/centerLon are required on the apiDecor path and ignored on the baked one.
 // The caller must supply them: curbs.js begins BEFORE decor.js in cab.js's layer
 // order, so this module's own anchor is still 0,0 when curbs asks.
-export function getDecorParkingIndex(centerLat, centerLon, signal, requestScheduler = null) {
+export function getDecorParkingIndex(centerLat, centerLon, signal, requestScheduler = null, radiusM) {
     // Always the API: the baked greenery file is gone.
     return fetchDecorAsset(
         'greenery',
@@ -653,6 +653,7 @@ export function getDecorParkingIndex(centerLat, centerLon, signal, requestSchedu
         prepareGreeneryAsset,
         signal,
         requestScheduler,
+        radiusM,
     );
 }
 
@@ -5827,8 +5828,8 @@ function fetchDecorAsset(
     prepareFn,
     explicitSignal,
     explicitRequestScheduler = null,
+    radiusM = DECOR_API_RADIUS_BY_KIND_M[kind] || GREENERY_RADIUS_M,
 ) {
-    const radiusM = DECOR_API_RADIUS_BY_KIND_M[kind] || GREENERY_RADIUS_M;
     const dLat = radiusM / (DEG_TO_RAD * EARTH_RADIUS_M);
     const dLon = dLat / Math.max(0.01, Math.cos(centerLat * DEG_TO_RAD));
     const bbox = [
@@ -5843,9 +5844,13 @@ function fetchDecorAsset(
     if (cached && cached.signal === signal && !signal?.aborted) return cached.promise;
 
     const entry = { signal, promise: null };
-    const options = signal ? { signal } : {};
     const run = async () => {
-        const response = await fetch(url, options);
+        let request = signal;
+        if (kind === 'greenery') {
+            const timeout = AbortSignal.timeout(12000);
+            request = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        }
+        const response = await fetch(url, request ? { signal: request } : {});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
     };

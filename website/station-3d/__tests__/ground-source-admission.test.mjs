@@ -7,7 +7,7 @@ import { createGroundSourceAdmission } from '../core/ground-source-admission.js'
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
 import { GROUND_PRIORITY_COMPANIONS } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
-import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
+import { initialWorldSupportTileKeys, initialGroundSupportReady } from '../core/initial-world-support.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
 import { beginWorldBuild, isWorldBuilding, noteWorldPhase, noteWorldQueueActive,
     noteWorldQueueIdle, _resetWorldReady } from '../core/world-ready.js';
@@ -250,7 +250,7 @@ test('the production world admission requests missing curb masks before handing 
     const worldSource = readFileSync(new URL('../world/ground-generations.js', import.meta.url), 'utf8');
     let lease = null, admissions = 0, buildersReady = false, managed = 0;
     const realm = vm.createContext({ tileFeatures, maskTileFeatures, createGroundSourceAdmission,
-        createPublishedGroundReadSlot, initialWorldSupportTileKeys, createHeldDeliveryWake,
+        createPublishedGroundReadSlot, initialWorldSupportTileKeys, initialGroundSupportReady, createHeldDeliveryWake,
         isWorldBuilding: () => true,
         GROUND_ROAD_SOURCE_KEYS: ['roads:cab', 'roads:graph', 'roads:vertical-alignments', 'roads:curbs'],
         GROUND_GENERATION_LIMITS, GROUND_PRIORITY_COMPANIONS, FRAME_CHUNK_REPEAT_ITEM: Symbol(), FRAME_CHUNK_DEFER_ITEM: Symbol(),

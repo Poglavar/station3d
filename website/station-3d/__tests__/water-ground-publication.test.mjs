@@ -296,3 +296,27 @@ test('a painted promenade with no road mesh still forms a quay on terrain eviden
         assert.equal(bare.runtime.urbanCoastGroup, null);
     } finally { bare.close(); }
 });
+
+test('coastline prefetch is consumed once and belongs to the exact session and extent', async () => {
+    const calls = [];
+    const scope = vm.createContext({
+        FETCH_RADIUS_M: 800, DEG_TO_RAD: Math.PI / 180, EARTH_RADIUS_M: 6371000,
+        getApiBase: () => '/api',
+        fetch: async (url, opts) => {
+            calls.push([url, opts.signal]);
+            return { ok: true, json: () => ({}) };
+        },
+    });
+    vm.runInContext(between('const earlyCoastlines', '// Fetch water + pavement'), scope);
+    const ctrl = new AbortController(), other = new AbortController();
+    const read = (signal, lat, early = false) => scope.readCoastline(lat, 1, 2, signal, null, early);
+    const fast = read(ctrl.signal, 2, true);
+    assert.equal(read(ctrl.signal, 2), fast);
+    assert.notEqual(read(ctrl.signal, 2), fast);
+    const pending = read(ctrl.signal, 2, true);
+    assert.notEqual(read(other.signal, 2), pending);
+    assert.notEqual(read(ctrl.signal, 3), pending);
+    assert.equal(calls.length, 5);
+    assert.equal(calls[3][1], other.signal);
+    await pending;
+});

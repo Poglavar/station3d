@@ -67,11 +67,13 @@ import { createSurfaceRebuildLedger, surfaceChangesFromTerrainEvent } from '../c
 import { disposeGroup, registerShared, unregisterShared } from '../core/dispose.js';
 import {
     CURB_AHEAD,
+    TILE_M as ROAD_TILE_M,
     NEAR_ROAD_STREAM_OPTIONS,
     boundsIntersectWithPadding,
     tileBbox,
     tileDistanceSqToPoint,
 } from '../core/tile-stream.js';
+import { createCurbMaskCoverage } from '../core/curb-mask-coverage.js';
 import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
 import {
     camera,
@@ -258,7 +260,7 @@ let tramTileFeatures = new Map(); // tileKey → broad tram buffers to suppress 
 let tramCache = new Map();        // tileKey → tram-buffer masks in local coords
 let roadbedTileFeatures = new Map(); // tileKey → actual highway roadbed features
 let roadbedCache = new Map();     // tileKey → [{bounds, polygons}] in local coords
-let parkingIndex = null;          // decor spatial index of parking entries
+let parkingIndex = null;          // per-tile coverage of the shared decor index
 let parkingCache = new Map();     // tileKey → [{bounds, polygons}] in local coords
 let greenCache = new Map();       // tileKey → green-surface masks in local coords
 let plannerTrackCorridorVolumes = [];
@@ -313,7 +315,7 @@ function noteInitialNearCurbTileReady(tileKey) {
 }
 
 function curbTileDependenciesReady(tileKey) {
-    return parkingIndexReady
+    return parkingIndexReady && parkingIndex.ready(tileKey)
         && tileFeatures.has(tileKey)
         && maskTileFeatures.has(tileKey)
         && roadSurfaceTiles.isReady(tileKey);
@@ -633,7 +635,7 @@ function parkingMasksForTile(tileKey) {
         const parts = String(tileKey).split('_').map(Number);
         const bbox = tileBbox(parts[0], parts[1], anchorLat, anchorLon);
         const pad = 0.0005; // ~40-55 m: catch parking straddling the tile edge
-        const entries = queryDecorParkingEntries(parkingIndex, {
+        const entries = queryDecorParkingEntries(parkingIndex.index(tileKey), {
             minLat: bbox.south - pad, maxLat: bbox.north + pad,
             minLon: bbox.west - pad, maxLon: bbox.east + pad,
         });
@@ -647,7 +649,7 @@ function greenMasksForTile(tileKey) {
         const parts = String(tileKey).split('_').map(Number);
         const bbox = tileBbox(parts[0], parts[1], anchorLat, anchorLon);
         const pad = 0.0005;
-        return queryDecorGreenEntries(parkingIndex, {
+        return queryDecorGreenEntries(parkingIndex.index(tileKey), {
             minLat: bbox.south - pad, maxLat: bbox.north + pad,
             minLon: bbox.west - pad, maxLon: bbox.east + pad,
         }).map((entry) => entry.rings).filter(Boolean);
@@ -2741,6 +2743,7 @@ export function getCurbAuditReadiness(bounds) {
 
 export const curbsLayer = {
     groundReady: () => !!curbsGroup && parkingIndexReady && !curbPublicationLease
+        && [...tileFeatures.keys()].every(key => parkingIndex.ready(key))
         && !tileBuildController?.snapshot().length && !curbEvictions.size && !curbDependencyScans.size,
     manageGroundPublications(coordinator) {
         groundCoordinator = coordinator; groundManaged = true;
@@ -2884,28 +2887,17 @@ export const curbsLayer = {
         scene.add(curbsGroup);
         startCurbMaterialPrewarm();
 
-        getDecorParkingIndex(
-            anchorLat,
-            anchorLon,
-            fetchController?.signal,
-            sharedTileSession,
-        )
-            .then((index) => {
-                if (sessionId !== thisSession) return;
-                parkingIndex = index;
-                parkingIndexReady = true;
-                parkingCache.clear();
-                greenCache.clear();
-                for (const tileKey of tileFeatures.keys()) enqueueTileBuildIfReady(tileKey);
-            })
-            .catch((err) => {
+        parkingIndex = createCurbMaskCoverage({
+            tileM: ROAD_TILE_M,
+            signal: fetchController?.signal,
+            read: radius => getDecorParkingIndex(lat, lon, fetchController?.signal, sharedTileSession, radius),
+            warn: err => console.warn('[Station3D] curbs could not load parking surfaces', err),
+            notify(covered) {
                 if (sessionId !== thisSession) return;
                 parkingIndexReady = true;
-                console.warn('[Station3D] curbs could not load parking surfaces', err);
-                // A failed optional decor request must not strand the world
-                // loader; publish the final shape available from road data.
-                for (const tileKey of tileFeatures.keys()) enqueueTileBuildIfReady(tileKey);
-            });
+                for (const key of tileFeatures.keys()) if (covered(key)) enqueueTileBuildIfReady(key);
+            },
+        });
 
         tileSource = sharedTileSession.getSource({
             key: 'roads:curbs',

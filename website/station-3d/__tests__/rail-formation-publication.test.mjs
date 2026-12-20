@@ -93,3 +93,23 @@ test('an explicit empty rail publication can roll back without disposing the old
     assert.equal(c.lastRailFormation, f.old); assert.equal(c.pendingPublishedRailCivilGroundSnapshot, f.pending);
     assert.equal(f.old.disposals, 0); assert.deepEqual(f.events, []);
 });
+
+test('prepared pier clearance is private until finalization and does not request another ground pass', () => {
+    const { c, events } = fixture(), registry = createSurfacePublicationRegistry();
+    const preparedClearance = () => true;
+    const next = model(1, 2);
+    const publication = c.prepareRailFormationPublication(next, [], {
+        preparedClearance, civilGroundSnapshot: { signature: 'next' },
+    });
+    const batch = registry.prepareBatch([{ ...publication.entry,
+        ticket: registry.begin({ key: 'rail:formation', generation: 5 }) }]);
+    assert.equal(publication.preparedClearance, preparedClearance);
+    assert.equal(batch.publish().status, 'published');
+    assert.equal(c.pillarClearanceReady, undefined);
+    assert.equal(publication.finalize(), true);
+    assert.equal(c.lastPillarClearance, preparedClearance);
+    assert.equal(c.pillarClearanceReady, true);
+    assert.equal(events.includes('clearance'), false);
+    registry.close();
+    next.dispose();
+});

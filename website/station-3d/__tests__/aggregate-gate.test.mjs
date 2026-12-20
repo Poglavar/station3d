@@ -102,3 +102,37 @@ test('clear drops everything without announcing', () => {
     assert.equal(announced, 0);
     assert.equal(gate.size, 0);
 });
+
+test('committed ranges release only the matching shell while neighbours and paint wait', () => {
+    const seen = [];
+    const gate = createAggregateGate({ onShell: (tile, id) => seen.push([tile, id]) });
+    gate.beginShells('a', false);
+    gate.beginShells('b', false);
+    gate.trackShell('a', 13, 'a|13', new Set(['walls', 'roof']));
+    gate.trackShell('b', 14, 'b|14', new Set(['walls']));
+    gate.noteCommitted('walls', [{ ownerKey: 'a|13' }]);
+    gate.noteAssembled('roof');
+    assert.deepEqual(seen, [], 'an empty or dropped bucket is not a visible roof');
+    gate.noteCommitted('roof', [{ ownerKey: 'a|13' }]);
+    gate.noteCommitted('roof', [{ ownerKey: 'a|13' }]);
+    assert.deepEqual(seen, [['a', 13]]);
+    gate.await('a', ['paint'], () => seen.push('tile'));
+    gate.forget('b');
+    gate.noteCommitted('walls', [{ ownerKey: 'b|14' }]);
+    gate.noteAssembled('paint');
+    assert.deepEqual(seen, [['a', 13], 'tile']);
+});
+
+test('one early flush combines shell buckets and reset drops stale owners', () => {
+    const queued = [];
+    const gate = createAggregateGate({
+        queueShells: (key, keys) => queued.push([key, [...keys]]),
+        onShell: () => assert.fail('owner from a previous visit'),
+    });
+    gate.beginShells('a', true);
+    for (let id = 0; id < 32; id++) gate.trackShell('a', id, 'a|' + id, new Set(['roof', 'walls']));
+    assert.deepEqual(queued, [['a', ['roof', 'walls']]]);
+    gate.clear();
+    gate.noteCommitted('walls', [{ ownerKey: 'a|4' }]);
+    gate.noteCommitted('roof', [{ ownerKey: 'a|4' }]);
+});

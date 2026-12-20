@@ -91,3 +91,31 @@ test('street-facing data uses the bounded support lane needed by its parent buil
         else globalThis.window = originalWindow;
     }
 });
+
+test('a timed-out frontage read retries once in its slot and an eviction cancels without retry', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = globalThis.window;
+    const bbox = { west: 1, east: 2, south: 3, north: 4 };
+    const controller = new AbortController();
+    globalThis.window = {};
+    let attempts = 0;
+    const keepAlive = setTimeout(() => {}, 2000);
+    try {
+        globalThis.fetch = (_, { signal }) => {
+            attempts++;
+            if (attempts === 2) return Promise.resolve({ ok: true, json: () => ({ features: ['complete'] }) });
+            return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+        };
+        const result = await fetchStreetFacingFacades(bbox, controller.signal, { timeoutMs: 5 });
+        assert.deepEqual(result, ['complete']);
+        const cancelled = fetchStreetFacingFacades(bbox, controller.signal, { timeoutMs: 5 });
+        controller.abort();
+        assert.deepEqual(await cancelled, []);
+        assert.equal(attempts, 3);
+    } finally {
+        clearTimeout(keepAlive);
+        globalThis.fetch = originalFetch;
+        if (originalWindow === undefined) delete globalThis.window;
+        else globalThis.window = originalWindow;
+    }
+});

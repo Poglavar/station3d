@@ -32,7 +32,7 @@ function world() {
         pendingOvertureBuckets: [], pendingOvertureBucketSet: new Set(), pendingOvertureBucketHead: 0,
         OVERTURE_ASSEMBLY_VALUES_PER_STAGE: 32768, OVERTURE_ASSEMBLY_PARTS_PER_STAGE: 128,
         buildingAggregatePublicationGeneration: 0, surfacePublications: null,
-        aggregateGate: { noteAssembled() {} }, recordLayerFrameMs() {},
+        aggregateGate: { noteAssembled() {}, noteCommitted() {} }, recordLayerFrameMs() {},
         isWorldBuilding: () => true, isProposalBuildingBucketKey: () => false,
         setPassageAwareMaterial() {}, markSurfaceClaim() {}, publishPendingOverlayReplacements() {},
         SURFACE_CLASS: {}, SURFACE_COVERAGE_STATE: {}, SURFACE_VERTICAL_RELATION: {},

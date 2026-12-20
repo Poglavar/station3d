@@ -4283,7 +4283,7 @@ function recordTileBuilding(tileKey, objectId) {
     if (!set) { set = new Set(); tileBuildings.set(tileKey, set); }
     set.add(objectId);
     // Construction is not publication. The far LOD stays visible until the
-    // complete tile generation (including regional aggregate upload) commits.
+    // owner's merged shell commits, or until its complete tile is visible.
 }
 
 function registerBuildingEntrance(objectId, entrance, tileKey) {
@@ -4425,7 +4425,9 @@ function createBuildingBuildContext(
 // center: the building's footprint centre, which is what says which way a canonicalised
 // wall plane actually faces (the same reference the contact-AO skirts use).
 function classifyFacadeExposure(buildContext, objectKey, surface, center) {
-    const index = buildContext && buildContext.streetFacingIndex;
+    const pending = buildContext?.pendingFacades;
+    const index = pending?.index ?? buildContext?.streetFacingIndex;
+    if (pending && !pending.index && objectKey != null) pending.checked.add(String(objectKey));
     const stats = buildContext && buildContext.streetFacingStats;
     const shared = index ? classifyStreetFacingSurface(index, objectKey, surface, center) : null;
     if (shared) {
@@ -6521,7 +6523,14 @@ const overtureBatcher = createGeometryBatcher();
 // Holds each completed tile's "detailed coverage is up" announcement until the
 // merged meshes covering it have actually assembled, so assembly can be
 // budgeted instead of run synchronously at tile completion.
-const aggregateGate = createAggregateGate();
+const aggregateGate = createAggregateGate({
+    onShell(tileKey, objectId, count) {
+        if (!tileBuildings.get(tileKey)?.has(objectId)) return;
+        setDetailed(objectId, true);
+        if (count === 1 && startupTrace.enabled) startupTrace.tileEvent('first-shell', 'buildings', tileKey);
+    },
+    queueShells: (tileKey, keys) => queueTileAggregates(tileKey, keys),
+});
 // How much of the old region-wide re-assembly was redundant. `regionQueued` is
 // what the region-wide rule would have merged; `actuallyDirty` is what changed.
 // Read it with __s3dAggregateWaste() during a walk.
@@ -6645,6 +6654,7 @@ function commitOvertureAggregate(bucketKey, mesh, assembled) {
     }
     overtureAggregates.set(bucketKey, { mesh, unregisterEntities });
     publishGeometryMemory(mesh.geometry);
+    aggregateGate.noteCommitted(bucketKey, assembled.ranges);
 }
 
 function forgetEmptyOvertureBucket(bucketKey) {
@@ -7731,6 +7741,11 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
         ? feature.properties.object_id : null;
     const buildingOwner = `${scope}|${outlineId ?? metadata?.key ?? `i${startIndex}`}`;
     const replacement = staging || tileVisualReplacements.get(scope);
+    // Only whole, identified survey buildings and extrusions can take over
+    // their prism independently. Authored parts and swaps stay transactional.
+    const shell = !replacement && metadata && feature.properties?.object_id != null
+        && !feature.properties.__proposalBuilding && (source === 'gdi' || source === 'overture')
+        && !feature.properties.material ? new Set() : null;
     // null means flat. An unmerged skirt has no replaceable owner, so its
     // binding stays undefined and a change takes the full rebuild path.
     let foundation = null;
@@ -7887,6 +7902,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
             },
         };
         if (mesh.userData?.buildingFoundationSkirt && metadata) foundation = { bucketKey, ownerKey };
+        if (shell && !closeSegments && !facadeBinding) shell.add(bucketKey);
         if (replacement) replacement.stagedAggregateParts.push(record);
         else publishBuildingAggregatePart(record);
         // The arrays now belong to the batcher/staged record; the discarded
@@ -7895,6 +7911,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     }
     children.length = startIndex;
     for (const mesh of kept) children.push(mesh);
+    if (shell?.size) aggregateGate.trackShell(scope, feature.properties.object_id, buildingOwner, shell);
     return foundation;
 }
 
@@ -8292,10 +8309,8 @@ function assembleOvertureBuckets({
     recordLayerFrameMs('bld:ovAssemble', performance.now() - startedMs);
 }
 
-// One assemble per completed tile (or radius load) — the batch boundary is the
-// moment the tile's last building lands, so a tile in progress never rebuilds
-// its buckets once per building. Completion drains synchronously so the tile's
-// buildings are visible before the far layer drops its prisms.
+// Early waves take only their shell buckets. The final pass picks up other
+// dirty buckets and joins any still-pending uploads for this tile's owners.
 // Queue a completed tile's buckets for assembly and report which ones it must
 // wait on before its detailed coverage may be announced.
 //
@@ -8316,15 +8331,22 @@ function assembleOvertureBuckets({
 // them); that set was being discarded in favour of re-assembling by region.
 // The take is SCOPED to this region so it cannot clear dirt belonging to a
 // region whose own tile has not completed yet.
-function queueTileAggregates(tileKey) {
-    const region = overtureRegionForScope(overtureTileScope(tileKey));
-    if (!overtureDirtyTiles.delete(region)) return null;
-    const bucketKeys = overtureTileBuckets.get(region);
-    if (!bucketKeys || bucketKeys.size === 0) return null;
+function queueTileAggregates(tileKey, shellKeys = null) {
+    const scope = overtureTileScope(tileKey);
+    const region = overtureRegionForScope(scope);
+    const waiting = new Set();
+    if (!shellKeys) {
+        for (const key of overtureScopeOwners.get(scope)?.keys() || []) {
+            if (pendingOvertureBucketSet.has(key) || activeOvertureAssembly?.bucketKey === key) waiting.add(key);
+        }
+        if (!overtureDirtyTiles.delete(region)) return waiting;
+    }
+    const bucketKeys = shellKeys || overtureTileBuckets.get(region);
+    if (!bucketKeys || bucketKeys.size === 0) return waiting;
     const changed = overtureBatcher.takeDirtyBuckets(bucketKeys);
     aggregateWaste.regionQueued += bucketKeys.size;
     aggregateWaste.actuallyDirty += changed.length;
-    if (changed.length === 0) return null;
+    if (changed.length === 0) return waiting;
     // The last contributing tile can be much closer than the centre of its
     // region. Retain its bounds until assembly starts, and score against the
     // current camera so a turn can redirect an already queued upload.
@@ -8339,7 +8361,8 @@ function queueTileAggregates(tileKey) {
         }
     }
     queueOvertureBuckets(changed);
-    return new Set(changed);
+    for (const key of changed) waiting.add(key);
+    return waiting;
 }
 
 // Tile eviction: pull the tile's OWNERS out of its region's buckets and
@@ -10136,7 +10159,10 @@ function drainTerrainBuildingRebuild() {
 function drainRegionalBuildingRebuild() {
     const task = takeNextTileRebuild(regionalBuildingRebuildQueue, {
         tilePayloads: streamedBuildingTiles,
-        activeTiles: tileVisualReplacements,
+        activeTiles: {
+            size: tileVisualReplacements.size,
+            has: key => tileVisualReplacements.has(key) || tileBuildJobs.has(key) || aggregateGate.has(key),
+        },
         maxActive: MAX_ACTIVE_BUILDING_REPLACEMENTS,
         tileM: DETAILED_BUILDING_TILE_M,
         focusX: currentBuildLocalX,
@@ -10531,6 +10557,7 @@ function enqueueTileFeatures(
     buildingGroundDependencies.delete(String(tileKey));
     const groundDependencies = canTrackGround ? buildingGroundDependencies.begin(String(tileKey)) : null;
     buildContext.groundDependencies = groundDependencies;
+    buildContext.pendingFacades = preparationCache?.pendingFacades;
     for (const feature of safeFeatures) {
         const key = feature?.properties?.source || tileSourceKind || 'unknown';
         featureSourceCounts[key] = (featureSourceCounts[key] || 0) + 1;
@@ -10561,6 +10588,7 @@ function enqueueTileFeatures(
     // has immutable tile bounds even while it is ineligible for execution.
     const deliveryTile = preparationCache && !tileVisualReplacements.has(String(tileKey))
         ? workItems.at(-1) : null;
+    if (deliveryTile) aggregateGate.beginShells(tileKey, !isWorldBuilding() && safeFeatures.length > 8);
     const schedule = createTileBuildSchedule(tileKey, workItems, deliveryTile);
     const job = buildQueue.enqueue(
         workItems,
@@ -10831,6 +10859,30 @@ export const buildingsLayer = {
 
 let buildingsSessionToken = 0;
 
+// Replace just this generation's immutable frontage index. Terrain and style
+// rebuilds will reuse it even if no owner needed the fallback on this visit.
+function applyLateFacades(tileKey, tile, rows) {
+    if (streamedBuildingTiles.get(tileKey) !== tile) return;
+    const pending = tile.pendingFacades;
+    tile.pendingFacades = null;
+    if (!pending || !rows.length) return;
+    const index = buildStreetFacingIndex(rows, anchorLat, anchorLon);
+    if (!index.objectCount) return;
+    tile.streetFacingFeatures = rows;
+    tile.preparedBuildingInput.contextTemplate.streetFacingIndex = index;
+    // Detached feature tasks share this small slot. If none of the walls
+    // already classified could change, use the result in this very build.
+    if (!Array.from(pending.checked).some(id => index.byObject.has(id))) {
+        pending.index = index;
+        return;
+    }
+    // The existing stationary presentation queue retains the old surfaces
+    // through the replacement upload. A concurrent style change coalesces.
+    tile.architectureId = null;
+    queueRegionalBuildingRebuild(architecturalPresentationKey());
+    if (startupTrace.enabled) startupTrace.tileEvent('facade-refresh', 'buildings', tileKey);
+}
+
 function attachBuildingsTileSource(buildingSource, sharedTileSession) {
     // GDI is flown in patches and its edge is ragged at tile scale, so a tile can
     // be PARTIALLY surveyed. The API tops such a tile up with the Overture
@@ -10856,28 +10908,52 @@ function attachBuildingsTileSource(buildingSource, sharedTileSession) {
         // demolish, then deleting it a moment later, is the flicker this avoids — and for a
         // CUT building there would be nothing to delete, only a wrong shape left standing.
         // proposalsReady() resolves immediately when the deeplink carries no proposals.
-        // The tile's shared street-facing facades are awaited alongside: they decide
-        // which of its walls get windows, and a tile built without them would keep the
-        // local-geometry fallback until it is evicted and refetched.
+        // Shared frontage data can arrive later. Keep the existing local
+        // classification until the input or a retained replacement is ready.
         onFetch: async (features, tileKey, signal) => {
             const request = { job: null };
             const current = () => tileSource === source && !signal?.aborted && preparing.get(tileKey) === request;
             preparing.set(tileKey, request);
             try {
-                const [, streetFacingFeatures] = await Promise.all([
-                    proposalsReady(),
-                    streetFacing(tileKey, signal),
-                ]);
+                let rows = null;
+                const read = Promise.resolve(streetFacing(tileKey, signal)).then(result => (rows = result));
+                await proposalsReady();
                 if (!current()) return;
+                // Outside the observer ring, a nearly finished read is cheaper
+                // than building the same street twice. Bound that grace to a
+                // quarter second. Observer tiles always proceed immediately.
+                if (rows === null && !initialNearTileKeys.has(tileKey)) {
+                    let timer;
+                    try {
+                        await Promise.race([read, new Promise(resolve => { timer = setTimeout(resolve, 250); })]);
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                    if (!current()) return;
+                }
+                const streetFacingFeatures = rows ?? [];
                 if (startupTrace.enabled) startupTrace.tileEvent('inputs-ready', 'buildings', tileKey);
-                const tile = { features, streetFacingFeatures };
+                const tile = { features, streetFacingFeatures,
+                    pendingFacades: rows === null ? { checked: new Set(), index: null } : null };
                 if (!await prepareStreamedBuildingTile(tile, tileKey, request) || !current()) return;
                 tile.architectureId = architecturalPresentationKey();
                 streamedBuildingTiles.set(tileKey, tile);
                 offerBuildingPreview(tileKey, tile.preparedBuildingInput.safeFeatures);
-                return enqueueTileFeatures(features, tileKey, streetFacingFeatures, () => {
+                const delivery = enqueueTileFeatures(features, tileKey, streetFacingFeatures, () => {
                     onCountChanged(buildingsGroup ? buildingsGroup.children.length : 0);
                 }, null, tile);
+                if (tile.pendingFacades) {
+                    if (startupTrace.enabled) startupTrace.tileEvent('facade-provisional', 'buildings', tileKey);
+                    read.then(late => {
+                        if (tileSource !== source || signal?.aborted
+                            || streamedBuildingTiles.get(tileKey) !== tile) return;
+                        buildQueue.enqueue([late], () => applyLateFacades(tileKey, tile, late), {
+                            priority: () => tileBuildPriority(tileKey),
+                            describeItem: () => 'late-street-facing',
+                        });
+                    }).catch(error => console.warn('[buildings] late facade read failed', error));
+                }
+                return delivery;
             } finally {
                 if (preparing.get(tileKey) === request) preparing.delete(tileKey);
             }

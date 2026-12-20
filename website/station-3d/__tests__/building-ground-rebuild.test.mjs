@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
 import { statedBuildingSteps } from '../core/stated-building.js';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
+import { createAggregateGate } from '../core/aggregate-gate.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 import { resolveWalkAgainstBuildingWalls } from '../core/walk-building-collision.js';
@@ -323,7 +324,7 @@ test('a changing slope updates only the surveyed skirt and preserves neighbourin
         tileBuildings: new Map([[tileKey, ids]]), buildingsGroup: new THREE.Group(),
         isBlockedBuildingObjectId: () => false, isFeatureMaskedByProposalBuildings: () => false,
         getFoundationSkirtMaterial: () => material, isShared: () => false,
-        overtureBatcher: createGeometryBatcher(), overtureScopeOwners: new Map(),
+        aggregateGate: createAggregateGate(), overtureBatcher: createGeometryBatcher(), overtureScopeOwners: new Map(),
         overtureBucketDescriptors: new Map(), overtureTileBuckets: new Map(), overtureDirtyTiles: new Set(),
         overtureMaterialIds: new WeakMap(), nextOvertureMaterialId: 0, overtureTileScope: key => key,
         overtureRegionForScope: () => tileKey, passageBaseMaterialByMesh: new WeakMap(),

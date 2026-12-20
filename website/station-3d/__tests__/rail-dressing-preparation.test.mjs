@@ -225,3 +225,29 @@ test('startup and explicit rebuilds schedule the same deferred path and preserve
         centerX: 50, centerZ: 60, reason: 'streamed', streamedSignature: 'r7', streamedInputRevision: 7 });
     assert.equal(r.jobs.length, 0, 'world scheduling does not run a builder synchronously');
 });
+
+test('rail upload scans can advance but detached shader and byte limits defer the next visit', () => {
+    const repeat = Symbol(), defer = Symbol();
+    let visit, end;
+    const context = {
+        ensureRailGpuUploadQueue: () => ({ enqueue([iterator], step, options) {
+            visit = () => step(iterator);
+            end = options.onComplete;
+            return {};
+        } }),
+        FRAME_CHUNK_REPEAT_ITEM: repeat, FRAME_CHUNK_DEFER_ITEM: defer,
+        performance: { now: () => 0 },
+        stepRailGpuPrewarm: iterator => iterator.next(),
+    };
+    vm.runInNewContext(section('function enqueueRailGpuUploadStage(', 'function ensureRailCellQueue('), context);
+    function* steps() { yield { phase: 'rail:scan' }; yield { phase: 'shader', deferFrame: true }; }
+    const refresh = { pending: steps(), isCurrent: () => true };
+    context.enqueueRailGpuUploadStage(refresh, {
+        iteratorProperty: 'pending', jobProperty: 'job', readyProperty: 'ready',
+    });
+    assert.equal(visit(), defer, 'the first visit reaches the shader fence after the scan');
+    assert.equal(refresh.ready, undefined);
+    assert.equal(visit(), undefined);
+    end();
+    assert.equal(refresh.ready, true);
+});

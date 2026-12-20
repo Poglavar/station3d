@@ -6,7 +6,7 @@ import { captureProposalMaskSnapshot } from './proposals.js';
 import { createGroundGenerationCoordinator, groundBootstrapFailure } from '../core/ground-generation-coordinator.js';
 import { createGroundSourceAdmission } from '../core/ground-source-admission.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
-import { initialWorldSupportTileKeys } from '../core/initial-world-support.js';
+import { initialWorldSupportTileKeys, initialGroundSupportReady } from '../core/initial-world-support.js';
 import { GROUND_PRIORITY_COMPANIONS, groundGenerationScope, reusesPublishedRailConstruction } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
 import { prepareGroundConsumerSteps } from '../core/ground-consumer-preparation.js';
@@ -735,6 +735,11 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
         heldDeliveries: heldDeliveryWake.snapshot() }),
         onFrame(local) {
             if (closed) return;
+            // The compiler queue itself participates in the loading hold.
+            // Avoid starting an entirely nonlocal successor behind that hold.
+            // A new local invalidation immediately makes this check false.
+            if (managed && isWorldBuilding() && !coordinator.isSettled()
+                && initialGroundSupportReady(coordinator)) return;
             coordinator.onFrame(local);
             heldDeliveryWake.onFrame();
         },

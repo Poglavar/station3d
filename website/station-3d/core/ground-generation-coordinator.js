@@ -300,7 +300,17 @@ export function createGroundGenerationCoordinator({ queue, repeat, defer, wait =
         invalidate,
         // Source admission, queued publication and retained successor work all
         // belong to initial loading, even between scheduled compiler jobs.
-        isSettled: () => !closed && published > 0 && !active && !changes.size && !ledger.size,
+        isSettled(ignore = null) {
+            if (closed || !published) return false;
+            if (!active && !changes.size && !ledger.size) return true;
+            if (!ignore || failedRevision === revision || (!active && !changes.size)) return false;
+            // Check both the captured generation (even while staged for
+            // publication) and any newer changes to the same family. Leave
+            // every obligation in place for the ordinary scheduler.
+            for (const change of active?.changes || []) if (!ignore(change.family, change)) return false;
+            for (const [family, change] of changes) if (!ignore(family, change)) return false;
+            return true;
+        },
         onFrame(position) {
             if (closed) return;
             if (Number.isFinite(position?.x) && Number.isFinite(position?.z)) {

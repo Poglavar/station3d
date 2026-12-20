@@ -1,0 +1,1616 @@
+{
+  "schema": "station3d-progressive-street-v1",
+  "date": "2026-12-20",
+  "baseline": "c5a36fe0d592ecdc3f656a7d3e46975b3db2780b",
+  "sourceSha256": {
+    "core/aggregate-gate.js": "a79d2d6fc32d03e6063763f0a57fc9036603dc5d8993634d5d5b428c1c902dfb",
+    "core/curb-mask-coverage.js": "a5e471c8fd212a9d7b9ae9e02743f3b247c58b5541ab15de7cfcc20fcc3e4840",
+    "core/ground-generation-coordinator.js": "783734eb67ea78f7dda6ff509804625a049eefd5fb795983a4bf20cd56924d69",
+    "core/initial-world-support.js": "69e50832e41d865e21f6c6a533e2d82bf7e0f5488b998a8057a48c1b5d6fbe0a",
+    "core/terrain-grid-tiles.js": "dfab61af8eaaccbf15e76dfdb596d7f608173f8aefff2ce7e42a54d8ccb84656",
+    "modes/cab.js": "d97f7fa19ef5ca28dc9f39461da9073bc8ad036cff10511e65bffcbb7a392c2a",
+    "world/buildings.js": "92de0152e5637b53127bb453eeb8efbbd4c7d0777157bcf7f849ae7d616e0b73",
+    "world/curbs.js": "73352a1af5b5f757de4d4c2a54d691bbee95d07bb08ef53fed98a94738d9498f",
+    "world/decor.js": "b8f99c68597b50560472aea7561a4003f53cbd1c6b01978e787c4cbf7f36ff1a",
+    "world/ground-generations.js": "5ef889e5d33e18f9ef19ad5d94d16a3591e5d33eb9a8853a2f6a90a69e7e5e9e",
+    "world/rails.js": "19160f8ebb292a89dcb74f9a2d6e5f0c293bcbdbf6c4660907f3db0df852958e",
+    "world/street-facing.js": "248f677bdf967b402e610b50eaf5496f734bdccc56e1f2ea033c5d41afc1bfee",
+    "world/terrain.js": "67b7f8d7347f05f933784f7cf622950996080b29fbeb34fdd7e0b6601b4056e3",
+    "world/water.js": "69667b6f48b03034af1dd64ceb9f3275f65a8dcfa1ed42d7242b8d2c48a1f96d"
+  },
+  "method": {
+    "scope": "Local packed builds with the same consumer overlay in separate headed Chrome sessions via Playwright. Muted audio, high quality, 1152 by 720 CSS pixels and DPR 1. The digest identifies the bundle served to the page. Local server accepts GET and HEAD only. Telemetry POST returns 405.",
+    "provider": "Read-only HTTP data. The local adapter used the provider encoder to convert recorded meshes to indexed-v1 with local part batches. Other requests used live responses. This measures a local walk. Network and cache timing will differ in production.",
+    "pairs": "The first night comparison ran the changed version first. The second night comparison and dense rain ran the baseline first. Timings for initialMs, opening and tile events start at world build. Green samples and delayed responses use navigation time. No adjustment for frame cadence.",
+    "night": "45.8038,16.000251 heading 188.7 elevation 1 pitch 0, 03:30 with proposals. Wait for the surroundings indicator, then 16 s still and 16 s holding forward. Sample an 11 by 11 ground grid at 5 m intervals and compare RGB at the same facade crop before walking. Count panes and models separately. Animated lighting can vary.",
+    "denseRain": "45.81292,15.97425 heading 87 elevation 1 pitch 0, 17:00 rain. 6.5 s after reveal hold forward for 10 s and stop for 8 s. New work continues during the entire measurement.",
+    "delayed": "Same rainy street, stationary. After the response body arrives, withhold one outer elevation grid for 22.2 s, one observer frontage response for 21.5 s and full greenery for 10.8 s. This isolates late successful responses without testing the network timeout. Check that the smaller polygon request arrives first and all four observer meshes are published before opening.",
+    "coverage": "First-shell is the first eligible owner with every shell range committed. Match it to the next whole-tile detail publication for that key. postRevealShellLeads lists matched leads for shells published after the loading screen closed, in ascending order. These markers measure publication, not raster visibility. Previous versions emitted no individual shell markers.",
+    "frames": "Mean and tail frame intervals are in milliseconds. Post-reveal frame gaps can include rendering and browser scheduling. Queue items over 50 ms count individual engine tasks separately. Host ratios use the engine contention probe. Each night phase shows clean and total windows. Rain records the median across sampled windows and the count with contention.",
+    "limitations": "Walk observations only. Preserve the road and rail browser, interaction, selection, eviction and appearance checks before wider qualification. A full multi-mode suite was outside this comparison."
+  },
+  "tests": {
+    "targetedHeadless": "node --test --test-concurrency=6 under Node 22.23.2. The final 113 selected files passed 948 tests. No run was stopped.",
+    "changedSpecs": [
+      "aggregate-gate.test.mjs",
+      "building-geometry-memory.test.mjs",
+      "building-ground-rebuild.test.mjs",
+      "building-tile-preparation.test.mjs",
+      "curb-mask-coverage.test.mjs",
+      "ground-generation-coordinator.test.mjs",
+      "ground-source-admission.test.mjs",
+      "initial-world-support.test.mjs",
+      "rail-dressing-preparation.test.mjs",
+      "rail-formation-publication.test.mjs",
+      "street-facing-request-scheduling.test.mjs",
+      "terrain-grid-tiles.test.mjs",
+      "walk-ground-publication-cache.test.mjs",
+      "water-ground-publication.test.mjs"
+    ],
+    "iterations": [
+      {
+        "tests": 190,
+        "passed": 189,
+        "failure": "The isolated building-ground-rebuild fixture lacked the new gate."
+      },
+      {
+        "tests": 855,
+        "passed": 854,
+        "failure": "The detached GPU prewarm check caught a change in the rail upload queue contract."
+      },
+      {
+        "tests": 947,
+        "passed": 946,
+        "failure": "The road ground lifetime test exposed a second visit to the rail upload callback."
+      },
+      {
+        "tests": 85,
+        "passed": 85
+      },
+      {
+        "tests": 948,
+        "passed": 948
+      }
+    ],
+    "package": "The first manifest check found curb-mask-coverage missing. Added it and ran test:manifest again. All 729 test files accounted for. build:station3d, assets:audit:release and test:package passed, with 0 inputs requiring review. The tarball installed and vendored in a clean fixture.",
+    "browser": "23 individual headed Playwright walk probes including baseline, development and delay trials, plus 1 standalone synthetic walk on the installed package. The standalone walk reached ready with a pose and generated audio. Optional recorded voices were unavailable in that fixture. No full suites were run."
+  },
+  "interpretation": [
+    "Both night pairs opened with one ground generation instead of two. The time to the green surroundings indicator varied in both directions. The matched facade crop, 121 ground samples and settled camera paths agreed. Individual tile counts and active light masks vary as streaming proceeds.",
+    "The final dense rain control opened 0.87 s earlier. The changed version drew about 9% more triangles in motion and averaged 8.9% longer frames over the forward segment. The nine post-reveal shell leads had a median of 2.23 s. No individual queue item exceeded 50 ms there, though slow frames remain.",
+    "The late response trial opened before outer terrain and frontage data. The first observation ended with the frontage refresh queued while other tiles still streamed. The repeat observed a second detail publication on the same tile after the frontage refresh. Early and late timestamps on the tile share the build clock. Do not equate late replacement with green surroundings.",
+    "The early rainprev and rainpier comparison predates refreshing the spawn support sample. The development refresh times record the next tile event, which may be an initial delivery if it was still in progress. The two late response trials deliberately release the frontage after initial delivery."
+  ],
+  "nightChangedFirst": {
+    "baseline": {
+      "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+      "reason": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "initialMs": 16714.7,
+      "firstGroundMs": 9321.2,
+      "nearReadyMs": 10160.9,
+      "firstGreenSampleMs": 52037,
+      "start": {
+        "lat": 45.8038,
+        "lon": 16.000251,
+        "headingDeg": 188.70000000000005
+      },
+      "end": {
+        "lat": 45.80377206908588,
+        "lon": 16.00025119221274,
+        "headingDeg": 188.70000000000005
+      },
+      "peakSampledHeapMB": 953.36,
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 69,
+        "pending": 0
+      },
+      "still": {
+        "frames": 847,
+        "meanMs": 19.24,
+        "p95": 25.5,
+        "p99": 26.2,
+        "max": 41.6,
+        "over50": 0,
+        "clean": 16,
+        "total": 16,
+        "hostRatio": 1.06,
+        "calls": 810.88,
+        "triangles": 2295311,
+        "render": 6.16,
+        "hooks": 1.17,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 772,
+        "meanMs": 20.74,
+        "p95": 26,
+        "p99": 40.8,
+        "max": 83.3,
+        "over50": 1,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.06,
+        "calls": 822.27,
+        "triangles": 2373258.6,
+        "render": 6.8,
+        "hooks": 2.89,
+        "dpr": 1
+      },
+      "load1m": [
+        34.26,
+        17.6
+      ],
+      "panes": {
+        "count": 20,
+        "eligible": 15757,
+        "casements": 28790,
+        "mask": 51,
+        "atNight": 51,
+        "models": 103,
+        "details": 43
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 2,
+      "distinctTiles": 65,
+      "totalPublications": 70,
+      "provisional": 0,
+      "refresh": [],
+      "shellEvents": 0,
+      "matchedShells": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "shellBeforeFinalization": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "postRevealShellLeads": {
+        "count": 0,
+        "ms": []
+      },
+      "queueItemsOver50": []
+    },
+    "changed": {
+      "bundle": "c1da4a80fa929db14fb2bd3ac43c875e446cee7137bccfbcbfbcad71b18f2b16",
+      "reason": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "initialMs": 11081.6,
+      "firstGroundMs": 10163.6,
+      "nearReadyMs": 11081.1,
+      "firstGreenSampleMs": 54906,
+      "start": {
+        "lat": 45.8038,
+        "lon": 16.000251,
+        "headingDeg": 188.70000000000005
+      },
+      "end": {
+        "lat": 45.803772069085895,
+        "lon": 16.00025119221275,
+        "headingDeg": 188.70000000000005
+      },
+      "peakSampledHeapMB": 927.09,
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 69,
+        "pending": 0
+      },
+      "still": {
+        "frames": 815,
+        "meanMs": 20.11,
+        "p95": 25.7,
+        "p99": 28,
+        "max": 66.9,
+        "over50": 1,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.04,
+        "calls": 789.4,
+        "triangles": 2296150.2,
+        "render": 6.9,
+        "hooks": 1.25,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 734,
+        "meanMs": 21.85,
+        "p95": 32.8,
+        "p99": 43,
+        "max": 58.5,
+        "over50": 4,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.03,
+        "calls": 802.2,
+        "triangles": 2361827.47,
+        "render": 7.49,
+        "hooks": 3.05,
+        "dpr": 1
+      },
+      "load1m": [
+        23.57,
+        35.76
+      ],
+      "panes": {
+        "count": 20,
+        "eligible": 15757,
+        "casements": 28790,
+        "mask": 49,
+        "atNight": 49,
+        "models": 103,
+        "details": 43
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 1,
+      "distinctTiles": 64,
+      "totalPublications": 69,
+      "provisional": 2,
+      "refresh": [],
+      "shellEvents": 45,
+      "matchedShells": {
+        "count": 43,
+        "medianMs": 95.2,
+        "maxMs": 4429.2
+      },
+      "shellBeforeFinalization": {
+        "count": 18,
+        "medianMs": 214.5,
+        "maxMs": 4327.4
+      },
+      "postRevealShellLeads": {
+        "count": 39,
+        "ms": [
+          0,
+          0.2,
+          1.2,
+          13.2,
+          13.8,
+          16.5,
+          18,
+          31.4,
+          33.3,
+          33.8,
+          35.5,
+          36.8,
+          45.4,
+          46.2,
+          48.8,
+          55.5,
+          66.5,
+          84.5,
+          85.5,
+          95.2,
+          116.9,
+          128.5,
+          129.1,
+          146.7,
+          146.7,
+          148.5,
+          156.8,
+          167,
+          249.4,
+          283.5,
+          346,
+          366.1,
+          377.4,
+          415.2,
+          419.5,
+          576.3,
+          696.8,
+          2751.2,
+          4429.2
+        ]
+      },
+      "queueItemsOver50": []
+    },
+    "support": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    },
+    "facade": {
+      "bounds": [
+        560,
+        250,
+        1060,
+        445
+      ],
+      "count": 97500,
+      "same": 97500,
+      "under5": 97500,
+      "meanAbsoluteError": 0
+    }
+  },
+  "nightControlFirst": {
+    "baseline": {
+      "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+      "reason": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "initialMs": 17124.7,
+      "firstGroundMs": 9474.1,
+      "nearReadyMs": 10327.1,
+      "firstGreenSampleMs": 53048,
+      "start": {
+        "lat": 45.8038,
+        "lon": 16.000251,
+        "headingDeg": 188.70000000000005
+      },
+      "end": {
+        "lat": 45.80377206908571,
+        "lon": 16.000251192212644,
+        "headingDeg": 188.70000000000005
+      },
+      "peakSampledHeapMB": 920.51,
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 69,
+        "pending": 0
+      },
+      "still": {
+        "frames": 813,
+        "meanMs": 20.06,
+        "p95": 25.6,
+        "p99": 28.8,
+        "max": 134.2,
+        "over50": 1,
+        "clean": 16,
+        "total": 16,
+        "hostRatio": 1.1,
+        "calls": 804.94,
+        "triangles": 2299911.75,
+        "render": 6.52,
+        "hooks": 1.13,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 758,
+        "meanMs": 21.2,
+        "p95": 28.1,
+        "p99": 42.3,
+        "max": 125,
+        "over50": 6,
+        "clean": 13,
+        "total": 13,
+        "hostRatio": 1.08,
+        "calls": 807.23,
+        "triangles": 2362670,
+        "render": 7,
+        "hooks": 2.98,
+        "dpr": 1
+      },
+      "load1m": [
+        14.27,
+        22.95
+      ],
+      "panes": {
+        "count": 20,
+        "eligible": 15757,
+        "casements": 28790,
+        "mask": 51,
+        "atNight": 51,
+        "models": 103,
+        "details": 43
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 2,
+      "distinctTiles": 65,
+      "totalPublications": 70,
+      "provisional": 0,
+      "refresh": [],
+      "shellEvents": 0,
+      "matchedShells": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "shellBeforeFinalization": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "postRevealShellLeads": {
+        "count": 0,
+        "ms": []
+      },
+      "queueItemsOver50": []
+    },
+    "changed": {
+      "bundle": "c1da4a80fa929db14fb2bd3ac43c875e446cee7137bccfbcbfbcad71b18f2b16",
+      "reason": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "initialMs": 10127.7,
+      "firstGroundMs": 9210.9,
+      "nearReadyMs": 10127.1,
+      "firstGreenSampleMs": 49605,
+      "start": {
+        "lat": 45.8038,
+        "lon": 16.000251,
+        "headingDeg": 188.70000000000005
+      },
+      "end": {
+        "lat": 45.80377206908575,
+        "lon": 16.000251192212666,
+        "headingDeg": 188.70000000000005
+      },
+      "peakSampledHeapMB": 1010.28,
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 68,
+        "pending": 0
+      },
+      "still": {
+        "frames": 842,
+        "meanMs": 19.32,
+        "p95": 25.3,
+        "p99": 26,
+        "max": 49.6,
+        "over50": 0,
+        "clean": 16,
+        "total": 16,
+        "hostRatio": 1.06,
+        "calls": 794.06,
+        "triangles": 2296584.5,
+        "render": 6.25,
+        "hooks": 0.99,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 803,
+        "meanMs": 19.96,
+        "p95": 25.5,
+        "p99": 33.6,
+        "max": 57.9,
+        "over50": 1,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.06,
+        "calls": 804.93,
+        "triangles": 2367757.73,
+        "render": 6.33,
+        "hooks": 2.38,
+        "dpr": 1
+      },
+      "load1m": [
+        19.65,
+        9.84
+      ],
+      "panes": {
+        "count": 20,
+        "eligible": 15757,
+        "casements": 28790,
+        "mask": 52,
+        "atNight": 52,
+        "models": 103,
+        "details": 43
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 1,
+      "distinctTiles": 71,
+      "totalPublications": 75,
+      "provisional": 2,
+      "refresh": [],
+      "shellEvents": 48,
+      "matchedShells": {
+        "count": 48,
+        "medianMs": 80,
+        "maxMs": 14825.2
+      },
+      "shellBeforeFinalization": {
+        "count": 17,
+        "medianMs": 231.1,
+        "maxMs": 14725.1
+      },
+      "postRevealShellLeads": {
+        "count": 44,
+        "ms": [
+          0.1,
+          0.5,
+          0.8,
+          13.8,
+          14.2,
+          14.3,
+          16.1,
+          18.9,
+          19.2,
+          20.2,
+          20.5,
+          23.4,
+          30.5,
+          35.1,
+          36.6,
+          43.3,
+          48.8,
+          57.6,
+          59.5,
+          63.4,
+          76.4,
+          80,
+          91.4,
+          118.8,
+          121.6,
+          129.6,
+          135.7,
+          139.2,
+          192.4,
+          205.5,
+          256.5,
+          258.7,
+          268,
+          333,
+          358,
+          393,
+          417,
+          594.5,
+          661.2,
+          850.2,
+          10398.8,
+          10733.3,
+          12363,
+          14825.2
+        ]
+      },
+      "queueItemsOver50": []
+    },
+    "support": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    },
+    "facade": {
+      "bounds": [
+        560,
+        250,
+        1060,
+        445
+      ],
+      "count": 97500,
+      "same": 97500,
+      "under5": 97500,
+      "meanAbsoluteError": 0
+    }
+  },
+  "denseRain": {
+    "baseline": {
+      "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+      "host": {
+        "load1m": [
+          12.55,
+          19.25
+        ],
+        "windows": 37,
+        "contended": 0,
+        "median": 1.03
+      },
+      "pageErrors": 0,
+      "timingFromWorldBuildMs": {
+        "open": 14818.6,
+        "firstDetail": 13703.2
+      },
+      "forwardM": 89.33,
+      "peakSampledHeapMB": 1219.47,
+      "queuesOver50": [],
+      "stages": {
+        "before": {
+          "ms": 5955,
+          "frames": 145,
+          "mean": 40.84,
+          "p95": 49.5,
+          "p99": 75.5,
+          "max": 187.4,
+          "over50": 5,
+          "cleanWindows": 5,
+          "render": 6.82,
+          "hooks": 6.68,
+          "calls": 537,
+          "triangles": 1864276
+        },
+        "forward": {
+          "ms": 10267.1,
+          "frames": 299,
+          "mean": 34.19,
+          "p95": 47,
+          "p99": 71,
+          "max": 129,
+          "over50": 4,
+          "cleanWindows": 10,
+          "render": 6.86,
+          "hooks": 5.32,
+          "calls": 520.7,
+          "triangles": 2048046
+        },
+        "after": {
+          "ms": 8444,
+          "frames": 233,
+          "mean": 35.95,
+          "p95": 44.9,
+          "p99": 49.7,
+          "max": 50.2,
+          "over50": 1,
+          "cleanWindows": 9,
+          "render": 7.81,
+          "hooks": 4.9,
+          "calls": 552,
+          "triangles": 2193143
+        }
+      },
+      "poseAfterReveal": {
+        "lat": 45.81308121626269,
+        "lon": 15.974139675989962,
+        "headingDeg": 87
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 1,
+      "distinctTiles": 13,
+      "totalPublications": 13,
+      "provisional": 0,
+      "refresh": [],
+      "shellEvents": 0,
+      "matchedShells": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "shellBeforeFinalization": {
+        "count": 0,
+        "medianMs": null,
+        "maxMs": null
+      },
+      "postRevealShellLeads": {
+        "count": 0,
+        "ms": []
+      },
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "streamPendingAtStop": 43
+    },
+    "changed": {
+      "bundle": "c1da4a80fa929db14fb2bd3ac43c875e446cee7137bccfbcbfbcad71b18f2b16",
+      "host": {
+        "load1m": [
+          18.23,
+          21.45
+        ],
+        "windows": 38,
+        "contended": 0,
+        "median": 1.03
+      },
+      "pageErrors": 0,
+      "timingFromWorldBuildMs": {
+        "open": 15693,
+        "firstDetail": 14261.3
+      },
+      "forwardM": 89.33,
+      "peakSampledHeapMB": 1244.68,
+      "queuesOver50": [],
+      "stages": {
+        "before": {
+          "ms": 6167,
+          "frames": 149,
+          "mean": 40.47,
+          "p95": 50.2,
+          "p99": 64.5,
+          "max": 104.6,
+          "over50": 8,
+          "cleanWindows": 5,
+          "render": 5.79,
+          "hooks": 7.12,
+          "calls": 558.6,
+          "triangles": 1880261
+        },
+        "forward": {
+          "ms": 10278.1,
+          "frames": 275,
+          "mean": 37.23,
+          "p95": 50,
+          "p99": 55.4,
+          "max": 136.7,
+          "over50": 13,
+          "cleanWindows": 10,
+          "render": 7.59,
+          "hooks": 6.07,
+          "calls": 603.7,
+          "triangles": 2236859
+        },
+        "after": {
+          "ms": 8318.9,
+          "frames": 218,
+          "mean": 38.02,
+          "p95": 47.2,
+          "p99": 68.9,
+          "max": 84,
+          "over50": 4,
+          "cleanWindows": 9,
+          "render": 7.65,
+          "hooks": 4.79,
+          "calls": 648.11,
+          "triangles": 2483854
+        }
+      },
+      "poseAfterReveal": {
+        "lat": 45.81308121626269,
+        "lon": 15.974139675989962,
+        "headingDeg": 87
+      },
+      "observerDetailsAtOpen": 4,
+      "groundPublicationsAtOpen": 1,
+      "distinctTiles": 13,
+      "totalPublications": 13,
+      "provisional": 4,
+      "refresh": [],
+      "shellEvents": 17,
+      "matchedShells": {
+        "count": 13,
+        "medianMs": 1408.4,
+        "maxMs": 5246.9
+      },
+      "shellBeforeFinalization": {
+        "count": 1,
+        "medianMs": 1127.9,
+        "maxMs": 1127.9
+      },
+      "postRevealShellLeads": {
+        "count": 9,
+        "ms": [
+          400.4,
+          782.9,
+          1408.4,
+          2139.9,
+          2226.2,
+          2273.6,
+          4431.7,
+          4988.7,
+          5246.9
+        ]
+      },
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "streamPendingAtStop": 42
+    }
+  },
+  "lateResponse": {
+    "bundle": "c1da4a80fa929db14fb2bd3ac43c875e446cee7137bccfbcbfbcad71b18f2b16",
+    "host": {
+      "load1m": [
+        20.38,
+        13.86
+      ],
+      "windows": 63,
+      "contended": 0,
+      "median": 1.03
+    },
+    "pageErrors": 0,
+    "timingFromWorldBuildMs": {
+      "open": 14180.4,
+      "firstDetail": 12928.9
+    },
+    "forwardM": 0,
+    "peakSampledHeapMB": 1384.69,
+    "queuesOver50": [],
+    "stages": {
+      "before": {
+        "ms": 6134.2,
+        "frames": 155,
+        "mean": 39.17,
+        "p95": 48.8,
+        "p99": 74.9,
+        "max": 163.1,
+        "over50": 3,
+        "cleanWindows": 6,
+        "render": 9.21,
+        "hooks": 6.13,
+        "calls": 536.83,
+        "triangles": 1887955
+      },
+      "forward": {
+        "ms": 0.8,
+        "frames": 0,
+        "mean": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "over50": 0,
+        "cleanWindows": 0,
+        "render": null,
+        "hooks": null,
+        "calls": null,
+        "triangles": null
+      },
+      "after": {
+        "ms": 46341.7,
+        "frames": 940,
+        "mean": 49.28,
+        "p95": 58.8,
+        "p99": 66.7,
+        "max": 179.4,
+        "over50": 343,
+        "cleanWindows": 45,
+        "render": 8.05,
+        "hooks": 4.99,
+        "calls": 802.6,
+        "triangles": 2707021
+      }
+    },
+    "poseAfterReveal": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "observerDetailsAtOpen": 4,
+    "groundPublicationsAtOpen": 1,
+    "distinctTiles": 17,
+    "totalPublications": 17,
+    "provisional": 5,
+    "refresh": [
+      {
+        "tile": "0_-1",
+        "queuedMs": 30243.2
+      }
+    ],
+    "shellEvents": 18,
+    "matchedShells": {
+      "count": 17,
+      "medianMs": 1402.2,
+      "maxMs": 15093.6
+    },
+    "shellBeforeFinalization": {
+      "count": 3,
+      "medianMs": 6896.1,
+      "maxMs": 14657.4
+    },
+    "fromNavigationMs": {
+      "observedOpen": 15637.7,
+      "resumed": {
+        "greenery": 11473.1,
+        "terrain": 23037.3,
+        "facades": 23781.8
+      },
+      "greenReads": [
+        {
+          "started": 551,
+          "transferred": 672,
+          "expandedBytes": 661105
+        },
+        {
+          "started": 6466,
+          "transferred": 6484,
+          "expandedBytes": 162437
+        }
+      ]
+    },
+    "tile": [
+      [
+        "facade-provisional",
+        1677.5
+      ],
+      [
+        "detail-published",
+        13159.9
+      ],
+      [
+        "facade-refresh",
+        30243.2
+      ]
+    ]
+  },
+  "development": {
+    "excluded": [
+      {
+        "reason": "Early test run with overlapping headless tests and extra facade rebuilds. Excluded and repeated after coalescing. A stationary regression was seen.",
+        "baseline": [
+          {
+            "frames": 835,
+            "meanMs": 19.56,
+            "p95": 25.4,
+            "p99": 26,
+            "max": 57.9,
+            "over50": 1,
+            "clean": 16,
+            "total": 16,
+            "hostRatio": 1.05,
+            "calls": 808.38,
+            "triangles": 2297947.5,
+            "render": 6.47,
+            "hooks": 1.14,
+            "dpr": 1
+          },
+          {
+            "frames": 789,
+            "meanMs": 20.34,
+            "p95": 26.1,
+            "p99": 41,
+            "max": 54.1,
+            "over50": 2,
+            "clean": 15,
+            "total": 15,
+            "hostRatio": 1.08,
+            "calls": 803.47,
+            "triangles": 2365408.33,
+            "render": 6.88,
+            "hooks": 2.78,
+            "dpr": 1
+          }
+        ],
+        "candidate": [
+          {
+            "frames": 737,
+            "meanMs": 22.1,
+            "p95": 26,
+            "p99": 33.6,
+            "max": 192.2,
+            "over50": 1,
+            "clean": 16,
+            "total": 16,
+            "hostRatio": 1.08,
+            "calls": 802.13,
+            "triangles": 2296654.75,
+            "render": 7.15,
+            "hooks": 1.45,
+            "dpr": 1
+          },
+          {
+            "frames": 767,
+            "meanMs": 20.99,
+            "p95": 28.3,
+            "p99": 41.8,
+            "max": 93,
+            "over50": 4,
+            "clean": 15,
+            "total": 15,
+            "hostRatio": 1.06,
+            "calls": 813.13,
+            "triangles": 2365147.67,
+            "render": 7.01,
+            "hooks": 3.2,
+            "dpr": 1
+          }
+        ],
+        "load1m": {
+          "baseline": [
+            11.43,
+            17.42
+          ],
+          "changed": [
+            20.61,
+            154.15
+          ]
+        }
+      },
+      {
+        "reason": "Three extra tile repaints in the first delay run. Frontage that arrived before classification still rebuilt tiles. One 91 ms overlay task.",
+        "bundle": "3ebfcbde928017f39584f4fe2cd883bf67aa80cb8b5acf060618552f230d0f10",
+        "host": {
+          "load1m": [
+            21.74,
+            26.02
+          ],
+          "windows": 35,
+          "contended": 0,
+          "median": 1.03
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 14325.2,
+          "firstDetail": 12543.2
+        },
+        "windows": [
+          39.08,
+          null,
+          52.77
+        ],
+        "long": [
+          {
+            "name": "buildings",
+            "count": 1,
+            "ms": 91,
+            "step": "gdi/gdi 108031 MultiPolygon 56 parts [facade-overlay-mesh]"
+          }
+        ],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 1,
+        "distinctTiles": 10,
+        "totalPublications": 12,
+        "provisional": 4,
+        "refresh": [
+          {
+            "tile": "0_0",
+            "queuedMs": 12111,
+            "republishedMs": 12610.600000023842
+          },
+          {
+            "tile": "-1_-1",
+            "queuedMs": 12325.3,
+            "republishedMs": 12857.200000017881
+          },
+          {
+            "tile": "-1_0",
+            "queuedMs": 12325.4,
+            "republishedMs": 14333.100000023842
+          },
+          {
+            "tile": "0_-1",
+            "queuedMs": 25797.6
+          }
+        ],
+        "shellEvents": 12,
+        "matchedShells": {
+          "count": 10,
+          "medianMs": 2629.1,
+          "maxMs": 5320.1
+        },
+        "shellBeforeFinalization": {
+          "count": 1,
+          "medianMs": 21796.5,
+          "maxMs": 21796.5
+        }
+      },
+      {
+        "reason": "Earlier interleaved street comparison. More triangles and slower frames. Repeated in reverse order.",
+        "bundle": "ea4b20ef756338cb986f33c36fabac1f3b334b50cfe816cb54149ca17116510f",
+        "host": {
+          "load1m": [
+            37.98,
+            26.07
+          ],
+          "windows": 38,
+          "contended": 0,
+          "median": 1.03
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 15461.9,
+          "firstDetail": 14201.5
+        },
+        "windows": [
+          45.46,
+          40.15,
+          38.51
+        ],
+        "long": [],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 1,
+        "distinctTiles": 13,
+        "totalPublications": 13,
+        "provisional": 4,
+        "refresh": [],
+        "shellEvents": 16,
+        "matchedShells": {
+          "count": 13,
+          "medianMs": 1484.5,
+          "maxMs": 6873.1
+        },
+        "shellBeforeFinalization": {
+          "count": 1,
+          "medianMs": 363.2,
+          "maxMs": 363.2
+        }
+      },
+      {
+        "reason": "Control for the earlier street comparison.",
+        "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+        "host": {
+          "load1m": [
+            23.31,
+            34.65
+          ],
+          "windows": 37,
+          "contended": 0,
+          "median": 1.06
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 15627,
+          "firstDetail": 14388
+        },
+        "windows": [
+          40.48,
+          35.92,
+          34.6
+        ],
+        "long": [],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 1,
+        "distinctTiles": 12,
+        "totalPublications": 12,
+        "provisional": 0,
+        "refresh": [],
+        "shellEvents": 0,
+        "matchedShells": {
+          "count": 0,
+          "medianMs": null,
+          "maxMs": null
+        },
+        "shellBeforeFinalization": {
+          "count": 0,
+          "medianMs": null,
+          "maxMs": null
+        }
+      },
+      {
+        "reason": "Earlier coastline read alone still left a second rail generation.",
+        "bundle": "ea4b20ef756338cb986f33c36fabac1f3b334b50cfe816cb54149ca17116510f",
+        "host": {
+          "load1m": [
+            20.23,
+            60.09
+          ],
+          "windows": 27,
+          "contended": 0,
+          "median": 1
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 17654.5,
+          "firstDetail": 10296.8
+        },
+        "windows": [
+          19.67,
+          16,
+          19
+        ],
+        "long": [],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 2,
+        "distinctTiles": 64,
+        "totalPublications": 65,
+        "provisional": 0,
+        "refresh": [],
+        "shellEvents": 43,
+        "matchedShells": {
+          "count": 43,
+          "medianMs": 38.1,
+          "maxMs": 660.5
+        },
+        "shellBeforeFinalization": {
+          "count": 2,
+          "medianMs": 59.8,
+          "maxMs": 59.8
+        }
+      },
+      {
+        "reason": "One generation but stale spawn support moved the walker to another position.",
+        "bundle": "155fc0c812e3f5f288e8344a283c4bfdb9d2585e470d7f4bde33f28001f0c10c",
+        "host": {
+          "load1m": [
+            30.93,
+            40.36
+          ],
+          "windows": 21,
+          "contended": 0,
+          "median": 1.03
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 10335.8,
+          "firstDetail": 10048.4
+        },
+        "windows": [
+          14.04,
+          null,
+          16.41
+        ],
+        "long": [],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 1,
+        "distinctTiles": 52,
+        "totalPublications": 52,
+        "provisional": 0,
+        "refresh": [],
+        "shellEvents": 32,
+        "matchedShells": {
+          "count": 32,
+          "medianMs": 70.4,
+          "maxMs": 1920.3
+        },
+        "shellBeforeFinalization": {
+          "count": 13,
+          "medianMs": 157.5,
+          "maxMs": 1858.3
+        }
+      },
+      {
+        "reason": "Control for moved night spawn.",
+        "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+        "host": {
+          "load1m": [
+            50.93,
+            39.03
+          ],
+          "windows": 27,
+          "contended": 0,
+          "median": 1.03
+        },
+        "errors": 0,
+        "fromBuildMs": {
+          "open": 17658.1,
+          "firstDetail": 10214.9
+        },
+        "windows": [
+          18.18,
+          null,
+          18.32
+        ],
+        "long": [],
+        "observerDetailsAtOpen": 4,
+        "groundPublicationsAtOpen": 2,
+        "distinctTiles": 64,
+        "totalPublications": 65,
+        "provisional": 0,
+        "refresh": [],
+        "shellEvents": 0,
+        "matchedShells": {
+          "count": 0,
+          "medianMs": null,
+          "maxMs": null
+        },
+        "shellBeforeFinalization": {
+          "count": 0,
+          "medianMs": null,
+          "maxMs": null
+        }
+      }
+    ],
+    "earlyTrials": [
+      {
+        "trial": "warm",
+        "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            15.39,
+            21.7
+          ],
+          "windows": 23,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 15484.5,
+        "groundAtOpen": 1,
+        "refresh": [],
+        "ms": [
+          32.35,
+          null,
+          31.21
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "rainbase",
+        "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            7.65,
+            6.37
+          ],
+          "windows": 37,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 15196,
+        "groundAtOpen": 1,
+        "refresh": [],
+        "ms": [
+          40.46,
+          35.81,
+          34.75
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "raincandidate",
+        "bundle": "3ebfcbde928017f39584f4fe2cd883bf67aa80cb8b5acf060618552f230d0f10",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            7.87,
+            28.14
+          ],
+          "windows": 38,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 15269.3,
+        "groundAtOpen": 1,
+        "refresh": [
+          {
+            "tile": "0_-1",
+            "queuedMs": 13326,
+            "republishedMs": 13753.90000000596
+          },
+          {
+            "tile": "-1_0",
+            "queuedMs": 13535.2,
+            "republishedMs": 15279.200000017881
+          }
+        ],
+        "ms": [
+          40.9,
+          36.65,
+          36.44
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "delayfinal",
+        "bundle": "ea4b20ef756338cb986f33c36fabac1f3b334b50cfe816cb54149ca17116510f",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            57.77,
+            39.08
+          ],
+          "windows": 34,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 14500.1,
+        "groundAtOpen": 1,
+        "refresh": [
+          {
+            "tile": "0_-1",
+            "queuedMs": 23648
+          }
+        ],
+        "ms": [
+          43,
+          null,
+          53.05
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "nightinspect",
+        "bundle": "c83ac372c8e761485887acab4a43ed09493bd46b3940bac3bb27041d6bb07ad8",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            135.3,
+            105.56
+          ],
+          "windows": 28,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 18140,
+        "groundAtOpen": 2,
+        "refresh": [
+          {
+            "tile": "0_5",
+            "queuedMs": 15244,
+            "republishedMs": 15326.199999988079
+          },
+          {
+            "tile": "-2_5",
+            "queuedMs": 15320.2,
+            "republishedMs": 15492.59999999404
+          },
+          {
+            "tile": "-3_5",
+            "queuedMs": 15727.2,
+            "republishedMs": 15766.59999999404
+          },
+          {
+            "tile": "0_7",
+            "queuedMs": 17514.6,
+            "republishedMs": 17592.69999998808
+          },
+          {
+            "tile": "1_0",
+            "queuedMs": 18131.4
+          }
+        ],
+        "ms": [
+          19.02,
+          null,
+          18.17
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "rainprev",
+        "bundle": "a84153292bdd29afed525c2c00195ecf777b79a865ca5b02a2d5957ccbbd0c6d",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            37.76,
+            44.25
+          ],
+          "windows": 39,
+          "contended": 0,
+          "median": 1.03
+        },
+        "initialMs": 16673.8,
+        "groundAtOpen": 1,
+        "refresh": [],
+        "ms": [
+          44.25,
+          42.71,
+          41.73
+        ],
+        "queuesOver50": []
+      },
+      {
+        "trial": "rainpier",
+        "bundle": "155fc0c812e3f5f288e8344a283c4bfdb9d2585e470d7f4bde33f28001f0c10c",
+        "errors": 0,
+        "host": {
+          "load1m": [
+            39.41,
+            25.1
+          ],
+          "windows": 38,
+          "contended": 0,
+          "median": 1.06
+        },
+        "initialMs": 16797.1,
+        "groundAtOpen": 1,
+        "refresh": [],
+        "ms": [
+          42.24,
+          41.33,
+          41.81
+        ],
+        "queuesOver50": []
+      }
+    ]
+  },
+  "lateResponseRepeat": {
+    "bundle": "c1da4a80fa929db14fb2bd3ac43c875e446cee7137bccfbcbfbcad71b18f2b16",
+    "host": {
+      "load1m": [
+        9,
+        10.57
+      ],
+      "windows": 43,
+      "contended": 0,
+      "median": 1.06
+    },
+    "pageErrors": 0,
+    "timingFromWorldBuildMs": {
+      "open": 13614.9,
+      "firstDetail": 12179.9
+    },
+    "forwardM": 0,
+    "peakSampledHeapMB": 1379.59,
+    "queuesOver50": [],
+    "stages": {
+      "before": {
+        "ms": 6222.7,
+        "frames": 150,
+        "mean": 41.41,
+        "p95": 54.2,
+        "p99": 91.5,
+        "max": 104.3,
+        "over50": 16,
+        "cleanWindows": 6,
+        "render": 7.93,
+        "hooks": 4.85,
+        "calls": 519.33,
+        "triangles": 1748064
+      },
+      "forward": {
+        "ms": 1,
+        "frames": 0,
+        "mean": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "over50": 0,
+        "cleanWindows": 0,
+        "render": null,
+        "hooks": null,
+        "calls": null,
+        "triangles": null
+      },
+      "after": {
+        "ms": 25977.7,
+        "frames": 508,
+        "mean": 50.97,
+        "p95": 62.4,
+        "p99": 66.2,
+        "max": 114.8,
+        "over50": 266,
+        "cleanWindows": 26,
+        "render": 7.37,
+        "hooks": 4.12,
+        "calls": 710.04,
+        "triangles": 2465594
+      }
+    },
+    "poseAfterReveal": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "observerDetailsAtOpen": 4,
+    "groundPublicationsAtOpen": 1,
+    "distinctTiles": 17,
+    "totalPublications": 18,
+    "provisional": 5,
+    "refresh": [
+      {
+        "tile": "0_-1",
+        "queuedMs": 25504.2,
+        "republishedMs": 46244.70000001788
+      }
+    ],
+    "shellEvents": 18,
+    "matchedShells": {
+      "count": 17,
+      "medianMs": 1450.6,
+      "maxMs": 14322.8
+    },
+    "shellBeforeFinalization": {
+      "count": 4,
+      "medianMs": 8585.3,
+      "maxMs": 13797.5
+    },
+    "fromNavigationMs": {
+      "observedOpen": 15051.8,
+      "resumed": {
+        "greenery": 11469,
+        "terrain": 22933.2,
+        "facades": 23559.9
+      },
+      "greenReads": [
+        {
+          "started": 501,
+          "transferred": 597,
+          "expandedBytes": 661105
+        },
+        {
+          "started": 6691,
+          "transferred": 6714,
+          "expandedBytes": 162437
+        }
+      ]
+    },
+    "tile": [
+      [
+        "facade-provisional",
+        1496.4
+      ],
+      [
+        "detail-published",
+        12179.9
+      ],
+      [
+        "facade-refresh",
+        25504.2
+      ],
+      [
+        "detail-published",
+        46244.7
+      ]
+    ]
+  }
+}

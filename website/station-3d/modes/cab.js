@@ -349,7 +349,7 @@ import {
     setPlatformWaitingPeopleVisible,
 } from '../world/platforms.js';
 import { flagsLayer } from '../world/flags.js';
-import { decorLayer, isPointInDecorWater } from '../world/decor.js';
+import { decorLayer, getDecorParkingIndex, isPointInDecorWater } from '../world/decor.js';
 import { aerialViewLayer, getAerialViewFog } from '../world/aerial-view.js';
 import { fishJumpsLayer } from '../world/fish-jumps.js';
 import { inspectGroundSurfaceMaterialAtLocal } from '../world/urban-ground-surface.js';
@@ -1040,6 +1040,13 @@ async function startSessionLayers(cabState, ctx, entries) {
     // them so the fallback is a complete model world, not a naked track.
     cabState.worldSkippedEntries = entries.filter((entry) => entry && !entryInWorld(entry));
     cabState.layerCtx = ctx;
+    // Curbs use these boundaries for physical support. Share the session's
+    // normal greenery read with decor while the terrain ring is compiling.
+    if (entries.some(entry => entry?.layer === waterLayer && entryInWorld(entry))) waterLayer.prefetch(ctx);
+    if (entries.some(entry => entry?.layer === curbsLayer && entryInWorld(entry))) {
+        getDecorParkingIndex(ctx.anchorLat, ctx.anchorLon, ctx.fetchController?.signal,
+            ctx.sharedTileSession).catch(() => {}); // The curb owner handles retry and fallback.
+    }
     for (const entry of entries) {
         const needsUpperSupport = entry?.name === 'campaignTower'
             && ctx.campaignScene?.authored?.spawnOnUpperSupport === true;
@@ -3817,11 +3824,23 @@ function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
 
 function recoverAccidentalBuildingSpawn(cabState) {
     const walk = cabState.walkMode;
-    const feetY = freeWalkSpawnFeetY(walk);
+    let feetY = freeWalkSpawnFeetY(walk);
     if (feetY === null || cabState.campaignScene || cabState.campaignWorldPack || cabState.buildingInterior
         || cabState.isUndergroundSession || isPhotoWorld() || state.cabState !== cabState) return;
     const { x, z } = geoToLocal(walk.lon, walk.lat, cabState.anchorLon, cabState.anchorLat);
     if (Math.hypot(x, z) > 0.5 || isPointInsideBuildingPassageVolume(x, feetY + 1, z)) return;
+    // The last roof can publish after the most recent walking step, within
+    // the 500 ms support cache lifetime. Re-sample once before treating the
+    // spawn as enclosed. Respect the ordinary passage/cut and landing rules.
+    if (!walk.airborne) {
+        _walkGroundCache.clear();
+        _walkGroundPositionCache.clear();
+        const support = getWalkGroundY(x, z, feetY);
+        if (Number.isFinite(support) && support > feetY) {
+            feetY = support;
+            Object.assign(walk, { y: support, lastDetectedGroundY: support, vy: 0 });
+        }
+    }
     const band = { minY: feetY - 1, maxY: feetY + 3 };
     const nearby = getBuildingFootprintsNear(x, z, 35, band);
     let groundY;
