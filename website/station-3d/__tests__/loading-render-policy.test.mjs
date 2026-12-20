@@ -126,6 +126,78 @@ test('approach hints discover one ready program at a time and forget released pr
     assert.deepEqual(calls, ['last', 'shared']);
 });
 
+test('a late ordinary caster borrows the live sun target once and releases its program at close', () => {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+    const sun = new THREE.DirectionalLight();
+    scene.fog = new THREE.Fog(0xffffff);
+    scene.add(sun);
+    const target = new THREE.WebGLRenderTarget();
+    const other = new THREE.WebGLRenderTarget();
+    const events = [];
+    let active = other, available = null, ready = false;
+    const program = { program: {}, isReady: () => ready,
+        getUniforms() { events.push('bindings'); }, getAttributes() {} };
+    const renderer = {
+        extensions: { has: () => true }, shadowMap: { enabled: true },
+        getRenderTarget: () => active,
+        setRenderTarget(value) { active = value; events.push(value ? 'bind' : 'restore'); },
+        properties: { get: () => ({ currentProgram: program }) },
+        compile(caster, view, lights) {
+            assert.equal(active, target);
+            assert.equal(view, camera);
+            assert.equal(caster.parent, null);
+            assert.ok(caster.isMesh && caster.geometry.attributes.normal);
+            assert.ok(caster.material.isMeshDepthMaterial);
+            assert.equal(caster.material.side, THREE.BackSide);
+            const found = [];
+            lights.traverseVisible(object => { if (object.isLight) found.push(object); });
+            assert.deepEqual(found, [sun]);
+            assert.ok(!lights.fog);
+            caster.material.addEventListener('dispose', () => events.push('release'));
+            caster.geometry.addEventListener('dispose', () => events.push('geometry'));
+            events.push('compile');
+        },
+    };
+    const prepare = createLoadingShaderPrep(() => available);
+    const step = () => prepare(renderer, scene, camera, 1, false);
+    step();
+    available = target;
+    step();
+    assert.equal(active, other);
+    active = null;
+    renderer.shadowMap.enabled = false;
+    step();
+    renderer.shadowMap.enabled = true;
+    prepare(renderer, scene, camera, 1, true);
+    assert.deepEqual(events, []);
+    step();
+    step();
+    assert.deepEqual(events, ['bind', 'compile', 'restore']);
+    ready = true;
+    step();
+    step();
+    prepare.dispose();
+    prepare.dispose();
+    step();
+    assert.deepEqual(events, ['bind', 'compile', 'restore', 'bindings', 'release', 'geometry']);
+    assert.match(animate, /disposePreparedShaders\?\.\(\)/);
+    target.dispose();
+    other.dispose();
+});
+
+test('shadow preparation restores the default target even on a compiler exception', () => {
+    const prepare = createLoadingShaderPrep(() => ({}));
+    let target = null;
+    const renderer = {
+        extensions: { has: () => true }, shadowMap: { enabled: true },
+        getRenderTarget: () => target, setRenderTarget(value) { target = value; },
+        compile() { throw new Error('test compiler error'); },
+    };
+    assert.throws(() => prepare(renderer, new THREE.Scene(), {}, 0, false), /test compiler error/);
+    assert.equal(target, null);
+    prepare.dispose();
+});
+
 test('shader preparation cannot block unsupported drivers, offscreen renders or world readiness', () => {
     const prepare = createLoadingShaderPrep();
     const scene = { isScene: true, traverseVisible() { assert.fail('unexpected traversal'); } };

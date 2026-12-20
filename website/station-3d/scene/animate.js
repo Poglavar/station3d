@@ -13,6 +13,7 @@ import {
     scene,
     camera,
     renderer,
+    sun,
     observeRenderQualitySample,
     isAutoRenderQualityActive,
 } from './setup.js';
@@ -864,6 +865,8 @@ export function onAfterRender(fn) {
     return () => afterRenderHooks.delete(fn);
 }
 
+let disposePreparedShaders;
+
 export function startLoop() {
     if (animationHandle !== null) return;
     bindPerformanceListeners();
@@ -875,7 +878,8 @@ export function startLoop() {
     // hook must not leave the PERF window absent precisely while loading is
     // stalled; its initial DOM carries an explicit warming state.
     maybeInitPerfOverlay();
-    const prepareShaders = createLoadingShaderPrep();
+    const prepareShaders = createLoadingShaderPrep(() => sun?.shadow.map);
+    disposePreparedShaders = prepareShaders.dispose;
     const loop = frameTimestampMs => {
         animationHandle = requestAnimationFrame(loop);
         const tLoop0 = performance.now();
@@ -1050,6 +1054,8 @@ export function startLoop() {
 }
 
 export function stopLoop() {
+    disposePreparedShaders?.();
+    disposePreparedShaders = null;
     if (animationHandle !== null) {
         cancelAnimationFrame(animationHandle);
         animationHandle = null;

@@ -1,3 +1,4 @@
+import { BackSide, BoxGeometry, Mesh, MeshDepthMaterial } from 'three';
 import { discoverBindings } from './shader-bindings.js';
 
 // The opaque startup curtain hides the main scene, but construction queues
@@ -25,18 +26,37 @@ export function prepareOnApproach(scene, root) {
 // Issue a few real material variants at a time against the live lights and
 // environment. Three defers checking a link and resolving its bindings until
 // first use. After reveal, consider only explicit approach hints.
-export function createLoadingShaderPrep() {
+export function createLoadingShaderPrep(getSunTarget = null) {
     const seen = new WeakMap();
     const queued = new WeakSet(), pending = new Set();
-    let activeRenderer;
+    let activeRenderer, caster;
+    let disposed = false;
     let nextScan = 0;
-    return function prepare(renderer, scene, camera, now, building = true) {
+    function queueBindings(renderer, material) {
+        if (pending.size >= 32) return;
+        const program = renderer.properties?.get(material)?.currentProgram;
+        if (!program?.program || !program.isReady || queued.has(program)) return;
+        queued.add(program);
+        pending.add(program);
+    }
+
+    function releaseCaster() {
+        caster?.material.dispose();
+        caster?.geometry.dispose();
+        caster = null;
+    }
+
+    function prepare(renderer, scene, camera, now, building = true) {
+        if (disposed || !scene?.isScene) return;
         const roots = upcoming.get(scene);
-        if (!scene?.isScene || (!building && !roots?.size && !pending.size)) return;
         if (activeRenderer !== renderer) {
+            releaseCaster();
             activeRenderer = renderer;
             pending.clear();
         }
+        const target = !building && !caster && renderer.shadowMap?.enabled && !renderer.xr?.isPresenting
+            && getSunTarget?.();
+        if (!building && !target && !roots?.size && !pending.size) return;
         if (!renderer.extensions?.has('KHR_parallel_shader_compile')) {
             upcoming.delete(scene);
             pending.clear();
@@ -53,6 +73,24 @@ export function createLoadingShaderPrep() {
                 if (!program.isReady()) pending.add(program);
                 else discoverBindings(renderer, program, true, 'upcoming material');
             }
+        }
+        if (target) {
+            // Double-sided walls, batches and instances have separate shadow
+            // programs. The first plain front-sided prop can appear blocks
+            // later. Link its back-face caster once, borrowing the existing
+            // target's colour space and the live lights. The shadow pass
+            // supplies no scene fog. Compile only, never draw or clear.
+            caster = new Mesh(new BoxGeometry(), new MeshDepthMaterial({ side: BackSide }));
+            try {
+                renderer.setRenderTarget(target);
+                renderer.compile(caster, camera, {
+                    traverseVisible(visit) { scene.traverseVisible(visit); },
+                });
+            } finally {
+                renderer.setRenderTarget(null);
+            }
+            queueBindings(renderer, caster.material);
+            return;
         }
         if (now < nextScan || (!building && !roots?.size)) return;
         const batch = [];
@@ -87,11 +125,12 @@ export function createLoadingShaderPrep() {
         }, camera, scene);
         // Explicit hints can stay invisible for minutes. Leaving even the
         // first uniform lookup until entry can stall a complete frame.
-        for (let i = 0; i < hinted && pending.size < 32; i++) {
-            const program = renderer.properties?.get(batch[i].material)?.currentProgram;
-            if (!program?.program || !program.isReady || queued.has(program)) continue;
-            queued.add(program);
-            pending.add(program);
-        }
+        for (let i = 0; i < hinted; i++) queueBindings(renderer, batch[i].material);
+    }
+    prepare.dispose = () => {
+        disposed = true;
+        pending.clear();
+        releaseCaster();
     };
+    return prepare;
 }
