@@ -74,3 +74,29 @@ export function useLocalLightBounds(chunks) {
         + points + endPointBounds + source.slice(after, direct)
         + '\n#ifdef STANDARD\n    if (directLight.visible)\n#endif\n    ' + source.slice(direct);
 }
+
+// Standard multiplies both terms of the direct response by
+// max(0, dot(N, L)) * color. On a wall facing away from the sun we can
+// skip even the shadow samples. Fully shadowed pixels still pay for the
+// samples but have no direct response. Keep ambient and indirect lighting
+// outside the guards. Physical can have a separate clearcoat normal.
+export function useDirectionalLightBounds(chunks) {
+    const source = chunks.lights_fragment_begin;
+    const info = 'getDirectionalLightInfo( directionalLight, directLight );';
+    const guard = 'if ( dot( geometryNormal, directLight.direction ) > 0.0 ) {';
+    if (!source || source.includes(guard)) return;
+    const start = source.indexOf(info);
+    const shadow = source.indexOf('getShadow( directionalShadowMap', start);
+    const direct = source.indexOf('RE_Direct( directLight, geometryPosition, geometryNormal,', start);
+    const end = source.indexOf(';', direct);
+    const loop = source.indexOf('#pragma unroll_loop_end', start);
+    if (start < 0 || shadow < start || direct < shadow || end < direct || end >= loop) return;
+    const standard = '#if defined( STANDARD ) && ! defined( PHYSICAL ) && ! defined( USE_CLEARCOAT )';
+    chunks.lights_fragment_begin = source.slice(0, start + info.length)
+        + '\n' + standard + '\n    ' + guard + '\n#endif\n'
+        + source.slice(start + info.length, direct)
+        + '\n' + standard + '\n    if ( directLight.color != vec3( 0.0 ) )\n#endif\n    '
+        + source.slice(direct, end + 1)
+        + '\n' + standard + '\n    }\n#endif\n'
+        + source.slice(end + 1);
+}

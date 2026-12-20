@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { registerShared } from '../core/dispose.js';
 import { getLocation } from '../core/locations.js';
-import { useLocalLightBounds } from '../core/local-light-bounds.js';
+import { useDirectionalLightBounds, useLocalLightBounds } from '../core/local-light-bounds.js';
 import { useCoveredDepthSamples } from '../core/mesh-depth.js';
 import { prepareDepthCamera, supportsPreciseReverseDepth } from '../core/precision-depth.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
@@ -674,6 +674,7 @@ export function initScene(container) {
     const location = getLocation();
     const logarithmicDepthBuffer = location.buildings === 'mesh' || !!location.plannedBuildings;
     if (logarithmicDepthBuffer) useCoveredDepthSamples(THREE.ShaderChunk);
+    useDirectionalLightBounds(THREE.ShaderChunk);
     useLocalLightBounds(THREE.ShaderChunk);
     // Ground ownership uses one stencil bit: road fragments mark their exact
     // screen footprint before passive landuse draws, so imprecise overlapping
