@@ -1,4 +1,4 @@
-import { Box3, Frustum, Matrix4 } from 'three';
+import { Frustum, Matrix4 } from 'three';
 
 // A material batch can cross several blocks. Trim only the invisible
 // prefix and suffix of whole owners, keeping one continuous draw. Never
@@ -29,15 +29,24 @@ function prepareFrustum(mesh, camera) {
     valid = true;
 }
 
-const box = new Box3();
 const MAX_END_CHECKS = 64;
 
 function outside(bounds) {
     if (!bounds) return false;
-    box.min.set(bounds.minX, bounds.minY, bounds.minZ);
-    box.max.set(bounds.maxX, bounds.maxY, bounds.maxZ);
-    // Keep marginal cases including floating-point error and facade offsets.
-    return !frustum.intersectsBox(box.expandByScalar(0.25));
+    // Same farthest corner and operation order as Frustum.intersectsBox.
+    // Apply the facade/error allowance once per axis and avoid writing a
+    // temporary box and a vector per plane in both passes of every batch.
+    const minX = bounds.minX - 0.25, minY = bounds.minY - 0.25, minZ = bounds.minZ - 0.25;
+    const maxX = bounds.maxX + 0.25, maxY = bounds.maxY + 0.25, maxZ = bounds.maxZ + 0.25;
+    const planes = frustum.planes;
+    for (let i = 0; i < 6; i++) {
+        const { normal, constant } = planes[i];
+        const d = normal.x * (normal.x > 0 ? maxX : minX)
+            + normal.y * (normal.y > 0 ? maxY : minY)
+            + normal.z * (normal.z > 0 ? maxZ : minZ);
+        if (d + constant < 0) return true;
+    }
+    return false;
 }
 
 function narrow(mesh, camera) {

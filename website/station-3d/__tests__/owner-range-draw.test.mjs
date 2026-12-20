@@ -43,6 +43,39 @@ for (const indexed of [true, false]) test('colour and shadow draw different owne
     assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
 });
 
+test('padded corner rejection matches Three for rotated cameras, rebased models and both depth directions', () => {
+    const mesh = batch([0]);
+    const box = new THREE.Box3();
+    const clip = new THREE.Matrix4(), frustum = new THREE.Frustum();
+    const bounds = mesh.userData.ownerRanges[0].bounds;
+    for (const camera of [new THREE.OrthographicCamera(-12, 12, 8, -8, 0.1, 150),
+        new THREE.PerspectiveCamera(57, 1.4, 0.1, 150)]) {
+        for (const reversed of [false, true]) {
+            camera._reversedDepth = reversed;
+            camera.updateProjectionMatrix();
+            let visible = 0;
+            for (let i = 0; i < 256; i++) {
+                camera.position.set(4120, 0.2 * (i % 7), -5450);
+                camera.rotation.set(Math.sin(i) * 0.3, i * 0.04, i * 0.02);
+                camera.updateMatrixWorld();
+                mesh.position.set(4120 - 8 * Math.cos(i), 0, -5450);
+                mesh.rotation.y = Math.sin(i * 0.3);
+                mesh.updateMatrixWorld();
+                clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+                frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, reversed);
+                box.min.set(bounds.minX, bounds.minY, bounds.minZ);
+                box.max.set(bounds.maxX, bounds.maxY, bounds.maxZ);
+                const expected = frustum.intersectsBox(box.expandByScalar(0.25));
+                if (expected) visible++;
+                mesh.onBeforeRender(null, null, camera);
+                assert.equal(mesh.geometry.drawRange.count !== 0, expected);
+                mesh.onAfterRender();
+            }
+            assert.ok(visible > 0 && visible < 256);
+        }
+    }
+});
+
 test('draw keeps missing bounds, marginal boxes, interior gaps and the existing subrange', () => {
     const mesh = batch([500, 300, 100, 6.9, 400]);
     delete mesh.userData.ownerRanges[1].bounds;
