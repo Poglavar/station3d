@@ -20,6 +20,23 @@ function sampleSpeed(speedMps, fps, seconds = 1) {
     return { tracker, clock };
 }
 
+test('settled catch-up leaves active, unmeasured and protected frames unchanged', () => {
+    for (const options of [{ viewMoving: true }, { motionState: 'slow' }, { motionState: 'transit' },
+        { motionState: 'fast' }, { routeRide: true }, { airborneWalk: true }, { loading: true },
+        { offlineCompile: true }, { sceneWorkMs: null }, { sceneWorkMs: NaN }, { sceneWorkMs: 24 }]) {
+        const input = { sceneWorkMs: 11, ...options };
+        assert.deepEqual(adaptiveFrameWorkBudget({ ...input, settledCatchUp: 'long' }),
+            adaptiveFrameWorkBudget(input));
+    }
+    const normal = adaptiveFrameWorkBudget({ sceneWorkMs: 11, settledCatchUp: 'normal' });
+    assert.equal(normal.frameCeilingMs, 25);
+    assert.equal(normal.classBudgets.near, 12);
+    const long = adaptiveFrameWorkBudget({ sceneWorkMs: 20, settledCatchUp: 'long' });
+    assert.equal(long.frameCeilingMs, 32);
+    assert.equal(long.totalBudgetMs, 12);
+    assert.deepEqual(long.classBudgets, { ...normal.classBudgets, near: 11 });
+});
+
 test('flight keeps room for the ground compiler and respects the scene ceiling', () => {
     for (const motionState of ['stationary', 'slow', 'transit', 'fast']) {
         const base = adaptiveFrameWorkBudget({ motionState });

@@ -118,6 +118,36 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Stationary streaming after reveal
+
+The [rainy street comparison](../../performance/station3d/stationary-streaming-2026-12-20.summary.json)
+separates the first walkable view from the first green status sample. Most
+of the road payloads were already on the client at reveal. Every subsequent
+six-tile batch prepared terrain, roads, rails and curbs together. The
+critical ground queue left little time for visible buildings. Once the
+building slots filled, later mesh requests waited behind that work too.
+
+Keep the initial four support tiles independent. During a sealed handoff
+the current support ring can buffer up to the existing startup limit.
+Delivery stays closed. At rest, combine up to three six-tile groups only
+if the remaining corridor fits and every extra tile already has all its
+companion payloads. A missing companion, expired corridor or turn keeps
+the smaller batch. This reduced the measured ground publications from
+five to three without changing the first support or readiness checks.
+
+The frame scheduler looks for six successive display intervals of 30–100 ms
+with at least 8 ms of spare time each. While the view stays settled, ground
+and buildings can share up to 12 ms for nearby work. Six intervals of at
+least 48 ms can allow up to 16 ms under a 32 ms combined ceiling, with a
+measured scene cost of at most 23 ms. Panning, movement, flight and route
+rides retain their own budgets. One slow frame cannot enable extra work.
+
+The packed runs completed the same building ring and matched the sampled
+ground heights. More CPU work can now occur on a stationary frame, and
+more local payloads can be parked temporarily. Opening latency varied
+between runs. The populated street still submits over four million triangles
+per frame. Faster background completion leaves this rendering cost in place.
+
 ### Predicting turns and reusing building parts
 
 The [packed comparison](../../performance/station3d/predictive-cache-2026-12-20.summary.json)

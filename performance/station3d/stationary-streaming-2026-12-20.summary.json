@@ -1,0 +1,831 @@
+{
+  "schema": "station3d-stationary-streaming-v1",
+  "date": "2026-12-20",
+  "baseline": "7823a8f8000c389b7ba875eb545ec6b933f2bf5b",
+  "sourceSha256": {
+    "core/frame-chunk-queue.js": "52f85afc0d2deb589ade60543728e642555814b45fef9880f024de4cd9cc9708",
+    "core/frame-work-policy.js": "fe5bfc67a18bd02926dfa7e9c1b4bb2176776e82ab1c4b74818c9a66c58d9acb",
+    "core/shared-tile-session.js": "821ccaf540e0ea85e30a5662268bfed904ce9212d5c133d2a141356254d28f61",
+    "world/buildings.js": "0ef975000e76192e701332adc644112be61dede7dcdbbe7d71ec14c5e93f7b7c",
+    "world/ground-generations.js": "ad7815670893c232c185dea74f628be9ac36601df3979a1b537437dab2a43342"
+  },
+  "tarballSha256": "5245b82a7a0fbc6c92b2ce997b13412d3aafae18cfdd343a2c7fc48de2eeb3c1",
+  "method": {
+    "client": "Isolated headed Chrome, muted, high quality, 1152 by 720 at DPR 1. Fresh profiles, no service worker, read-only local host and live provider. Verified packed overlays for baseline and optimized builds. The host rejects local telemetry POSTs with 405.",
+    "route": "Walk at 45.81292, 15.97425, heading 87, pitch 0, 17:00 rain. Wait for ready. Sample support in an 11 by 11 grid with 5 m spacing, stand for 12 seconds then hold forward for 12 seconds to the same wall.",
+    "clocks": "Open and curb payload timings use world build start. Stream count milestones and first green use navigation start and sample approximately every 1.9 s. After open uses the first sample after reveal. Visible wait is the maximum sampled age of waiting visible work.",
+    "measurements": "Queue CPU includes startup. Host ratio and layers use performance trace windows. Frame distributions use all animation intervals. Trial still and walk arrays hold mean frame ms and mean host ratio. Group numbers mark already published generations. Frame gaps include display and GPU waits.",
+    "conditions": "The machine reported low battery during the repeat. A short follow-up rechecks both openings on AC power. The host became busy, so the short checks are excluded from the timing comparison. The repeat overlapped packaging during loading. Treat the results as local observations. No claim about time to open or other modes."
+  },
+  "trials": [
+    {
+      "reason": "First baseline excluded from comparison because of a failed facade request.",
+      "bundle": "9ffb8a8f062d8ee1198df91f0256e92f041d12b3ac5028c205e72ce06fd07930",
+      "httpIssues": [
+        [
+          502,
+          "facade-openings"
+        ],
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "errors": 0,
+      "openMs": 15075.9,
+      "greenMs": 224003,
+      "loadHost": {
+        "samples": 109,
+        "clean": 109,
+        "ratio": 1.06
+      },
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "generations": 5,
+      "groundCpuMs": 10597.6,
+      "maxSampledVisibleWaitMs": 45995.1,
+      "queuesOver50": [],
+      "still": [
+        66.27,
+        1.07
+      ],
+      "walk": [
+        60.21,
+        1.07
+      ]
+    },
+    {
+      "reason": "Spare frame time only. Earlier visible work but five generations still needed.",
+      "bundle": "ae7af1554b91157280d762aa080071bfb84ed4ab33fd2f19b4bb4fb3478c247c",
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "errors": 0,
+      "openMs": 15137.7,
+      "greenMs": 244969,
+      "loadHost": {
+        "samples": 119,
+        "clean": 118,
+        "ratio": 1.09
+      },
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "generations": 5,
+      "groundCpuMs": 10755.5,
+      "maxSampledVisibleWaitMs": 15813.1,
+      "queuesOver50": [],
+      "still": [
+        65.83,
+        1.07
+      ],
+      "walk": [
+        59.89,
+        1.05
+      ]
+    },
+    {
+      "reason": "Buffered batches with ordinary ceiling. Local build before slow-frame allowance.",
+      "bundle": "e409dbe9a2fe89ef9a4aba5c1a83f93a9743bcf4c61eb2cad127b92dfc00734d",
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "errors": 0,
+      "openMs": 16046.7,
+      "greenMs": 175393,
+      "loadHost": {
+        "samples": 81,
+        "clean": 81,
+        "ratio": 1.08
+      },
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "generations": 3,
+      "groundCpuMs": 7691.2,
+      "maxSampledVisibleWaitMs": 8566.6,
+      "queuesOver50": [],
+      "still": [
+        66.81,
+        1.1
+      ],
+      "walk": [
+        62.02,
+        1.07
+      ]
+    }
+  ],
+  "baselineRain": {
+    "engineSha256": "9ffb8a8f062d8ee1198df91f0256e92f041d12b3ac5028c205e72ce06fd07930",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 1005.6,
+    "groundReadyMs": 12138.1,
+    "openMs": 14948.2,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 244193,
+    "afterOpenSampleMs": 228014,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.813139820213976,
+      "lon": 15.975287947969504,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2325.99,
+    "loadHost": {
+      "samples": 119,
+      "clean": 119,
+      "ratio": 1.07
+    },
+    "load1m": [
+      23.07,
+      15.65
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 4456.3,
+    "firstStreamCompletionMs": {
+      "10": 18129,
+      "20": 144873,
+      "30": 201180,
+      "40": 218864,
+      "50": 238435,
+      "52": 240362
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 54425.7,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 10996.5,
+        "peakMs": 49.3,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 5861.9,
+        "peakMs": 51.3,
+        "over50": 1,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 231.5,
+        "peakMs": 10,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [
+      [
+        "buildings",
+        1,
+        51.3,
+        "facade-surface"
+      ]
+    ],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 16203,
+        "throughMs": 46797,
+        "completedBuildings": 16,
+        "fps": 21.46,
+        "meanSceneMs": 12.62,
+        "meanNearBudgetMs": 5.88
+      },
+      {
+        "published": 2,
+        "sampleMs": 48851,
+        "throughMs": 87161,
+        "completedBuildings": 19,
+        "fps": 17.15,
+        "meanSceneMs": 12.87,
+        "meanNearBudgetMs": 6
+      },
+      {
+        "published": 3,
+        "sampleMs": 89070,
+        "throughMs": 146853,
+        "completedBuildings": 22,
+        "fps": 16.39,
+        "meanSceneMs": 13.75,
+        "meanNearBudgetMs": 6
+      },
+      {
+        "published": 4,
+        "sampleMs": 148802,
+        "throughMs": 185658,
+        "completedBuildings": 25,
+        "fps": 15.41,
+        "meanSceneMs": 26.89,
+        "meanNearBudgetMs": 6
+      },
+      {
+        "published": 5,
+        "sampleMs": 187664,
+        "throughMs": 244200,
+        "completedBuildings": 52,
+        "fps": 14.09,
+        "meanSceneMs": 27.61,
+        "meanNearBudgetMs": 6
+      }
+    ],
+    "mesh": {
+      "requests": 99,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 1899.1,
+      "maxMs": 160501.9
+    },
+    "still": {
+      "frames": 180,
+      "meanMs": 70.07,
+      "p95": 81.3,
+      "p99": 89.2,
+      "max": 130.4,
+      "over50": 178,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.17,
+      "calls": 1494.82,
+      "triangles": 4211636.18,
+      "render": 13.62,
+      "hooks": 3.22,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.23,
+        "pedestrians:walkers": 1.2,
+        "gtaSpecialVehicles": 0.79,
+        "controller:foot": 0.23
+      }
+    },
+    "walk": {
+      "frames": 176,
+      "meanMs": 68.52,
+      "p95": 83.1,
+      "p99": 299.9,
+      "max": 300.4,
+      "over50": 172,
+      "clean": 10,
+      "total": 10,
+      "hostRatio": 1.11,
+      "calls": 1354.1,
+      "triangles": 4017840.6,
+      "render": 17.76,
+      "hooks": 8.65,
+      "dpr": 1,
+      "topLayersMs": {
+        "controller:foot": 2.98,
+        "foot:ground": 2.36,
+        "pedestrians": 2.06,
+        "pedestrians:walkers": 1.9
+      }
+    },
+    "panes": {
+      "count": 207,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 95,
+      "atNight": 95,
+      "models": 835,
+      "details": 51
+    }
+  },
+  "optimizedRain": {
+    "engineSha256": "08c506c593b3ae1417f195454f8f8c3136ad0215d60b65af7db9e18d29c57bd7",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 2527.1,
+    "groundReadyMs": 28668.6,
+    "openMs": 32832.2,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 161075,
+    "afterOpenSampleMs": 126910,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313981974708,
+      "lon": 15.975287946342656,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2271,
+    "loadHost": {
+      "samples": 67,
+      "clean": 67,
+      "ratio": 1.03
+    },
+    "load1m": [
+      13.18,
+      13.2
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 6732.5,
+    "firstStreamCompletionMs": {
+      "10": 39970,
+      "20": 62999,
+      "30": 93761,
+      "40": 132140,
+      "50": 157252,
+      "52": 159165
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 17857.5,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 8956.4,
+        "peakMs": 34.5,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 7414.1,
+        "peakMs": 17.1,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 203.9,
+        "peakMs": 22.2,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 34169,
+        "throughMs": 66840,
+        "completedBuildings": 23,
+        "fps": 21.36,
+        "meanSceneMs": 14.89,
+        "meanNearBudgetMs": 10.41
+      },
+      {
+        "published": 2,
+        "sampleMs": 68878,
+        "throughMs": 136040,
+        "completedBuildings": 41,
+        "fps": 15.74,
+        "meanSceneMs": 18.69,
+        "meanNearBudgetMs": 11.78
+      },
+      {
+        "published": 3,
+        "sampleMs": 138003,
+        "throughMs": 161080,
+        "completedBuildings": 52,
+        "fps": 15.12,
+        "meanSceneMs": 23.09,
+        "meanNearBudgetMs": 8.08
+      }
+    ],
+    "mesh": {
+      "requests": 99,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 2191.8,
+      "maxMs": 22480
+    },
+    "still": {
+      "frames": 203,
+      "meanMs": 62.28,
+      "p95": 67.6,
+      "p99": 75.2,
+      "max": 100.7,
+      "over50": 200,
+      "clean": 12,
+      "total": 12,
+      "hostRatio": 1.05,
+      "calls": 1505.42,
+      "triangles": 4242646.25,
+      "render": 15.2,
+      "hooks": 4.74,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.43,
+        "pedestrians:walkers": 2.38,
+        "gtaSpecialVehicles": 0.88,
+        "cars": 0.37
+      }
+    },
+    "walk": {
+      "frames": 202,
+      "meanMs": 59.61,
+      "p95": 67.4,
+      "p99": 204.4,
+      "max": 299.4,
+      "over50": 157,
+      "clean": 10,
+      "total": 10,
+      "hostRatio": 1.04,
+      "calls": 1363.9,
+      "triangles": 4035848.6,
+      "render": 18.83,
+      "hooks": 10.86,
+      "dpr": 1,
+      "topLayersMs": {
+        "rails:terrainRefresh:structures": 4.77,
+        "rails:terrainRefresh:structures:viaducts": 4.76,
+        "controller:foot": 3.38,
+        "pedestrians": 3.29
+      }
+    },
+    "panes": {
+      "count": 207,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 90,
+      "atNight": 90,
+      "models": 831,
+      "details": 51
+    }
+  },
+  "repeatRain": {
+    "engineSha256": "08c506c593b3ae1417f195454f8f8c3136ad0215d60b65af7db9e18d29c57bd7",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 2593.6,
+    "groundReadyMs": 28773.7,
+    "openMs": 33378.9,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 162886,
+    "afterOpenSampleMs": 128283,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.813139819981906,
+      "lon": 15.975287947160663,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2279.04,
+    "loadHost": {
+      "samples": 67,
+      "clean": 67,
+      "ratio": 1.04
+    },
+    "load1m": [
+      12.29,
+      23.9
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 6699.3,
+    "firstStreamCompletionMs": {
+      "10": 36534,
+      "20": 65627,
+      "30": 95088,
+      "40": 137862,
+      "50": 159042,
+      "52": 160977
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 6912.7,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 8661.3,
+        "peakMs": 77,
+        "over50": 1,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 7350.5,
+        "peakMs": 18,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 237.9,
+        "peakMs": 21.5,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [
+      [
+        "ground-generation",
+        1,
+        77,
+        "paint-cpu"
+      ]
+    ],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 34620,
+        "throughMs": 71817,
+        "completedBuildings": 23,
+        "fps": 19.5,
+        "meanSceneMs": 14.56,
+        "meanNearBudgetMs": 11.71
+      },
+      {
+        "published": 2,
+        "sampleMs": 73934,
+        "throughMs": 139801,
+        "completedBuildings": 42,
+        "fps": 14.98,
+        "meanSceneMs": 20.43,
+        "meanNearBudgetMs": 10.82
+      },
+      {
+        "published": 3,
+        "sampleMs": 141736,
+        "throughMs": 162892,
+        "completedBuildings": 52,
+        "fps": 15.42,
+        "meanSceneMs": 22.91,
+        "meanNearBudgetMs": 7.74
+      }
+    ],
+    "mesh": {
+      "requests": 99,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 2009.9,
+      "maxMs": 17255.9
+    },
+    "still": {
+      "frames": 199,
+      "meanMs": 63.88,
+      "p95": 75.6,
+      "p99": 124.9,
+      "max": 141.1,
+      "over50": 194,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.05,
+      "calls": 1464.73,
+      "triangles": 4268263.27,
+      "render": 14.28,
+      "hooks": 3.74,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.53,
+        "pedestrians:walkers": 1.49,
+        "gtaSpecialVehicles": 0.74,
+        "cars": 0.39
+      }
+    },
+    "walk": {
+      "frames": 180,
+      "meanMs": 66.81,
+      "p95": 79.3,
+      "p99": 190.9,
+      "max": 208.2,
+      "over50": 177,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.05,
+      "calls": 1358.82,
+      "triangles": 3926192.55,
+      "render": 19.8,
+      "hooks": 9.36,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.91,
+        "pedestrians:walkers": 2.88,
+        "controller:foot": 2.38,
+        "rails:terrainRefresh:segments:finalize": 1.8
+      }
+    },
+    "panes": {
+      "count": 208,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 89,
+      "atNight": 89,
+      "models": 835,
+      "details": 51
+    }
+  },
+  "comparison": {
+    "support": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    },
+    "sameStartingPose": true,
+    "endDistanceM": 0
+  },
+  "repeatComparison": {
+    "support": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    },
+    "sameStartingPose": true,
+    "endDistanceM": 0
+  },
+  "earlyChecks": {
+    "explanation": "Separate starts on AC power. Sample about four seconds after reveal, then start a short four-second standing and four-second walking check. The optimized launch overlapped the synthetic demo check and external load rose sharply. Keep for diagnosis only.",
+    "baseline": {
+      "bundle": "9ffb8a8f062d8ee1198df91f0256e92f041d12b3ac5028c205e72ce06fd07930",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "reason": "ready",
+      "load1m": [
+        22.87,
+        25.48
+      ],
+      "milestonesMs": {
+        "terrain-ready": 1039.3,
+        "first-ground-publication": 12894.3,
+        "track-ready": 12894.3,
+        "roads-ready": 12894.3,
+        "support-buildings-ready": 15272.5,
+        "curtain-open": 15273.1
+      },
+      "firstStreamSampleMs": 17237,
+      "host": {
+        "level": "clean",
+        "ratio": 1.1874999988358468,
+        "contended": false
+      },
+      "stream": [
+        "stream",
+        47,
+        5,
+        0,
+        0
+      ],
+      "still": {
+        "frames": 114,
+        "meanMs": 39.59,
+        "p95": 50,
+        "p99": 75.1,
+        "max": 100,
+        "over50": 5,
+        "clean": 4,
+        "total": 4,
+        "hostRatio": 1.06,
+        "calls": 454.5,
+        "triangles": 1559542.5,
+        "render": 5.64,
+        "hooks": 5.04,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 117,
+        "meanMs": 34.43,
+        "p95": 50,
+        "p99": 91.6,
+        "max": 115.8,
+        "over50": 5,
+        "clean": 3,
+        "total": 3,
+        "hostRatio": 1.09,
+        "calls": 377.33,
+        "triangles": 1402596.67,
+        "render": 6.05,
+        "hooks": 6.46,
+        "dpr": 1
+      },
+      "queueOver50": []
+    },
+    "optimized": {
+      "bundle": "08c506c593b3ae1417f195454f8f8c3136ad0215d60b65af7db9e18d29c57bd7",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "reason": "ready",
+      "load1m": [
+        26.31,
+        95.74
+      ],
+      "milestonesMs": {
+        "terrain-ready": 2640.2,
+        "first-ground-publication": 20759.5,
+        "track-ready": 20759.5,
+        "roads-ready": 20759.5,
+        "support-buildings-ready": 23188.6,
+        "curtain-open": 23189.7
+      },
+      "firstStreamSampleMs": 37874,
+      "host": {
+        "level": "clean",
+        "ratio": 1.030303037692036,
+        "contended": false
+      },
+      "stream": [
+        "stream",
+        48,
+        4,
+        0,
+        0
+      ],
+      "still": {
+        "frames": 116,
+        "meanMs": 48.67,
+        "p95": 53.8,
+        "p99": 355.6,
+        "max": 384,
+        "over50": 14,
+        "clean": 5,
+        "total": 5,
+        "hostRatio": 1.02,
+        "calls": 482.6,
+        "triangles": 1586791.6,
+        "render": 7.14,
+        "hooks": 8.66,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 83,
+        "meanMs": 55.43,
+        "p95": 145.8,
+        "p99": 499.3,
+        "max": 499.3,
+        "over50": 18,
+        "clean": 2,
+        "total": 2,
+        "hostRatio": 1.14,
+        "calls": 416,
+        "triangles": 1618467,
+        "render": 7.39,
+        "hooks": 10.16,
+        "dpr": 1
+      },
+      "queueOver50": []
+    }
+  }
+}

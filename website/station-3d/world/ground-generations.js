@@ -10,7 +10,7 @@ import { initialWorldSupportTileKeys, initialGroundSupportReady } from '../core/
 import { GROUND_PRIORITY_COMPANIONS, groundGenerationScope, reusesPublishedRailConstruction } from '../core/ground-generation-scope.js';
 import { createPublishedGroundReadSlot } from '../core/published-ground-read.js';
 import { prepareGroundConsumerSteps } from '../core/ground-consumer-preparation.js';
-import { createFrameChunkQueue, frameChunkFlightArrivalActive, getFrameChunkWorkMotionState, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
+import { createFrameChunkQueue, frameChunkFlightArrivalActive, frameChunkCanBatchGround, getFrameChunkWorkMotionState, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM,
     FRAME_CHUNK_WAIT_ITEM } from '../core/frame-chunk-queue.js';
 import { GROUND_GENERATION_LIMITS } from '../core/ground-generation-limits.js';
 import { prepareTerrainCutoutTilesSteps } from '../core/terrain-cutout-tiles.js';
@@ -32,6 +32,9 @@ import {
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const GROUND_SOURCE_BATCH_TILES = 6;
+// Finish at most three already downloaded groups together. Keep the
+// observer's initial four-tile transaction and moving batches independent.
+const BUFFERED_CORRIDOR_TILES = 3 * GROUND_SOURCE_BATCH_TILES;
 
 // Admission pins source delivery and model inputs. Receiver admission follows
 // preparation of the physical closure, before any receiver may be replaced.
@@ -536,7 +539,7 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
     const queue = createFrameChunkQueue({ label: 'ground-generation', frameBudgetMs: 6,
         // During sustained low-cadence flight, use the full surface share
         // of the 12 ms near budget. Buildings retain their own slice.
-        slowFlightBudgetMs: 9,
+        slowFlightBudgetMs: 9, settledBudgetMs: 12,
         // This compiler now owns terrain, road, rail and curb preparation.
         // A single old layer's 2 ms cap strands the shared near-world allowance
         // while its consumers wait. Class sharing, scene headroom and charged
@@ -574,13 +577,16 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
             // are held, so a continuous stream cannot move this boundary or
             // starve the next generation. Layer readiness covers asynchronous
             // source registration after each callback has returned.
+            const settled = managed && frameChunkCanBatchGround();
             const requestedTileKeys = managed
                 ? ctx.sharedTileSession.capturePrioritySourceTileKeys?.('roads:curbs', {
-                    // Once the view settles, a lone buffered neighbour can
-                    // join the corridor instead of forcing a separate pass.
+                    // Rebuilding terrain, roads, rails and curbs for each
+                    // six-tile group is costly. Combine the finite tail when
+                    // it can't add a wait for a sibling or a new request.
                     batchSize: Math.min(GROUND_SOURCE_BATCH_TILES, limits.curbs.maxTiles),
-                    maxTiles: Math.min(GROUND_SOURCE_BATCH_TILES
+                    maxTiles: Math.min(settled ? BUFFERED_CORRIDOR_TILES : GROUND_SOURCE_BATCH_TILES
                         + (getFrameChunkWorkMotionState() === 'stationary' ? 1 : 0), limits.curbs.maxTiles),
+                    bufferedSourceKeys: settled ? sourceKeys : null,
                 }) ?? null
                 : [...initialWorldSupportTileKeys()];
             drainingSources = createGroundSourceAdmission({ session: ctx.sharedTileSession,

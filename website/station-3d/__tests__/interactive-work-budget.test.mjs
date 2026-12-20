@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     createFrameChunkQueue, FRAME_CHUNK_DEFER_ITEM, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_WAIT_ITEM,
-    getFrameChunkSchedulerSnapshot, noteFrameChunkObserver, noteFrameChunkSceneWork,
+    frameChunkCanBatchGround, getFrameChunkSchedulerSnapshot, noteFrameChunkObserver, noteFrameChunkSceneWork,
     resetFrameChunkObserver, setFrameChunkSchedulerMode,
 } from '../core/frame-chunk-queue.js';
 import { beginWorldBuild, forceWorldReady, _resetWorldReady } from '../core/world-ready.js';
@@ -37,10 +37,10 @@ function frames(run) {
         spend(ms) { clock += ms; },
         queue(label, workClass = 'near', costMs = 1, count = 30, frameBudgetMs = 4,
             workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false,
-            slowFlightBudgetMs, hasAgedVisibleWork = null) {
+            slowFlightBudgetMs, hasAgedVisibleWork = null, settledBudgetMs = null) {
             const queue = createFrameChunkQueue({
                 label, workClass, workTier, workWeight, criticalPath, buildDuringFlight,
-                preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs, hasAgedVisibleWork,
+                preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs, hasAgedVisibleWork, settledBudgetMs,
             });
             queues.push(queue);
             queue.enqueue(Array.from({ length: count }, (_, i) => i), () => { clock += costMs; });
@@ -210,6 +210,66 @@ test('flight construction shares ground frames without taking the surface reserv
         const totals = airborneWalk => env.next(0, reverse, { airborneWalk }).queues.map(q => q.processedItems);
         assert.deepEqual(totals(true), [24, 8, 0]);
         assert.deepEqual(totals(false), [48, 8, 0]);
+    });
+});
+
+test('buffering a larger ground group requires a settled view outside route and landing work', () => {
+    frames(env => {
+        noteFrameChunkObserver(0, 0, { viewHeadingDeg: 0 });
+        assert.equal(frameChunkCanBatchGround(), true);
+        noteFrameChunkObserver(0, 0, { viewHeadingDeg: 20 });
+        assert.equal(frameChunkCanBatchGround(), false);
+        env.spend(1000);
+        noteFrameChunkObserver(0, 0, { routeRide: true });
+        assert.equal(frameChunkCanBatchGround(), false);
+        noteFrameChunkObserver(0, 0, { walkMode: true, airborneWalk: true, flightApproach: true });
+        assert.equal(frameChunkCanBatchGround(), false);
+        noteFrameChunkObserver(0, 0, { walkMode: true });
+        assert.equal(frameChunkCanBatchGround(), false, 'landing support still takes priority');
+        env.spend(13000);
+        noteFrameChunkObserver(0, 0, { walkMode: true });
+        assert.equal(frameChunkCanBatchGround(), true);
+        setFrameChunkSchedulerMode('legacy');
+        assert.equal(frameChunkCanBatchGround(), false);
+    });
+});
+
+test('settled slow frames use spare CPU without taking the moving ground reservation', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 3000, 6, 'surface', 12, true, false, 9, null, 12);
+        env.queue('buildings', 'near', 0.25, 3000, 5, 'default', 1, false, true, null, null, 10);
+        env.queue('unrelated', 'near', 0.25, 200);
+        let stamp = 0;
+        const step = (ms, cpu = 7, options = {}, x = 0) => {
+            env.spend(ms - getFrameChunkSchedulerSnapshot().spentTotalMs);
+            noteFrameChunkObserver(x, 0, { viewHeadingDeg: 0, ...options });
+            noteFrameChunkSceneWork(cpu, stamp += ms);
+            const before = getFrameChunkSchedulerSnapshot().queues;
+            const result = env.repeat(reverse);
+            assert.ok(result.spentTotalMs + cpu <= (ms >= 48 ? 32 : 25));
+            return result.queues.map((q, i) => q.processedItems - before[i].processedItems);
+        };
+        const normal = [24, 0, 0], spare = [36, 12, 0];
+        for (let i = 0; i < 10; i++) assert.deepEqual(step(16), normal);
+        for (let i = 0; i < 5; i++) assert.deepEqual(step(40), normal);
+        assert.deepEqual(step(40), spare);
+        assert.deepEqual(step(40, 16), [24, 8, 0], 'only two spare milliseconds');
+        assert.equal(step(40, 22).reduce((a, b) => a + b), 12, 'tight frame');
+        for (let i = 0; i < 5; i++) assert.deepEqual(step(50), spare);
+        assert.deepEqual(step(50, 15), [48, 16, 0], 'use up to 16 ms only after sustained long frames');
+        assert.deepEqual(step(50, 23), [24, 8, 0], 'shrink with measured CPU cost');
+        assert.equal(step(50, 24).reduce((a, b) => a + b), 4, 'CPU spike restores original ceiling');
+        assert.deepEqual(step(40), spare, 'faster cadence immediately lowers the ceiling');
+        assert.deepEqual(step(1000), normal, 'tab suspension');
+        for (let i = 0; i < 6; i++) step(40);
+        assert.deepEqual(step(40), spare);
+        assert.deepEqual(step(40, 7, { viewHeadingDeg: 20 }), normal, 'pan');
+        for (let i = 0; i < 18; i++) step(40);
+        assert.deepEqual(step(40), spare);
+        assert.deepEqual(step(40, 7, { routeRide: true }), normal, 'scheduled ride');
+        for (let i = 0; i < 7; i++) step(40);
+        assert.deepEqual(step(40), spare);
+        assert.equal(step(40, 7, {}, 2)[1], 0, 'motion restores the moving policy immediately');
     });
 });
 

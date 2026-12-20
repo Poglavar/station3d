@@ -550,6 +550,7 @@ const buildQueue = createFrameChunkQueue({
     preferAnimationFrame: true,
     workClass: 'near',
     buildDuringFlight: true,
+    settledBudgetMs: 10,
     hasAgedVisibleWork: hasAgedVisibleBuildingWork,
     activityDetails: buildingActivityDetails,
     // Roads retain their four-millisecond support/surface reservation, but

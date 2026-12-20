@@ -150,6 +150,7 @@ export function adaptiveFrameWorkBudget({
     routeRide = false,
     airborneWalk = false,
     slowFlight = false,
+    settledCatchUp = null,
 } = {}) {
     const throughput = offlineCompile === true;
     const translationState = MOTION_STATES.includes(motionState) ? motionState : 'stationary';
@@ -187,17 +188,28 @@ export function adaptiveFrameWorkBudget({
     // loop supplies a valid sample, retain the conservative interval estimate.
     const occupiedMs = typeof sceneWorkMs === 'number' && Number.isFinite(sceneWorkMs)
         && sceneWorkMs >= 0 ? sceneWorkMs : Math.max(0, finite(previousFrameMs));
-    const headroomMs = Math.max(
-        configured.minimumProgressMs,
-        configured.frameCeilingMs - occupiedMs,
-    );
+    // A settled, GPU-limited view can spend part of its measured idle
+    // interval on nearby data. Even the slower tier leaves at least 16 ms
+    // before the next refresh. Restore the normal ceiling on a CPU spike.
+    const settled = (settledCatchUp === 'normal' || settledCatchUp === 'long')
+        && state === 'stationary' && !loading && !throughput
+        && !airborneWalk && !routeRide && Number.isFinite(sceneWorkMs) && sceneWorkMs >= 0;
+    const longFrame = settled && settledCatchUp === 'long' && occupiedMs <= 23;
+    const frameCeilingMs = longFrame ? 32 : configured.frameCeilingMs;
+    const headroomMs = Math.max(configured.minimumProgressMs, frameCeilingMs - occupiedMs);
+    // Keep at least 6 ms for ground under the 75/25 split and 1 ms for delivery.
+    if (settled && headroomMs >= 9) {
+        const near = Math.min(longFrame ? 16 : 12, headroomMs - 1);
+        configuredTotalMs += near - classBudgets.near;
+        classBudgets.near = near;
+    }
     return {
         phase: throughput ? 'throughput' : loading ? 'loading' : 'interactive',
         motionState: state,
         classBudgets,
         configuredTotalMs,
         totalBudgetMs: Math.min(configuredTotalMs, headroomMs),
-        frameCeilingMs: configured.frameCeilingMs,
+        frameCeilingMs,
     };
 }
 

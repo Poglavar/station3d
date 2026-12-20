@@ -120,6 +120,22 @@ const ARRIVAL_WINDOW_MS = 12000;
 const SLOW_FLIGHT_INTERVALS = 6;
 let lastFlightStampMs = NaN;
 let slowFlightIntervals = 0;
+const SETTLED_SAMPLE_COUNT = 6;
+let lastSettledStampMs = NaN;
+let settledIntervals = 0;
+let longSettledIntervals = 0;
+
+function resetSettledCadence() {
+    lastSettledStampMs = NaN;
+    settledIntervals = 0;
+    longSettledIntervals = 0;
+}
+
+function catchingUpAtRest() {
+    return adaptiveBudget.phase === 'interactive' && adaptiveBudget.motionState === 'stationary'
+        && !shareFlightBudget && settledIntervals >= SETTLED_SAMPLE_COUNT
+        && adaptiveBudget.classBudgets.near >= 8;
+}
 
 function resetFlightCadence() {
     lastFlightStampMs = NaN;
@@ -134,6 +150,7 @@ function slowFlightActive() {
 export function setFrameChunkSchedulerThroughput(enabled) {
     schedulerThroughputOverride = enabled === true;
     resetFlightCadence();
+    resetSettledCadence();
     resetAdaptiveFrame();
 }
 
@@ -149,6 +166,8 @@ function currentAdaptiveBudget() {
         routeRide: observerRouteRide,
         airborneWalk: shareFlightBudget,
         slowFlight: slowFlightActive(),
+        settledCatchUp: longSettledIntervals >= SETTLED_SAMPLE_COUNT ? 'long'
+            : settledIntervals >= SETTLED_SAMPLE_COUNT ? 'normal' : null,
     });
 }
 
@@ -164,6 +183,20 @@ export function noteFrameChunkSceneWork(durationMs, frameTimestampMs) {
     sceneWorkMs = typeof durationMs === 'number' && Number.isFinite(durationMs)
         && durationMs >= 0 ? durationMs : null;
     sceneWorkAtMs = nowMs();
+    // Require sustained slow display cadence with real spare CPU time.
+    // One missed refresh or returning from a background tab never qualifies.
+    if (schedulerMode() === 'adaptive' && !isWorldBuilding() && !schedulerThroughputOverride
+        && !observerRouteRide && !shareFlightBudget && frameChunkObserverIsSettled()
+        && Number.isFinite(frameTimestampMs) && sceneWorkMs !== null) {
+        const interval = frameTimestampMs - lastSettledStampMs;
+        lastSettledStampMs = frameTimestampMs;
+        settledIntervals = interval >= 30 && interval <= 100
+            && interval - sceneWorkMs - lastFrameChargedTotalMs >= 8
+            ? settledIntervals + 1 : 0;
+        longSettledIntervals = settledIntervals && interval >= 48 ? longSettledIntervals + 1 : 0;
+    } else {
+        resetSettledCadence();
+    }
     if (shareFlightBudget && !observerRouteRide && !schedulerThroughputOverride
         && !isWorldBuilding() && schedulerMode() === 'adaptive'
         && Number.isFinite(frameTimestampMs) && sceneWorkMs !== null) {
@@ -201,11 +234,13 @@ function resetAdaptiveFrame() {
 
 export function setFrameChunkSchedulerMode(mode = null) {
     schedulerModeOverride = mode === 'legacy' || mode === 'adaptive' ? mode : null;
+    resetSettledCadence();
     resetFlightCadence();
     resetAdaptiveFrame();
 }
 
 export function resetFrameChunkObserver() {
+    resetSettledCadence();
     resetFlightCadence();
     observerRouteRide = false;
     shareFlightBudget = false;
@@ -362,6 +397,8 @@ export function noteFrameChunkObserver(x, z, {
         observerViewHeadingDeg = normalizedViewHeadingDeg;
     }
     const motion = observerMotion.note(x, z);
+    if (motion.state !== 'stationary' || shareFlightBudget || observerRouteRide
+        || nowMs() - observerLastViewMovedMs < OBSERVER_SETTLE_MS) resetSettledCadence();
     // Faster tile decoding keeps construction runnable even between ground
     // passes. Avoid spending every spare millisecond on it during a flyover.
     // Restore the ordinary allowance on descent at low speed or on landing.
@@ -396,6 +433,14 @@ export function frameChunkObserverIsMoving() {
 export function frameChunkObserverIsSettled() {
     return !frameChunkObserverIsMoving()
         && nowMs() - observerLastViewMovedMs >= OBSERVER_SETTLE_MS;
+}
+
+// A stopped train and a hovering player can be stationary, but their
+// current route or landing still takes precedence over a larger batch.
+export function frameChunkCanBatchGround() {
+    return schedulerMode() === 'adaptive' && !schedulerThroughputOverride
+        && !observerRouteRide && !shareFlightBudget && !frameChunkFlightArrivalActive()
+        && frameChunkObserverIsSettled();
 }
 
 function resolveItemLimit(limit) {
@@ -470,7 +515,7 @@ function interactiveQueueBudget(queue, classRemainingMs) {
     let classBudgetMs = fullClassBudgetMs;
     if (splitNearBudget) {
         const ordinaryMs = fullClassBudgetMs * (1 - SURFACE_NEAR_RESERVATION_SHARE);
-        const shareMs = restrictToCriticalPath && !shareFlightBudget
+        const shareMs = restrictToCriticalPath && !shareFlightBudget && !catchingUpAtRest()
             ? Math.min(ordinaryMs, NEAR_PROGRESS_SLICE_MS) : ordinaryMs;
         classBudgetMs = nearSurfaceTier ? fullClassBudgetMs - shareMs : shareMs;
     }
@@ -771,6 +816,7 @@ export function createFrameChunkQueue({
     label = 'work',
     frameBudgetMs = 4,
     slowFlightBudgetMs = null,
+    settledBudgetMs = null,
     pauseDuringMovement = true,
     preferAnimationFrame = false,
     trackWorldReady = true,
@@ -799,6 +845,7 @@ export function createFrameChunkQueue({
     // context layer is worth having early, but not worth stealing frames from
     // the buildings you are walking past forever after.
     const resolveFrameBudgetMs = () => {
+        if (settledBudgetMs > 0 && catchingUpAtRest()) return settledBudgetMs;
         if (slowFlightBudgetMs > 0 && adaptiveBudget.phase === 'interactive' && slowFlightActive()) {
             return slowFlightBudgetMs;
         }
@@ -833,7 +880,7 @@ export function createFrameChunkQueue({
         // becoming a critical producer that blocks other queues on its own.
         needsNearProgress,
         admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && shareFlightBudget)
-            || needsNearProgress(),
+            || (settledBudgetMs > 0 && catchingUpAtRest()) || needsNearProgress(),
         lastProgressMs: -Infinity,
         interactiveWeight: resolveWorkWeight,
         lastProgressFrame: -Infinity,

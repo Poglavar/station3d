@@ -163,6 +163,16 @@ aggregates. The comparison measures these together. Isolate their costs next.
    in the packed walk and the earlier 420 ms outlier. Confirm attribution
    before changing shader or upload policy.
 
+5. **Standing starts and sudden departures.** The
+   [stationary comparison](audit.md#stationary-streaming-after-reveal)
+   still spends seconds of CPU time preparing terrain and rail receivers.
+   Measure which receivers are unchanged across consecutive publications
+   and how much could be reused safely. Compare a turn and a departure
+   mid-batch with a fully settled start. Include cancelled work, peak
+   buffered bytes and time to the next supported step. Repeat for a road
+   start, a train stop and a landing before extending the larger batches
+   to any of those situations. Preserve support, masks and selection.
+
 ### 4. Control resident facade cost
 
 The [close window check](audit.md#close-window-detail) now includes two

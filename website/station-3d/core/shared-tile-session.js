@@ -11,6 +11,7 @@ import {
 } from './tile-stream.js';
 import {
     createFrameChunkQueue,
+    frameChunkCanBatchGround,
     FRAME_CHUNK_REPEAT_ITEM,
     FRAME_CHUNK_DEFER_ITEM,
 } from './frame-chunk-queue.js';
@@ -452,7 +453,7 @@ class SharedTileSource {
         return this.admissionBarrier ? this.pendingCallbacks.size : 0;
     }
 
-    capturePriorityTileKeys({ maxTiles, batchSize = maxTiles, includeTileKeys = [] } = {}) {
+    capturePriorityTileKeys({ maxTiles, batchSize = maxTiles, includeTileKeys = [], bufferedSources } = {}) {
         if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Array.isArray(includeTileKeys)
             || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > maxTiles
             || new Set(includeTileKeys).size !== includeTileKeys.length) {
@@ -477,9 +478,21 @@ class SharedTileSource {
         const remaining = Math.max(0, batchSize - selected.length);
         const finish = pending.length > remaining && selected.length + pending.length <= maxTiles
             && this.admissionBarrier && this.lastTx !== null && this.lastTz !== null
-            && pending.slice(remaining).every(([, entry]) => entry.status === 'building'
-                && Array.isArray(entry.features) && Math.abs(entry.tx - this.lastTx) <= this.keepRing
-                && Math.abs(entry.tz - this.lastTz) <= this.keepRing);
+            && pending.slice(remaining).every(([key, entry]) => {
+                if (entry.status !== 'building' || !Array.isArray(entry.features)) return false;
+                const local = Math.abs(entry.tx - this.lastTx) <= this.keepRing
+                    && Math.abs(entry.tz - this.lastTz) <= this.keepRing;
+                if (!bufferedSources) return local;
+                // A settled camera can finish the current corridor in one
+                // pass only when every companion already has the payload.
+                // Stale grace tiles and speculative requests cannot join it.
+                return (local || this.aheadTileKeys.has(key))
+                    && bufferedSources.every(source => {
+                        const other = source?.tiles.get(key);
+                        return (other?.status === 'loaded' || other?.status === 'building')
+                            && Array.isArray(other.features);
+                    });
+            });
         for (const [key] of pending) {
             if (!finish && selected.length >= batchSize) break;
             add(key);
@@ -1098,6 +1111,24 @@ class SharedTileSource {
         this.tiles.set(tileKey, entry);
     }
 
+    pendingLimitFor(entry) {
+        if (!this.deliveryHolds.size) return this.maxPendingTiles;
+        if (isWorldBuilding()) return this.startupPendingTileLimit;
+        // The spawn can shift across a tile boundary on reveal. While
+        // compiling the sealed group, fill in just its new support ring.
+        // The hold still prevents any delivery into the captured generation.
+        if (this.lastTx !== null && this.lastTz !== null
+            && Math.max(Math.abs(entry.tx - this.lastTx), Math.abs(entry.tz - this.lastTz)) <= this.fetchRing
+            && frameChunkCanBatchGround()) {
+            for (const hold of this.deliveryHolds) {
+                if (hold.sealed && hold.boundedRequested && hold.handoffDelivery) {
+                    return this.startupPendingTileLimit;
+                }
+            }
+        }
+        return this.maxPendingTiles;
+    }
+
     pumpFetchQueue() {
         if (this.aborted || this.fetchController?.signal?.aborted) return;
         for (const [tileKey, entry] of this.tiles.entries()) {
@@ -1109,12 +1140,8 @@ class SharedTileSource {
                 groupLimit: this.maxConcurrentRequests,
                 priority: () => this.tileViewPriority(entry),
                 signal: entry.requestController.signal,
-                // During initial construction, a sealed ground generation
-                // holds delivery while its successor can download. Four
-                // buffered tiles serialized that loading into many tiny
-                // generations with an idle network between them. Keep a
-                // finite 32-tile ceiling only while both conditions hold;
-                // ordinary streaming retains its original backpressure.
+                // Download and delivery have separate limits. Only the
+                // admitted keys can pass an unsealed hold.
                 canStart: () => [...this.deliveryHolds].every(hold => !hold.requestedTiles
                     || hold.sealed || hold.requestedTiles.has(tileKey))
                     && ([...this.deliveryHolds].some(hold => hold.boundedRequested && !hold.sealed
@@ -1125,8 +1152,7 @@ class SharedTileSource {
                         // here creates a cycle: the selected tile cannot fetch
                         // and the buffered tiles cannot deliver. The requested
                         // set is capacity-checked by hold(), keeping this finite.
-                        || this.pendingTileCount < (isWorldBuilding() && this.deliveryHolds.size
-                            ? this.startupPendingTileLimit : this.maxPendingTiles)),
+                        || this.pendingTileCount < this.pendingLimitFor(entry)),
                 run: () => this.startQueuedTile(tileKey, entry),
             });
             scheduled.then(
@@ -1425,6 +1451,7 @@ class SharedTileSource {
         armHandoff: () => {
             if (released || !canHandoffDelivery) return false;
             hold.handoffDelivery = true;
+            if (hold.sealed && hold.boundedRequested) this.requestScheduler.wake();
             return true;
         },
         release: () => {
@@ -1912,7 +1939,9 @@ export function createSharedTileSession({
         capturePrioritySourceTileKeys(sourceKey, options) {
             const source = sources.get(sourceKey);
             if (!source) throw new TypeError('Priority tile capture requires an existing source');
-            return source.capturePriorityTileKeys(options);
+            if (!options?.bufferedSourceKeys?.length) return source.capturePriorityTileKeys(options);
+            const bufferedSources = options.bufferedSourceKeys.map(key => sources.get(key));
+            return source.capturePriorityTileKeys({ ...options, bufferedSources });
         },
         retainSourceTiles(sourceKey, tileKeys, options) {
             const source = sources.get(sourceKey);

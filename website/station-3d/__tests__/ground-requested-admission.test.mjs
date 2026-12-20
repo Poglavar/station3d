@@ -191,6 +191,80 @@ test('a final buffered local tile can join a full corridor without displacing it
     } finally { controller.abort(); lease?.release(); barrier.release(); session.abort(); }
 });
 
+test('a sealed ground handoff can buffer the new support ring without delivering or opening the horizon', async () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 45, anchorLon: 15, fetchController: controller });
+    const fetched = [], delivered = [];
+    const source = session.getSource({ key: 'held', ring: 1, keepRing: 2,
+        maxConcurrentRequests: 1, startupPendingTileLimit: 3,
+        loadPayload: async ({ tileKey }) => {
+            fetched.push(tileKey);
+            return { features: [] };
+        } });
+    source.subscribe({ onFetch: (_, key) => delivered.push(key) });
+    const hold = session.holdSources(['held'], { drainRequested: true, requestedTileKeys: [],
+        maxTiles: 3, handoffDelivery: true });
+    try {
+        assert.ok(hold.isReady());
+        source.fetchTile(2, 0);
+        source.pumpFetchQueue();
+        await until(() => source.pendingCallbacks.size === 1);
+        source.fetchTile(2, 1);
+        source.ensureAround(10, 10);
+        assert.deepEqual(fetched, ['2_0']);
+        hold.armHandoff();
+        await until(() => source.pendingCallbacks.size === 3);
+        assert.equal(source.pendingTileCount, 3);
+        assert.equal(fetched.includes('2_1'), false, 'the extra capacity is local only');
+        assert.deepEqual(delivered, []);
+        assert.ok(hold.isReady(), 'the sealed candidate has no new dependency');
+    } finally { controller.abort(); hold.release(); session.abort(); }
+});
+
+test('a settled corridor can finish multiple groups only when the extra road inputs are buffered', async () => {
+    const controller = new AbortController();
+    const session = createSharedTileSession({ anchorLat: 45, anchorLon: 15, fetchController: controller });
+    const create = key => session.getSource({ key, ring: 0, keepRing: 1, maxConcurrentRequests: 12,
+        loadPayload: async () => ({ features: [] }) });
+    const curbs = create('curbs'), masks = create('masks');
+    const names = ['curbs', 'masks'];
+    for (const source of [curbs, masks]) source.subscribe({ onFetch() {} });
+    const barrier = session.holdSources(names, { handoffDelivery: true });
+    const count = 10;
+    const capture = (maxTiles = 18) => session.capturePrioritySourceTileKeys('curbs', {
+        batchSize: 6, maxTiles, bufferedSourceKeys: names,
+    });
+    let lease;
+    try {
+        for (const source of [curbs, masks]) {
+            source.ensureAround(1, 1);
+            for (let x = 1; x < (source === masks ? count - 1 : count); x++) {
+                source.fetchTile(x, 0);
+                source.aheadTileKeys.add(x + '_0');
+            }
+            source.pumpFetchQueue();
+        }
+        await until(() => curbs.pendingCallbacks.size === count && masks.pendingCallbacks.size === count - 1);
+        barrier.armHandoff();
+        barrier.release();
+        const first = capture();
+        assert.equal(first.length, 6, 'a missing companion keeps the ordinary six-tile batch');
+        masks.fetchTile(count - 1, 0);
+        masks.pumpFetchQueue();
+        await until(() => masks.pendingCallbacks.size === count);
+        assert.deepEqual(capture(9), first, 'the combined group must fit its hard limit');
+        const complete = capture();
+        assert.equal(complete.length, count);
+        assert.deepEqual(complete.slice(0, 6), first, 'retain the priority prefix');
+        curbs.aheadTileKeys.delete('9_0');
+        assert.deepEqual(capture(), first, 'a turn excludes obsolete corridor tiles');
+        curbs.aheadTileKeys.add('9_0');
+        lease = session.holdSources(names, { drainRequested: true, requestedTileKeys: complete, maxTiles: count });
+        await until(() => lease.isReady());
+        assert.equal(curbs.pendingCallbacks.size + masks.pendingCallbacks.size, 0);
+    } finally { controller.abort(); lease?.release(); barrier.release(); session.abort(); }
+});
+
 test('requested source capacity rejection releases holds already acquired from siblings', () => {
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
