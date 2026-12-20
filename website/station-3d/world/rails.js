@@ -564,7 +564,7 @@ import {
 import { applyUrbanGroundSurface } from './urban-ground-surface.js';
 import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
-import { applyJunctionEndpointLifts } from './junction-lifts.js';
+import { applyJunctionEndpointLifts, junctionEndpointSteps } from './junction-lifts.js';
 import { createPillarClearanceEvaluator, createPillarClearanceEvaluatorSteps } from '../core/pillar-clearance.js';
 import { GROUND_SURFACE_LEVELS } from './ground-surface-levels.js';
 import {
@@ -2232,7 +2232,40 @@ function retainPublishedRailSegmentsForIncompleteOwners(
     });
 }
 
-function finalizeComputedRailTrackbedSegments(segments, {
+function setRailEndpointJoin(incident, join) {
+    if (incident.endpoint === 'start') {
+        incident.segment.startJoinX = join.x;
+        incident.segment.startJoinZ = join.z;
+    } else {
+        incident.segment.endJoinX = join.x;
+        incident.segment.endJoinZ = join.z;
+    }
+}
+
+// Preserve the unlifted solution for terrain-only resampling. A refresh
+// can apply junction lifts exactly once without repeating densification.
+function saveRailBaseHeights(segment) {
+    segment._railBaseYStart = segment.yStart;
+    segment._railBaseYEnd = segment.yEnd;
+}
+
+// Continue ordinary two-way joins across split and reversed ways.
+function joinRailContinuation(first, second) {
+    const a = { x: first.segment.px, z: first.segment.pz };
+    const b = { x: second.segment.px, z: second.segment.pz };
+    const shared = makeJoinVector(a, b);
+    setRailEndpointJoin(first, alignJoinVector(shared, a));
+    setRailEndpointJoin(second, alignJoinVector(shared, b));
+}
+
+function finalizeComputedRailTrackbedSegments(segments, options) {
+    const steps = finalizeRailTrackbedSteps(segments, options);
+    let next;
+    do { next = steps.next(); } while (!next.done);
+    return next.value;
+}
+
+function* finalizeRailTrackbedSteps(segments, {
     terrainEvidenceIncompleteCellKeys = new Set(),
     terrainEvidenceIncompleteStructural = false,
     terrainEvidenceMissingChordCount = 0,
@@ -2244,51 +2277,25 @@ function finalizeComputedRailTrackbedSegments(segments, {
             segment?.feature?.properties || segment?.properties || {},
         ),
     });
-    // Preserve the unlifted vertical solution. A terrain-only OSM refresh can
-    // then resample every endpoint and apply junction lifts exactly once,
-    // without repeating densification and the complete horizontal solve.
-    for (const segment of canonicalSegments) {
-        segment._railBaseYStart = segment.yStart;
-        segment._railBaseYEnd = segment.yEnd;
-    }
-    segments.splice(0, segments.length, ...canonicalSegments);
-    recordLayerFrameMs(
-        'rails:segs:structuralCorridors',
-        performance.now() - tStructuralCorridors,
-    );
-    // Degree-two nodes are ordinary continuations even when an OSM way split
-    // puts the two segments in different features. Give both endpoints one
-    // shared cross-section so their bed and rail edges meet exactly.
-    const incidentsByNode = new Map();
-    for (const segment of segments) {
-        const start = incidentsByNode.get(segment.startKey) || [];
-        start.push({ segment, endpoint: 'start', normal: { x: segment.px, z: segment.pz } });
-        incidentsByNode.set(segment.startKey, start);
-        const end = incidentsByNode.get(segment.endKey) || [];
-        end.push({ segment, endpoint: 'end', normal: { x: segment.px, z: segment.pz } });
-        incidentsByNode.set(segment.endKey, end);
-    }
-    for (const incidents of incidentsByNode.values()) {
-        if (incidents.length !== 2) continue;
-        const shared = makeJoinVector(incidents[0].normal, incidents[1].normal);
-        for (const incident of incidents) {
-            const join = alignJoinVector(shared, incident.normal);
-            if (incident.endpoint === 'start') {
-                incident.segment.startJoinX = join.x;
-                incident.segment.startJoinZ = join.z;
-            } else {
-                incident.segment.endJoinX = join.x;
-                incident.segment.endJoinZ = join.z;
-            }
-        }
-    }
-    // Kept: this was 137 ms of a 182 ms phase before the cull moved above it,
-    // and it is the number that would regress if anything expensive drifts back
-    // ahead of the render-window test.
+    // The usual case is the original array. Avoid copying it onto itself.
+    if (canonicalSegments !== segments) segments.splice(0, segments.length, ...canonicalSegments);
+    recordLayerFrameMs('rails:segs:structuralCorridors', performance.now() - tStructuralCorridors);
+    // This was 137 ms of a 182 ms phase before the render-window cull.
+    // Keep measuring it in case expensive work drifts ahead of the cull.
     recordLayerFrameMs('rails:segs:formationQuery', formationQueryMs);
-    const tLifts = performance.now();
-    const lifted = applyJunctionEndpointLifts(segments, TRACKBED_JUNCTION_Y_STEP);
-    recordLayerFrameMs('rails:segs:junctionLifts', performance.now() - tLifts);
+    yield { phase: 'corridors' };
+
+    const joins = junctionEndpointSteps(segments, TRACKBED_JUNCTION_Y_STEP, {
+        prepareSegment: saveRailBaseHeights, joinPair: joinRailContinuation,
+    });
+    let outcome;
+    do {
+        const tLifts = performance.now();
+        outcome = joins.next();
+        recordLayerFrameMs('rails:segs:junctionLifts', performance.now() - tLifts);
+        if (!outcome.done) yield outcome.value;
+    } while (!outcome.done);
+    const lifted = outcome.value;
     return markTerrainEvidenceIncomplete(lifted, {
         cellKeys: terrainEvidenceIncompleteCellKeys,
         structural: terrainEvidenceIncompleteStructural,
@@ -2729,7 +2736,7 @@ export function* computeRailTrackbedSegmentsResumable(
         };
     }
 
-    return finalizeComputedRailTrackbedSegments(segments, {
+    return yield* finalizeRailTrackbedSteps(segments, {
         terrainEvidenceIncompleteCellKeys,
         terrainEvidenceIncompleteStructural,
         terrainEvidenceMissingChordCount,
