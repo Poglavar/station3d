@@ -98,6 +98,16 @@ function wallRay(walls, x, z, dx, dz) {
     return { count, nearest };
 }
 
+// The loading hold runs walking physics with zero elapsed time. When the
+// permanent ground replaces higher provisional support, the feet can still
+// be suspended at the old height with zero velocity. Slice the walls at the
+// new support, leaving real drops, flight and explicit spawns alone.
+export function freeWalkSpawnFeetY(walk) {
+    if (!walk || walk.spawnY !== 0 || walk.initialGroundY != null || walk.parachute) return null;
+    if (!walk.airborne) return finite(walk.y);
+    return walk.vy === 0 && !walk.groundMissSeconds ? finite(walk.lastDetectedGroundY) : null;
+}
+
 export function exteriorSpawnPoint(x, z, footprints, { feetY = 0, heading = 0, accept = () => true } = {}) {
     const rings = [], slices = [], all = [];
     for (const footprint of footprints || []) {
@@ -111,13 +121,19 @@ export function exteriorSpawnPoint(x, z, footprints, { feetY = 0, heading = 0, a
     const inRing = (px, pz) => rings.some(ring => wallRay(ring, px, pz, 1, 0).count % 2);
     const inside = inRing(x, z);
     if (!inside && !slices.length) return null;
+    const maxWallDistanceM = 30;
     const exits = [];
+    const directions = [];
     for (let i = 0; i < 16; i++) {
         const angle = heading + i * Math.PI / 8;
         const dx = -Math.sin(angle), dz = Math.cos(angle);
+        directions.push({ dx, dz });
         const d = wallRay(inside ? all : slices, x, z, dx, dz).nearest;
-        if (!inside && d > 30) return null;
-        if (d <= 30) exits.push({ dx, dz, d, cost: d + 18 * (1 - Math.cos(angle - heading)) });
+        if (d > maxWallDistanceM) {
+            if (!inside) return null;
+            continue;
+        }
+        exits.push({ dx, dz, d, cost: d + 18 * (1 - Math.cos(angle - heading)) });
     }
     // Leave room to see the facade, preferably looking back towards it.
     // Reject a second facade, an unsupported step or a point still indoors.
@@ -131,6 +147,10 @@ export function exteriorSpawnPoint(x, z, footprints, { feetY = 0, heading = 0, a
             if (inRing(px, pz) || all.some(w => distanceToWall(w, px, pz) < 1.1)) continue;
             if (wallRay(all, px, pz, -dx, -dz).nearest < offset - 1.5) continue;
             if (slices.length && wallRay(slices, px, pz, dx, dz).nearest < 3) continue;
+            // The first wall can be an interior partition. Apply the same
+            // enclosure test at the destination before accepting its floor.
+            if (slices.length && directions.every(dir =>
+                wallRay(slices, px, pz, dir.dx, dir.dz).nearest <= maxWallDistanceM)) continue;
             if (accept(px, pz)) return { x: px, z: pz };
         }
     }

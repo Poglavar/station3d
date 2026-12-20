@@ -32,6 +32,7 @@ import {
     peekRailCivilGroundDependencySnapshot,
     railCivilGroundDependencySnapshot,
     railCivilGroundDependencySnapshotSteps,
+    stepRailCivilGroundSnapshot,
     ROAD_UNDER_RAIL_SIDE_OVERLAP_M,
     roadUnderRailFormationOpenings,
 } from '../core/rail-road-grade-separation.js';
@@ -1352,6 +1353,26 @@ function memoFormation(profile, revision = 1) {
         getViaductRuns: () => [],
     };
 }
+
+test('civil snapshot visits use spare frame time and stop at the time or step limit', () => {
+    let calls = 0, clock = 0;
+    function* steps() {
+        while (calls < 70) {
+            calls++;
+            clock += 0.25;
+            yield { phase: 'profile-signature' };
+        }
+        return { signature: 'complete' };
+    }
+    const iterator = steps();
+    assert.equal(stepRailCivilGroundSnapshot(iterator, () => clock).done, false);
+    assert.equal(calls, 4);
+    assert.equal(stepRailCivilGroundSnapshot(iterator, () => 0).done, false);
+    assert.equal(calls, 68);
+    assert.deepEqual(stepRailCivilGroundSnapshot(iterator, () => clock),
+        { done: true, value: { signature: 'complete' } });
+    assert.equal(calls, 70);
+});
 
 test('a new rail civil-ground snapshot is built in bounded stages before caching', () => {
     const points = Array.from({ length: 96 }, (_, index) => ({

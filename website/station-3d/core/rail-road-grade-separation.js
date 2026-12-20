@@ -786,6 +786,20 @@ function* railViaductSnapshotEntrySteps(run, padding, workPerStep) {
     };
 }
 
+// A snapshot can yield hundreds of times for one tram corridor. A yield is
+// a checkpoint for the frame budget, not a request to sleep a whole frame.
+// Bound work even on a coarse clock. Only the iterator's final result may
+// be published, and every intermediate step keeps the same model revision.
+export function stepRailCivilGroundSnapshot(iterator, now) {
+    const deadline = now() + 1;
+    let outcome;
+    for (let step = 0; step < 64; step++) {
+        outcome = iterator.next();
+        if (outcome.done || now() >= deadline) break;
+    }
+    return outcome;
+}
+
 // The first fingerprint of a new formation used to run inside roads.onFrame.
 // The cache made settled frames cheap, but every streamed/terrain generation
 // still paid one unbounded walk over all profile points and alignment segments.

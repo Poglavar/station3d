@@ -9,7 +9,9 @@ import {
     walkerWallsFromFootprints,
     WALK_WALL_BODY_RADIUS_M,
     exteriorSpawnPoint,
+    freeWalkSpawnFeetY,
 } from '../core/walk-building-collision.js';
+import { createWalkState, stepWalk } from '../modes/walk.js';
 
 // A 10 m square block centred on the origin with outward normals, like the
 // live footprint index produces from a ring's winding.
@@ -42,6 +44,22 @@ test('walking into a facade stops at the body radius and slides along it', () =>
     assert.ok(diagonal.z > 1.5, `slid to z=${diagonal.z}`);
 });
 
+test('a loading hold can leave the feet above the final floor at reveal', () => {
+    const walk = createWalkState(0, 0);
+    const holdOn = y => stepWalk(walk, 0, 0, () => y, () => ({ x: 0, z: 0 }));
+    holdOn(3);
+    holdOn(-0.25);
+    assert.equal(walk.airborne, true);
+    assert.equal(walk.y, 3);
+    assert.equal(freeWalkSpawnFeetY(walk), -0.25);
+    for (const change of [
+        { vy: -2 }, { vy: 2 }, { parachute: true }, { lastDetectedGroundY: null },
+        { groundMissSeconds: 0.1 }, { spawnY: 3 }, { initialGroundY: 0 },
+    ]) assert.equal(freeWalkSpawnFeetY({ ...walk, ...change }), null);
+    assert.equal(freeWalkSpawnFeetY({ ...walk, airborne: false }), 3);
+    assert.equal(freeWalkSpawnFeetY(null), null);
+});
+
 test('an accidental spawn inside a closed outline is moved to its exterior', () => {
     const point = exteriorSpawnPoint(0, 0, [squareBlock()]);
     assert.ok(point);
@@ -67,6 +85,16 @@ test('a material-split shell needs walls on all sides and supported ground', () 
     assert.ok(narrow.x < -5 && narrow.x >= -10 && Math.abs(narrow.z) < 0.01);
     assert.equal(exteriorSpawnPoint(p.x, p.z, parts), null);
     assert.equal(exteriorSpawnPoint(6, 0, [squareBlock()]), null);
+});
+
+test('a gap beyond an interior partition is still inside the custom model', () => {
+    const walls = squareBlock({ normals: false }).segments.map(({ ax, az, bx, bz }) =>
+        ({ ax: 2 * ax, az: 2 * az, bx: 2 * bx, bz: 2 * bz }));
+    walls.push({ ax: -2, az: -4, bx: -2, bz: 4 });
+    const parts = walls.map(segment => ({ landmarkWalk: {}, closed: false, segments: [segment] }));
+    const point = exteriorSpawnPoint(0, 0, parts, { heading: Math.PI / 2 });
+    assert.ok(point && Math.max(Math.abs(point.x), Math.abs(point.z)) > 10);
+    assert.equal(exteriorSpawnPoint(point.x, point.z, parts), null);
 });
 
 test('a walker already inside the block walks out, never sealed in', () => {

@@ -99,6 +99,7 @@ import {
     noteRailCivilGroundMutation,
     railCivilGroundDependencySnapshot,
     railCivilGroundDependencySnapshotSteps,
+    stepRailCivilGroundSnapshot,
     roadCarriedTramDeckSignature,
     roadDeckForCarriedTramAtLocal,
     resampleEmbeddedTramRoadSegmentHeights,
@@ -6205,7 +6206,7 @@ function stepPublishedRailCivilGroundSnapshot() {
     }
     const pending = pendingPublishedRailCivilGroundSnapshot;
     const startedMs = railStreamNowMs();
-    const outcome = pending.iterator.next();
+    const outcome = stepRailCivilGroundSnapshot(pending.iterator, railStreamNowMs);
     recordLayerFrameMs(
         `rails:civilGroundSnapshot:${outcome.value?.phase || 'finalize'}`,
         railStreamNowMs() - startedMs,
@@ -7846,8 +7847,9 @@ export const railsLayer = {
                             );
                     }
                     let snapshotOutcome;
-                    try { snapshotOutcome = build.civilGroundSnapshotIterator.next(); }
-                    catch (error) { failRailFormationBuild(build, error); throw error; }
+                    try {
+                        snapshotOutcome = stepRailCivilGroundSnapshot(build.civilGroundSnapshotIterator, railStreamNowMs);
+                    } catch (error) { failRailFormationBuild(build, error); throw error; }
                     recordLayerFrameMs(
                         `rails:${build.reason === 'streamed'
                             ? 'streamedFormation'

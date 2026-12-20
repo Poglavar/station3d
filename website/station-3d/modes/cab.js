@@ -277,7 +277,7 @@ import {
     getBuildingsGroup,
     isPointInsideBuildingPassageVolume,
 } from '../world/buildings.js';
-import { resolveWalkAgainstBuildingWalls, exteriorSpawnPoint } from '../core/walk-building-collision.js';
+import { resolveWalkAgainstBuildingWalls, exteriorSpawnPoint, freeWalkSpawnFeetY } from '../core/walk-building-collision.js';
 import { findPlatformDeckLanding, platformLandingPoint } from '../core/campaign-rail-disembark.js';
 import { resolvePrimaryPlatformExtent } from '../core/platform-extents.js';
 import { buildFormationTerrainCutoutQuery } from '../core/formation-terrain-cutout-query.js';
@@ -3817,24 +3817,24 @@ function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
 
 function recoverAccidentalBuildingSpawn(cabState) {
     const walk = cabState.walkMode;
-    if (!walk || cabState.campaignScene || cabState.campaignWorldPack || cabState.buildingInterior
-        || cabState.isUndergroundSession || isPhotoWorld() || walk.airborne || walk.spawnY !== 0
-        || walk.initialGroundY != null || state.cabState !== cabState) return;
+    const feetY = freeWalkSpawnFeetY(walk);
+    if (feetY === null || cabState.campaignScene || cabState.campaignWorldPack || cabState.buildingInterior
+        || cabState.isUndergroundSession || isPhotoWorld() || state.cabState !== cabState) return;
     const { x, z } = geoToLocal(walk.lon, walk.lat, cabState.anchorLon, cabState.anchorLat);
-    if (Math.hypot(x, z) > 0.5 || isPointInsideBuildingPassageVolume(x, walk.y + 1, z)) return;
-    const band = { minY: walk.y - 1, maxY: walk.y + 3 };
+    if (Math.hypot(x, z) > 0.5 || isPointInsideBuildingPassageVolume(x, feetY + 1, z)) return;
+    const band = { minY: feetY - 1, maxY: feetY + 3 };
     const nearby = getBuildingFootprintsNear(x, z, 35, band);
     let groundY;
     const point = exteriorSpawnPoint(x, z, nearby, {
-        feetY: walk.y, heading: walk.yaw,
+        feetY, heading: walk.yaw,
         accept(px, pz) {
-            groundY = getWalkGroundY(px, pz, walk.y);
-            return Number.isFinite(groundY) && Math.abs(groundY - walk.y) < 1.75;
+            groundY = getWalkGroundY(px, pz, feetY);
+            return Number.isFinite(groundY) && Math.abs(groundY - feetY) < 1.75;
         },
     });
     if (point) {
         const { lat, lon } = localToGeo(point.x, point.z, cabState.anchorLon, cabState.anchorLat);
-        Object.assign(walk, { lat, lon, y: groundY, lastDetectedGroundY: groundY, vy: 0 });
+        Object.assign(walk, { lat, lon, y: groundY, lastDetectedGroundY: groundY, vy: 0, airborne: false });
     }
 }
 
