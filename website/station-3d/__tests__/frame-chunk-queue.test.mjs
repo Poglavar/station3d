@@ -1144,6 +1144,40 @@ test('a completion callback failure rejects the acknowledged job', { timeout: 50
     }
 });
 
+test('paced movement requires repeated fast frames and backs off on slow displays and suspension', () => {
+    const originalPerformance = globalThis.performance;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    const advance = (n, duration) => {
+        for (let i = 0; i < n; i++) {
+            clock += duration;
+            noteFrameChunkObserver(clock / 50, 0);
+            noteFrameChunkSceneWork(11, clock);
+        }
+        return getFrameChunkSchedulerSnapshot().totalBudgetMs;
+    };
+    try {
+        setFrameChunkSchedulerMode('adaptive');
+        resetFrameChunkObserver();
+        advance(20, 33);
+        const normal = advance(12, 25);
+        assert.ok(normal > 3);
+        assert.equal(advance(5, 16.7), normal);
+        assert.equal(advance(2, 16.7), 3);
+        assert.equal(advance(1, 25), 3);
+        assert.equal(advance(12, 33), normal);
+        assert.equal(advance(12, 16.7), 3);
+        assert.equal(advance(1, 140), normal);
+        assert.equal(advance(7, 8.3), 3);
+        resetFrameChunkObserver();
+        assert.equal(advance(2, 16.7), 8, 'after reset the speed estimate starts in slow motion');
+    } finally {
+        globalThis.performance = originalPerformance;
+        resetFrameChunkObserver();
+        setFrameChunkSchedulerMode(null);
+    }
+});
+
 test('scene work samples expire and invalid samples retain the interval allowance', () => {
     const originalPerformance = globalThis.performance;
     let clock = 0;

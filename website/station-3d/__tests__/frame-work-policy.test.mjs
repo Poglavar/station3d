@@ -8,6 +8,21 @@ import {
     resolveFrameWorkSchedulerMode,
 } from '../core/frame-work-policy.js';
 
+test('fast interactive motion protects refresh headroom without stopping scene construction', () => {
+    const input = { fastCadence: true, motionState: 'transit', sceneWorkMs: 11 };
+    assert.equal(adaptiveFrameWorkBudget(input).frameCeilingMs, 14);
+    assert.equal(adaptiveFrameWorkBudget(input).totalBudgetMs, 3);
+    assert.equal(adaptiveFrameWorkBudget({ ...input, sceneWorkMs: 15 }).totalBudgetMs, 2);
+    assert.equal(adaptiveFrameWorkBudget({ ...input, sceneWorkMs: 15, motionState: 'fast' }).totalBudgetMs, 2.5);
+    for (const extra of [{ motionState: 'stationary' }, { sceneWorkMs: null }, { sceneWorkMs: NaN },
+        { airborneWalk: true }, { routeRide: true }, { loading: true }, { offlineCompile: true }]) {
+        assert.deepEqual(adaptiveFrameWorkBudget({ ...input, ...extra }),
+            adaptiveFrameWorkBudget({ ...input, ...extra, fastCadence: false }));
+    }
+    const cheap = adaptiveFrameWorkBudget({ ...input, sceneWorkMs: 6 });
+    assert.equal(cheap.totalBudgetMs, cheap.configuredTotalMs);
+});
+
 function sampleSpeed(speedMps, fps, seconds = 1) {
     let clock = 0;
     const tracker = createObserverMotionTracker({ now: () => clock });

@@ -124,6 +124,13 @@ const SETTLED_SAMPLE_COUNT = 6;
 let lastSettledStampMs = NaN;
 let settledIntervals = 0;
 let longSettledIntervals = 0;
+let lastPacingStampMs = NaN;
+let fastIntervals = 0;
+
+function resetPacing() {
+    lastPacingStampMs = NaN;
+    fastIntervals = 0;
+}
 
 function resetSettledCadence() {
     lastSettledStampMs = NaN;
@@ -149,6 +156,7 @@ function slowFlightActive() {
 
 export function setFrameChunkSchedulerThroughput(enabled) {
     schedulerThroughputOverride = enabled === true;
+    resetPacing();
     resetFlightCadence();
     resetSettledCadence();
     resetAdaptiveFrame();
@@ -166,6 +174,7 @@ function currentAdaptiveBudget() {
         routeRide: observerRouteRide,
         airborneWalk: shareFlightBudget,
         slowFlight: slowFlightActive(),
+        fastCadence: fastIntervals >= 6,
         settledCatchUp: longSettledIntervals >= SETTLED_SAMPLE_COUNT ? 'long'
             : settledIntervals >= SETTLED_SAMPLE_COUNT ? 'normal' : null,
     });
@@ -183,6 +192,16 @@ export function noteFrameChunkSceneWork(durationMs, frameTimestampMs) {
     sceneWorkMs = typeof durationMs === 'number' && Number.isFinite(durationMs)
         && durationMs >= 0 ? durationMs : null;
     sceneWorkAtMs = nowMs();
+    // Use animation frame intervals for cadence and measured work for
+    // the allowance. Tolerate occasional misses, never infer headroom
+    // from a suspended tab, and keep the original budgets at 30/40 Hz.
+    if (schedulerMode() === 'adaptive' && !isWorldBuilding() && !schedulerThroughputOverride
+        && !observerRouteRide && !shareFlightBudget && sceneWorkMs !== null && Number.isFinite(frameTimestampMs)) {
+        const interval = frameTimestampMs - lastPacingStampMs;
+        lastPacingStampMs = frameTimestampMs;
+        fastIntervals = !(interval > 0 && interval <= 100) ? 0
+            : interval <= 19 ? Math.min(12, fastIntervals + 1) : Math.max(0, fastIntervals - 1);
+    } else resetPacing();
     // Require sustained slow display cadence with real spare CPU time.
     // One missed refresh or returning from a background tab never qualifies.
     if (schedulerMode() === 'adaptive' && !isWorldBuilding() && !schedulerThroughputOverride
@@ -234,12 +253,14 @@ function resetAdaptiveFrame() {
 
 export function setFrameChunkSchedulerMode(mode = null) {
     schedulerModeOverride = mode === 'legacy' || mode === 'adaptive' ? mode : null;
+    resetPacing();
     resetSettledCadence();
     resetFlightCadence();
     resetAdaptiveFrame();
 }
 
 export function resetFrameChunkObserver() {
+    resetPacing();
     resetSettledCadence();
     resetFlightCadence();
     observerRouteRide = false;

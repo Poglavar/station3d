@@ -151,6 +151,7 @@ export function adaptiveFrameWorkBudget({
     airborneWalk = false,
     slowFlight = false,
     settledCatchUp = null,
+    fastCadence = false,
 } = {}) {
     const throughput = offlineCompile === true;
     const translationState = MOTION_STATES.includes(motionState) ? motionState : 'stationary';
@@ -195,8 +196,14 @@ export function adaptiveFrameWorkBudget({
         && state === 'stationary' && !loading && !throughput
         && !airborneWalk && !routeRide && Number.isFinite(sceneWorkMs) && sceneWorkMs >= 0;
     const longFrame = settled && settledCatchUp === 'long' && occupiedMs <= 23;
-    const frameCeilingMs = longFrame ? 32 : configured.frameCeilingMs;
-    const headroomMs = Math.max(configured.minimumProgressMs, frameCeilingMs - occupiedMs);
+    // At 60 Hz a busy scene followed by a full streaming slice can miss
+    // the next refresh. Leave time for the browser to present the frame.
+    // Always advance near work, including during a run of expensive frames.
+    const paced = fastCadence && state !== 'stationary' && !loading && !throughput
+        && !airborneWalk && !routeRide && Number.isFinite(sceneWorkMs) && sceneWorkMs >= 0;
+    const frameCeilingMs = longFrame ? 32 : paced ? 14 : configured.frameCeilingMs;
+    const minimumMs = paced ? Math.max(2, configured.minimumProgressMs) : configured.minimumProgressMs;
+    const headroomMs = Math.max(minimumMs, frameCeilingMs - occupiedMs);
     // Keep at least 6 ms for ground under the 75/25 split and 1 ms for delivery.
     if (settled && headroomMs >= 9) {
         const near = Math.min(longFrame ? 16 : 12, headroomMs - 1);
