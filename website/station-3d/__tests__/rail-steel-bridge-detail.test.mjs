@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { instanceCell } from '../core/static-instance-cells.js';
 import { planSteelBridgeDetailStations } from '../core/rail-steel-bridge-detail.js';
+import * as deck from '../core/rail-viaduct-deck.js';
+import * as parapet from '../core/viaduct-parapet.js';
 
 test('steel bridge details are interpolated at stable world stations', () => {
     const placements = planSteelBridgeDetailStations([
@@ -55,4 +57,58 @@ test('a short steel bridge still gets one central detail frame', () => {
     ]);
     assert.ok(placement);
     assert.ok(Math.abs(placement.x - 0.15) < 1e-9);
+});
+
+test('a moving window rebuilds supports but copies unchanged deck and fitting buffers privately', () => {
+    const source = readFileSync(new URL('../world/rails.js', import.meta.url), 'utf8');
+    let slabs = 0, terrainY = 0, style = 'steel-girder';
+    const f = {
+        THREE, instanceCell, planSteelBridgeDetailStations, ...deck, ...parapet,
+        TRACKBED_Y: 0.1, RAIL_WALL_WINDOW_PADDING_M: 40, SURFACE_RENDER_ORDER: { RAIL_STRUCTURE: 2 },
+        lastBridgeStyleLocationId: 0, lastBridgeStyleCityId: 0, railStructuresGroup: null,
+        railBridgeStyleForLocation: () => ({ kind: style }),
+        viaductSlabMesh: (...args) => { slabs++; return parapet.viaductSlabMesh(...args); },
+        pillarClearanceReady: true, isPointWithinRenderWindow: () => true,
+        resolveViaductSupportCandidates: ({ nominalStation, sampleAt }) => [sampleAt(nominalStation)],
+        finiteOrNull: Number, resolveViaductPierFootingY: p => p.terrainY,
+    };
+    runInNewContext(source.slice(source.indexOf('const VIADUCT_DECK_THICKNESS_M ='),
+        source.indexOf('const TUNNEL_CEIL_HEIGHT_M ='))
+        + source.slice(source.indexOf('function segmentWithinRenderWindow('), source.indexOf('const COVERED_STATION_TUNNEL_OVERLAP_M'))
+        + source.slice(source.indexOf('const VIADUCT_DECK_TOP_OFFSET_M ='), source.indexOf('function makeTiledCivilTexture(')), f);
+    const samples = [0, 35, 205, 265].map(x => ({ station: x, x, z: x * 0.01, railY: 9 }));
+    const run = { alignment: { halfWidthM: 4 }, startStation: 0, endStation: 265, lengthM: 265, samples };
+    const render = x => {
+        const group = new THREE.Group();
+        f.addRailViaducts(group, { getViaductRuns: () => [structuredClone(run)] },
+            { evidenceSceneYAtLocal: () => terrainY }, x, 0, 400, null, { contains: () => false });
+        return group;
+    };
+    const original = f.railStructuresGroup = render(0);
+    const builds = slabs;
+    assert.equal(builds, 5);
+    terrainY = 1;
+    const copy = render(30);
+    assert.equal(slabs, builds);
+    assert.deepEqual(copy.children.map(o => o.name), original.children.map(o => o.name));
+    for (const [i, mesh] of copy.children.entries()) {
+        const old = original.children[i];
+        assert.notEqual(mesh.geometry, old.geometry);
+        assert.notEqual(mesh.material, old.material);
+        assert.notEqual(mesh.geometry.attributes.position.array.buffer, old.geometry.attributes.position.array.buffer);
+        assert.deepEqual(mesh.geometry.attributes.position.array, old.geometry.attributes.position.array);
+        assert.deepEqual(mesh.geometry.attributes.normal.array, old.geometry.attributes.normal.array);
+        assert.deepEqual(mesh.geometry.index?.array, old.geometry.index?.array);
+        if (!mesh.isInstancedMesh) continue;
+        assert.notEqual(mesh.instanceMatrix.array.buffer, old.instanceMatrix.array.buffer);
+        if (mesh.name.endsWith('Piers')) assert.notDeepEqual(mesh.instanceMatrix.array, old.instanceMatrix.array);
+        else assert.deepEqual(mesh.instanceMatrix.array, old.instanceMatrix.array);
+    }
+    style = 'concrete';
+    assert.equal(render(30).children.some(m => m.name.includes('Steel')), false);
+    assert.equal(slabs, builds * 2);
+    style = 'steel-girder';
+    samples[2].railY += 0.01;
+    render(20);
+    assert.equal(slabs, builds * 3);
 });

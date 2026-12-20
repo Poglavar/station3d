@@ -1,6 +1,45 @@
 // Pure endpoint overlap for rail-viaduct deck geometry, keeping the structure
 // buried under its adjoining formation without extending render-window slices.
 
+// A moving render window can leave every visible span intact. Keep only the
+// numeric inputs consumed by the slab, picket and steel detail builders, never
+// the formation read or its mutable samples. True run endpoints get an overlap
+// whereas a window cut at the very same coordinates does not.
+export function viaductDeckInputs(visibleRuns) {
+    let length = 0;
+    for (const { slices } of visibleRuns) {
+        for (const samples of slices) length += 4 + 4 * samples.length;
+    }
+    const values = new Float64Array(length);
+    let i = 0;
+    for (const { run, slices } of visibleRuns) {
+        for (const samples of slices) {
+            if (!Number.isFinite(run.alignment.halfWidthM)) return null;
+            values[i++] = samples.length;
+            values[i++] = run.alignment.halfWidthM;
+            values[i++] = Number(samples[0] === run.samples[0]);
+            values[i++] = Number(samples.at(-1) === run.samples.at(-1));
+            for (const p of samples) {
+                if (!Number.isFinite(p.x) || !Number.isFinite(p.z)
+                    || !Number.isFinite(p.railY) || !Number.isFinite(p.station)) return null;
+                values[i++] = p.x;
+                values[i++] = p.z;
+                values[i++] = p.railY;
+                values[i++] = p.station;
+            }
+        }
+    }
+    return values;
+}
+
+export function sameViaductDeckInputs(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+}
+
 function extrapolate(a, b, distanceM) {
     const spanM = Math.hypot(b.x - a.x, b.z - a.z);
     if (spanM <= 1e-6) return null;

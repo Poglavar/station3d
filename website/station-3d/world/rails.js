@@ -112,7 +112,7 @@ import {
 import { CIVIL_GROUND_AUTHORITY, changedCivilGroundDependencyBoundsSteps } from '../core/civil-ground-composition.js';
 import { railBridgeStyleForLocation } from '../core/rail-bridge-style.js';
 import { planSteelBridgeDetailStations } from '../core/rail-steel-bridge-detail.js';
-import { extendViaductDeckSamples } from '../core/rail-viaduct-deck.js';
+import { extendViaductDeckSamples, sameViaductDeckInputs, viaductDeckInputs } from '../core/rail-viaduct-deck.js';
 import {
     resolveViaductPierFootingY,
     resolveViaductSupportCandidates,
@@ -3723,15 +3723,22 @@ function recordBridgeFitting(cells, dummy) {
 }
 
 function addBridgeFittings(target, cells, name, geometry, material, shadows) {
+    const buffers = new Map();
     for (const { key, entries } of cells.values()) {
-        const mesh = new THREE.InstancedMesh(geometry, material, entries.length);
+        const packed = ArrayBuffer.isView(entries);
+        const mesh = new THREE.InstancedMesh(geometry, material, packed ? entries.length / 16 : entries.length);
         mesh.name = name + ':' + key;
         mesh.userData.staticWallOcclusionTarget = true;
-        for (let i = 0; i < entries.length; i++) mesh.setMatrixAt(i, entries[i]);
+        if (packed) mesh.instanceMatrix.array.set(entries);
+        else {
+            for (let i = 0; i < entries.length; i++) mesh.setMatrixAt(i, entries[i]);
+        }
+        buffers.set(key, { key, entries: mesh.instanceMatrix.array });
         mesh.instanceMatrix.needsUpdate = true;
         mesh.castShadow = mesh.receiveShadow = shadows;
         target.add(mesh);
     }
+    return buffers;
 }
 
 function pushBridgeBoxMatrix(matrices, dummy, {
@@ -3903,17 +3910,17 @@ function addSteelBridgeDetailInstances(target, boxMatrices, boltMatrices, style)
         if (!cells.size) {
             geometry.dispose();
             material.dispose();
-            return;
+            return new Map();
         }
-        addBridgeFittings(target, cells, name, geometry, material, true);
+        return addBridgeFittings(target, cells, name, geometry, material, true);
     };
-    add(
+    const boxes = add(
         'ProposalRailSteelGirderDetails',
         new THREE.BoxGeometry(1, 1, 1),
         new THREE.MeshStandardMaterial({ ...style.details, flatShading: true }),
         boxMatrices,
     );
-    add(
+    const bolts = add(
         'ProposalRailSteelGirderFasteners',
         new THREE.CylinderGeometry(
             STEEL_BRIDGE_BOLT_RADIUS_M,
@@ -3924,7 +3931,13 @@ function addSteelBridgeDetailInstances(target, boxMatrices, boltMatrices, style)
         new THREE.MeshStandardMaterial({ ...style.fasteners, flatShading: true }),
         boltMatrices,
     );
+    return { boxes, bolts };
 }
+
+// Only the published structures can supply a prior result. Their arrays
+// already exist for rendering. Each replacement gets private buffers, fresh
+// materials and its own GPU lifetime, including on cancellation or rollback.
+const viaductDecks = new WeakMap();
 
 function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRadiusM,
     roadFormation = lastRoadFormation, mappedWater = null, preparedClearance = null) {
@@ -3955,7 +3968,15 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
         preparedClearance || lastPillarClearance, roadFormation, x, z, options,
     );
     const visibleRadiusM = maxRadiusM + RAIL_WALL_WINDOW_PADDING_M;
-    for (const run of runs) {
+    const visibleRuns = runs.map(run => ({
+        run, slices: visibleViaductSampleSlices(run, centerX, centerZ, visibleRadiusM),
+    }));
+    const inputs = viaductDeckInputs(visibleRuns);
+    const previous = viaductDecks.get(railStructuresGroup);
+    const reuse = previous && previous.kind === style.kind && sameViaductDeckInputs(inputs, previous.inputs)
+        ? previous : null;
+    const decks = [];
+    for (const { run, slices: visibleSlices } of visibleRuns) {
         // The deck carries an evacuation walkway each side of the trackbed,
         // closed by the 1.6 m parapet — a trackbed-wide deck has nowhere to
         // stand when a train fails mid-span.
@@ -3967,14 +3988,12 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
             run.alignment.halfWidthM,
             VIADUCT_DECK_EDGE_MARGIN_M,
         );
-        const visibleSlices = visibleViaductSampleSlices(run, centerX, centerZ, visibleRadiusM);
         const placedPierStations = new Set();
         for (const samples of visibleSlices) {
-            const extendedSamples = extendViaductDeckSamples(samples, run);
-            const geometry = buildViaductDeckGeometry(
-                extendedSamples,
-                deckHalfWidthM,
-            );
+            const extendedSamples = reuse ? null : extendViaductDeckSamples(samples, run);
+            const geometry = reuse ? reuse.decks[decks.length]?.clone()
+                : buildViaductDeckGeometry(extendedSamples, deckHalfWidthM);
+            decks.push(geometry);
             if (!geometry) continue;
             const mesh = new THREE.Mesh(geometry, deckMaterial);
             mesh.name = 'ProposalRailViaductDeck';
@@ -3983,6 +4002,7 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
             mesh.renderOrder = SURFACE_RENDER_ORDER.RAIL_STRUCTURE;
             target.add(mesh);
             deckCount += 1;
+            if (reuse) continue;
             if (style.kind === 'steel-girder') {
                 appendSteelBridgeDetailMatrices(
                     extendedSamples,
@@ -4018,6 +4038,8 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                 }
             }
         }
+        // Piers additionally depend on the live window, road and rail
+        // clearances, water ownership and terrain. Always read these anew.
         if (!(preparedClearance || pillarClearanceReady) || !terrain) continue;
         const firstRunStation = run.startStation + Math.min(
             VIADUCT_PIER_SPACING_M * 0.5,
@@ -4082,29 +4104,33 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
             }
         }
     }
-    addSteelBridgeDetailInstances(
+    const steel = addSteelBridgeDetailInstances(
         target,
-        steelBoxMatrices,
-        steelBoltMatrices,
+        reuse?.steel?.boxes ?? steelBoxMatrices,
+        reuse?.steel?.bolts ?? steelBoltMatrices,
         style,
     );
     addViaductPierInstances(target, shaftMatrices, capMatrices, pierMaterial);
-    addViaductParapetMeshes(target, picketMatrices, parapetSlabs);
+    const parapet = addViaductParapetMeshes(
+        target, reuse?.parapet?.pickets ?? picketMatrices, parapetSlabs, reuse?.parapet?.rails,
+    );
+    viaductDecks.set(target, { inputs, kind: style.kind, decks, steel, parapet });
     if (deckCount === 0) deckMaterial.dispose();
     if (shaftMatrices.length === 0 && capMatrices.length === 0) pierMaterial.dispose();
 }
 
 // The pickets share one box across cells. The merged top and middle
 // rails use the same white material. Thin members cast no shadows.
-function addViaductParapetMeshes(target, picketMatrices, parapetSlabs) {
-    if (!picketMatrices.size && parapetSlabs.length === 0) return;
+function addViaductParapetMeshes(target, picketMatrices, parapetSlabs, priorRails) {
+    if (!picketMatrices.size && parapetSlabs.length === 0 && !priorRails) return;
     const white = new THREE.MeshStandardMaterial({
         color: 0xf2f4f6,
         roughness: 0.5,
         metalness: 0.1,
     });
+    let pickets, rails = priorRails?.clone();
     if (picketMatrices.size) {
-        addBridgeFittings(target, picketMatrices, 'ProposalRailViaductParapetPickets',
+        pickets = addBridgeFittings(target, picketMatrices, 'ProposalRailViaductParapetPickets',
             new THREE.BoxGeometry(1, 1, 1), white, false);
     }
     if (parapetSlabs.length > 0) {
@@ -4124,12 +4150,16 @@ function addViaductParapetMeshes(target, picketMatrices, parapetSlabs) {
         geometry.setIndex(indices);
         geometry.computeVertexNormals();
         geometry.computeBoundingSphere();
-        const railsMesh = new THREE.Mesh(geometry, white);
+        rails = geometry;
+    }
+    if (rails) {
+        const railsMesh = new THREE.Mesh(rails, white);
         railsMesh.name = 'ProposalRailViaductParapetRails';
         railsMesh.castShadow = false;
         railsMesh.receiveShadow = false;
         target.add(railsMesh);
     }
+    return { pickets, rails };
 }
 
 // Shared, world-metre-tiled DataTexture (UVs are supplied in metres, so the

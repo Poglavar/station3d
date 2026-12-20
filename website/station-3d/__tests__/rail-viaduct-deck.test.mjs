@@ -3,7 +3,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { extendViaductDeckSamples } from '../core/rail-viaduct-deck.js';
+import { extendViaductDeckSamples, sameViaductDeckInputs, viaductDeckInputs } from '../core/rail-viaduct-deck.js';
+
+test('only identical ordered spans with the same true endpoints can reuse a bridge deck', () => {
+    const samples = Array.from({ length: 5 }, (_, i) => ({ station: i * 10, x: i * 5, z: 1, railY: 3 }));
+    const run = { alignment: { halfWidthM: 4 }, samples };
+    const input = (slices = [samples], source = run) => viaductDeckInputs([{ run: source, slices }]);
+    const first = input();
+    assert.ok(sameViaductDeckInputs(first, input()));
+    assert.ok(!sameViaductDeckInputs(first, input([samples.slice(1)])));
+    assert.ok(!sameViaductDeckInputs(first, input([samples.slice(0, 3), samples.slice(3)])));
+    assert.ok(!sameViaductDeckInputs(first, input([samples], { ...run, samples: [{}, ...samples] })));
+    assert.ok(!sameViaductDeckInputs(first, input([samples], { ...run, samples: [...samples, {}] })));
+    for (const [object, key] of [[run.alignment, 'halfWidthM'], ...Object.keys(samples[2]).map(k => [samples[2], k])]) {
+        const value = object[key];
+        object[key] += 1e-8;
+        assert.ok(!sameViaductDeckInputs(first, input()), key);
+        object[key] = value;
+    }
+    samples[1].x = NaN;
+    assert.ok(!sameViaductDeckInputs(input(), input()));
+});
 
 test('extends only real run ends and preserves the rail grade', () => {
     const samples = [
