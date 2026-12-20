@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
+import * as THREE from 'three';
+import { flatTriangleChunkSteps, trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
 
 test('triangle upload ranges are bounded, contiguous, and preserve UV alignment', () => {
     const ranges = trianglePositionChunkRanges(9 * 11 + 4, { maxVertices: 9 });
@@ -24,6 +25,26 @@ test('triangle upload ranges are bounded, contiguous, and preserve UV alignment'
         assert.equal(range.uvStart, range.positionStart / 3 * 2);
         assert.equal(range.uvEnd, range.positionEnd / 3 * 2);
         if (index > 0) assert.equal(ranges[index - 1].positionEnd, range.positionStart);
+    }
+});
+
+test('sliced flat normals and sphere match Three including degenerate faces and translated coordinates', () => {
+    const positions = Float32Array.from({ length: 8000 * 9 },
+        (_, i) => i < 18 ? 0 : 2100 * (i % 3) + Math.cos(i * .145) * (1 + i % 53));
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    const steps = flatTriangleChunkSteps(positions);
+    let count = 0, next;
+    while (!(next = steps.next()).done) count++;
+    assert.ok(count >= 40);
+    const { normals, x, y, z, radius } = next.value;
+    assert.deepEqual(normals, geometry.attributes.normal.array);
+    assert.deepEqual([x, y, z], geometry.boundingSphere.center.toArray());
+    assert.equal(radius, geometry.boundingSphere.radius);
+    for (const input of [new Float32Array(10), new Float32Array(0), Array(9).fill(0)]) {
+        assert.throws(() => flatTriangleChunkSteps(input).next(), /complete Float32/);
     }
 });
 

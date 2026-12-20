@@ -69,7 +69,7 @@ import {
     hasFormationBoundaryOpenings,
     visibleFormationBoundaryPiecesSteps,
 } from '../core/road-formation.js';
-import { trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
+import { flatTriangleChunkSteps, trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
 import { createDalmatianStoneRaster } from '../core/dalmatian-stone-texture.js';
 import { createConcreteRaster } from '../core/concrete-texture.js';
 import {
@@ -3378,19 +3378,20 @@ function* addRailDressingMeshChunksSteps(target, {
                     chunkUvs[index - range.uvStart] = uvs[index] * uvScale;
                 }
             }
-            yield { phase: 'mesh-normals-bounds' };
+            const chunk = yield* flatTriangleChunkSteps(chunkPositions);
             const geometry = new THREE.BufferGeometry();
             let attached = false;
             try {
                 geometry.setAttribute('position', new THREE.BufferAttribute(chunkPositions, 3));
                 geometry.setAttribute('uv', new THREE.BufferAttribute(chunkUvs, 2));
-                geometry.computeVertexNormals();
-                geometry.computeBoundingSphere();
+                geometry.setAttribute('normal', new THREE.BufferAttribute(chunk.normals, 3));
+                geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(chunk.x, chunk.y, chunk.z), chunk.radius);
                 const mesh = new THREE.Mesh(geometry, material);
                 mesh.name = chunkIndex === 0 ? name : `${name}:${chunkIndex + 1}`;
                 mesh.receiveShadow = true;
                 mesh.renderOrder = renderOrder;
-                mesh.frustumCulled = false;
+                // Static chunks have exact local bounds, also in a recentered window.
+                mesh.frustumCulled = Number.isFinite(chunk.radius);
                 target.add(mesh);
                 meshes.push(mesh);
                 attached = true;

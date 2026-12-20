@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import * as THREE from 'three';
 import * as formation from '../core/road-formation.js';
 import * as windows from '../core/render-budgets.js';
-import { trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
+import { flatTriangleChunkSteps, trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
 import { SURFACE_RENDER_ORDER, GROUND_SURFACE_LEVELS } from '../core/surface-hierarchy.js';
 import { disposeGroup } from '../core/dispose.js';
 import { dressingProfiles } from './fixtures/rail-dressing-profiles.mjs';
@@ -56,7 +56,7 @@ function runtime(overrides = {}) {
         const job = { item: items[0], process, options, complete: false }; jobs.push(job); return job;
     }, cancel(job) { if (!job.complete) { job.complete = true; job.options.onCancel(); } } };
     const context = vm.createContext({ THREE: { ...THREE, MeshStandardMaterial: Material, BufferGeometry: Geometry },
-        ...formation, ...windows, trianglePositionChunkRanges, SURFACE_RENDER_ORDER,
+        ...formation, ...windows, flatTriangleChunkSteps, trianglePositionChunkRanges, SURFACE_RENDER_ORDER,
         TRACKBED_Y: GROUND_SURFACE_LEVELS.tramBed, RAIL_WALL_WINDOW_PADDING_M: 40,
         RAIL_DRESSING_CHUNK_MAX_VERTICES: 24_000, RAIL_EARTHWORK_CLAIM: {},
         getCutConcreteSurface: () => ({ map: null, bumpMap: null }),
@@ -111,6 +111,12 @@ test('actual queued dressing matches independent frozen v31 mesh and collider ou
     assert.equal(JSON.stringify(profiles), before);
     assert.deepEqual(meshEvidence(target), expectedMeshes(profiles));
     assert.ok(target.children.every(mesh => mesh.geometry.attributes.position.count <= 24_000));
+    for (const mesh of target.children) {
+        assert.equal(mesh.frustumCulled, true);
+        const bounds = mesh.geometry.boundingSphere.clone();
+        mesh.geometry.computeBoundingSphere();
+        assert.ok(bounds.equals(mesh.geometry.boundingSphere));
+    }
     disposeGroup(target);
     assert.ok(r.materials.every(material => material.disposals === 1));
     assert.ok(r.geometries.every(geometry => geometry.disposals === 1));
@@ -156,7 +162,8 @@ test('cancellation before the first mesh frees its new material without changing
     let time = 0;
     const r = runtime({ performance: { now: () => time += .3 } });
     const { target, refresh, job } = enqueue(r);
-    while (r.materials.length === 0) r.step(job);
+    while (!job.complete && r.materials.length === 0) r.step(job);
+    assert.ifError(refresh.dressingError);
     assert.equal(target.children.length, 0);
     r.context.cancelRailDressingPreparation(refresh);
     assert.equal(job.complete, true);
@@ -186,7 +193,9 @@ test('each queue callback has a fixed work cap and also yields to its elapsed-ti
 test('stale or changed sessions close a partially built candidate and never mark it ready', () => {
     for (const invalidate of ['ground', 'session', 'replacement']) {
         const r = runtime(), pending = enqueue(r);
-        while (pending.target.children.length === 0) r.step(pending.job);
+        while (!pending.job.complete && pending.target.children.length === 0) r.step(pending.job);
+        assert.ifError(pending.refresh.dressingError);
+        assert.ok(pending.target.children.length);
         if (invalidate === 'ground') pending.stale();
         if (invalidate === 'session') r.context.railSessionToken++;
         if (invalidate === 'replacement') r.context.pendingRailVisualRefresh = {};
@@ -201,7 +210,7 @@ test('stale or changed sessions close a partially built candidate and never mark
 
 test('a geometry exception releases unattached resources and reaches the refresh error gate', () => {
     const r = runtime();
-    r.context.THREE.BufferGeometry.prototype.computeVertexNormals = () => { throw Error('invalid mesh'); };
+    r.context.THREE.BufferGeometry.prototype.setAttribute = () => { throw Error('invalid mesh'); };
     const { target, refresh, job } = enqueue(r);
     r.drain(job);
     assert.match(refresh.dressingError.message, /invalid mesh/);
