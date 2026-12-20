@@ -152,6 +152,31 @@ test('adjacent frame, glass and lighting rectangles meet on a texel boundary at 
     assert.deepEqual(calls.at(-1), [6.5, 7.5, 2.5, 33], 'outer frame covers the base night texture');
 });
 
+test('only the base punched overlay keeps native sample depth on a precise reversed buffer', () => {
+    const shader = () => ({ ...ShaderLib.standard, reversedDepthBuffer: true });
+    const base = shader();
+    trimNearbyFacadeFringe(base);
+    assert.match(base.vertexShader, /if \(isPerspectiveMatrix\(projectionMatrix\)\) \{\s*gl_Position\.z \+= projectionMatrix\[3\]\.z \* 0\.00001;/);
+    assert.doesNotMatch(base.fragmentShader, /gl_FragDepth/);
+    assert.match(base.fragmentShader, /facadeCoverage/);
+    assert.match(base.fragmentShader, /occupancy = uRooms.x/);
+    for (const [glass, close] of [[false, true], [true, false], [true, true]]) {
+        const detailed = shader();
+        prepareFacadeOverlay(detailed, glass, close);
+        assert.doesNotMatch(detailed.vertexShader, /gl_Position.z \+=/);
+        assert.match(detailed.fragmentShader, /gl_FragDepth \+=/);
+    }
+    // At inspection distance the high-resolution layer's 2 mm advantage
+    // survives quantization. The base bias resolves even at grazing edges.
+    const near = 0.5, far = 2000, d = near * far / (far - near);
+    for (const w of [0.51, 1, 10, 30, 100, 750]) {
+        const wall = d / w - near / (far - near);
+        const punched = wall + d * 0.00001 / w;
+        assert.ok(Math.fround(punched) > Math.fround(wall));
+        if (w <= 30) assert.ok(Math.fround(punched) < Math.fround(d / (w - 0.002) - near / (far - near)));
+    }
+});
+
 test('the installed standard shader samples aligned close colour and night masks while retaining alpha tests', () => {
     const glass = { ...ShaderLib.standard };
     prepareFacadeOverlay(glass, true);

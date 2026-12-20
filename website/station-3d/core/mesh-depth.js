@@ -40,7 +40,23 @@ export function applyMeshDepthLift(shader) {
 // opening and its wall can differ by a pixel. Allow one pixel of depth
 // slope, capped at 4 cm to avoid pulling windows through nearby geometry.
 // Close detail gets a further 2 mm. No geometry or shadow map is moved.
-export function applyFacadeDepth(shader, close = false) {
+export function applyFacadeDepth(shader, close = false, punched = false) {
+    if (shader.reversedDepthBuffer && punched && !close) {
+        // The base window atlas has native slope offset and fades out by
+        // 750 m. A constant clip-space bias adds 10 ppm of view distance
+        // (0.1 mm at 10 m, 7.5 mm at 750 m). It interpolates unchanged
+        // even across a clipped triangle, leaving XY, W and the close
+        // detail's extra separation intact. Keeping per-sample depth lets
+        // the GPU reject hidden openings before shading their fragments.
+        shader.vertexShader = shader.vertexShader.replace(
+            '#include <logdepthbuf_vertex>',
+            `#include <logdepthbuf_vertex>
+            if (isPerspectiveMatrix(projectionMatrix)) {
+                gl_Position.z += projectionMatrix[3].z * 0.00001;
+            }`,
+        );
+        return;
+    }
     if (shader.reversedDepthBuffer) {
         shader.fragmentShader = 'uniform mat4 projectionMatrix;\n' + shader.fragmentShader.replace(
             '#include <logdepthbuf_fragment>',

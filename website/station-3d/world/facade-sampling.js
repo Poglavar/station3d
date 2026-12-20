@@ -2,7 +2,7 @@ import { applyFacadeLighting } from '../core/window-occupancy.js';
 import { applyFacadeDepth } from '../core/mesh-depth.js';
 
 export function prepareFacadeOverlay(shader, glass, close = false) {
-    applyFacadeDepth(shader, close);
+    applyFacadeDepth(shader, close, !glass);
     applyFacadeLighting(shader, glass);
     // A wide curtain wall can fill the screen even beyond the close LOD.
     // Keep its mullions and room edges aligned when magnifying the atlas.
