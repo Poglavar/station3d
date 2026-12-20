@@ -25,6 +25,31 @@ const endPointBounds = `
 #endif
 `;
 
+// On an unshadowed group the direct-light loop has no sampler array.
+// It can keep a variable index instead of making the driver compile one
+// copy of the physical material response for each bulb. Shadow samplers
+// still require Three's constant (unrolled) indices in WebGL 2.
+function pointLoop(source, start, end) {
+    const body = source.slice(start, end);
+    const direct = body.indexOf('RE_Direct(');
+    const close = body.indexOf(';', direct);
+    if (direct < 0 || close < 0 || !body.slice(0, direct).includes('getPointLightInfo(')) return null;
+    return `
+#if defined( STANDARD ) && NUM_POINT_LIGHTS > 1 && NUM_POINT_LIGHT_SHADOWS == 0
+    for ( int localLight = 0; localLight < NUM_POINT_LIGHTS; ++localLight ) {
+        PointLight pointLight = pointLights[ localLight ];
+        vec3 ray = pointLight.position - geometryPosition;
+        float reach = pointLight.distance * 1.00001 + 0.01;
+        if ( pointLight.distance > 0.0 && dot( ray, ray ) > reach * reach ) continue;
+        getPointLightInfo( pointLight, geometryPosition, directLight );
+        if ( directLight.visible ) ${body.slice(direct, close + 1)}
+    }
+#else
+${body}
+#endif
+`;
+}
+
 // Preserve Three's exact attenuation, shadow sampling and material response
 // inside the padded box. A zero cutoff means infinite range. Leave unknown
 // chunk layouts alone rather than risk wrapping a different light loop.
@@ -37,6 +62,8 @@ export function useLocalLightBounds(chunks) {
     const spot = source.indexOf('SpotLight spotLight;');
     if (start < 0 || end < 0 || end >= spot || !source.slice(start, end).includes('getPointLightInfo(')) return;
     const after = end + endMarker.length;
+    const points = pointLoop(source, start, after);
+    if (!points) return;
     // The spot cone and range test already tells us whether the direct
     // contribution is zero. Keep cookie and shadow lookups in their original
     // control flow, only skip the material calculation for unlit pixels.
@@ -44,6 +71,6 @@ export function useLocalLightBounds(chunks) {
     const spotEnd = source.indexOf(endMarker, spot);
     if (direct < spot || direct >= spotEnd || !source.slice(spot, direct).includes('getSpotLightInfo(')) return;
     chunks.lights_fragment_begin = source.slice(0, start) + pointBounds
-        + source.slice(start, after) + endPointBounds + source.slice(after, direct)
+        + points + endPointBounds + source.slice(after, direct)
         + '\n#ifdef STANDARD\n    if (directLight.visible)\n#endif\n    ' + source.slice(direct);
 }

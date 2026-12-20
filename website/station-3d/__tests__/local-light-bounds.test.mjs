@@ -39,6 +39,26 @@ test('spotlight visibility gates only direct shading after cookie and shadow loo
         THREE.ShaderChunk.lights_fragment_begin.slice(THREE.ShaderChunk.lights_fragment_begin.indexOf('DirectionalLight directionalLight;')));
 });
 
+test('only unshadowed standard lights share a loop with a padded, finite distance guard', () => {
+    const chunks = { ...THREE.ShaderChunk };
+    const standard = chunks.lights_fragment_begin;
+    useLocalLightBounds(chunks);
+    const start = chunks.lights_fragment_begin.indexOf(
+        '#if defined( STANDARD ) && NUM_POINT_LIGHTS > 1 && NUM_POINT_LIGHT_SHADOWS == 0');
+    assert.ok(start > chunks.lights_fragment_begin.indexOf('if ( unlimited'));
+    const loop = chunks.lights_fragment_begin.slice(start, chunks.lights_fragment_begin.indexOf('#else', start));
+    assert.match(loop, /localLight < NUM_POINT_LIGHTS; \+\+localLight/);
+    assert.doesNotMatch(loop, /getPointShadow|#pragma unroll/);
+    assert.match(loop, /pointLight.distance \* 1.00001 \+ 0.01/);
+    assert.match(loop, /pointLight.distance > 0.0 && dot\( ray, ray \) > reach \* reach \) continue;/);
+    const direct = standard.match(/RE_Direct\( directLight,[^;]*;/)[0];
+    assert.ok(loop.includes('getPointLightInfo( pointLight, geometryPosition, directLight );'));
+    assert.ok(loop.includes('if ( directLight.visible ) ' + direct));
+    const fallback = chunks.lights_fragment_begin.slice(start + loop.length);
+    assert.match(fallback, /^#else\s+PointLight pointLight;/);
+    assert.match(fallback, /getPointShadow\( pointShadowMap\[ i \]/);
+});
+
 test('missing or unfamiliar lighting chunks stay untouched', () => {
     for (const source of [undefined, '', 'PointLight pointLight;', THREE.ShaderChunk.lights_fragment_begin.replace('getSpotLightInfo(', 'changed(')]) {
         const chunks = { lights_fragment_begin: source };
