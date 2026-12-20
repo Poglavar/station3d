@@ -1138,6 +1138,13 @@ function interpolateFormationBoundaryPoint(a, b, t) {
     return point;
 }
 
+// The common case has no clipping. Consumers already visit every segment,
+// so it needs neither an inner generator nor a temporary pair of points.
+export function hasFormationBoundaryOpenings(profile, index) {
+    const ranges = profile?.roadOpeningSegmentRanges?.[index];
+    return Array.isArray(ranges) && ranges.length > 0;
+}
+
 // Road-under-rail ownership can start or end in the middle of a densified
 // formation segment. Preserve the two visible remnants instead of dropping
 // that whole segment: whole-segment suppression created metre-wide side gaps
@@ -1271,8 +1278,7 @@ export function formationDressingSurfaceYAtLocal(
         if (profile.internalSegments?.[index]) continue;
         const a = points[index];
         const b = points[(index + 1) % points.length];
-        const ranges = profile.roadOpeningSegmentRanges?.[index];
-        const pieces = Array.isArray(ranges) && ranges.length
+        const pieces = hasFormationBoundaryOpenings(profile, index)
             ? visibleFormationBoundaryPieces(profile, index, a, b) : null;
         for (let i = 0; i < (pieces?.length ?? 1); i++) {
             const start = pieces ? pieces[i][0] : a;
@@ -1773,13 +1779,12 @@ export function* buildRetainingWallPositionsSteps(
         if (profile.internalSegments && profile.internalSegments[index]) continue;
         const a = points[index];
         const b = points[(index + 1) % points.length];
-        for (const [visibleA, visibleB] of yield* visibleFormationBoundaryPiecesSteps(
-            profile,
-            index,
-            a,
-            b,
-        )) {
-            yield { phase: 'retaining-piece', index };
+        const pieces = hasFormationBoundaryOpenings(profile, index)
+            ? yield* visibleFormationBoundaryPiecesSteps(profile, index, a, b) : null;
+        for (let piece = 0; piece < (pieces?.length ?? 1); piece++) {
+            if (pieces) yield { phase: 'retaining-piece', index };
+            const visibleA = pieces ? pieces[piece][0] : a;
+            const visibleB = pieces ? pieces[piece][1] : b;
             const aTopY = visibleA.roadY + surfaceOffsetY;
             const bTopY = visibleB.roadY + surfaceOffsetY;
             // Face the air side: a cut wall (terrain above the top) is viewed
@@ -1965,13 +1970,12 @@ export function* buildFormationSurfaceApronGeometryDataSteps(
         if (profile.internalSegments?.[index]) continue;
         const a = points[index];
         const b = points[(index + 1) % points.length];
-        for (const [visibleA, visibleB] of yield* visibleFormationBoundaryPiecesSteps(
-            profile,
-            index,
-            a,
-            b,
-        )) {
-            yield { phase: 'apron-piece', index };
+        const pieces = hasFormationBoundaryOpenings(profile, index)
+            ? yield* visibleFormationBoundaryPiecesSteps(profile, index, a, b) : null;
+        for (let piece = 0; piece < (pieces?.length ?? 1); piece++) {
+            if (pieces) yield { phase: 'apron-piece', index };
+            const visibleA = pieces ? pieces[piece][0] : a;
+            const visibleB = pieces ? pieces[piece][1] : b;
             const widthA = Math.max(0, finiteOrNull(visibleA.surfaceApronWidthM) || 0);
             const widthB = Math.max(0, finiteOrNull(visibleB.surfaceApronWidthM) || 0);
             if (!(widthA > 0 || widthB > 0)) continue;
@@ -2097,13 +2101,12 @@ export function* buildFormationTerrainCollarGeometryDataSteps(profile) {
         if (profile.sharedRetainingWallSegments?.[index]) continue;
         const a = points[index];
         const b = points[(index + 1) % points.length];
-        for (const [visibleA, visibleB] of yield* visibleFormationBoundaryPiecesSteps(
-            profile,
-            index,
-            a,
-            b,
-        )) {
-            yield { phase: 'collar-piece', index };
+        const pieces = hasFormationBoundaryOpenings(profile, index)
+            ? yield* visibleFormationBoundaryPiecesSteps(profile, index, a, b) : null;
+        for (let piece = 0; piece < (pieces?.length ?? 1); piece++) {
+            if (pieces) yield { phase: 'collar-piece', index };
+            const visibleA = pieces ? pieces[piece][0] : a;
+            const visibleB = pieces ? pieces[piece][1] : b;
             const startT = Number.isFinite(visibleA._boundaryT) ? visibleA._boundaryT : 0;
             const endT = Number.isFinite(visibleB._boundaryT) ? visibleB._boundaryT : 1;
             let baseVA = 0;

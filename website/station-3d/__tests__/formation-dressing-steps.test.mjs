@@ -42,6 +42,18 @@ test('apron and steep collar match independent v31 captures', () => {
     assert.deepEqual(collar, buildFormationTerrainCollarGeometryData(profile));
 });
 
+test('intact segments need no boundary jobs while clipped ones still yield their pieces', () => {
+    const whole = { ...profile, roadOpeningSegmentRanges: [] };
+    const split = { ...whole, roadOpeningSegmentRanges: [[[.25, .75]]] };
+    for (const builder of [buildRetainingWallPositionsSteps, buildFormationSurfaceApronGeometryDataSteps,
+        buildFormationTerrainCollarGeometryDataSteps]) {
+        const intact = drain(builder(whole)).progress;
+        assert.ok(intact.length >= profile.points.length);
+        assert.equal(intact.some(step => step.phase.startsWith('boundary-')), false);
+        assert.equal(drain(builder(split)).progress.filter(step => step.phase === 'boundary-piece').length, 2);
+    }
+});
+
 test('many suppression ranges yield bounded progress before returning pieces', () => {
     for (const builder of [buildRetainingWallPositionsSteps, buildFormationSurfaceApronGeometryDataSteps,
         buildFormationTerrainCollarGeometryDataSteps]) {

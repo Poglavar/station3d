@@ -66,6 +66,7 @@ import {
     buildFormationTerrainCollarGeometryDataSteps,
     buildRetainingWallPositionsSteps,
     buildWallFaceUvsForPositions,
+    hasFormationBoundaryOpenings,
     visibleFormationBoundaryPiecesSteps,
 } from '../core/road-formation.js';
 import { trianglePositionChunkRanges } from '../core/triangle-geometry-chunks.js';
@@ -3462,13 +3463,12 @@ function* addRailFormationRetainingWallsSteps(
             if (profile.internalSegments && profile.internalSegments[index]) continue;
             const a = points[index];
             const b = points[(index + 1) % points.length];
-            for (const [visibleA, visibleB] of yield* visibleFormationBoundaryPiecesSteps(
-                profile,
-                index,
-                a,
-                b,
-            )) {
-                yield { phase: 'wall-collider-piece' };
+            const pieces = hasFormationBoundaryOpenings(profile, index)
+                ? yield* visibleFormationBoundaryPiecesSteps(profile, index, a, b) : null;
+            for (let piece = 0; piece < (pieces?.length ?? 1); piece++) {
+                if (pieces) yield { phase: 'wall-collider-piece' };
+                const visibleA = pieces ? pieces[piece][0] : a;
+                const visibleB = pieces ? pieces[piece][1] : b;
                 const topY = Math.max(visibleA.terrainY, visibleB.terrainY);
                 const bedY = Math.min(visibleA.roadY, visibleB.roadY) + TRACKBED_Y;
                 if (topY - bedY < 1) continue;   // shallow: climbable, not a wall
