@@ -13,6 +13,7 @@ import {
     junctionIncidentsFromSegments,
     partitionRailSegmentsIntoCells,
     railRenderCellSignature,
+    railRenderCellSignatureSteps,
     railRenderCellSignatures,
     changedRailRenderCellKeys,
     changedRailSegmentRenderCellKeys,
@@ -123,6 +124,28 @@ test('signatures ignore input order and object identity', () => {
         railRenderCellSignature(forward.get('0:0')),
         railRenderCellSignature(reversed.get('0:0')),
     );
+});
+
+test('retained rail cells split signature work across a shared slice and can be cancelled', () => {
+    const cells = partitionRailSegmentsIntoCells(Array.from({ length: 193 }, (_, i) =>
+        segment({ uStart: i, endKey: 'n:' + i, yStart: i / 3 })), CELL_M);
+    const cell = cells.get('0:0');
+    let t = 0, current = true;
+    const slice = { now: () => (t += .3), nextCheck: .5, isCurrent: () => current };
+    const steps = railRenderCellSignatureSteps(cell, slice);
+    let next, count = 0;
+    while (!(next = steps.next()).done) {
+        assert.equal(next.value.phase, 'rail-cell-signature');
+        count++;
+    }
+    assert.ok(count > 3);
+    assert.equal(next.value, railRenderCellSignature(cell));
+    const small = partitionRailSegmentsIntoCells([segment()], CELL_M).get('0:0');
+    t = slice.nextCheck;
+    const stale = railRenderCellSignatureSteps(small, slice);
+    assert.equal(stale.next().done, false, 'a one-chord cell inherits time spent in the previous cell');
+    current = false;
+    assert.deepEqual(stale.next(), { done: true, value: null });
 });
 
 test('every consumed field changes the signature', () => {

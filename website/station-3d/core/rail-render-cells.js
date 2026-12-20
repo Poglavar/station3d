@@ -199,8 +199,13 @@ function mixSignatureNumberArray(hash, values) {
     for (const value of values) mixSignatureNumber(hash, value);
 }
 
-function signatureDigest(hash) {
-    return `${hash.a.toString(16).padStart(8, '0')}${hash.b.toString(16).padStart(8, '0')}`;
+// Direct byte lookup keeps the same fixed-width digest without converting
+// and padding two fresh integers for every chord and endpoint.
+const SIGNATURE_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+function signatureDigest({ a, b }) {
+    const bytes = SIGNATURE_BYTES;
+    return bytes[a >>> 24] + bytes[(a >>> 16) & 255] + bytes[(a >>> 8) & 255] + bytes[a & 255]
+        + bytes[b >>> 24] + bytes[(b >>> 16) & 255] + bytes[(b >>> 8) & 255] + bytes[b & 255];
 }
 
 // Solved render segments are immutable after their final junction lifts. Cell
@@ -489,15 +494,37 @@ export function changedRailSegmentRenderCellKeys(
 // none of the mesh builders' output depends on segment order (the fan centre
 // uses the first INCIDENT, whose coordinates are the node's, shared by all).
 export function railRenderCellSignature(cell) {
+    return drainPartition(railRenderCellSignatureSteps(cell));
+}
+
+// Share the slice across cells. In a recentered window almost all signatures
+// match, so yielding only before rebuilding a changed cell can hash the
+// entire network in one frame. Check inside dense cells and junctions too.
+export function* railRenderCellSignatureSteps(cell, slice = null) {
     if (!cell) return '';
-    const segmentSignatures = (cell.segments || [])
-        .map(segmentSignatureDigest)
-        .sort();
-    const nodeSignatures = [...(cell.junctionIncidents || new Map()).entries()]
-        .map(([nodeKey, incidents]) => `${String(nodeKey)}/`
-            + (incidents || []).map(incidentSignatureDigest).sort().join(';'))
-        .sort();
-    return `${segmentSignatures.join('|')}#${nodeSignatures.join('|')}`;
+    const segmentSignatures = [], nodeSignatures = [];
+    let count = 0;
+    for (const segment of cell.segments || []) {
+        if (slice && !(count++ & 15) && slice.now() >= slice.nextCheck) {
+            yield { phase: 'rail-cell-signature' };
+            if (!slice.isCurrent()) return null;
+            slice.nextCheck = slice.now() + .5;
+        }
+        segmentSignatures.push(segmentSignatureDigest(segment));
+    }
+    for (const [nodeKey, incidents] of cell.junctionIncidents || []) {
+        const fan = [];
+        for (const incident of incidents || []) {
+            if (slice && !(count++ & 15) && slice.now() >= slice.nextCheck) {
+                yield { phase: 'rail-cell-signature' };
+                if (!slice.isCurrent()) return null;
+                slice.nextCheck = slice.now() + .5;
+            }
+            fan.push(incidentSignatureDigest(incident));
+        }
+        nodeSignatures.push(String(nodeKey) + '/' + fan.sort().join(';'));
+    }
+    return segmentSignatures.sort().join('|') + '#' + nodeSignatures.sort().join('|');
 }
 
 export function railRenderCellSignatures(cells) {

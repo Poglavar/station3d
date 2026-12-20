@@ -38,7 +38,7 @@ import {
 import {
     partitionRailSegmentsIntoCellsSteps,
     changedRailSegmentRenderCellKeys,
-    railRenderCellSignature,
+    railRenderCellSignatureSteps,
     junctionIncidentsFromSegments,
     railRenderCellCenter,
     railSegmentMidpointCellKey,
@@ -7114,10 +7114,13 @@ function* prepareRailCandidatePublicationSteps(candidate, {
             return Math.hypot(ca.x - candidate.centerX, ca.z - candidate.centerZ)
                 - Math.hypot(cb.x - candidate.centerX, cb.z - candidate.centerZ);
         });
+        const slice = { now: railStreamNowMs, nextCheck: railStreamNowMs() + .5, isCurrent: current };
         for (const key of keys) {
             if (!current()) return false;
             if (protectedKeys.has(key)) continue;
-            const cell = cells.get(key), signature = cell ? railRenderCellSignature(cell) : '';
+            const cell = cells.get(key);
+            const signature = cell ? yield* railRenderCellSignatureSteps(cell, slice) : '';
+            if (signature === null) return false;
             if (nextContext === previousContext && signature === (railCellSignaturesState.get(key) || '')) continue;
             yield { phase: 'rail-cell-signature' };
             const compiled = cell ? yield* prepareRailCellGeometrySteps(key, cell, generation, current) : { root: null };
