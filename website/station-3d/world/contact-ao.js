@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { registerShared } from '../core/dispose.js';
+import { raycastWallDetails } from '../core/owner-range-raycast.js';
 
 const AO_WALL_H = 1.1;      // gradient height up the wall (m)
 const AO_GROUND_W = 0.9;    // gradient reach outward on the ground (m)
@@ -25,6 +26,9 @@ function getAoMat() {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        // All strips blend black at varying opacity, even at corners. Drawing
+        // both sides together avoids a duplicate submission for every tile.
+        forceSinglePass: true,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -88,6 +92,7 @@ export function buildContactAoMesh(aoPos, aoCol) {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 4));
     const mesh = new THREE.Mesh(geo, getAoMat());
     mesh.name = 'BuildingContactAO';
+    mesh.raycast = raycastWallDetails;
     mesh.userData.contactAo = true;
     mesh.castShadow = false;
     mesh.receiveShadow = false;

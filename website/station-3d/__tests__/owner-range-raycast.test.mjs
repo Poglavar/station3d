@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
-import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
+import { createOwnerRangeRaycast, raycastWallDetails } from '../core/owner-range-raycast.js';
+import { buildContactAoMesh, pushContactAoSkirt } from '../world/contact-ao.js';
+import { buildRoofDrainageMesh } from '../world/roof-drainage.js';
 
 function scene({ indexed = true, count = 5 } = {}) {
     const batcher = createGeometryBatcher();
@@ -88,6 +90,54 @@ test('native triangle work excludes disjoint buildings over an empty street', ()
     vertices = 0;
     assert.deepEqual(sample(mesh, ray, createOwnerRangeRaycast(ranges)), []);
     assert.equal(vertices, 0, 'the empty street needs no building triangle intersections');
+});
+
+test('AO and gutters skip disjoint strips while keeping the same hits, UVs and face indices', () => {
+    const positions = [], colors = [];
+    for (let i = 0; i < 29; i++) pushContactAoSkirt(positions, colors, {
+        originX: i * 6, originZ: 5, ux: 1, uz: 0, nx: 0, nz: 1, width: 3, vMin: i % 3,
+    });
+    const strips = buildContactAoMesh(positions, colors);
+    assert.ok(strips.material.forceSinglePass);
+    for (const mesh of [strips, buildRoofDrainageMesh(positions)]) {
+        assert.equal(mesh.raycast, raycastWallDetails);
+        mesh.geometry.computeBoundingBox();
+        mesh.position.set(-3072, 0, 900);
+        mesh.updateMatrixWorld(true);
+        const native = THREE.Mesh.prototype.raycast;
+        const ray = new THREE.Raycaster(new THREE.Vector3(-3071, 80, 906), new THREE.Vector3(0, -1, 0));
+        const read = mesh.getVertexPosition;
+        let visits = 0;
+        mesh.getVertexPosition = function (...args) { visits++; return read.apply(this, args); };
+        assert.ok(sample(mesh, ray, mesh.raycast).length);
+        assert.equal(visits, 36);
+        for (const [start, count] of [[0, Infinity], [21, 63], [0, 0], [15, 60]]) {
+            mesh.geometry.setDrawRange(start, count);
+            for (const x of [0, 2, 5, 6, 12, 14.5, 169, 171]) {
+                for (const dz of [0, 0.1]) {
+                    ray.ray.origin.x = x + mesh.position.x;
+                    ray.ray.direction.set(0, -1, dz).normalize();
+                    assert.deepEqual(sample(mesh, ray, mesh.raycast), sample(mesh, ray, native));
+                    assert.deepEqual(mesh.geometry.drawRange, { start, count });
+                }
+            }
+        }
+        mesh.geometry.setDrawRange(0, Infinity);
+        ray.ray.direction.set(0, -1, 0);
+        ray.ray.origin.x = -3071;
+        const attr = mesh.geometry.attributes.position;
+        for (let i = 0; i < 36; i++) attr.setX(i, attr.getX(i) + 60);
+        attr.needsUpdate = true;
+        ray.ray.origin.x += 60;
+        const expected = sample(mesh, ray, native);
+        assert.ok(expected.length >= 2);
+        assert.deepEqual(sample(mesh, ray, mesh.raycast), expected, 'updated plot');
+        mesh.geometry = buildRoofDrainageMesh(positions).geometry;
+        assert.deepEqual(sample(mesh, ray, mesh.raycast), sample(mesh, ray, native), 'mask rebuild');
+        mesh.rotation.x = 0.14;
+        mesh.updateMatrixWorld(true);
+        assert.deepEqual(sample(mesh, ray, mesh.raycast), sample(mesh, ray, native), 'arbitrary transform');
+    }
 });
 
 test('a native raycast failure cannot change the subsequent render range', () => {

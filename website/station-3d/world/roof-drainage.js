@@ -10,6 +10,7 @@
 
 import * as THREE from 'three';
 import { registerShared } from '../core/dispose.js';
+import { raycastWallDetails } from '../core/owner-range-raycast.js';
 
 // Large buildings first. A gutter on every garden shed is a lot of geometry for
 // something nobody stands close enough to see; raise or lower this to taste.
@@ -139,6 +140,7 @@ export function buildRoofDrainageMesh(positions) {
     geometry.computeBoundingSphere();
     const mesh = new THREE.Mesh(geometry, getRoofDrainageMaterial());
     mesh.name = 'RoofDrainage';
+    mesh.raycast = raycastWallDetails;
     mesh.castShadow = false;
     mesh.receiveShadow = true;
     return mesh;
