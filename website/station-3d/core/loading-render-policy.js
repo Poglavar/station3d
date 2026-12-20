@@ -8,20 +8,36 @@ export function shouldRenderWorldFrame({ worldBuilding, canvasWidth, canvasHeigh
         && Number(canvasHeight) > 0;
 }
 
+// A hidden display or a detailed vehicle can already belong to the scene
+// well before it enters the colour pass. Hint only those small subtrees.
+// An unsupported driver or a detached group never waits on these hints.
+const upcoming = new WeakMap();
+export function prepareOnApproach(scene, root) {
+    if (!scene?.isScene || !root?.isObject3D) return;
+    let roots = upcoming.get(scene);
+    if (!roots) upcoming.set(scene, roots = new Set());
+    if (roots.size < 8) roots.add(root);
+}
+
 // With the curtain up there is no colour pass to start linking programs.
 // Issue a few real material variants at a time against the live lights and
 // environment. Three defers checking a link and resolving its bindings until
-// first use. Never wait for those checks or retain objects across frames:
-// construction can replace a tile or close the session at any moment.
+// first use. After reveal, consider only explicit approach hints.
 export function createLoadingShaderPrep() {
     const seen = new WeakMap();
     let nextScan = 0;
-    return function prepare(renderer, scene, camera, now) {
-        if (now < nextScan || !renderer.extensions?.has('KHR_parallel_shader_compile')
-            || renderer.getRenderTarget() || !scene?.isScene) return;
+    return function prepare(renderer, scene, camera, now, building = true) {
+        const roots = upcoming.get(scene);
+        if ((!building && !roots?.size) || now < nextScan || !scene?.isScene) return;
+        if (!renderer.extensions?.has('KHR_parallel_shader_compile')) {
+            upcoming.delete(scene);
+            return;
+        }
+        if (renderer.getRenderTarget()) return;
         const batch = [];
-        scene.traverseVisible(object => {
-            if (batch.length >= 8 || !object.material || !object.layers.test(camera.layers)) return;
+        const limit = building ? 8 : 2;
+        const consider = object => {
+            if (batch.length >= limit || !object.material || !object.layers.test(camera.layers)) return;
             if (!(object.isMesh || object.isLine || object.isSprite || object.isPoints)) return;
             // Avoid warming a whole atlas of sub-materials as a single job.
             if (Array.isArray(object.material)) return;
@@ -30,8 +46,16 @@ export function createLoadingShaderPrep() {
             if (prepared & variant) return;
             seen.set(object.material, prepared | variant);
             batch.push(object);
-        });
-        nextScan = now + (batch.length === 8 ? 32 : 120);
+        };
+        if (roots?.size) {
+            const root = roots.values().next().value;
+            let parent = root;
+            while (parent && parent !== scene) parent = parent.parent;
+            if (parent) root.traverse(consider);
+            if (batch.length < limit) roots.delete(root);
+        }
+        if (building) scene.traverseVisible(consider);
+        nextScan = now + (roots?.size || batch.length === limit ? 32 : 120);
         if (!batch.length) return;
         // A traversal view borrows the objects without reparenting them.
         // The target scene already supplies all lights exactly once.

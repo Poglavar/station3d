@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { disposeGroup } from '../core/dispose.js';
+import { prepareOnApproach } from '../core/loading-render-policy.js';
 import {
     buildGtaAmbientTramPathSteps,
     isAmbientTrainFeature,
@@ -979,6 +980,7 @@ function updateOtherTrams(pose, local, dt) {
                 updateTramHealthBar(mesh);
             }
             otherTramsGroup.add(mesh);
+            prepareOnApproach(scene, mesh.userData.detailRoot);
             instances.set(pose.id, mesh);
         }
         // Stash the autopilot trip on the mesh so cars.js can reach

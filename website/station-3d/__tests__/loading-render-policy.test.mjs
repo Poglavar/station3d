@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import * as THREE from 'three';
-import { createLoadingShaderPrep, shouldRenderWorldFrame } from '../core/loading-render-policy.js';
+import { createLoadingShaderPrep, prepareOnApproach, shouldRenderWorldFrame } from '../core/loading-render-policy.js';
 
 const animate = await readFile(new URL('../scene/animate.js', import.meta.url), 'utf8');
 
@@ -57,6 +57,40 @@ test('shader preparation borrows a bounded batch of visible materials without dr
     assert.equal(batch.length, 13);
     createLoadingShaderPrep()(renderer, scene, camera, 1);
     assert.equal(batch[13], first, 'a new session starts fresh');
+});
+
+test('only hinted, attached hidden groups link ahead of approach, in small batches after reveal', () => {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+    const display = new THREE.Group(), vehicle = new THREE.Group(), stale = new THREE.Group();
+    display.visible = vehicle.visible = stale.visible = false;
+    display.add(new THREE.Mesh());
+    vehicle.add(new THREE.Mesh(), new THREE.Mesh(), new THREE.Mesh());
+    stale.add(new THREE.Mesh());
+    scene.add(display, vehicle, stale);
+    const draws = [];
+    const renderer = {
+        extensions: { has: () => true }, getRenderTarget: () => null,
+        compile(objects) { objects.traverse(item => draws.push(item)); },
+    };
+    const prepare = createLoadingShaderPrep();
+    prepareOnApproach(scene, display);
+    prepare(renderer, scene, camera, 1);
+    assert.deepEqual(draws, display.children);
+    assert.equal(display.visible, false);
+    prepareOnApproach(scene, vehicle);
+    prepareOnApproach(scene, vehicle);
+    prepareOnApproach(scene, stale);
+    stale.removeFromParent();
+    scene.add(new THREE.Mesh());
+    scene.traverseVisible = () => assert.fail('an open session must not scan the whole scene');
+    prepare(renderer, scene, camera, 200, false);
+    assert.deepEqual(draws.slice(1), vehicle.children.slice(0, 2));
+    prepare(renderer, scene, camera, 234, false);
+    prepare(renderer, scene, camera, 270, false);
+    assert.deepEqual(draws.slice(1), vehicle.children);
+    assert.equal(vehicle.visible, false);
+    prepare({}, scene, camera, 500, false);
+    assert.match(animate, /prepareShaders\(renderer, scene, camera, tHooks1, false\)/);
 });
 
 test('shader preparation cannot block unsupported drivers, offscreen renders or world readiness', () => {

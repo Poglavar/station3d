@@ -2,6 +2,7 @@
 // foot controller. The existing building supplies the shop's facade.
 import { createJetpackDisplayMesh } from '../models/objects/jetpack-display.js';
 import { geoToLocal } from '../core/math.js';
+import { prepareOnApproach } from '../core/loading-render-policy.js';
 import { scene } from '../scene/setup.js';
 
 export const JETPACK_SHOP = Object.freeze({
@@ -26,6 +27,7 @@ export const jetpackShopLayer = {
         // Its surveyed facade faces south-southwest into the square.
         group.rotation.y = -0.2125;
         scene.add(group);
+        prepareOnApproach(scene, group);
         session = { group, point, groundY: null, ctx, nextPlacementMs: 0 };
     },
     onFrame(_pose, local) {

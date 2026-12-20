@@ -976,6 +976,7 @@ export function startLoop() {
             renderer.render(scene, camera);
             if (timeGpu) gpuFrameTimer.end();
             for (const fn of afterRenderHooks) fn();
+            prepareShaders(renderer, scene, camera, tHooks1, false);
         } else {
             // cabStep prepares floating-origin coordinates as its final CPU
             // operation. Scene.onAfterRender normally restores them; without a
