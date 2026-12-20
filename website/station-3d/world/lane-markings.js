@@ -17,6 +17,7 @@ import {
     buildOffsetPath,
     getLaneMarkingOffsetsForProperties,
     laneMarkingFeatureKey,
+    laneMarkingReceivers,
 } from '../core/lane-marking-geometry.js';
 import {
     createSettleGate,
@@ -539,14 +540,6 @@ function stripChunkReceiverRevision(points) {
     );
 }
 
-function roadReceiverTrianglesForMarking(bounds, osmId) {
-    const wanted = osmId == null ? null : String(osmId);
-    return renderedRoadTrianglesInBounds(bounds, {
-        acceptPart: part => part.drivable === true
-            && (wanted === null || String(part.osmId) === wanted),
-    });
-}
-
 // Adds dashed centerline strip(s) for a single LineString to the open
 // positions/uvs/indices arrays. `coords` is an array of [lon, lat] pairs.
 // `offsets` is the list of perpendicular offsets in metres (centerline 0,
@@ -866,9 +859,9 @@ function stepRebuild(frameBudgetMs) {
             steps: projectReceiverDetailSteps({
                 vertices: source.positions,
                 attributes: { uv: { array: source.uvs, itemSize: 2 } },
-                receiverTriangles: bounds => roadReceiverTrianglesForMarking(
-                    bounds,
-                    props.osm_id,
+                shareAdjacentQueries: true,
+                receiverTriangles: (bounds, probe) => laneMarkingReceivers(
+                    renderedRoadTrianglesInBounds, bounds, props.osm_id, probe,
                 ),
                 isCurrent: () => activeBuild?.topologyKey === currentPathTopologyKey()
                     && receiverRevision === stripChunkReceiverRevision(chunk.points),

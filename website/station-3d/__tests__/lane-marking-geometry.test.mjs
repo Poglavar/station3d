@@ -11,7 +11,47 @@ import {
     getLaneBoundaryOffsetsForProperties,
     getLaneMarkingOffsetsForProperties,
     mergeLaneMarkingTileFeatures,
+    laneMarkingReceivers,
 } from '../core/lane-marking-geometry.js';
+
+import { projectReceiverDetailSteps } from '../core/receiver-detail-projection.js';
+import { createRenderedRoadSurfaceRegistry } from '../core/rendered-road-surface.js';
+
+test('strip halves reuse confirmed road faces and keep exact lane and level selection', () => {
+    const surfaces = createRenderedRoadSurfaceRegistry();
+    const road = (osmId, y, drivable = true) => ({
+        osmId, drivable, positions: new Float32Array([0,y,0, 10,y,0, 0,y+1,10]),
+    });
+    surfaces.replace('ground', [road('7', 1), road(8, 3), road(7, 5, false)]);
+    let calls = 0;
+    const run = (shareAdjacentQueries, id) => {
+        calls = 0;
+        const steps = projectReceiverDetailSteps({
+            vertices: [1,0,1, 3,0,1, 1,0,2, 3,0,1, 3,0,2, 1,0,2],
+            attributes: { uv: [0,0, 2,0, 0,1, 2,0, 2,1, 0,1] },
+            shareAdjacentQueries,
+            receiverTriangles: (bounds, probe) => laneMarkingReceivers((b, options) => {
+                calls++;
+                return surfaces.trianglesInBounds(b, options);
+            }, bounds, id, probe),
+        });
+        let result;
+        do result = steps.next(); while (!result.done);
+        return result.value;
+    };
+    const separate = run(false, 7);
+    assert.equal(calls, 2);
+    const paired = run(true, 7);
+    assert.equal(calls, 1);
+    assert.equal(paired.usage.sharedQueries, 1);
+    assert.equal(paired.usage.querySteps, separate.usage.querySteps);
+    assert.deepEqual(paired.positions, separate.positions);
+    assert.deepEqual(paired.attributes, separate.attributes);
+    assert.equal(paired.positions.length, 18);
+    assert.ok(paired.positions[1] > 1 && paired.positions[1] < 2);
+    const unowned = run(true, null);
+    assert.ok(unowned.positions[1] > 3 && unowned.positions[1] < 4);
+});
 
 const localPoint = ([x, z]) => ({ x, z });
 

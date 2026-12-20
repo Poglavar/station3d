@@ -12,6 +12,19 @@ export const JUNCTION_MARKING_SETBACK_M = 3;
 export const JUNCTION_MARKING_MIN_CLEARANCE_M = 5;
 export const JUNCTION_MARKING_MAX_CLEARANCE_M = 16;
 
+// Both triangles of a stripe usually visit the same ordered road faces.
+// Only the published spatial index can confirm this. Each triangle still
+// clips and interpolates its own vertices, including different UVs at a join.
+export function* laneMarkingReceivers(query, bounds, osmId, probe) {
+    const wanted = osmId == null ? null : String(osmId);
+    const same = yield* query(bounds, {
+        acceptPart: part => part.drivable === true
+            && (wanted === null || String(part.osmId) === wanted),
+        adjacentBounds: probe?.bounds,
+    });
+    if (probe) probe.confirmed = same === true;
+}
+
 const MAX_OFFSET_STATION_M = 5;
 const ENDPOINT_KEY_PRECISION = 7;
 const MIN_CONTINUATION_DOT = Math.cos(Math.PI / 4);

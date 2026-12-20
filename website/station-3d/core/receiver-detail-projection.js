@@ -51,7 +51,14 @@ function clip(poly, boundary) {
     for (let i = 0; i < boundary.length && poly.length >= 3; i++) {
         const a = boundary[i], b = boundary[(i + 1) % boundary.length];
         if (a.x === b.x && a.z === b.z) continue;
-        poly = split(poly, p => cross(a, b, p)).inside;
+        // A marking is often entirely inside or outside this half-plane.
+        // Reuse the unchanged polygon and allocate only at a crossing.
+        let inside = 0;
+        for (let k = 0; k < poly.length; k++) {
+            if (cross(a, b, poly[k]) >= 0) inside++;
+        }
+        if (!inside) return [];
+        if (inside < poly.length) poly = split(poly, p => cross(a, b, p)).inside;
     }
     return hasArea(poly) ? poly : [];
 }
@@ -73,9 +80,15 @@ function subtract(poly, boundary) {
 
 function receiverFace(candidate) {
     const { positions: p, a, b, c, originX = 0, originZ = 0 } = candidate;
-    const points = [a, b, c].map(i => ({ x: p[i] + originX, y: p[i + 1], z: p[i + 2] + originZ }));
-    if (!points.every(p => [p.x, p.y, p.z].every(finite))) throw new TypeError('Receiver detail requires finite facets');
-    let area = cross(...points);
+    const points = [
+        { x: p[a] + originX, y: p[a + 1], z: p[a + 2] + originZ },
+        { x: p[b] + originX, y: p[b + 1], z: p[b + 2] + originZ },
+        { x: p[c] + originX, y: p[c + 1], z: p[c + 2] + originZ },
+    ];
+    for (const point of points) {
+        if (!finite(point.x) || !finite(point.y) || !finite(point.z)) throw new TypeError('Receiver detail requires finite facets');
+    }
+    let area = cross(points[0], points[1], points[2]);
     // Vertical walls have no XZ footprint. Candidate providers select the
     // eligible level/material; winding may be either direction on double-sided
     // legacy road tops. Geometry, rather than vertex normals, defines the plane.
@@ -146,8 +159,10 @@ export function* projectReceiverDetailSteps({ vertices, attributes = null, recei
             sourceIndex,
         }));
         if (!source.every(p => finite(p.x) && finite(p.z))) throw new TypeError('Detail footprint must be finite');
-        if (Math.abs(cross(...source)) < 1e-12) continue;
-        if (cross(...source) < 0) [source[1], source[2]] = [source[2], source[1]];
+        const winding = cross(source[0], source[1], source[2]);
+        if (Math.abs(winding) < 1e-12) continue;
+        if (winding < 0) [source[1], source[2]] = [source[2], source[1]];
+        const area = cross(source[0], source[1], source[2]);
         const bounds = boundsOf(source), faces = [];
         const probe = shareAdjacentQueries && offset % 18 === 0 && offset + 18 <= vertices.length
             ? { bounds: nextBounds(vertices, offset + 9), confirmed: false } : null;
@@ -191,13 +206,20 @@ export function* projectReceiverDetailSteps({ vertices, attributes = null, recei
             // lower receiver is removed even where it becomes higher halfway
             // across a stripe. Coincident sources have one deterministic owner.
             for (let j = 0; j < faces.length && fragments.length; j++) {
-                if (now() >= deadline) yield* pause();
+                // The inner scan performs many cheap bounds rejections.
+                // Keep the expensive subtraction checks below per fragment.
+                if (j % 16 === 0 && now() >= deadline) yield* pause();
                 if (j === i || !overlaps(face.bounds, faces[j].bounds)) continue;
                 if (++comparisons > limits.maxComparisons) capacity('Detail intersection work capacity exceeded');
                 const other = faces[j];
-                const differences = other.footprint.map(p => other.yAt(p) - face.yAt(p));
-                const coplanar = differences.every(d => Math.abs(d) <= 1e-9);
-                if (coplanar && j > i || !coplanar && differences.every(d => d <= 0)) continue;
+                let coplanar = true, higher = false;
+                for (const point of other.footprint) {
+                    const d = other.yAt(point) - face.yAt(point);
+                    if (Math.abs(d) > 1e-9) coplanar = false;
+                    if (d > 0) higher = true;
+                    if (higher && !coplanar) break;
+                }
+                if (coplanar ? j > i : !higher) continue;
                 const occluder = coplanar ? other.footprint
                     : split(other.footprint, p => other.yAt(p) - face.yAt(p)).inside;
                 if (!hasArea(occluder)) continue;
@@ -221,12 +243,11 @@ export function* projectReceiverDetailSteps({ vertices, attributes = null, recei
                 if (cross(...triangle) <= 1e-12) continue;
                 if (output.length / 3 + 3 > limits.maxOutputVertices) capacity('Detail output vertex capacity exceeded');
                 for (const point of [triangle[0], triangle[2], triangle[1]]) {
-                    const y = Math.fround(face.yAt({ x: point.x + originX, z: point.z + originZ }) + offsetM);
+                    const absolutePoint = { x: point.x + originX, z: point.z + originZ };
+                    const y = Math.fround(face.yAt(absolutePoint) + offsetM);
                     if (!finite(y)) throw new TypeError('Detail projection produced a nonfinite height');
                     output.push(point.x, y, point.z);
                     if (!attributeEntries.length) continue;
-                    const absolutePoint = { x: point.x + originX, z: point.z + originZ };
-                    const area = cross(source[0], source[1], source[2]);
                     const weights = [
                         cross(absolutePoint, source[1], source[2]) / area,
                         cross(source[0], absolutePoint, source[2]) / area,
