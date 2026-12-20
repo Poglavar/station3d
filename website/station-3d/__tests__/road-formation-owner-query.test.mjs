@@ -65,6 +65,35 @@ test('one captured cell scan serves different curb unions without caching the wi
     } finally { index.get = lookup; read.release(); }
 });
 
+test('one projection set resolves only the winning height inside a crowded owner cell', () => {
+    const lines = Array.from({ length: 16 }, (_, i) => line(i + 1, [[5, 10 + i * 3], [40, 10 + i * 3], [75, 10 + i * 3]]));
+    const elevations = [];
+    const override = (x, z, id) => { elevations.push(id); return Number(id) * 2; };
+    const value = model(lines, { roadYOverrideAtLocal: override });
+    const read = drain(value.captureReadSnapshotSteps({ baseSceneYAtLocal, roadYOverrideAtLocal: override }));
+    const ids = Object.freeze(lines.map(l => l.properties.osm_id));
+    const reversed = Object.freeze([...ids].reverse());
+    // Tie across owners and a vertex shared by two equal segments of each.
+    for (const order of [ids, reversed]) {
+        for (const x of [40, 39.9]) {
+            const expected = exhaustive(value, x, 32.5, order);
+            elevations.length = 0;
+            const evidence = createGroundReadEvidence();
+            const actual = withGroundReadEvidence(evidence, () => read.formationAtLocal(x, 32.5, { osmIds: order }));
+            assert.deepEqual(actual, expected);
+            assert.deepEqual(elevations, [expected.osmId]);
+            assert.deepEqual(new Set(evidence.ids), new Set(order.map(String)));
+        }
+    }
+    // Outside the cell a closer segment can own the point.
+    const extra = line(17, [[-10, 61], [-0.5, 61]]);
+    const combined = model([...lines, extra]);
+    const edge = snapshot(combined), all = [...ids, 17];
+    assert.deepEqual(edge.formationAtLocal(0.1, 61, { osmIds: all }), exhaustive(combined, 0.1, 61, all));
+    edge.release();
+    read.release();
+});
+
 test('captured drape samples share segment lookups but keep exact projections and read evidence', () => {
     const value = model([line(1, [[-40, 22], [50, 22], [160, 12]]), line(2, [[20, -8], [100, -8]])]);
     const read = snapshot(value);

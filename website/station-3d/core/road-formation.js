@@ -3541,7 +3541,37 @@ export class RoadFormationModel {
                     nearbyIds.add(segment.osmId);
                 }
             }
-            if (cache) { cache.x = cellX; cache.z = cellZ; cache.nearby = nearbyIds; }
+            if (cache) {
+                cache.x = cellX; cache.z = cellZ; cache.nearby = nearbyIds;
+                cache.localOwners = null;
+            }
+        }
+        // Adjacent curb samples on the same captured union usually have a
+        // winner nearer than any edge of this cell. All possible ties then
+        // occur inside the cell too. Project the whole set once, resolving
+        // height and structural overrides only for the winning segment.
+        if (cache) {
+            if (cache.localOwners !== requestedIds) {
+                const local = [];
+                // _nearestOnSegments takes the last equal segment. Reverse
+                // owner order but retain each owner's own encounter order.
+                for (let i = requestedIds.length - 1; i >= 0; i--) {
+                    const id = requestedIds[i];
+                    if (!nearbyIds.has(id)) continue;
+                    const own = this._ownSegmentIndex.get(`${id}:${cellX}_${cellZ}`);
+                    if (own) for (const segment of own) local.push(segment);
+                }
+                cache.localOwners = requestedIds;
+                cache.localSegments = local;
+            }
+            const edge = Math.min(
+                x - cellX * INDEX_CELL_M, (cellX + 1) * INDEX_CELL_M - x,
+                z - cellZ * INDEX_CELL_M, (cellZ + 1) * INDEX_CELL_M - z,
+            );
+            if (edge > 0 && cache.localSegments.length) {
+                const local = this._nearestOnSegments(x, z, cache.localSegments, edge);
+                if (local && local.distanceSquared < edge * edge) return local;
+            }
         }
         let best = null;
         // Keep caller order for equal-distance owners and use the existing
