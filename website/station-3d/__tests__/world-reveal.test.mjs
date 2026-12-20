@@ -9,7 +9,11 @@ const animate=readFileSync(new URL('../scene/animate.js',import.meta.url),'utf8'
 test('world readiness is delivered once after a real render with an initialized camera pose',()=>{
  const events=[];
  const state={cabState:{initialWorldPending:true,pendingCampaignReadyReason:'layers-published',onCampaignSessionReady:r=>events.push(r)}};
- const context=vm.createContext({state,isAutoRenderQualityActive:()=>false});
+ const shaderPhases=[];
+ const context=vm.createContext({
+  state,isAutoRenderQualityActive:()=>false,isWorldBuilding:()=>!context.renderFrame,tHooks1:100,
+  prepareShaders:(_renderer,_scene,_camera,_time,loading=true)=>shaderPhases.push(loading),
+ });
  vm.runInContext(cab.slice(cab.indexOf('function cabAfterRender()'),cab.indexOf('\n}',cab.indexOf('function cabAfterRender()'))+2),context);
  context.cabAfterRender();assert.equal(events.length,0);
  state.cabState.lastRenderedPose={lat:1,lon:1};
@@ -17,8 +21,10 @@ test('world readiness is delivered once after a real render with an initialized 
  const start=animate.indexOf('        if (renderFrame) {');
  const render=animate.slice(start,animate.indexOf('        const frameGpuAttribution',start));
  vm.runInContext(render,context);assert.deepEqual(events,['restore'],'a skipped hidden frame cannot release the cover');
+ assert.deepEqual(shaderPhases,[true],'preparing shaders behind the cover is not a rendered frame');
  context.renderFrame=true;vm.runInContext(render,context);
  assert.deepEqual(events,['restore','render','layers-published']);assert.equal(state.cabState.initialWorldPending,false);
+ assert.deepEqual(shaderPhases,[true,false],'shader preparation switches to visible mode after rendering');
  vm.runInContext(render,context);assert.deepEqual(events,['restore','render','layers-published','render']);
  state.cabState=null;context.cabAfterRender();
 });
