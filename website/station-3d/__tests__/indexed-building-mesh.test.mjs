@@ -492,6 +492,85 @@ test('failed indexed reads fall back once in the same slot and cannot publish pa
     load.dispose();
 });
 
+test('a temporary part failure falls back for that tile and leaves indexed reads enabled', async () => {
+    const { packets, tile } = await bake(model());
+    const plain = { type: 'FeatureCollection', features: [model(32)] };
+    const sourceUrl = () => '/tile?bbox=a&format=indexed-v1';
+    const signal = new AbortController().signal;
+    for (const fail of [
+        () => { throw new DOMException('Stalled', 'TimeoutError'); },
+        () => { throw new DOMException('Stream closed', 'AbortError'); },
+        () => { throw new TypeError('Network failure'); },
+        () => new Response(null, { status: 408 }),
+        () => new Response(null, { status: 429 }),
+        () => new Response(null, { status: 503 }),
+    ]) {
+        let batches = 0;
+        const { load } = source(packets, { fetchParts: async url => {
+            if (++batches === 1) return fail();
+            return new Response(await readBuildingBatch(url.split('?ids=')[1].split(','), id => packets.get(id)));
+        } });
+        const calls = [];
+        const request = { sourceUrl, signal, loadLive: async (url = sourceUrl()) => {
+            calls.push(url);
+            return url === sourceUrl() ? tile : plain;
+        } };
+        assert.deepEqual(await load(request), plain);
+        assert.deepEqual((await load(request)).features, [model()]);
+        assert.deepEqual(calls, [sourceUrl(), '/tile?bbox=a', sourceUrl()]);
+        assert.equal(batches, 2);
+        load.dispose();
+    }
+});
+
+test('a caller cancelling an indexed part never starts an inline fallback or disables indexed reads', async () => {
+    const { packets, tile } = await bake(model());
+    const controller = new AbortController();
+    const { load } = source(packets, { fetchParts: async url => {
+        if (!controller.signal.aborted) {
+            controller.abort();
+            throw new TypeError('Cancelled transfer');
+        }
+        return new Response(await readBuildingBatch(url.split('?ids=')[1].split(','), id => packets.get(id)));
+    } });
+    const calls = [], sourceUrl = () => '/tile?bbox=a&format=indexed-v1';
+    const request = { sourceUrl, loadLive: async (url = sourceUrl()) => { calls.push(url); return tile; } };
+    await assert.rejects(load({ ...request, signal: controller.signal }), { name: 'AbortError' });
+    assert.deepEqual((await load({ ...request, signal: new AbortController().signal })).features, [model()]);
+    assert.deepEqual(calls, [sourceUrl(), sourceUrl()]);
+    load.dispose();
+});
+
+test('a temporary manifest HTTP error cannot downgrade subsequent tiles on a one-slot source', async t => {
+    const original = globalThis.fetch;
+    const session = createSharedTileSession({
+        anchorLat, anchorLon, fetchController: new AbortController(), maxConcurrentRequests: 1,
+    });
+    t.after(() => { session.abort(); globalThis.fetch = original; });
+    const calls = [], features = [model()];
+    globalThis.fetch = async url => {
+        calls.push(url);
+        if (calls.length === 1) return new Response(null, { status: 503 });
+        const format = url.endsWith('&format=indexed-v1') ? { meshFormat: 'indexed-v1' } : {};
+        return Response.json({ type: 'FeatureCollection', features, ...format });
+    };
+    let generated = 0;
+    const shared = session.getSource({
+        label: 'buildings', key, url: () => '/tile?bbox=' + (++generated) + '&format=indexed-v1',
+        createPayloadLoader: createBuildingMeshLoader, tileM: 100, ring: 0, keepRing: 0,
+    });
+    const delivered = [];
+    shared.subscribe({ onFetch: rows => delivered.push(rows) });
+    for (const x of [0, 200]) {
+        shared.ensureAround(x, 0);
+        for (let i = 0; i < 100 && delivered.length < (x ? 2 : 1); i++) {
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+    }
+    assert.deepEqual(calls, ['/tile?bbox=1&format=indexed-v1', '/tile?bbox=1', '/tile?bbox=2&format=indexed-v1']);
+    assert.deepEqual(delivered, [features, features]);
+});
+
 test('legacy provider recovery uses one request slot and the same bbox without changing source identity', async t => {
     const original = globalThis.fetch;
     const session = createSharedTileSession({

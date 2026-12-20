@@ -279,6 +279,7 @@ For streamed mesh worlds, `worldProfile.buildingMeshFormat: 'indexed-v1'`
 opts into [shared binary building parts](docs/provider-contract.md#shared-building-parts).
 This option requires provider support. Ordinary GeoJSON remains the default
 and the fallback if a streamed source cannot resolve its shared geometry.
+After a temporary network or timeout failure the next tile still uses shared parts.
 On subsequent visits the worker can reuse verified parts from a bounded
 IndexedDB cache after reading the current tile manifest.
 

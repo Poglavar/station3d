@@ -66,8 +66,10 @@ Use HTTPS or loopback, allow same-origin module workers, and vendor the complete
 distribution including `building-mesh-worker.js`. The worker verifies and
 projects the geometry. Leave the option unset for ordinary GeoJSON services.
 Keep ordinary tiles available at the same endpoint without the format query.
-A failed indexed read switches that source to ordinary tiles for the rest
-of the session. A new session tries the configured format again.
+A temporary network failure or timeout switches only the affected tile to
+ordinary GeoJSON. An incompatible response, missing part or unavailable
+decoder switches the source to ordinary tiles for the rest of the session.
+A new session tries the configured format again.
 
 For indexed worlds the building worker uses the host origin's IndexedDB
 database `station3d-building-parts` when available. It retains up to 4,096

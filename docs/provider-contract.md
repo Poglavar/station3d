@@ -177,8 +177,11 @@ for Web Crypto and allow module workers.
   missing format marker or a failed digest check, the streamed source
   discards the failed tile and requests the same bbox without the format
   suffix in its existing request slot. Serve complete ordinary GeoJSON
-  there. Further reads for this source use ordinary tiles until the next
-  session. The usual retry policy applies if the ordinary read also fails.
+  there. Timeouts, interrupted transfers and HTTP 408, 429 and 5xx responses
+  affect only the tiles waiting for that read. Other failures, including
+  incompatible manifests and invalid packets, keep the source on ordinary
+  tiles until the next session. The usual retry policy applies if the
+  ordinary read also fails.
   Cancellation never starts a fallback read.
 * Each little-endian packet begins with ASCII `SBM1`, uint32 vertex count,
   uint32 index count and a reserved uint32 zero. Next come packed float64

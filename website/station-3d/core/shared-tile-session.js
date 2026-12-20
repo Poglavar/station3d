@@ -1714,7 +1714,9 @@ export function createSharedTileSession({
             // parse first.
             const bodyRequest = fetch(url, { signal: requestController.signal })
                 .then(async (response) => {
-                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    if (!response.ok) {
+                        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+                    }
                     if (decodeBody && typeof response.arrayBuffer === 'function') {
                         const bytes = await response.arrayBuffer();
                         noteWorldBuildProgress(`tile:${requestKey}`, bytes.byteLength, bytes.byteLength);

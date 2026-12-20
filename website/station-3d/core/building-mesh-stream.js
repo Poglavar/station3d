@@ -1,6 +1,16 @@
 import { getApiBase } from './api.js';
 import { meshBatches, meshGeometry } from './indexed-building-mesh.js';
 
+// A busy worker, cancelled response body or temporary outage says nothing
+// about whether the provider understands this format. A single slow packet
+// must not turn every subsequent tile into a large inline JSON download.
+function transientReadFailure(error) {
+    const status = error?.status;
+    return error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        || error?.name === 'TypeError' // fetch rejects with TypeError on a network failure
+        || status === 408 || status === 429 || status >= 500;
+}
+
 function createDecoder(anchorLat, anchorLon) {
     let worker, sequence = 0;
     const jobs = new Map();
@@ -109,7 +119,9 @@ export function createBuildingMeshLoader({
         if (missing.length) {
             const ids = missing.map(ref => ref.id).join(',');
             const response = await fetchParts(endpoint + ids, { signal });
-            if (!response.ok) throw new Error('Building parts HTTP ' + response.status);
+            if (!response.ok) {
+                throw Object.assign(new Error('Building parts HTTP ' + response.status), { status: response.status });
+            }
             const buffer = await readPacketBytes(response, missing.reduce((n, ref) => n + ref.bytes, 0));
             signal.throwIfAborted();
             const decoded = await decoder.decode(buffer, missing, signal);
@@ -209,9 +221,10 @@ export function createBuildingMeshLoader({
                 return await loadIndexed(request);
             } catch (error) {
                 if (closed || signal.aborted || sourceSignal?.aborted) throw error;
-                // Keep the downgrade local to this source and session. A
-                // subsequent session can try the newer provider again.
-                inlineOnly = true;
+                // Only latch the fallback on a format/packet incompatibility
+                // or an unavailable worker. Concurrent successes or transient
+                // failures cannot undo a previously confirmed downgrade.
+                if (!transientReadFailure(error)) inlineOnly = true;
             }
         }
         signal.throwIfAborted();
