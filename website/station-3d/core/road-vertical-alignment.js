@@ -184,7 +184,10 @@ function linearInterpolate(a, b, t) {
     return a + (b - a) * t;
 }
 
-function projectPointToSegment(x, z, a, b) {
+// A query owns just one result. Preserve the first segment on a tie, even
+// at a repeated point, without allocating a projection for every candidate.
+function nearerSegment(points, cumulative, x, z, index, best) {
+    const a = points[index], b = points[index + 1];
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const lengthSquared = dx * dx + dz * dz;
@@ -193,12 +196,17 @@ function projectPointToSegment(x, z, a, b) {
         : 0;
     const qx = a.x + dx * t;
     const qz = a.z + dz * t;
-    return {
-        x: qx,
-        z: qz,
-        t,
-        distanceSquared: (x - qx) ** 2 + (z - qz) ** 2,
-    };
+    const distanceSquared = (x - qx) ** 2 + (z - qz) ** 2;
+    if (best && !(distanceSquared < best.distanceSquared)) return best;
+    const s = cumulative[index] + (cumulative[index + 1] - cumulative[index]) * t;
+    if (!best) return { x: qx, z: qz, t, distanceSquared, segmentIndex: index, s };
+    best.x = qx;
+    best.z = qz;
+    best.t = t;
+    best.distanceSquared = distanceSquared;
+    best.segmentIndex = index;
+    best.s = s;
+    return best;
 }
 
 function nearestOnPolyline(points, cumulative, x, z) {
@@ -213,15 +221,7 @@ function nearestOnPolylineSegments(points, cumulative, x, z, segments) {
             ? Number(segments[cursor]?.segmentIndex)
             : cursor;
         if (!Number.isInteger(index) || index < 0 || index + 1 >= points.length) continue;
-        const projected = projectPointToSegment(x, z, points[index], points[index + 1]);
-        if (!best || projected.distanceSquared < best.distanceSquared) {
-            best = {
-                ...projected,
-                segmentIndex: index,
-                s: cumulative[index]
-                    + (cumulative[index + 1] - cumulative[index]) * projected.t,
-            };
-        }
+        best = nearerSegment(points, cumulative, x, z, index, best);
     }
     return best;
 }
@@ -233,11 +233,7 @@ function* nearestOnPolylineSteps(points, cumulative, x, z, clock, segments = nul
     let best = null;
     for (const { segmentIndex: index } of segments || allSegments()) {
         if (clock.expired()) { yield { phase: 'alignment-nearest-query' }; clock.restart(); }
-        const projected = projectPointToSegment(x, z, points[index], points[index + 1]);
-        if (!best || projected.distanceSquared < best.distanceSquared) {
-            best = { ...projected, segmentIndex: index,
-                s: cumulative[index] + (cumulative[index + 1] - cumulative[index]) * projected.t };
-        }
+        best = nearerSegment(points, cumulative, x, z, index, best);
     }
     return best;
 }
@@ -281,9 +277,10 @@ export function* createIndexedPolylineNearestSteps(points, cumulative, {
         now: () => { preparation.check(); return preparation.now(); },
     });
     preparation.expired();
-    const nearest = (x, z) => {
+    const nearest = (x, z, maxDistanceM = Infinity) => {
         const px = Number(x);
         const pz = Number(z);
+        const limitSquared = maxDistanceM * maxDistanceM;
         const candidates = grid.candidatesAt(px, pz);
         const indexed = nearestOnPolylineSegments(
             safePoints,
@@ -293,10 +290,15 @@ export function* createIndexedPolylineNearestSteps(points, cumulative, {
             candidates,
         );
         // Every segment within radiusM has an expanded bound containing this
-        // point and is therefore in candidates. A winner inside that radius is
-        // provably global; otherwise preserve the old exact full scan.
-        if (indexed && indexed.distanceSquared <= radiusSquared) return indexed;
-        return nearestOnPolyline(safePoints, cumulative, px, pz);
+        // point and is therefore in candidates. A winner inside that radius
+        // is global. For a narrow corridor the same proof covers a miss:
+        // a distant curb never needs a scan of the entire bridge axis.
+        if (indexed && indexed.distanceSquared <= radiusSquared) {
+            return indexed.distanceSquared > limitSquared ? null : indexed;
+        }
+        if (limitSquared <= radiusSquared) return null;
+        const full = nearestOnPolyline(safePoints, cumulative, px, pz);
+        return full && full.distanceSquared > limitSquared ? null : full;
     };
     nearest.prepareSteps = function* (x, z, clock) {
         const px = Number(x), pz = Number(z);
@@ -5026,7 +5028,6 @@ export class RoadVerticalAlignmentModel {
     _roadYFromAlignmentsAtLocal(x, z, candidates) {
         let best = null;
         for (const alignment of candidates) {
-            const nearest = alignment.nearest(x, z);
             const physicalHalfWidthM = Number(alignment.definition.corridorHalfWidthM)
                 || Number(alignment.definition.crossSection?.formationHalfWidthM)
                 || 0;
@@ -5039,6 +5040,7 @@ export class RoadVerticalAlignmentModel {
                 physicalHalfWidthM,
                 DEFAULT_CORRIDOR_HALF_WIDTH_M,
             );
+            const nearest = alignment.nearest(x, z, halfWidthM);
             if (!nearest
                 || nearest.distanceSquared > halfWidthM ** 2
                 || pointIsPastAlignmentEndpoint(alignment, nearest, x, z)) {
@@ -5122,8 +5124,8 @@ export class RoadVerticalAlignmentModel {
             : this._compiled;
         for (const alignment of candidates) {
             if (!alignment || alignment.definition?.renderStructure === false) continue;
-            const nearest = alignment.nearest(x, z);
             const halfWidthM = roadStructureFormationHalfWidthM(alignment.definition);
+            const nearest = alignment.nearest(x, z, halfWidthM);
             if (!nearest || nearest.distanceSquared > halfWidthM ** 2) continue;
             if (nearest.s <= BUFFERED_END_CAP_STATION_EPS_M
                 || alignment.totalLengthM - nearest.s <= BUFFERED_END_CAP_STATION_EPS_M) {
@@ -5279,8 +5281,8 @@ export class RoadVerticalAlignmentModel {
             : this._compiled;
         let best = null;
         for (const alignment of candidates) {
-            const nearest = alignment.nearest(x, z);
             const halfWidthM = roadStructureFormationHalfWidthM(alignment.definition);
+            const nearest = alignment.nearest(x, z, halfWidthM);
             if (!nearest
                 || nearest.s < alignment.structureStartM
                 || nearest.s > alignment.structureEndM
@@ -5330,16 +5332,16 @@ export class RoadVerticalAlignmentModel {
     containsReplacementCorridorForOsmId(x, z, osmId, halfWidthM = null) {
         const alignment = this.getAlignmentForOsmId(osmId);
         if (!alignment?.definition.replaceRoadSurface) return false;
-        const nearest = alignment.nearest(x, z);
+        const width = Number(halfWidthM)
+            || Number(alignment.definition.crossSection?.terrainClearHalfWidthM)
+            || roadStructureFormationHalfWidthM(alignment.definition);
+        const nearest = alignment.nearest(x, z, width);
         if (alignment.definition.replaceRoadSurfaceRange === 'structure'
             && (!nearest
                 || nearest.s < alignment.structureStartM
                 || nearest.s > alignment.structureEndM)) {
             return false;
         }
-        const width = Number(halfWidthM)
-            || Number(alignment.definition.crossSection?.terrainClearHalfWidthM)
-            || roadStructureFormationHalfWidthM(alignment.definition);
         return !!nearest && nearest.distanceSquared <= width ** 2;
     }
 
@@ -5376,15 +5378,15 @@ export class RoadVerticalAlignmentModel {
         recordGroundReadDisc(x, z, Number(halfWidthM) || 0);
         for (const alignment of this._compiled) {
             if (!alignment.definition.replaceRoadSurface) continue;
-            const nearest = alignment.nearest(x, z);
+            const width = Number(halfWidthM)
+                || roadStructureFormationHalfWidthM(alignment.definition);
+            const nearest = alignment.nearest(x, z, width);
             if (alignment.definition.replaceRoadSurfaceRange === 'structure'
                 && (!nearest
                     || nearest.s < alignment.structureStartM
                     || nearest.s > alignment.structureEndM)) {
                 continue;
             }
-            const width = Number(halfWidthM)
-                || roadStructureFormationHalfWidthM(alignment.definition);
             if (nearest && nearest.distanceSquared <= width ** 2) return true;
         }
         return false;

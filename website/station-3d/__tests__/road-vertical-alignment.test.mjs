@@ -173,6 +173,41 @@ test('indexed alignment lookup preserves the exact nearest polyline result', () 
     }
 });
 
+test('a corridor miss inside the indexed reach does not scan distant alignment points', () => {
+    let reads = 0;
+    const points = Array.from({ length: 701 }, (_, i) => ({
+        get x() { reads++; return i * 2; }, z: 0,
+    }));
+    const cumulative = points.map((_, i) => i * 2);
+    const nearest = createIndexedPolylineNearest(points, cumulative, { searchRadiusM: 24 });
+    reads = 0;
+    assert.equal(nearest(100, 300, 18), null);
+    assert.equal(reads, 0);
+    assert.equal(nearest(100, 24.01, 24), null);
+    assert.ok(reads < points.length);
+    const hit = nearest(100, 24, 24);
+    assert.deepEqual(hit, { x: 100, z: 0, t: 1, distanceSquared: 576, segmentIndex: 49, s: 100 });
+    assert.equal(nearest(100, 24, 23.99), null);
+    assert.deepEqual(nearest(100, 300, 300), nearest(100, 300));
+    assert.equal(nearest(100, 300, 299), null);
+    assert.equal(hit.s, 100, 'each result remains independent of later queries');
+});
+
+test('a repeated endpoint keeps the first nearest station in bounded and cooperative queries', () => {
+    const points = [{ x: 0, z: 0 }, { x: 0, z: 0 }, { x: 1, z: 0 }, { x: 1, z: 1 }];
+    const nearest = createIndexedPolylineNearest(points, [0, 0, 1, 2]);
+    const first = nearest(0, 0, 0);
+    assert.equal(first.segmentIndex, 0);
+    const clock = { expired: () => true, restart() {} };
+    const query = nearest.prepareSteps(1, 0, clock);
+    let step = query.next();
+    assert.equal(step.done, false);
+    while (!step.done) step = query.next();
+    assert.deepEqual(step.value, nearest(1, 0, 0));
+    assert.equal(step.value.segmentIndex, 1);
+    assert.deepEqual(first, { x: 0, z: 0, t: 0, segmentIndex: 0, s: 0, distanceSquared: 0 });
+});
+
 test('maps explicit metadata and OSM bridge/tunnel/layer tags to vertical kinds', () => {
     assert.deepEqual(
         roadVerticalAlignmentFromProperties({ road_vertical_alignment: 'overpass' }),
