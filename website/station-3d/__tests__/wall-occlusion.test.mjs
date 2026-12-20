@@ -100,6 +100,31 @@ test('a late passage, an excavation or a hidden owner invalidates the usable par
     assert.equal(filter(), 0);
 });
 
+test('only changed local openings restart the bounded wall scan', () => {
+    const { state, filter, wall } = example();
+    // The one usable face lies just beyond the first frame's quota.
+    const vertices = new Float32Array(4097 * 9);
+    vertices.set(wallVertices, 4096 * 9);
+    wall.geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+    wall.geometry.computeBoundingBox();
+    const gate = { centerX: -14, centerY: 0, centerZ: -20, rightX: 1, rightZ: 0,
+        alongX: 0, alongZ: 1, halfWidth: 0.5, halfHeight: 1, halfDepth: 1 };
+    const right = { ...gate, centerX: 14 };
+    state.gaps = passageBounds([gate, right]);
+    assert.equal(filter(), 0);
+    state.gaps = passageBounds([right, { ...gate, centerX: 500 }, gate]);
+    assert.equal(filter(), 1, 'reordered and distant passages retain partial progress');
+    state.gaps = passageBounds([right, { ...gate, centerX: 0 }]);
+    assert.equal(filter(), 0, 'a real change cannot use stale coverage');
+    assert.equal(filter(), 0, 'the new passage stays open on completion');
+    state.gaps = passageBounds([right, gate]);
+    assert.equal(filter(), 0);
+    assert.equal(filter(), 1);
+    wall.geometry.attributes.position.needsUpdate = true;
+    state.gaps = passageBounds([gate, right]);
+    assert.equal(filter(), 0, 'a changed position wins over identical cuts');
+});
+
 test('cutouts, displacement, changed shaders, stencils and overrides always fail open', () => {
     for (const prop of [{ alphaTest: 0.1 }, { transparent: true }, { alphaHash: true },
         { side: 0 }, { displacementMap: {} }, { depthWrite: false }, { wireframe: true },

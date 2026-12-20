@@ -37,10 +37,34 @@ function usableWall(item, source, scene) {
         && object.matrixWorld.equals(scene.matrixWorld);
 }
 
-function prepare(position, box, openings) {
+// The nearest passages are sorted again every few metres. A different
+// order, a rebuilt road mask or a distant opening does not change the
+// intact triangles here. Compare only the padded boxes touching this wall.
+function gapOrder(a, b) {
+    return a.minX - b.minX || a.maxX - b.maxX || a.minZ - b.minZ || a.maxZ - b.maxZ
+        || a.minY - b.minY || a.maxY - b.maxY;
+}
+
+function sameGaps(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i], y = b[i];
+        if (x.minX !== y.minX || x.maxX !== y.maxX || x.minY !== y.minY
+            || x.maxY !== y.maxY || x.minZ !== y.minZ || x.maxZ !== y.maxZ) return false;
+    }
+    return true;
+}
+
+function prepare(position, box, openings, previous) {
     const lo = box.min, hi = box.max;
     const gaps = openings.filter(gap =>
         intersectsOpening(gap, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z));
+    if (gaps.length > 1) gaps.sort(gapOrder);
+    if (previous?.version === position.version && previous.array === position.array
+        && sameGaps(gaps, previous.gaps)) {
+        previous.openings = openings;
+        return previous;
+    }
     return {
         version: position.version, array: position.array, openings, gaps,
         cursor: 0, triangles: [],
@@ -105,7 +129,7 @@ export function createWallOcclusion() {
             let state = prepared.get(position);
             if (state?.version !== position.version || state.array !== position.array || state.openings !== openings) {
                 if (!budget) continue;
-                state = prepare(position, box, openings);
+                state = prepare(position, box, openings, state);
                 prepared.set(position, state);
             }
             const { triangles, array, cursor } = state;
