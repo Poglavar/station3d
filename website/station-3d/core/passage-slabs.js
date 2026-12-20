@@ -11,7 +11,7 @@ export function createPassageSlabs() {
     };
 }
 
-function bounds(v, margin) {
+export function passageCutBounds(v, margin) {
     // Invert the shader's two dot products. Even slightly skewed axes must
     // enclose every point the exact fragment test could accept.
     const det = Math.abs(v.rightX * v.alongZ - v.rightZ * v.alongX);
@@ -28,7 +28,7 @@ function bounds(v, margin) {
 // Keep the arrays bound to all compiled shaders. Only a change to the set
 // of active passages incurs this work. The shader supports up to 31 bits.
 export function updatePassageSlabs({ masks, origin, scale }, volumes, margin) {
-    const boxes = volumes.map(v => bounds(v, margin));
+    const boxes = volumes.map(v => passageCutBounds(v, margin));
     masks.fill(0);
     origin.fill(0);
     scale.fill(0);

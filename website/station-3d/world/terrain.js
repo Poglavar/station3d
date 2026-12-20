@@ -124,6 +124,7 @@ import {
     formationMaskTaskNeedsRestart,
 } from '../core/ground-ownership-mask-task.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
+import { excavationBounds } from '../core/wall-openings.js';
 import { retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
 import { buildFormationTerrainCutoutQuerySteps } from '../core/formation-terrain-cutout-query.js';
 import { roadStructureMatchesAlignment, roadStructurePublicationKey } from '../core/road-replacement-publication.js';
@@ -499,6 +500,15 @@ const roadMaskUniforms = {
 //      plan footprint. Trackbed, rails, and retaining structures do not ask it.
 //
 let roadMaskTexture = null;
+const noExcavations = Object.freeze([]);
+const excavationsByTexture = new WeakMap();
+
+// An unpublished generation must never change which walls can block a
+// view. Binding the bounds to the actual texture also follows rollbacks.
+export function publishedBuildingExcavations() {
+    if (!roadMaskUniforms.uRoadFormationEnabled.value) return noExcavations;
+    return excavationsByTexture.get(roadMaskUniforms.uRoadFormationMask.value) ?? null;
+}
 let roadMaskRevision = '';
 let roadMaskModels = [];
 let roadMaskCenterX = Infinity;
@@ -1011,6 +1021,7 @@ function createRoadFormationMaskTask(models, revision, centerX, centerZ, {
     railFormation = reference?.railFormation,
     renderedRailSurface = reference?.renderedRailSurface || null,
 } = {}) {
+    const excavations = [];
     const inputs = captureFormationMaskInputs(models, {
         centerX,
         centerZ,
@@ -1196,7 +1207,9 @@ function createRoadFormationMaskTask(models, revision, centerX, centerZ, {
                 // boundaries agree exactly: everything standing over the excavated
                 // wedge goes, and nothing beyond where the ground was ever touched.
                 for (const region of profile.excavationRegions || []) {
-                    drawRing(region.ring, region.bounds, excavationFill, ownershipRings);
+                    if (drawRing(region.ring, region.bounds, excavationFill, ownershipRings)) {
+                        excavations.push(excavationBounds(region.ring, 2 * ROAD_MASK_HALF_SIZE_M / ROAD_MASK_SIZE_PX));
+                    }
                     yield;
                 }
             }
@@ -1317,6 +1330,7 @@ function createRoadFormationMaskTask(models, revision, centerX, centerZ, {
                     complete = true;
                     if ((Number(result.value) || 0) > 0) {
                         texture = new THREE.CanvasTexture(canvas);
+                        excavationsByTexture.set(texture, excavations);
                         texture.flipY = false;
                         texture.minFilter = THREE.LinearFilter;
                         texture.magFilter = THREE.LinearFilter;

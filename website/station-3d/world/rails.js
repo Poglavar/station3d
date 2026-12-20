@@ -3726,6 +3726,7 @@ function addBridgeFittings(target, cells, name, geometry, material, shadows) {
     for (const { key, entries } of cells.values()) {
         const mesh = new THREE.InstancedMesh(geometry, material, entries.length);
         mesh.name = name + ':' + key;
+        mesh.userData.staticWallOcclusionTarget = true;
         for (let i = 0; i < entries.length; i++) mesh.setMatrixAt(i, entries[i]);
         mesh.instanceMatrix.needsUpdate = true;
         mesh.castShadow = mesh.receiveShadow = shadows;
@@ -5362,6 +5363,7 @@ function build(
             matrix.compose(position, quaternion, scale);
             sleepers.setMatrixAt(index, matrix);
         });
+        sleepers.userData.staticWallOcclusionTarget = true;
         sleepers.instanceMatrix.setUsage(THREE.StaticDrawUsage);
         sleepers.instanceMatrix.needsUpdate = true;
         sleepers.computeBoundingSphere();

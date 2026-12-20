@@ -158,7 +158,9 @@ import {
     createRevisionGuardedContactAoTask,
 } from '../core/contact-ao-batch.js';
 import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
-import { applyGroundOwnership } from './terrain.js';
+import { applyGroundOwnership, publishedBuildingExcavations } from './terrain.js';
+import { passageBounds } from '../core/wall-openings.js';
+import { registerOccludingWall } from '../core/wall-occlusion.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
 import {
     buildFoundationSkirtPositionsCooperative,
@@ -793,6 +795,17 @@ const passageCentersHalfWidth = Array.from({ length: MAX_PASSAGE_VOLUMES }, () =
 const passageRightsHalfHeight = Array.from({ length: MAX_PASSAGE_VOLUMES }, () => new THREE.Vector4());
 const passageAlongsHalfDepth = Array.from({ length: MAX_PASSAGE_VOLUMES }, () => new THREE.Vector4());
 const activePassageVolumes = [];
+let wallPassages = [], previousExcavations = null, wallOpenings = null;
+
+function currentWallOpenings() {
+    const excavations = publishedBuildingExcavations();
+    if (!excavations || !wallPassages) return null;
+    if (previousExcavations !== excavations) {
+        previousExcavations = excavations;
+        wallOpenings = wallPassages.concat(excavations);
+    }
+    return wallOpenings;
+}
 const passageShaderState = { count: 0 };
 const passageSlabs = createPassageSlabs();
 const passageMaterials = new Set();
@@ -996,6 +1009,9 @@ function setPassageAwareMaterial(mesh, baseMaterial) {
     const relevant = meshNeedsPassageMaterial(mesh);
     mesh.userData.passageDiscardRelevant = relevant;
     mesh.material = relevant ? getPassageMaterialVariant(baseMaterial) : baseMaterial;
+    if (mesh.userData.overtureAggregate && baseMaterial.userData.opaqueBuildingWall) {
+        registerOccludingWall(mesh, currentWallOpenings);
+    }
 }
 
 // Groups outside buildingsGroup (e.g. the far-LOD building prisms) whose
@@ -1097,6 +1113,8 @@ function applyBuildingPassageVolumes(volumes) {
         );
     }
     updatePassageSlabs(passageSlabs, activePassageVolumes, PASSAGE_BOUNDS_MARGIN_M);
+    wallPassages = passageBounds(activePassageVolumes);
+    previousExcavations = null;
     syncPassageShaderUniforms();
     refreshBuildingPassageMaterials();
 }
@@ -7643,6 +7661,7 @@ function makeOvertureFamilyMaterial(base, familyKey, isWall) {
     const familyMaterial = base.clone();
     familyMaterial.color.set(0xffffff);
     familyMaterial.vertexColors = true;
+    if (isWall) familyMaterial.userData.opaqueBuildingWall = true;
     const previousCompile = familyMaterial.onBeforeCompile;
     familyMaterial.onBeforeCompile = (shader, renderer) => {
         if (previousCompile) previousCompile(shader, renderer);

@@ -12,6 +12,7 @@ import { useCoveredDepthSamples } from '../core/mesh-depth.js';
 import { prepareDepthCamera, supportsPreciseReverseDepth } from '../core/precision-depth.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { createCachedShadowMap } from '../core/cached-shadow-map.js';
+import { installWallOcclusion } from '../core/wall-occlusion.js';
 import { createProgramGroupedOpaqueSort, rendererProgramLookup } from '../core/opaque-sort.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { markSurfaceClaim } from '../core/surface-claim.js';
@@ -191,6 +192,7 @@ export let ringMesh;
 export let northArrowMesh;
 export let stationMarker;
 export let sun;              // DirectionalLight at a fixed east-south-high angle, matching r128 prod
+let removeWallOcclusion = null;
 let shadowCache = null;      // static/dynamic cached sun shadow map (core/cached-shadow-map.js)
 export let fill;             // DirectionalLight from opposite of sun — adds detail to shaded walls; no shadow
 export let ambient;          // AmbientLight, fixed intensity, matching r128 prod
@@ -735,8 +737,10 @@ export function initScene(container) {
     scene.add(sun.target);
     // Reuse the shadow map while the (grid-snapped) light and every caster are
     // unchanged; otherwise three renders it as usual.
+    removeWallOcclusion?.();
     shadowCache?.dispose();
     shadowCache = createCachedShadowMap({ renderer, scene, light: sun });
+    removeWallOcclusion = installWallOcclusion(renderer, scene, camera);
 
     // Fill light, opposite the sun's azimuth, same elevation. Lights walls
     // facing W/N (which the main sun leaves in shadow) so their protrusions,

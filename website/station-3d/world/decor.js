@@ -885,7 +885,9 @@ function createInstancedMesh(geometry, material, count) {
     const InstancedMesh = typeof window !== 'undefined' && window.__Station3DInstancedMesh
         ? window.__Station3DInstancedMesh
         : THREE.InstancedMesh;
-    return new InstancedMesh(geometry, material, count);
+    const mesh = new InstancedMesh(geometry, material, count);
+    mesh.userData.staticWallOcclusionTarget = true;
+    return mesh;
 }
 
 function getFootpathTexture() {

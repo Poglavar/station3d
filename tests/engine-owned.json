@@ -718,6 +718,7 @@
     "__tests__/viaduct-parapet.test.mjs",
     "__tests__/view-corridor-reach.test.mjs",
     "__tests__/view-priority.test.mjs",
+    "__tests__/wall-occlusion.test.mjs",
     "__tests__/walk-building-collision.test.mjs",
     "__tests__/walk-camera.test.mjs",
     "__tests__/walk-collision.test.mjs",
