@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createBoundsGrid } from '../core/bounds-grid.js';
+import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM } from '../core/frame-chunk-queue.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from '../core/math.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
 import { registerShared, unregisterShared } from '../core/dispose.js';
@@ -134,6 +135,7 @@ let roadTileSource = null;
 let buildingTileSource = null;
 let roadSubscription = null;
 let buildingSubscription = null;
+let passageDelivery = null;
 let roadSamplesByTile = new Map();
 let buildingSamplesByTile = new Map();
 // Vehicle collision is queried for every moving traffic car. Keep the exact
@@ -623,7 +625,7 @@ function buildingBaseSceneY(zMinM) {
     return Number.isFinite(baseY) ? baseY : 0;
 }
 
-function extractBuildingFootprint(feature) {
+function* buildingFootprintSteps(feature, due) {
     const geom = feature.geometry;
     const zMin = (feature.properties && feature.properties.z_min) || 0;
     if (!geom || geom.type !== 'MultiPolygon') return null;
@@ -636,6 +638,7 @@ function extractBuildingFootprint(feature) {
         // model parts can stop here without classifying any wall planes.
         let ground = 0;
         for (let i = 0; i < part.indices.length && ground < 3; i++) {
+            if ((i & 4095) === 4095 && due()) yield;
             if (part.local[part.indices[i] * 3 + 1] - zMin < 0.5) ground++;
         }
         if (ground < 3) return null;
@@ -647,10 +650,15 @@ function extractBuildingFootprint(feature) {
     // cut through them produce fragmented outer-perimeter graphs that the
     // loop walker can mis-thread; the hull is correct in all cases.
     const groundWallVerts = [];
+    // Shared corners occur many times on dense models. The hull and bounds
+    // need a coordinate only once, but eligibility counts every occurrence.
+    const seen = part && part.indices.length >= 2048 ? new Uint8Array(part.local.length / 3) : null;
+    let groundCount = 0;
     const polygons = part ? null : geom.coordinates;
     const count = part ? part.indices.length / 3 : polygons.length;
     const triangle = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     for (let face = 0; face < count; face++) {
+        if ((face & 127) === 127 && due()) yield;
         if (part) {
             // The footprint accumulator copies scalar extents immediately.
             for (let i = 0; i < 3; i++) {
@@ -669,12 +677,22 @@ function extractBuildingFootprint(feature) {
         for (let i = 1; i < verts.length - 1; i++) {
             faceAccum.push(v0, verts[i], verts[i + 1]);
         }
-        for (const v of verts) {
+        for (let i = 0; i < verts.length; i++) {
+            const v = verts[i];
             if (v[1] > maxY) maxY = v[1];
-            if (v[1] < 0.5) groundWallVerts.push({ x: v[0], z: v[2] });
+            if (v[1] < 0.5) {
+                groundCount++;
+                if (seen) {
+                    const index = part.indices[face * 3 + i];
+                    if (seen[index]) continue;
+                    seen[index] = 1;
+                }
+                groundWallVerts.push({ x: v[0], z: v[2] });
+            }
         }
     }
-    if (groundWallVerts.length < 3) return null;
+    if (groundCount < 3) return null;
+    if (due()) yield;
 
     // Robust bbox = AABB of all ground-level wall verts. This is the
     // building's true spatial extent regardless of how messy the wall
@@ -691,7 +709,9 @@ function extractBuildingFootprint(feature) {
     const trueSpanZ = bbMaxZ - bbMinZ;
 
     const faces = recoverFaces(faceAccum.faces());
+    if (due()) yield;
     const outerRing = extractOuterFootprintRing(faces);
+    if (due()) yield;
     let ring;
     let usedFallback = false;
     if (outerRing && Array.isArray(outerRing.verts) && outerRing.verts.length >= 3) {
@@ -737,14 +757,15 @@ function isBuildingRemovedByProposals(feature) {
     return !!carve && carve.verdict === 'razed';
 }
 
-function extractBuildingSamples(features, tileKey) {
-    const samples = [];
+function* buildingSampleSteps(features, tileKey, due) {
+    const samples = [], staged = new Set();
     for (let i = 0; i < (features || []).length; i++) {
         const feature = features[i];
         const baseId = feature.properties && feature.properties.object_id != null
             ? String(feature.properties.object_id)
             : `${tileKey}:building:${i}`;
-        if (loadedBuildingIds.has(baseId)) continue;
+        if (due()) yield;
+        if (loadedBuildingIds.has(baseId) || staged.has(baseId)) continue;
         if (isBuildingRemovedByProposals(feature)) {
             if (isPassageDebugBuilding(baseId)) {
                 console.log('[passage-debug] ' + baseId +
@@ -752,7 +773,7 @@ function extractBuildingSamples(features, tileKey) {
             }
             continue;
         }
-        const footprint = extractBuildingFootprint(feature);
+        const footprint = yield* buildingFootprintSteps(feature, due);
         if (!footprint || footprint.ring.length < 3) {
             if (isPassageDebugBuilding(baseId)) {
                 const ringLen = footprint && footprint.ring && footprint.ring.length;
@@ -761,8 +782,7 @@ function extractBuildingSamples(features, tileKey) {
             }
             continue;
         }
-        loadedBuildingIds.add(baseId);
-        recordTileId(tileBuildingIds, tileKey, baseId);
+        staged.add(baseId);
         if (isPassageDebugBuilding(baseId)) {
             const bb = footprint.bbox;
             console.log('[passage-debug] ' + baseId +
@@ -787,6 +807,77 @@ function extractBuildingSamples(features, tileKey) {
         });
     }
     return samples;
+}
+
+function createPassageDelivery() {
+    const queue = createFrameChunkQueue({
+        label: 'courtyard-footprints',
+        workClass: 'delivery',
+        frameBudgetMs: 1,
+        preferAnimationFrame: true,
+        pauseDuringMovement: false,
+        trackWorldReady: false,
+    });
+    const pending = new Map();
+    let sequence = 0;
+
+    function cancel(tileKey) {
+        const token = pending.get(tileKey);
+        pending.delete(tileKey);
+        if (token?.job) queue.cancel(token.job);
+    }
+
+    async function onFetch(features, tileKey) {
+        cancel(tileKey);
+        const token = {};
+        pending.set(tileKey, token);
+        try {
+            // Reserve the delivery before the carve verdict arrives. Eviction
+            // and re-entry can otherwise revive an old tile in this session.
+            await proposalsReady();
+            if (pending.get(tileKey) !== token) return;
+            let deadline;
+            const steps = buildingSampleSteps(features, tileKey, () => performance.now() >= deadline);
+            token.job = queue.enqueue([steps], () => {
+                deadline = performance.now() + 0.6;
+                const step = steps.next();
+                if (!step.done) return FRAME_CHUNK_REPEAT_ITEM;
+                const buildings = step.value;
+                // A claimant owns no ids or cuts until its complete tile can
+                // publish. Never let a half-built tile shadow another owner.
+                vehicleBuildingGridsByTile.set(tileKey, createBoundsGrid(buildings, { cellM: 20 }));
+                for (const { buildingId } of buildings) {
+                    loadedBuildingIds.add(buildingId);
+                    recordTileId(tileBuildingIds, tileKey, buildingId);
+                }
+                buildingSamplesByTile.set(tileKey, buildings);
+                pairBuildingsAgainstCustomTrackCuts(buildings);
+                pairBuildingsAgainstRoads(buildings);
+            }, {
+                // Keep the original first-accepted ordering across slices.
+                // Equal priorities would rotate after a repeated item.
+                priority: -sequence++,
+                describeItem: () => 'footprints',
+            });
+            await token.job.promise;
+        } finally {
+            if (pending.get(tileKey) === token) pending.delete(tileKey);
+        }
+    }
+
+    function onEvict(tileKey) {
+        cancel(tileKey);
+        removeTileCustomTrackPatches(tileKey);
+        removeTilePassages(tileKey);
+        removeTileSamples(tileKey, buildingSamplesByTile, tileBuildingIds, loadedBuildingIds);
+        vehicleBuildingGridsByTile.delete(tileKey);
+    }
+
+    function dispose() {
+        pending.clear();
+        queue.dispose();
+    }
+    return { onFetch, onEvict, dispose };
 }
 
 function buildPassageVolume(building, road) {
@@ -1663,31 +1754,8 @@ export const courtyardPassagesLayer = {
                 removeTileSamples(tileKey, roadSamplesByTile, tileRoadIds, loadedRoadIds);
             },
         });
-        const activeBuildingSource = buildingTileSource;
-        buildingSubscription = buildingTileSource.subscribe({
-            // The same hold buildings.js puts on every building tile: a tile
-            // can land before the proposals' carve verdicts do, and until they
-            // are known we cannot tell which of these buildings is still
-            // standing. Nothing re-evaluates a tile afterwards, so a passage
-            // cut through a demolished building would outlive it until the
-            // tile is evicted.
-            onFetch: (features, tileKey) => proposalsReady().then(() => {
-                if (buildingTileSource !== activeBuildingSource) return;  // session ended in flight
-                const buildings = extractBuildingSamples(features, tileKey);
-                buildingSamplesByTile.set(tileKey, buildings);
-                vehicleBuildingGridsByTile.set(tileKey, createBoundsGrid(buildings, {
-                    cellM: 20,
-                }));
-                pairBuildingsAgainstCustomTrackCuts(buildings);
-                pairBuildingsAgainstRoads(buildings);
-            }),
-            onEvict: (tileKey) => {
-                removeTileCustomTrackPatches(tileKey);
-                removeTilePassages(tileKey);
-                removeTileSamples(tileKey, buildingSamplesByTile, tileBuildingIds, loadedBuildingIds);
-                vehicleBuildingGridsByTile.delete(tileKey);
-            },
-        });
+        passageDelivery = createPassageDelivery();
+        buildingSubscription = buildingTileSource.subscribe(passageDelivery);
         roadTileSource.ensureAround(0, 0);
         buildingTileSource.ensureAround(0, 0);
     },
@@ -1710,6 +1778,8 @@ export const courtyardPassagesLayer = {
     endSession() {
         if (roadSubscription) roadSubscription();
         if (buildingSubscription) buildingSubscription();
+        passageDelivery?.dispose();
+        passageDelivery = null;
         roadSubscription = null;
         buildingSubscription = null;
         roadTileSource = null;

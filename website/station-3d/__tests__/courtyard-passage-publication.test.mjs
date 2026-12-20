@@ -5,6 +5,113 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { passageCutBand } from '../world/passage-geometry.js';
+import { makeFaceAccumulator, recoverFaces, extractOuterFootprintRing } from '../world/building-facade.js';
+import { createBoundsGrid } from '../core/bounds-grid.js';
+import { FRAME_CHUNK_REPEAT_ITEM } from '../core/frame-chunk-queue.js';
+
+function deliveryFixture(proposalsReady = () => Promise.resolve()) {
+    const source = readFileSync(new URL('../world/courtyard-passages.js', import.meta.url), 'utf8');
+    const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from) + 1));
+    const outputs = [], jobs = new Set();
+    const queue = {
+        enqueue(items, advance, options) {
+            const { promise, resolve } = Promise.withResolvers();
+            const job = { advance, priority: options.priority, promise, resolve };
+            jobs.add(job);
+            return job;
+        },
+        cancel(job) { jobs.delete(job); job.resolve(); },
+        dispose() { for (const job of jobs) queue.cancel(job); },
+    };
+    let ms = 0;
+    const sandbox = {
+        createFrameChunkQueue: () => queue, FRAME_CHUNK_REPEAT_ITEM, createBoundsGrid,
+        proposalsReady, isFeatureDemolishedByProposalTrack: f => f.removed, getLegacyBuildingCarve: () => null,
+        loadedBuildingIds: new Set(), tileBuildingIds: new Map(), vehicleBuildingGridsByTile: new Map(),
+        buildingSamplesByTile: new Map(), isPassageDebugBuilding: () => false,
+        supportsGeneratedCourtyardPassages: f => !f.authored, indexedMesh: g => g.part,
+        anchorLat: 0, DEG_TO_RAD: 1, EARTH_RADIUS_M: 1, performance: { now: () => (ms += 0.4) },
+        getTerrainReference: () => ({ absoluteToSceneY: z => z - 10 }),
+        makeFaceAccumulator, recoverFaces, extractOuterFootprintRing,
+        pairBuildingsAgainstCustomTrackCuts: () => {}, pairBuildingsAgainstRoads: bs => outputs.push(bs),
+        removeTileCustomTrackPatches: () => {}, removeTilePassages: () => {},
+    };
+    runInNewContext(
+        part('function recordTileId', 'function extractRoadSamples')
+        + part('function convexHullXZ', 'function buildPassageVolume')
+        + part('function removeTileSamples', 'function clearAllPassages'), sandbox,
+    );
+    function advance() {
+        const [job] = [...jobs].sort((a, b) => b.priority - a.priority);
+        if (job.advance() !== FRAME_CHUNK_REPEAT_ITEM) queue.cancel(job);
+    }
+    function drain() {
+        for (let i = 0; jobs.size && i < 100; i++) advance();
+        assert.equal(jobs.size, 0, 'every admitted delivery must finish');
+    }
+    return { delivery: sandbox.createPassageDelivery(), sandbox, outputs, jobs, advance, drain };
+}
+
+function model(id, copies = 1) {
+    const local = [0, 12, 0, 0, 12, 4, 3, 12, 4, 3, 12, 0, 0, 21, 0];
+    const indices = Array(copies).fill([0, 1, 2, 0, 2, 3, 0, 1, 4]).flat();
+    return {
+        properties: { object_id: id, z_min: 12 }, authored: true,
+        geometry: { type: 'MultiPolygon', part: { local, indices } },
+    };
+}
+
+test('detached footprint work keeps first ownership and publishes vehicle support in one step', async () => {
+    const { delivery, sandbox, jobs, advance, drain, outputs } = deliveryFixture();
+    const first = delivery.onFetch([model(7), model(9, 500), model(9), { ...model(10), removed: true }], 'first');
+    const second = delivery.onFetch([model(9), model(8)], 'second');
+    await new Promise(setImmediate);
+    assert.equal(jobs.size, 2);
+    for (let i = 0; i < 5; i++) advance();
+    assert.equal(sandbox.loadedBuildingIds.size, 0);
+    assert.equal(sandbox.vehicleBuildingGridsByTile.size, 0);
+    assert.equal(outputs.length, 0);
+    drain();
+    await Promise.all([first, second]);
+    assert.deepEqual(outputs.map(bs => Array.from(bs, b => b.buildingId)), [['7', '9'], ['8']]);
+    const [small, large] = outputs[0];
+    assert.deepEqual(large.ring, small.ring);
+    assert.equal(large.baseSceneY, 2);
+    assert.equal(large.topY, 9);
+    assert.equal(large.supportsGeneratedPassages, false);
+    assert.ok(sandbox.vehicleBuildingGridsByTile.get('first').candidatesInBox(0, 0, 3, 4).includes(large));
+    delivery.onEvict('first');
+    assert.deepEqual([...sandbox.loadedBuildingIds], ['8']);
+    delivery.dispose();
+});
+
+test('eviction cancels both a pending carve verdict and an in-progress footprint for a reused tile key', async () => {
+    const gate = Promise.withResolvers();
+    const { delivery, sandbox, jobs, advance, drain, outputs } = deliveryFixture(() => gate.promise);
+    const old = delivery.onFetch([model(5)], 'a');
+    delivery.onEvict('a');
+    const replacement = delivery.onFetch([model(7), model(8, 500)], 'a');
+    gate.resolve();
+    await old;
+    assert.equal(jobs.size, 1);
+    for (let i = 0; i < 5; i++) advance();
+    delivery.onEvict('a');
+    await replacement;
+    assert.equal(jobs.size, 0);
+    assert.equal(sandbox.loadedBuildingIds.size, 0);
+    const fresh = delivery.onFetch([model(7)], 'a');
+    await new Promise(setImmediate);
+    drain();
+    await fresh;
+    assert.deepEqual(outputs.map(bs => Array.from(bs, b => b.buildingId)), [['7']]);
+    const last = delivery.onFetch([model(9, 500)], 'b');
+    await new Promise(setImmediate);
+    advance();
+    delivery.dispose();
+    await last;
+    assert.equal(jobs.size, 0);
+    assert.equal(outputs.length, 1);
+});
 
 function fixture() {
     const source = readFileSync(new URL('../world/courtyard-passages.js', import.meta.url), 'utf8');
