@@ -314,6 +314,7 @@ function appendGeometryRange(builder, geometry, matrixWorld, {
     vertexStart = 0,
     vertexCount = geometry.getAttribute('position')?.count || 0,
     indexStart = 0,
+    expandIndices = false,
     indexCount = geometry.getIndex()?.count || vertexCount,
     instanceColor = null,
     entity = null,
@@ -327,9 +328,10 @@ function appendGeometryRange(builder, geometry, matrixWorld, {
     const usesColors = !!colorAttribute || color.r !== 1 || color.g !== 1 || color.b !== 1;
     if (colorAttribute?.itemSize === 4) builder.multiplyBlend = true;
     const baseVertex = builder.positions.length / 3;
+    const indices = geometry.getIndex();
     _normalMatrix.getNormalMatrix(matrixWorld);
     for (let localIndex = 0; localIndex < vertexCount; localIndex++) {
-        const sourceIndex = vertexStart + localIndex;
+        const sourceIndex = expandIndices ? indices.getX(indexStart + localIndex) : vertexStart + localIndex;
         _position.set(
             positionAttribute.getX(sourceIndex),
             positionAttribute.getY(sourceIndex),
@@ -358,9 +360,8 @@ function appendGeometryRange(builder, geometry, matrixWorld, {
         );
         builder.colors.push(...attributeColor(colorAttribute, sourceIndex, color));
     }
-    const indices = geometry.getIndex();
     const rangeStart = builder.indices.length;
-    if (indices) {
+    if (indices && !expandIndices) {
         for (let index = 0; index < indexCount; index++) {
             const sourceIndex = Number(indices.getX(indexStart + index));
             builder.indices.push(baseVertex + sourceIndex - vertexStart);
@@ -383,7 +384,8 @@ function materialAt(object, index = 0) {
     return Array.isArray(object.material) ? object.material[index] : object.material;
 }
 
-// Stated batches have one finish per triangle and no shared vertices. Keep
+// Stated batches have one finish per triangle. Expand indexed runs into
+// packet order, even if a run starts midway through a vertex list. Keep
 // tints as ordinary vertex colours, splitting only at optical differences
 // that the campaign packet stores on its material. Retain ownership across
 // runs, including adjacent owners with the very same finish.
@@ -392,15 +394,17 @@ function statedMeshBuilders(object, layerId, finish) {
     const ranges = object.userData.ownerRanges || [];
     const variants = new Map(), tint = new THREE.Color();
     const { start, count } = geometry.drawRange;
-    const end = Math.min(start + count, finish.count);
+    const index = geometry.getIndex();
+    const corner = i => index ? index.getX(i) : i;
+    const end = Math.min(start + count, index?.count ?? finish.count);
     let owner = 0;
     for (let i = start; i + 3 <= end;) {
         while (owner < ranges.length && ranges[owner].start + ranges[owner].count <= i) owner++;
         const range = ranges[owner];
         const limit = range ? Math.min(end, range.start + range.count) : end;
-        const rgb = finish.getX(i), optics = finish.getY(i);
+        const first = corner(i), rgb = finish.getX(first), optics = finish.getY(first);
         let next = i + 3;
-        while (next + 3 <= limit && finish.getX(next) === rgb && finish.getY(next) === optics) next += 3;
+        while (next + 3 <= limit && finish.getX(corner(next)) === rgb && finish.getY(corner(next)) === optics) next += 3;
         let builder = variants.get(optics);
         if (!builder) {
             builder = createPrimitiveBuilder({ material, layerId, object });
@@ -409,6 +413,7 @@ function statedMeshBuilders(object, layerId, finish) {
         }
         appendGeometryRange(builder, geometry, object.matrixWorld, {
             vertexStart: i, vertexCount: next - i, indexCount: next - i,
+            indexStart: i, expandIndices: !!index,
             instanceColor: tint.setHex(rgb),
             entity: range?.entity?.key ?? range?.ownerObjectId ?? entityId(object),
         });
@@ -420,7 +425,7 @@ function statedMeshBuilders(object, layerId, finish) {
 function regularMeshBuilders(object, layerId) {
     const geometry = object.geometry;
     const finish = geometry.getAttribute('statedFinish');
-    if (finish && object.material?.userData?.landmarkSurface && !geometry.getIndex() && !geometry.groups.length) {
+    if (finish && object.material?.userData?.landmarkSurface && !geometry.groups.length) {
         return statedMeshBuilders(object, layerId, finish);
     }
     const indexCount = geometry.getIndex()?.count || geometry.getAttribute('position')?.count || 0;

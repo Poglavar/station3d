@@ -245,6 +245,44 @@ test('inline and indexed triangle depth runs leave the physical model intact', a
     }
 });
 
+test('flat model faces reuse packet vertices only across identical render normals', async () => {
+    const feature = model();
+    const [front, side] = feature.geometry.coordinates;
+    // Leave repeated points with distinct normals and coplanar runs.
+    feature.geometry.coordinates = Array.from({ length: 2050 }, (_, i) => i % 16 < 8 ? front : side);
+    const { packets, tile } = await bake(feature);
+    const indexed = (await source(packets).request(tile)).features[0].geometry;
+    const build = (geometry, extra = {}) => {
+        const steps = statedBuildingSteps(geometry, {
+            zMin: 2, anchorLat, anchorLon, liftY: 1, finish: [0x123456, 999],
+            walkable: true, compactNormals: true, ...extra,
+        });
+        let result;
+        const phases = new Set();
+        while (!(result = steps.next()).done) phases.add(result.value);
+        return { phases, ...result.value };
+    };
+    const plain = build(feature.geometry);
+    const packed = build(indexed);
+    assert.ok(packed.drawIndex instanceof Uint16Array);
+    assert.ok(packed.phases.has('landmark-reuse'));
+    assert.ok(packed.phases.has('landmark-compact'));
+    assert.equal(packed.drawIndex.length, plain.position.length / 3);
+    assert.ok(packed.position.length < plain.position.length / 2);
+    for (const [name, size] of [['position', 3], ['normal', 3], ['statedFinish', 2]]) {
+        const expanded = new plain[name].constructor(plain[name].length);
+        packed.drawIndex.forEach((v, i) => {
+            expanded.set(packed[name].subarray(v * size, (v + 1) * size), i * size);
+        });
+        assert.deepEqual(expanded, plain[name], name);
+    }
+    assert.deepEqual(packed.index, plain.index);
+    assert.equal(packed.cell, plain.cell);
+    assert.equal(build(indexed, { texture: { scale: 2 } }).drawIndex, undefined);
+    assert.equal(build(indexed, { depthLiftMm: [[0, 1, 2]] }).drawIndex, undefined);
+    assert.equal(build(indexed, { anchorLat: anchorLat + 0.0001 }).drawIndex, undefined);
+});
+
 test('large inline and indexed landmarks yield throughout and preserve render and walk buffers', async () => {
     const feature = model();
     const faces = feature.geometry.coordinates;

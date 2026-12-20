@@ -7898,7 +7898,7 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
             overtureMaterialIds.set(bucketMaterial, materialId);
         }
         const fingerprint = `${uv ? 'u' : ''}${normal ? 'n' : ''}`
-            + `${attributes.color ? 'k' : ''}${depthLift ? 'd' : ''}${geometry.index ? 'i' : ''}`
+            + `${attributes.color ? 'k' : ''}${depthLift ? 'd' : ''}${geometry.index && !finish ? 'i' : ''}`
             + (finish ? `f${mesh.userData.statedCell}` : '');
         const bucketKey = `ov#${materialId}@${Number(mesh.renderOrder) || 0}`
             + `${mesh.castShadow ? 'c' : ''}${mesh.receiveShadow ? 'r' : ''}`
@@ -9108,6 +9108,7 @@ function createStatedBuildingTask(feature, tileKey) {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
         if (part.colors) geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+        if (part.drawIndex) geo.setIndex(new THREE.BufferAttribute(part.drawIndex, 1));
         if (part.statedFinish) geo.setAttribute('statedFinish', new THREE.BufferAttribute(part.statedFinish, 2));
         geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3, part.normal instanceof Int16Array));
         if (part.uv) geo.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));

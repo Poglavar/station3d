@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from './math.js';
 import { localizeGdiFaceCooperative } from './gdi-face-localization.js';
-import { meshPositionSteps } from './indexed-building-mesh.js';
+import { indexedMesh, meshPositionSteps } from './indexed-building-mesh.js';
 import { boxProjectedUvs } from './brick-texture.js';
 import { landmarkWalkIndexSteps } from './landmark-walk-surfaces.js';
 import { depthLiftSteps } from './mesh-depth.js';
@@ -28,6 +28,49 @@ function* statedPositions(geometry, zMin, aLat, aLon) {
         if (++faces % TRIANGLES_PER_STEP === 0) yield 'landmark-project';
     }
     return positions;
+}
+
+// The packet already identifies equal positions. Remember the most recent
+// normal at each source point, so coplanar faces can reuse a vertex without
+// rounding coordinates or smoothing an edge. A miss just stores another
+// vertex. Each part has one flat finish and no UV or depth seams here.
+function* compactStatedFaces(part, position, normal, statedFinish) {
+    const source = part.indices;
+    const count = source.length;
+    const last = new Uint32Array(part.local.length / 3);
+    const Index = count <= 65535 ? Uint16Array : Uint32Array;
+    const drawIndex = new Index(count);
+    let unique = 0;
+    for (let i = 0; i < count; i++) {
+        if (i && i % 1536 === 0) yield 'landmark-reuse';
+        const id = source[i], previous = last[id] - 1;
+        const from = previous * 3, at = i * 3;
+        if (previous >= 0 && normal[from] === normal[at]
+            && normal[from + 1] === normal[at + 1] && normal[from + 2] === normal[at + 2]) {
+            drawIndex[i] = drawIndex[previous];
+        } else {
+            last[id] = i + 1;
+            drawIndex[i] = unique++;
+        }
+    }
+    // Even in a large aggregate, the removed vertices (26 bytes each)
+    // must pay for a 32-bit index per corner.
+    if ((count - unique) * 26 <= count * 4) return null;
+    const points = new Float32Array(unique * 3);
+    const normals = new Int16Array(unique * 3);
+    const finishes = new Float32Array(unique * 2);
+    for (let i = 0, next = 0; i < count; i++) {
+        if (i && i % 1536 === 0) yield 'landmark-compact';
+        if (drawIndex[i] !== next) continue;
+        for (let k = 0; k < 3; k++) {
+            points[next * 3 + k] = position[i * 3 + k];
+            normals[next * 3 + k] = normal[i * 3 + k];
+        }
+        finishes[next * 2] = statedFinish[0];
+        finishes[next * 2 + 1] = statedFinish[1];
+        next++;
+    }
+    return { position: points, normal: normals, statedFinish: finishes, drawIndex };
 }
 
 export function* statedBuildingSteps(geometry, {
@@ -95,5 +138,11 @@ export function* statedBuildingSteps(geometry, {
     const cellM = 32;
     const cell = finish ? Math.floor((minX + maxX) * 0.5 / cellM) + '_'
         + Math.floor((minZ + maxZ) * 0.5 / cellM) : null;
+    // Walking and contact tests above always see the original triangle list.
+    const source = compactNormals && statedFinish && !uv && !depthLift && indexedMesh(geometry);
+    if (source && source.anchorLat === anchorLat && source.anchorLon === anchorLon && source.indices.length >= 96) {
+        const compact = yield* compactStatedFaces(source, position, normal, statedFinish);
+        if (compact) return { ...compact, colors, uv, index, depthLift, cell };
+    }
     return { position, colors, normal, uv, index, depthLift, statedFinish, cell };
 }

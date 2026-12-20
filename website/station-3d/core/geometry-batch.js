@@ -163,7 +163,8 @@ export function createGeometryBatcher() {
             if (owners.length === 0 || vertexTotal === 0) return null;
             if (!indexed) indexTotal = 0;
 
-            const bytes = attributeBytes(schema, vertexTotal) + indexTotal * Uint32Array.BYTES_PER_ELEMENT;
+            const Index = shareSourceStorage && vertexTotal <= 65535 ? Uint16Array : Uint32Array;
+            const bytes = attributeBytes(schema, vertexTotal) + indexTotal * Index.BYTES_PER_ELEMENT;
             // Admission precedes the FIRST output allocation, not merely the
             // later Three.js wrapper. A denied reservation yields a new turn,
             // even for callers otherwise draining with an infinite CPU budget.
@@ -175,7 +176,7 @@ export function createGeometryBatcher() {
                 attributes[name] = new Storage(vertexTotal * ATTRIBUTE_ITEM_SIZES[name]);
                 yield { phase: 'allocate' };
             }
-            const index = indexed ? new Uint32Array(indexTotal) : null;
+            const index = indexed ? new Index(indexTotal) : null;
             if (index) yield { phase: 'allocate' };
 
             const bounds = includeBounds ? {
@@ -190,7 +191,9 @@ export function createGeometryBatcher() {
             // Opt-in for private immutable parts. Stage views as we copy, but
             // keep the old source arrays until the current mesh is published.
             // Bound the number of pointer swaps in that synchronous commit.
-            const views = shareSourceStorage && !indexed ? [] : null;
+            // Only attributes are shareable. A part keeps its own local
+            // indices so later assemblies can rebase them independently.
+            const views = shareSourceStorage ? [] : null;
             const surfaceAuditRanges = [];
             const hasSurfaceAuditClaims = owners.some(owner => owner.parts.some(part =>
                 Object.prototype.hasOwnProperty.call(part, 'surfaceClaim')));
@@ -611,7 +614,7 @@ export function createGeometryBatcher() {
         // One merged geometry for the bucket, or null when it is empty.
         //   attributes: name -> Float32Array, or Int16Array for signed
         //               normalized normals (concatenated in owner order)
-        //   index: Uint32Array | null          (rebased)
+        //   index: Uint32Array | Uint16Array | null (rebased)
         //   ranges: [{ownerKey, entity, start, count}] — units are INDEX entries
         //           for indexed buckets, VERTICES otherwise; contiguous, sorted
         //           by start, covering the whole buffer.

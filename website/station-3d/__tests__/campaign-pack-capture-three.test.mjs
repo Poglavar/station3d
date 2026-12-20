@@ -33,7 +33,7 @@ function triangleGeometry(y = 0) {
     return geometry;
 }
 
-test('a live model batch exports the original tints, optics and contiguous owner ranges', async () => {
+async function checkModelBatch(indexed) {
     const scene = new THREE.Scene();
     const buildings = markInspectionLayer(new THREE.Group(), { id: 'buildings' });
     const material = new THREE.MeshStandardMaterial({ metalness: 1, roughness: 1 });
@@ -42,11 +42,12 @@ test('a live model batch exports the original tints, optics and contiguous owner
     const paint = packStatedFinish(0x9b4832, 0.125, 0.8);
     const zinc = packStatedFinish(0x6699aa, 0.73, 0.24);
     const white = packStatedFinish(0xffffff, 0.125, 0.8);
-    const finishes = [paint, paint, zinc, white];
+    const finishes = indexed ? [zinc, white, paint] : [paint, paint, zinc, white];
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(
         finishes.flatMap((_, y) => [0, y, 0, 0, y, 1, 1, y, 0]), 3));
     geometry.setAttribute('statedFinish', new THREE.Float32BufferAttribute(
         finishes.flatMap(f => [...f, ...f, ...f]), 2));
+    if (indexed) geometry.setIndex([6, 7, 8, 8, 7, 6, 0, 1, 2, 3, 4, 5]);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.userData.ownerRanges = [
         { start: 0, count: 3, ownerObjectId: 'one' },
@@ -82,7 +83,15 @@ test('a live model batch exports the original tints, optics and contiguous owner
     }
     assert.equal(material.roughness, 1);
     assert.equal(material.metalness, 1);
-});
+    if (indexed) {
+        assert.equal(walls.positions[1], 2);
+        assert.equal(walls.positions[9], 1);
+        assert.equal(roof.positions[1], 0);
+    }
+}
+
+test('a live model batch exports the original tints, optics and contiguous owner ranges', () => checkModelBatch(false));
+test('indexed model export preserves shared vertices and owner order in triangle space', () => checkModelBatch(true));
 
 test('campaign capture emits only stable layers in one fixed anchor frame', async () => {
     const scene = new THREE.Scene();

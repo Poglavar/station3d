@@ -462,8 +462,18 @@ test('only committed immutable parts share merged storage, through replacement a
     assert.equal(next.adoptSourceViews(), true);
     assert.notEqual(c.attributes.position.buffer, live.attributes.position.buffer);
     assert.equal(b.assemble('static').adoptSourceViews, undefined);
-    add('indexed', { ...part(6), index: Uint32Array.of(0, 2, 1) });
-    assert.equal(stage().result().adoptSourceViews, undefined);
+    const indexed = { ...part(6), index: Uint16Array.of(0, 2, 1) };
+    add('indexed', indexed);
+    const mixed = stage().result();
+    assert.deepEqual(mixed.index, Uint16Array.of(0, 1, 2, 3, 5, 4));
+    assert.equal(mixed.adoptSourceViews(), true);
+    assert.equal(indexed.attributes.position.buffer, mixed.attributes.position.buffer);
+    // Hiding the second exterior collapses its draw but must not mutate
+    // either the local source indices or the next publication.
+    mixed.index.fill(3, 3);
+    b.removeOwner('static', 'c');
+    assert.deepEqual(stage().result().index, Uint16Array.of(0, 2, 1));
+    assert.deepEqual(indexed.index, Uint16Array.of(0, 2, 1));
 });
 
 test('cooperative assembly is byte-identical and spans bounded copy stages', () => {
