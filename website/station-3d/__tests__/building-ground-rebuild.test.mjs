@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import { createProposalTerrainBacklog } from '../core/proposal-terrain.js';
 import { isLivePlanTile, isProposalBuildingTileKey } from '../core/proposal-building-features.js';
 import * as THREE from 'three';
+import { createCooperativeBuildTask } from '../core/cooperative-build-task.js';
+import { statedBuildingSteps } from '../core/stated-building.js';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
 import { buildLandmarkWalkIndex, landmarkSupportY, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
@@ -549,4 +551,92 @@ test('initial ground gates construction once, while later publications use retai
     assert.equal(builds, 1);
     published = 0; advanceFrame();
     assert.equal(context.initialBuildingGroundCoordinator, null, 'the startup gate never rearms during play');
+});
+
+test('only visible or support work past the wait threshold requests time alongside ground', () => {
+    const start = source.indexOf('const VISIBLE_BUILDING_WAIT_MS');
+    const end = source.indexOf('function buildingActivityDetails(', start);
+    const context = {};
+    vm.runInNewContext(source.slice(start, end), context);
+    const wantsTime = context.hasAgedVisibleBuildingWork;
+    const item = (tier, done = false, pending = false) => ({
+        enqueuedAtMs: 120, isDone: () => done, dependencyPending: () => pending,
+        viewPriority: () => ({ tier }),
+    });
+    const job = { index: 1, items: [item('visible'), item('hidden'), item('peripheral'),
+        item('support', true), item('visible', false, true)] };
+    assert.equal(wantsTime(job, 1000), false);
+    for (const tier of ['visible', 'support']) {
+        job.items[1] = item(tier);
+        assert.equal(wantsTime(job, 619), false);
+        assert.equal(wantsTime(job, 620), true);
+    }
+});
+
+test('initial stated parts stage once and keep scene, picking and support atomic across eviction', () => {
+    const reservations = new Map(), loaded = new Set(), events = [];
+    const group = new THREE.Group();
+    const context = vm.createContext({
+        THREE, createCooperativeBuildTask, statedBuildingSteps,
+        initialBuildingGroundCoordinator: {}, initialNearTileKeys: new Set(['0_0', '0_1']),
+        buildingVisibilityBounds: () => null, buildingNowMs: () => 0,
+        classifyBuildingWorkItem: item => ({ score: item.feature.properties.score || 0 }),
+        withTileBuildingSource: (_source, fn) => fn(), buildingFeatureNeedsTerrainEvidence: () => false,
+        anchorLat: 0, anchorLon: 0, terrainReference: { absoluteToSceneY: y => y - 10 },
+        reservedBuildingIds: reservations, loadedBuildingIds: loaded, buildingsGroup: group,
+        statedMaterialFamily: () => ({ color: new THREE.Color(), material: new THREE.MeshBasicMaterial() }),
+        statedTextureConfig: () => null, statedMaterialsDrawn: 0, noteBuildingBuildPhase() {},
+        isBlockedBuildingObjectId: () => false, isFeatureMaskedByProposalBuildings: () => false,
+        setPassageAwareMaterial() {}, tagNewChildren() {}, captureBuildingMeshesForBatching() {},
+        registerLandmarkWalkSurfaces: () => events.push('support'),
+        recordTileBuilding: tile => events.push(tile), registerBuildingEntityTree: () => events.push('entity'),
+    });
+    for (const [from, to] of [
+        ['function createStatedBuildingTask(', 'function registerLandmarkWalkSurfaces('],
+        ['function createBuildingFeatureWorkItem(', 'function describeBuildingFeatureWorkItem('],
+        ['const DEPENDENCY_PENDING_PRIORITY_PENALTY', 'function buildingVisibilityBounds('],
+    ]) vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from))), context);
+    const geometry = { type: 'MultiPolygon', coordinates: [
+        [[[0, 0, 12], [0.0001, 0, 12], [0, 0.0001, 12], [0, 0, 12]]],
+    ] };
+    const make = (key, props) => context.createBuildingFeatureWorkItem({
+        properties: { id: 1, material: {}, z_min: 12, ...props }, geometry,
+    }, key, {}, 'gdi');
+    const owner = make('0_0'), duplicate = make('0_1');
+    const rank = context.buildingWorkItemPriority;
+    for (const blocked of [make('1_1'), make('0_0', { __proposalBuilding: true }),
+        make('0_0', { __proposalTrackDemolished: true }), make('0_0', { material: null, score: 4e12 })]) {
+        assert.ok(rank(owner) > rank(blocked));
+        assert.equal(blocked.step(), 'defer');
+        assert.equal(reservations.size, 0);
+    }
+    function advance(item) {
+        for (let i = 0; i < 50; i++) {
+            const result = item.step();
+            if (result !== 'repeat') return result;
+        }
+        assert.fail('staging never yielded');
+    }
+    assert.equal(advance(owner), 'defer');
+    assert.equal(reservations.size, 1);
+    assert.ok(rank(duplicate) > rank(owner));
+    assert.equal(duplicate.step(), 'defer');
+    assert.equal(duplicate.lastPhase(), 'reservation-wait');
+    assert.equal(owner.step(), 'defer', 'an extra probe must not publish the staged part');
+    assert.equal(loaded.size + group.children.length + events.length, 0);
+    const survivingOwner = make('0_1', { id: 2 });
+    assert.equal(advance(survivingOwner), 'defer');
+    owner.cancel('evicted');
+    assert.equal(reservations.size, 1);
+    context.initialBuildingGroundCoordinator = null;
+    assert.ok(rank(survivingOwner) > rank(duplicate), 'staged owners resume before waiting siblings');
+    assert.equal(advance(survivingOwner), 'done');
+    assert.equal(reservations.size, 0);
+    assert.equal(advance(duplicate), 'done');
+    assert.equal(duplicate.step(), 'done');
+    assert.equal(group.children.length, 2);
+    assert.equal(group.children[0].position.y, 2);
+    assert.equal(loaded.size, 2);
+    assert.equal(reservations.size, 0);
+    assert.deepEqual(events, ['support', '0_1', 'entity', 'support', '0_1', 'entity']);
 });

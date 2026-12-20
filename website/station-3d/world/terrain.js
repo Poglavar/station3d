@@ -1685,7 +1685,7 @@ function* createTerrainTileRootSteps(
     tileZ,
     surfaceSignature,
     publicationGeneration,
-    { exactFormationCutouts = false } = {},
+    { exactFormationCutouts = false, batchValidation = false } = {},
 ) {
     const material = exactFormationCutouts ? terrainExactFormationMaterial : terrainMaterial;
     if (!material) throw new Error('Terrain receiver material is unavailable');
@@ -1710,7 +1710,17 @@ function* createTerrainTileRootSteps(
     let prewarm = null;
     try {
         if (packet.primitives.length !== 1) throw new Error('Terrain packet must contain exactly one primitive');
-        while (!task.step(1)) yield { phase: 'packet-validation' };
+        // Bootstrap limits uploads to one visit per frame. A dense packet
+        // can spend dozens of visits just checking typed arrays. Group those
+        // checks only. The coordinated ground path already owns a deadline.
+        let deadline = batchValidation ? performance.now() + 1 : 0;
+        let checks = 0;
+        while (!task.step(1)) {
+            if (batchValidation && ++checks < 64 && performance.now() < deadline) continue;
+            yield { phase: 'packet-validation' };
+            if (batchValidation) deadline = performance.now() + 1;
+            checks = 0;
+        }
         root = task.result();
         root.userData.terrainSurfaceSignature = surfaceSignature;
         root.userData.terrainPublicationGeneration = publicationGeneration;
@@ -2402,6 +2412,7 @@ function pumpTerrainTileBuilds() {
                         tileZ,
                         surfaceSignature,
                         publicationGeneration,
+                        { batchValidation: true },
                     ),
                     {
                         signal: build.uploadController.signal,
@@ -2498,14 +2509,14 @@ function pumpTerrainTileBuilds() {
 function prioritizePendingTerrainBuilds(
     focusX,
     focusZ,
-    { supportX = focusX, supportZ = focusZ, force = false } = {},
+    { supportX = focusX, supportZ = focusZ, force = false, startup = false } = {},
 ) {
     const safeX = finiteOrNull(focusX) ?? 0;
     const safeZ = finiteOrNull(focusZ) ?? 0;
     const safeSupportX = finiteOrNull(supportX) ?? safeX;
     const safeSupportZ = finiteOrNull(supportZ) ?? safeZ;
     const signature = `${Math.round(safeX / 25)}:${Math.round(safeZ / 25)}`
-        + `:${Math.floor(safeSupportX / TILE_M)}:${Math.floor(safeSupportZ / TILE_M)}`;
+        + `:${Math.floor(safeSupportX / TILE_M)}:${Math.floor(safeSupportZ / TILE_M)}:${startup}`;
     if (!force && signature === terrainBuildPrioritySignature) return;
     terrainBuildPriorityX = safeX;
     terrainBuildPriorityZ = safeZ;
@@ -2513,6 +2524,13 @@ function prioritizePendingTerrainBuilds(
     terrainBuildSupportZ = safeSupportZ;
     terrainBuildPrioritySignature = signature;
     pendingTileBuilds.sort((left, right) => {
+        // The startup waiter needs the entire square. Distance alone puts
+        // four outside neighbours ahead of its last corner at the origin.
+        if (startup) {
+            const leftRequired = left.ring <= TERRAIN_STARTUP_SUPPORT_RING;
+            const rightRequired = right.ring <= TERRAIN_STARTUP_SUPPORT_RING;
+            if (leftRequired !== rightRequired) return leftRequired ? -1 : 1;
+        }
         // Preserve the tile actually carrying the chassis, then point every
         // remaining build slot down the velocity corridor. The old ring-first
         // order built behind and beside a fast car before the next forward tile.
@@ -2555,9 +2573,7 @@ function prioritizePendingTerrainBuilds(
 function ensureAround(
     localX,
     localZ,
-    _buildBudgetMs = 0,
-    priorityFocus = null,
-    surfacePreload = null,
+    { startup = false, priorityFocus = null, surfacePreload = null } = {},
 ) {
     if (!reference || !terrainGroup) return;
     const centerX = Math.floor(localX / TILE_M);
@@ -2634,7 +2650,7 @@ function ensureAround(
     prioritizePendingTerrainBuilds(
         finiteOrNull(priorityFocus?.x) ?? localX,
         finiteOrNull(priorityFocus?.z) ?? localZ,
-        { supportX: localX, supportZ: localZ, force: moved },
+        { supportX: localX, supportZ: localZ, force: moved, startup },
     );
     pumpTerrainTileBuilds();
 }
@@ -3572,7 +3588,7 @@ export const terrainLayer = {
                 order: 10,
             });
             scene.add(terrainGroup);
-            ensureAround(0, 0, Infinity);
+            ensureAround(0, 0, { startup: true });
             await waitForTerrainSupportRing(0, 0, signal);
             if (token !== generation || signal?.aborted) return;
             regionalStyleCenterX = 0;
@@ -3671,13 +3687,10 @@ export const terrainLayer = {
             if (!groundManaged) syncRoadFormationMask(local);
             recordLayerFrameMs('terrain:formationMask', performance.now() - phaseStartedMs);
             phaseStartedMs = performance.now();
-            ensureAround(
-                local.x,
-                local.z,
-                0,
-                pose?.surfaceStreamingFocus,
-                pose?.surfaceStreamingPreload,
-            );
+            ensureAround(local.x, local.z, {
+                priorityFocus: pose?.surfaceStreamingFocus,
+                surfacePreload: pose?.surfaceStreamingPreload,
+            });
             recordLayerFrameMs('terrain:tiles', performance.now() - phaseStartedMs);
             phaseStartedMs = performance.now();
             if (terrainGridStreamState) {

@@ -37,10 +37,10 @@ function frames(run) {
         spend(ms) { clock += ms; },
         queue(label, workClass = 'near', costMs = 1, count = 30, frameBudgetMs = 4,
             workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false,
-            slowFlightBudgetMs) {
+            slowFlightBudgetMs, hasAgedVisibleWork = null) {
             const queue = createFrameChunkQueue({
                 label, workClass, workTier, workWeight, criticalPath, buildDuringFlight,
-                preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs,
+                preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs, hasAgedVisibleWork,
             });
             queues.push(queue);
             queue.enqueue(Array.from({ length: count }, (_, i) => i), () => { clock += costMs; });
@@ -106,6 +106,59 @@ test('moving surface construction keeps three quarters of near work in either ca
         assert.equal(buildings.processedItems, 3);
     });
 });
+
+test('aged visible work borrows at most 0.75 ms every 160 ms from continuously runnable ground', () => {
+    for (const reverse of [false, true]) frames(env => {
+        let eligible = false;
+        env.queue('ground', 'near', 0.25, 1000, 6, 'surface', 12, true);
+        env.queue('buildings', 'near', 0.25, 100, 6, 'default', 1, false, true, undefined,
+            () => eligible);
+        const turn = (ms, ground, buildings) => {
+            noteFrameChunkSceneWork(0);
+            const snapshot = env.next(ms, reverse);
+            assert.deepEqual(snapshot.queues.map(q => q.processedItems), [ground, buildings]);
+            assert.equal(snapshot.spentByClass.near, 6);
+        };
+        turn(0, 24, 0);
+        eligible = true;
+        turn(0, 45, 3);
+        turn(153, 69, 3); // prior 6 ms of work plus 153 ms = 159 ms
+        turn(0, 90, 6);
+        eligible = false;
+        turn(160, 114, 6);
+    });
+});
+
+test('limited headroom still rotates a denied visible turn without overspending', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 1000, 6, 'surface', 12, true);
+        env.queue('buildings', 'near', 0.25, 100, 6, 'default', 1, false, true, undefined,
+            () => true);
+        let last = 0, turns = 0;
+        for (let frame = 0; frame < 24; frame++) {
+            const snapshot = env.next(40, reverse);
+            assert.equal(snapshot.spentTotalMs, 0.5);
+            const count = snapshot.queues[1].processedItems;
+            if (count > last) turns++;
+            last = count;
+        }
+        assert.ok(turns >= 4 && turns <= 6, 'progress without continuous sharing');
+    });
+});
+
+test('a dependency-waiting consumer cannot take a turn alongside runnable ground', () => frames(env => {
+    const buildings = env.queue('buildings', 'near', 0, 0, 6, 'default', 1, false, true, undefined,
+        () => true);
+    buildings.enqueue([1], () => FRAME_CHUNK_WAIT_ITEM);
+    assert.equal(env.next(0).queues[0].processedItems, 1);
+    env.queue('ground', 'near', 0.25, 1000, 6, 'surface', 12, true);
+    for (let frame = 0; frame < 5; frame++) {
+        noteFrameChunkSceneWork(0);
+        const snapshot = env.next(200);
+        assert.equal(snapshot.queues[0].processedItems, 1);
+        assert.equal(snapshot.spentByClass.near, 6);
+    }
+}));
 
 test('interactive queues divide one tier by declared work weight in either callback order', () => {
     for (const reverse of [false, true]) frames(env => {

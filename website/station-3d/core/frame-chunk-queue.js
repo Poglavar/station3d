@@ -82,6 +82,10 @@ const IDLE_CATCH_UP_TIMEOUT_MS = 250;
 const IDLE_CATCH_UP_BUDGET_MS = 1;
 const DEPENDENCY_WAIT_PROBE_BUDGET_MS = 0.25;
 const SURFACE_NEAR_RESERVATION_SHARE = 0.75;
+// Ordinary travel can keep ground runnable for many seconds. Share a
+// fraction of an existing near frame only after sustained lack of progress.
+const NEAR_PROGRESS_INTERVAL_MS = 160;
+const NEAR_PROGRESS_SLICE_MS = 0.75;
 
 // An item callback can return this after one cooperative stage. The queue
 // charges and reports that stage normally, but keeps the item at the head of
@@ -216,6 +220,7 @@ export function resetFrameChunkObserver() {
     observerMovementGateEnabled = true;
     observerMotion.reset();
     lastFarProgressMs = -Infinity;
+    for (const queue of registeredQueues) queue.lastProgressMs = -Infinity;
     lastObserverNoteMs = -Infinity;
     sceneWorkMs = null;
     sceneWorkAtMs = -Infinity;
@@ -462,11 +467,13 @@ function interactiveQueueBudget(queue, classRemainingMs) {
     // their last visit. Reserving their full work slice strands the producer;
     // reserving nothing makes callback order postpone its next whole frame.
     const fullClassBudgetMs = adaptiveBudget.classBudgets[queue.workClass] || 0;
-    const classBudgetMs = splitNearBudget
-        ? fullClassBudgetMs * (nearSurfaceTier
-            ? SURFACE_NEAR_RESERVATION_SHARE
-            : 1 - SURFACE_NEAR_RESERVATION_SHARE)
-        : fullClassBudgetMs;
+    let classBudgetMs = fullClassBudgetMs;
+    if (splitNearBudget) {
+        const ordinaryMs = fullClassBudgetMs * (1 - SURFACE_NEAR_RESERVATION_SHARE);
+        const shareMs = restrictToCriticalPath && !shareFlightBudget
+            ? Math.min(ordinaryMs, NEAR_PROGRESS_SLICE_MS) : ordinaryMs;
+        classBudgetMs = nearSurfaceTier ? fullClassBudgetMs - shareMs : shareMs;
+    }
     let tierChargedMs = 0;
     if (splitNearBudget) {
         for (const candidate of registeredQueues) {
@@ -585,7 +592,11 @@ function firstProgressQueue(atMs) {
             && !candidate.admittedWithCriticalPath()) continue;
         if (surfaceTierRunnable
             && candidate.workClass === 'near'
-            && candidate.workTier !== 'surface') continue;
+            && candidate.workTier !== 'surface'
+            // A tight total ceiling can prevent the second tier running
+            // at all. With full headroom the split already protects it.
+            && !(criticalPathRunnable && adaptiveBudget.totalBudgetMs < adaptiveBudget.classBudgets.near
+                && candidate.needsNearProgress())) continue;
         if (farNeedsProgressValve(candidate)) {
             if (Number.isFinite(lastFarProgressMs)
                 && atMs - lastFarProgressMs >= FAR_PROGRESS_INTERVAL_MS) return candidate;
@@ -713,6 +724,7 @@ function recordAdaptiveWork(queue, elapsedMs, items) {
     const chargedMs = safeElapsedMs;
     if (items > 0) {
         queue.lastProgressFrame = frameSequence;
+        queue.lastProgressMs = lastAdaptiveResetMs;
         queue.budgetBlocked = false;
     }
     adaptiveSpentTotalMs += safeElapsedMs;
@@ -768,6 +780,7 @@ export function createFrameChunkQueue({
     workWeight = 1,
     criticalPath = false,
     buildDuringFlight = false,
+    hasAgedVisibleWork = null,
     activityDetails = null,
     stationaryReservationMs = null,
 } = {}) {
@@ -797,6 +810,19 @@ export function createFrameChunkQueue({
             && schedulerMode() === 'adaptive' && !slowFlightActive()) return Math.min(2, budget);
         return budget;
     };
+    let progressCheckFrame = -1;
+    let progressDue = false;
+    function needsNearProgress() {
+        if (!hasAgedVisibleWork || shareFlightBudget || adaptiveBudget.phase !== 'interactive') return false;
+        // The two tiers must see the same decision in either callback order.
+        if (progressCheckFrame !== frameSequence) {
+            progressCheckFrame = frameSequence;
+            progressDue = lastAdaptiveResetMs - queueState.lastProgressMs >= NEAR_PROGRESS_INTERVAL_MS
+                && jobs.some(job => !job.cancelled && !job.waitingForDependency
+                    && job.index < job.items.length && hasAgedVisibleWork(job, lastAdaptiveResetMs));
+        }
+        return progressDue;
+    }
     const queueState = {
         label,
         workClass: safeWorkClass,
@@ -805,7 +831,10 @@ export function createFrameChunkQueue({
         buildDuringFlight,
         // A consumer may share the existing surface/ordinary split without
         // becoming a critical producer that blocks other queues on its own.
-        admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && shareFlightBudget),
+        needsNearProgress,
+        admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && shareFlightBudget)
+            || needsNearProgress(),
+        lastProgressMs: -Infinity,
         interactiveWeight: resolveWorkWeight,
         lastProgressFrame: -Infinity,
         budgetBlocked: false,

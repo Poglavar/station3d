@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
+import { tileDistanceSqToPoint } from '../core/tile-stream.js';
 import { createRenderPacketUploadTask } from '../core/render-packet-three.js';
 import { prewarmDetachedObject } from '../core/detached-gpu-prewarm.js';
 import { createGroundPublicationBoundary } from '../core/ground-publication-boundary.js';
@@ -73,7 +74,9 @@ function fixture({ deferShaders = false } = {}) {
     const retire = (_context, root) => sandbox.disposeTerrainTileMesh(root);
     surfacePublications.begin({ key: 'terrain:0:0', generation: 0, parent: terrainGroup, retire }).publish(previous);
     surfacePublications.subscribe(event => { if (event.type === 'published') published.push(event.root); });
+    let clock = 0;
     const sandbox = {
+        performance: { now: () => (clock += 0.125) },
         THREE, AbortController, FRAME_CHUNK_REPEAT_ITEM: repeat, terrainGridPrepQueue: queue,
         prewarmDetachedObject, renderer, camera: new THREE.PerspectiveCamera(), scene: new THREE.Scene(),
         createRenderPacketUploadTask: (...args) => { const task = createRenderPacketUploadTask(...args); uploads.push(task); return task; },
@@ -150,6 +153,48 @@ function fixture({ deferShaders = false } = {}) {
         },
     };
 }
+
+test('the bootstrap square wins over closer outside tiles until ordinary prioritization resumes', () => {
+    const source = readFileSync(new URL('../world/terrain.js', import.meta.url), 'utf8');
+    const pendingTileBuilds = [];
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) {
+        pendingTileBuilds.push({ key: x + '_' + z, tileX: x, tileZ: z, ring: Math.max(Math.abs(x), Math.abs(z)) });
+    }
+    const ctx = { pendingTileBuilds, tileDistanceSqToPoint, finiteOrNull: v => v, TILE_M: 400,
+        TERRAIN_STARTUP_SUPPORT_RING: 1, terrainBuildPrioritySignature: null };
+    runInNewContext(source.slice(source.indexOf('function prioritizePendingTerrainBuilds('),
+        source.indexOf('function ensureAround(')), ctx);
+    ctx.prioritizePendingTerrainBuilds(0, 0, { startup: true });
+    assert.ok(pendingTileBuilds.slice(0, 9).every(t => t.ring <= 1));
+    assert.ok(pendingTileBuilds.slice(0, 4).every(t => tileDistanceSqToPoint(t.tileX, t.tileZ, 0, 0, 400) === 0));
+    ctx.prioritizePendingTerrainBuilds(0, 0);
+    assert.ok(pendingTileBuilds.findIndex(t => t.key === '-2_0') < pendingTileBuilds.findIndex(t => t.key === '1_1'));
+});
+
+test('serial terrain uploads batch only validation checks with clock and count limits', async () => {
+    for (const [stepMs, expected] of [[0, 64], [0.25, 4], [2, 1]]) {
+        const f = fixture();
+        let clock = 0, calls = 0, disposed = 0;
+        f.sandbox.performance.now = () => clock;
+        f.sandbox.createRenderPacketUploadTask = () => ({
+            step() { calls++; clock += stepMs; return false; },
+            dispose() { disposed++; },
+        });
+        try {
+            await f.start();
+            f.step();
+            assert.equal(calls, expected);
+            assert.match(f.jobs[0].options.describeItem(), /packet-validation/);
+            f.step();
+            assert.equal(calls, expected * 2);
+            f.sandbox.discardActiveTerrainTileBuild('superseded');
+            await f.flush();
+            assert.equal(disposed, 1);
+            assert.deepEqual(f.shaders, []);
+            assert.deepEqual(f.published, []);
+        } finally { f.close(); }
+    }
+});
 
 test('a queued tile superseded by a terrain snapshot is reissued once against the current revision', async () => {
     const f = fixture();

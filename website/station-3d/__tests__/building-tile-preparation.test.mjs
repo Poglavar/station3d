@@ -192,7 +192,7 @@ test('a budget boundary after queueing cannot lose the first aggregate completio
     const publications = [];
     let queued = false;
     const context = {
-        aggregateGate, DETAILED_BUILDING_TILE_M: 100, tileLocalBounds: () => ({}),
+        aggregateGate, DETAILED_BUILDING_TILE_M: 100, tileLocalBounds: () => ({}), buildingNowMs: () => 0,
         withTileBuildingSource: (source, run) => run(), createContactAoFinalizationTask: () => null,
         addRoofDrainageBatch() {}, publishTileVisualReplacementAggregates() {},
         queueTileAggregates() { queued = true; return new Set(['walls', 'roofs']); },

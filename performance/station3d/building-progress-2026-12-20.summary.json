@@ -1,0 +1,1507 @@
+{
+  "schema": "station3d-building-progress-v1",
+  "date": "2026-12-20",
+  "baseline": "1d8e55ee04b17eb331582a04d615773472cdb332",
+  "sourceSha256": {
+    "world/terrain.js": "91363c4e20aadea4174716d4928c861bb730eee2e4338ed3b53d7636c870d4f1",
+    "world/buildings.js": "5a352a253246a1bc5b057b936ef787b97cbd2d03f437cc205dc0923e0d0a1010",
+    "core/frame-chunk-queue.js": "e8e612bf1d8e3501be89f5323dc1c46bcef9328a1b7e06477348263f013b584e"
+  },
+  "tarballSha256": "f9599d023313bf73f622ec54d89b6505d528116291d13de3f269a2c86b456c81",
+  "conditions": {
+    "scope": "Local packed walk consumer. Same content overlays per pair. SHA-256 fingerprints of complete vendor trees checked against each served module. Engine baseline matches the previous local package. Each ordinary pair starts with baseline and each fixed high-quality pair starts with the candidate. Use separate muted headed Chrome processes at 1152 by 720 pixels and device scale 1. Live reads through a no-store loopback proxy which rejects telemetry writes. No response replay. Request order, ambient traffic, automatic resolution and rendering costs vary.",
+    "units": "Times in ms unless labelled otherwise. Host load1m at start and end. Engine host ratio near 1 indicates low contention. Timing samples exclude contended windows for engine means. A phase boundary may fall inside a window. Longest page tasks give page start and duration. Leading hooks may overlap. Longest individual queue items over 50 ms give queue, count, peak and label.",
+    "rainy": "45.81292,15.97425 heading 87 elevation 1 pitch 0 rain 17:00. Start times relative to world build except response end relative to navigation. Move forward about 2.8 s after settling for about 6 s. Release for 50 s. Windows use animation timestamp gaps. Other metrics use unique timing samples. Detail events may include replacements. Heap is estimated. Expanded responses exclude compression. The second pair repeats at high quality, DPR 1 in reverse order and samples the four most recent stutters. The first pair retained only the oldest two log entries, so use the frame gaps and long tasks there. Building queue steps and CPU cover the stop, while the peak and count above 50 ms cover the session.",
+    "progress": "Sample the building queue every 380 ms plus evaluation time. Count intervals after reveal with visible or support items at both ends and no change in processed steps. A zero longest visible interval means no such interval observed. Steps are queue work, not necessarily publication or completion of the oldest feature. The all-work gap also includes offscreen items. View wait is age since enqueue, including time out of view. Pre-ground staging uses the last poll before ground and includes ready-to-publish results even if later skipped.",
+    "paced": "Same rain view. Forward animation callbacks at least 29 ms apart until the street is ready. Times from build start, including tile publication events. Host sampled at reveal.",
+    "night": "45.8038,16.000251 heading 90 elevation 1 pitch 0 03:30 proposals on. Wait for the surroundings status to be ready. Sample 20 s still and 20 s holding forward. Engine frame means and host ratios use distinct clean windows. Peak across all sampled windows. Queues give name, pending items, count over 50 ms, maximum and label for pending or slow queues. Worst four entries in available stutter log per phase. First automatic quality pair had rising host load and unequal governor settings. Repeat in reverse order at fixed high quality and DPR 1 to isolate the change. Panes are visible-scene counters before motion.",
+    "exploratory": "Earlier rain pair before improving full-headroom admission and ordering staged owners. Baseline had a failed facade response. Excluded from the final comparison.",
+    "limits": "Walk observations only. Screenshots checked visually. No pixel equivalence, cross-mode browser acceptance, provider change or publication claim."
+  },
+  "schedulerContract": {
+    "description": "Same 600 frames, speeds and both callback orders as the earlier wait receipt. 16.67 ms frame period, 0.25 ms per step, continuously runnable ground then a dependency wait for the last two frames. Model one visible job eligible at age 500 ms. Active and resumed are cumulative [ground, building] steps. Also exercise the two moving route ride budgets.",
+    "results": [
+      {
+        "speed": 0,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [14229, 171],
+        "resumed": [14231, 211]
+      },
+      {
+        "speed": 0,
+        "order": false,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [14400, 4800],
+        "resumed": [14402, 4840]
+      },
+      {
+        "speed": 0,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [14229, 171],
+        "resumed": [14231, 194]
+      },
+      {
+        "speed": 0,
+        "order": true,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [14400, 4800],
+        "resumed": [14402, 4828]
+      },
+      {
+        "speed": 2,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [14229, 171],
+        "resumed": [14231, 211]
+      },
+      {
+        "speed": 2,
+        "order": false,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [14400, 4800],
+        "resumed": [14402, 4840]
+      },
+      {
+        "speed": 2,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [14229, 171],
+        "resumed": [14231, 194]
+      },
+      {
+        "speed": 2,
+        "order": true,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [14400, 4800],
+        "resumed": [14402, 4828]
+      },
+      {
+        "speed": 25,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [9469, 171],
+        "resumed": [9471, 201]
+      },
+      {
+        "speed": 25,
+        "order": false,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [10830, 3610],
+        "resumed": [10832, 3626]
+      },
+      {
+        "speed": 25,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [9469, 171],
+        "resumed": [9471, 189]
+      },
+      {
+        "speed": 25,
+        "order": true,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [10830, 3610],
+        "resumed": [10832, 3624]
+      },
+      {
+        "speed": 55,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [9445, 171],
+        "resumed": [9447, 201]
+      },
+      {
+        "speed": 55,
+        "order": false,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [10812, 3604],
+        "resumed": [10814, 3620]
+      },
+      {
+        "speed": 55,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": false,
+        "active": [9445, 171],
+        "resumed": [9447, 189]
+      },
+      {
+        "speed": 55,
+        "order": true,
+        "airborneWalk": true,
+        "routeRide": false,
+        "active": [10812, 3604],
+        "resumed": [10814, 3618]
+      },
+      {
+        "speed": 25,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": true,
+        "active": [14400, 171],
+        "resumed": [14402, 211]
+      },
+      {
+        "speed": 25,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": true,
+        "active": [14400, 171],
+        "resumed": [14402, 194]
+      },
+      {
+        "speed": 55,
+        "order": false,
+        "airborneWalk": false,
+        "routeRide": true,
+        "active": [14400, 171],
+        "resumed": [14402, 211]
+      },
+      {
+        "speed": 55,
+        "order": true,
+        "airborneWalk": false,
+        "routeRide": true,
+        "active": [14400, 171],
+        "resumed": [14402, 194]
+      }
+    ]
+  },
+  "rainy": {
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "problems": [],
+      "observerTileKeys": ["-1_-1", "-1_0", "0_-1", "0_0"],
+      "readyReason": "ready",
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 960,
+        "staged": 0,
+        "published": 0
+      },
+      "buildingQueueAfterStop": {
+        "steps": 26103,
+        "cpuMs": 851,
+        "sessionPeakMs": 17,
+        "over50": 0
+      },
+      "visibleIntervals": 64,
+      "visibleIntervalsWithNoSteps": 45,
+      "longestVisibleNoStepsMs": 9851,
+      "peakFetchFailed": 0,
+      "host": {
+        "load1m": [41.44, 29.62],
+        "windows": 75,
+        "contended": 0,
+        "median": 1.03
+      },
+      "fromBuildMs": {
+        "firstRequest": 3279.8,
+        "inputs": [5004, 5811.8, 6993.9, 7493.2],
+        "firstGround": 15710.7,
+        "supportDetails": 18449.4,
+        "firstDetail": 17877,
+        "open": 18449.8,
+        "railVisualBlockSample": [6448.1, 12390.5],
+        "lastCurbBlockSample": 10809.4,
+        "terrainReady": 3294.4,
+        "receiverWait": 1502.5
+      },
+      "firstFourResponseEndPageMs": 6132,
+      "meshBytes": 123765039,
+      "forwardNetM": 70.82,
+      "windows": {
+        "before": {
+          "ms": 6195.9,
+          "frames": 174,
+          "mean": 34.73,
+          "p95": 42.2,
+          "p99": 50.9,
+          "max": 188.4,
+          "over50": 3,
+          "cleanWindows": 6,
+          "render": 7.48,
+          "hooks": 6.62,
+          "deliveryPerFrame": 1.53,
+          "calls": 469.33,
+          "triangles": 1590804,
+          "leadingReportedHooks": [
+            ["pedestrians", 4.06],
+            ["pedestrians:walkers", 3.84],
+            ["pedestrians:population", 0.83],
+            ["pedestrians:population:support", 0.72]
+          ]
+        },
+        "forward": {
+          "ms": 2822.7,
+          "frames": 90,
+          "mean": 31.07,
+          "p95": 42.2,
+          "p99": 82.5,
+          "max": 82.5,
+          "over50": 3,
+          "cleanWindows": 3,
+          "render": 5.29,
+          "hooks": 7.29,
+          "deliveryPerFrame": 0.79,
+          "calls": 432,
+          "triangles": 1476500,
+          "leadingReportedHooks": [
+            ["pedestrians", 3.77],
+            ["pedestrians:walkers", 3.75],
+            ["gtaSpecialVehicles", 0.79],
+            ["cars", 0.78]
+          ]
+        },
+        "after": {
+          "ms": 50336.6,
+          "frames": 1345,
+          "mean": 37.4,
+          "p95": 57.1,
+          "p99": 116.6,
+          "max": 428.5,
+          "over50": 125,
+          "cleanWindows": 50,
+          "render": 7.12,
+          "hooks": 7.42,
+          "deliveryPerFrame": 0.82,
+          "calls": 512.56,
+          "triangles": 1753341,
+          "leadingReportedHooks": [
+            ["bld:ovAssemble:building-aggregate-shader:bindings", 8.14],
+            ["pedestrians", 3.77],
+            ["pedestrians:walkers", 3.68],
+            ["rails:terrainRefresh:structures", 1.19]
+          ]
+        }
+      },
+      "groundPreparationMs": [
+        {
+          "generation": 1,
+          "families": ["bootstrap", "planner", "stations", "water"],
+          "elapsed": 3168.8,
+          "cpu": 880.4,
+          "dependency": 1598.9,
+          "scheduling": 689.5,
+          "slowestStep": ["rail-generation:visual-preparation", 23.5]
+        },
+        {
+          "generation": 2,
+          "families": ["roads", "terrain-window", "curbs", "rails"],
+          "elapsed": 29019.8,
+          "cpu": 2233.3,
+          "dependency": 4292.2,
+          "scheduling": 22494.3,
+          "slowestStep": ["roads:aggregate-upload", 83.5]
+        },
+        {
+          "generation": 3,
+          "families": ["terrain-window"],
+          "elapsed": 7584.4,
+          "cpu": 406.8,
+          "dependency": 208.2,
+          "scheduling": 6969.4,
+          "slowestStep": ["rail-generation:visual-preparation", 29.1]
+        }
+      ],
+      "maxViewWaitMs": 17569.8,
+      "longestSampledNoProgressMs": {
+        "duration": 9851.1,
+        "pageMs": [65468.6, 75319.7],
+        "pending": [188, 189],
+        "visibleAtEnd": 160,
+        "groundSteps": 25857
+      },
+      "peakHeapMB": 1883.01,
+      "meshResponseCount": 12,
+      "expandedMeshMB": 306.6,
+      "detailEventsInFinalTrace": 8,
+      "lastLoaded": 8,
+      "remainingStream": 48,
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "slowQueueItems": [
+        ["ground-generation", 3, 105, "road-structure-ground-generation:bindings"]
+      ],
+      "longestPageTasks": [
+        [54550, 418],
+        [41181, 403],
+        [20054, 254],
+        [47569, 175]
+      ]
+    },
+    "candidate": {
+      "sha256": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "problems": [],
+      "observerTileKeys": ["-1_-1", "-1_0", "0_-1", "0_0"],
+      "readyReason": "ready",
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 1040,
+        "staged": 107,
+        "published": 0
+      },
+      "buildingQueueAfterStop": {
+        "steps": 28291,
+        "cpuMs": 1028.4,
+        "sessionPeakMs": 17.5,
+        "over50": 0
+      },
+      "visibleIntervals": 38,
+      "visibleIntervalsWithNoSteps": 0,
+      "longestVisibleNoStepsMs": 0,
+      "peakFetchFailed": 0,
+      "host": {
+        "load1m": [26.13, 28.82],
+        "windows": 74,
+        "contended": 0,
+        "median": 1.03
+      },
+      "fromBuildMs": {
+        "firstRequest": 2285,
+        "inputs": [4903, 5324.1, 6256.3, 7166.3],
+        "firstGround": 15940.6,
+        "supportDetails": 18646.9,
+        "firstDetail": 18127.7,
+        "open": 18647.4,
+        "railVisualBlockSample": [5413.3, 11979.2],
+        "lastCurbBlockSample": 7778.1,
+        "terrainReady": 2306.5,
+        "receiverWait": 1880
+      },
+      "firstFourResponseEndPageMs": 5859,
+      "meshBytes": 123765039,
+      "forwardNetM": 71.09,
+      "windows": {
+        "before": {
+          "ms": 6168.8,
+          "frames": 187,
+          "mean": 32.88,
+          "p95": 41.6,
+          "p99": 73.4,
+          "max": 185.4,
+          "over50": 3,
+          "cleanWindows": 5,
+          "render": 4.52,
+          "hooks": 5.75,
+          "deliveryPerFrame": 1.22,
+          "calls": 465.2,
+          "triangles": 1535217,
+          "leadingReportedHooks": [
+            ["pedestrians", 4.05],
+            ["pedestrians:walkers", 3.34],
+            ["laneMk:strips", 0.76],
+            ["laneMk:geometry", 0.76]
+          ]
+        },
+        "forward": {
+          "ms": 2830.2,
+          "frames": 92,
+          "mean": 30.15,
+          "p95": 40.7,
+          "p99": 64.2,
+          "max": 64.2,
+          "over50": 1,
+          "cleanWindows": 3,
+          "render": 5.37,
+          "hooks": 4.98,
+          "deliveryPerFrame": 0.79,
+          "calls": 431,
+          "triangles": 1464113,
+          "leadingReportedHooks": [
+            ["rails:terrainRefresh:segments:finalize", 2.4],
+            ["pedestrians", 2.19],
+            ["rails:segs:formationQuery", 2.13],
+            ["pedestrians:walkers", 2.03]
+          ]
+        },
+        "after": {
+          "ms": 50204.9,
+          "frames": 1150,
+          "mean": 43.63,
+          "p95": 69.5,
+          "p99": 150.6,
+          "max": 666.1,
+          "over50": 418,
+          "cleanWindows": 50,
+          "render": 7.73,
+          "hooks": 10.73,
+          "deliveryPerFrame": 0.91,
+          "calls": 505.42,
+          "triangles": 1908587,
+          "leadingReportedHooks": [
+            ["bld:ovAssemble:building-aggregate-shader:bindings", 10.84],
+            ["pedestrians", 7.1],
+            ["pedestrians:walkers", 6.29],
+            ["rails:terrainRefresh:structures:viaducts", 1.21]
+          ]
+        }
+      },
+      "groundPreparationMs": [
+        {
+          "generation": 1,
+          "families": ["bootstrap", "planner", "stations", "water"],
+          "elapsed": 3553.9,
+          "cpu": 908.4,
+          "dependency": 1975.6,
+          "scheduling": 669.9,
+          "slowestStep": ["rail-generation:visual-preparation", 23.3]
+        },
+        {
+          "generation": 2,
+          "families": ["roads", "terrain-window", "curbs", "rails"],
+          "elapsed": 32627.2,
+          "cpu": 2555.7,
+          "dependency": 6658.5,
+          "scheduling": 23413,
+          "slowestStep": ["roads:aggregate-upload", 88.9]
+        },
+        {
+          "generation": 3,
+          "families": ["terrain-window"],
+          "elapsed": 14865,
+          "cpu": 431.1,
+          "dependency": 712.6,
+          "scheduling": 13721.3,
+          "slowestStep": ["rail-generation:visual-preparation", 27.3]
+        }
+      ],
+      "maxViewWaitMs": 11529.8,
+      "longestSampledNoProgressMs": {
+        "duration": 13501.2,
+        "pageMs": [56245.2, 69746.4],
+        "pending": [4, 4],
+        "visibleAtEnd": 0,
+        "groundSteps": 9941
+      },
+      "peakHeapMB": 1811.21,
+      "meshResponseCount": 13,
+      "expandedMeshMB": 306.95,
+      "detailEventsInFinalTrace": 9,
+      "lastLoaded": 9,
+      "remainingStream": 47,
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "slowQueueItems": [
+        ["ground-generation", 3, 88.9, "roads:aggregate-upload:bindings"]
+      ],
+      "longestPageTasks": [
+        [58731, 655],
+        [36183, 376],
+        [45477, 227],
+        [51035, 203]
+      ]
+    }
+  },
+  "rainyFixed": {
+    "candidate": {
+      "sha256": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "problems": [],
+      "observerTileKeys": ["-1_-1", "-1_0", "0_-1", "0_0"],
+      "readyReason": "ready",
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 907,
+        "staged": 107,
+        "published": 0
+      },
+      "buildingQueueAfterStop": {
+        "steps": 34653,
+        "cpuMs": 950.5,
+        "sessionPeakMs": 15.3,
+        "over50": 0
+      },
+      "worstSampledStuttersAfterStop": [
+        {
+          "frameMs": 496.4,
+          "hooksMs": 469.5,
+          "renderMs": 8.1,
+          "layers": "pedestrians:457 pedestrians:walkers:457 laneMarkings:5 laneMk:receiver:5",
+          "outside": "perf:windowUpdate:5 decor:trees:2 decor:greenery:receiver-marking-project:2 decor:benches:2"
+        },
+        {
+          "frameMs": 144.3,
+          "hooksMs": 2.8,
+          "renderMs": 5.1,
+          "layers": "bld:ovAssemble:1 buildings:aggregate:1 buildings:1",
+          "outside": "q:buildings:5 q:tile-delivery:1"
+        },
+        {
+          "frameMs": 141.5,
+          "hooksMs": 25.7,
+          "renderMs": 99.9,
+          "layers": "otherTrams:7 ground:publish:6 laneMarkings:4 laneMk:paths:4 gtaSpecialVehicles:4 pedestrians:walkers:1 pedestrians:1 cars:1 foot:ground:1 controller:foot:1",
+          "outside": "decor:traffic-lights:3 decor:greenery:evidence:3 decor:benches:2 decor:trees:2 decor:hedges:2"
+        },
+        {
+          "frameMs": 140,
+          "hooksMs": 2.3,
+          "renderMs": 6.4,
+          "layers": "",
+          "outside": "q:ground-generation:126"
+        }
+      ],
+      "visibleIntervals": 67,
+      "visibleIntervalsWithNoSteps": 0,
+      "longestVisibleNoStepsMs": 0,
+      "peakFetchFailed": 0,
+      "host": {
+        "load1m": [17.52, 15.52],
+        "windows": 70,
+        "contended": 0,
+        "median": 1.06
+      },
+      "fromBuildMs": {
+        "firstRequest": 1122,
+        "inputs": [3009.1, 3711.7, 4511, 5226.3],
+        "firstGround": 12522.9,
+        "supportDetails": 14922.2,
+        "firstDetail": 14440,
+        "open": 14922.8,
+        "railVisualBlockSample": [3891.7, 9040.9],
+        "lastCurbBlockSample": 5899.9,
+        "terrainReady": 1135.6,
+        "receiverWait": 1510.4
+      },
+      "firstFourResponseEndPageMs": 2956,
+      "meshBytes": 123765039,
+      "forwardNetM": 70.5,
+      "windows": {
+        "before": {
+          "ms": 6192.1,
+          "frames": 171,
+          "mean": 35.88,
+          "p95": 41.9,
+          "p99": 99,
+          "max": 280.1,
+          "over50": 6,
+          "cleanWindows": 6,
+          "render": 5.52,
+          "hooks": 6.62,
+          "deliveryPerFrame": 2.24,
+          "calls": 453.67,
+          "triangles": 1523892,
+          "leadingReportedHooks": [
+            ["pedestrians", 4.49],
+            ["pedestrians:walkers", 3.89],
+            ["cars", 0.77],
+            ["cars:update", 0.72]
+          ]
+        },
+        "forward": {
+          "ms": 2829.5,
+          "frames": 89,
+          "mean": 31.6,
+          "p95": 41.4,
+          "p99": 92.4,
+          "max": 92.4,
+          "over50": 1,
+          "cleanWindows": 3,
+          "render": 4.41,
+          "hooks": 7.22,
+          "deliveryPerFrame": 1.06,
+          "calls": 428.33,
+          "triangles": 1465364,
+          "leadingReportedHooks": [
+            ["pedestrians", 4.67],
+            ["pedestrians:walkers", 4.49],
+            ["pedestrians:population:support", 2.73],
+            ["pedestrians:population", 1.4]
+          ]
+        },
+        "after": {
+          "ms": 50008.2,
+          "frames": 1305,
+          "mean": 38.29,
+          "p95": 54.4,
+          "p99": 107.4,
+          "max": 488.5,
+          "over50": 183,
+          "cleanWindows": 49,
+          "render": 6.46,
+          "hooks": 6.59,
+          "deliveryPerFrame": 0.82,
+          "calls": 532.27,
+          "triangles": 1977716,
+          "leadingReportedHooks": [
+            ["bld:ovAssemble:building-aggregate-shader:bindings", 5.4],
+            ["pedestrians", 4.15],
+            ["pedestrians:walkers", 4.01],
+            ["rails:terrainRefresh:structures", 1.12]
+          ]
+        }
+      },
+      "groundPreparationMs": [
+        {
+          "generation": 1,
+          "families": ["bootstrap", "planner", "stations", "water"],
+          "elapsed": 3150.2,
+          "cpu": 881.9,
+          "dependency": 1589.1,
+          "scheduling": 679.2,
+          "slowestStep": ["rail-generation:visual-preparation", 22.9]
+        },
+        {
+          "generation": 2,
+          "families": ["roads", "terrain-window", "curbs", "rails"],
+          "elapsed": 24281,
+          "cpu": 2182,
+          "dependency": 3820.1,
+          "scheduling": 18278.9,
+          "slowestStep": ["roads:aggregate-upload", 70.5]
+        },
+        {
+          "generation": 3,
+          "families": ["terrain-window"],
+          "elapsed": 10293.9,
+          "cpu": 390.9,
+          "dependency": 416.2,
+          "scheduling": 9486.8,
+          "slowestStep": ["rail-generation:visual-preparation", 26]
+        }
+      ],
+      "maxViewWaitMs": 20457.8,
+      "longestSampledNoProgressMs": {
+        "duration": 9062.9,
+        "pageMs": [44734.4, 53797.3],
+        "pending": [4, 4],
+        "visibleAtEnd": 0,
+        "groundSteps": 9879
+      },
+      "peakHeapMB": 1820.48,
+      "meshResponseCount": 14,
+      "expandedMeshMB": 342.05,
+      "detailEventsInFinalTrace": 9,
+      "lastLoaded": 10,
+      "remainingStream": 46,
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "slowQueueItems": [
+        ["tile-json-decode", 1, 78, "parse /prijevoz/api/buildings-mesh"],
+        ["ground-generation", 4, 126, "road-structure-ground-generation:bindings"]
+      ],
+      "longestPageTasks": [
+        [55728, 493],
+        [18901, 281],
+        [68477, 143],
+        [44289, 141]
+      ]
+    },
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "problems": [],
+      "observerTileKeys": ["-1_-1", "-1_0", "0_-1", "0_0"],
+      "readyReason": "ready",
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 907,
+        "staged": 0,
+        "published": 0
+      },
+      "buildingQueueAfterStop": {
+        "steps": 30082,
+        "cpuMs": 912.6,
+        "sessionPeakMs": 16.1,
+        "over50": 0
+      },
+      "worstSampledStuttersAfterStop": [
+        {
+          "frameMs": 282,
+          "hooksMs": 124.2,
+          "renderMs": 53.8,
+          "layers": "pedestrians:walkers:84 pedestrians:84 cars:32 cars:update:31 carsUpd:drive:26 buildings:8 bld:ovAssemble:8 buildings:aggregate:8 bld:ovAssemble:copy-color:8 carsUpd:signals:5",
+          "outside": "perf:windowUpdate:36 perf:frameEvidence:6 q:tile-delivery:5"
+        },
+        {
+          "frameMs": 185.7,
+          "hooksMs": 169.9,
+          "renderMs": 6.1,
+          "layers": "pedestrians:48 pedestrians:walkers:48 cars:update:41 cars:41 gtaSpecialVehicles:38 carsUpd:drive:36 foot:ground:26 controller:foot:26 buildings:6 bld:ovAssemble:5 buildings:aggregate:5 carsUpd:signals:5",
+          "outside": ""
+        },
+        {
+          "frameMs": 159.7,
+          "hooksMs": 3.1,
+          "renderMs": 152.4,
+          "layers": "pedestrians:walkers:1 pedestrians:1",
+          "outside": ""
+        },
+        {
+          "frameMs": 154.2,
+          "hooksMs": 4.4,
+          "renderMs": 5.2,
+          "layers": "buildings:1 pedestrians:walkers:1 pedestrians:1 bld:ovAssemble:1 buildings:aggregate:1",
+          "outside": "q:buildings:6 q:tile-delivery:1"
+        }
+      ],
+      "visibleIntervals": 75,
+      "visibleIntervalsWithNoSteps": 50,
+      "longestVisibleNoStepsMs": 11334,
+      "peakFetchFailed": 0,
+      "host": {
+        "load1m": [15.43, 32.27],
+        "windows": 74,
+        "contended": 0,
+        "median": 1.03
+      },
+      "fromBuildMs": {
+        "firstRequest": 3223.5,
+        "inputs": [5979.7, 6325.1, 6401.6, 7187.3],
+        "firstGround": 15110.4,
+        "supportDetails": 17693.1,
+        "firstDetail": 17228.5,
+        "open": 17693.5,
+        "railVisualBlockSample": [5788.7, 11684.2],
+        "lastCurbBlockSample": 7742.9,
+        "terrainReady": 3234.2,
+        "receiverWait": 1521.8
+      },
+      "firstFourResponseEndPageMs": 5401,
+      "meshBytes": 123765039,
+      "forwardNetM": 69.2,
+      "windows": {
+        "before": {
+          "ms": 6102.3,
+          "frames": 166,
+          "mean": 35.97,
+          "p95": 41.8,
+          "p99": 42.5,
+          "max": 345.8,
+          "over50": 1,
+          "cleanWindows": 6,
+          "render": 5.4,
+          "hooks": 7.08,
+          "deliveryPerFrame": 1.74,
+          "calls": 486.5,
+          "triangles": 1554718,
+          "leadingReportedHooks": [
+            ["pedestrians", 4.11],
+            ["pedestrians:walkers", 3.89],
+            ["pedestrians:population", 1.52],
+            ["pedestrians:population:support", 1.36]
+          ]
+        },
+        "forward": {
+          "ms": 2756.7,
+          "frames": 84,
+          "mean": 32.29,
+          "p95": 41.6,
+          "p99": 80.2,
+          "max": 80.2,
+          "over50": 1,
+          "cleanWindows": 3,
+          "render": 4.74,
+          "hooks": 4.64,
+          "deliveryPerFrame": 0.72,
+          "calls": 443,
+          "triangles": 1464992,
+          "leadingReportedHooks": [
+            ["pedestrians", 1.33],
+            ["pedestrians:walkers", 1.16],
+            ["gtaSpecialVehicles", 0.81],
+            ["cars", 0.73]
+          ]
+        },
+        "after": {
+          "ms": 50167.2,
+          "frames": 1281,
+          "mean": 39.12,
+          "p95": 57.9,
+          "p99": 112.9,
+          "max": 237.2,
+          "over50": 232,
+          "cleanWindows": 50,
+          "render": 7.35,
+          "hooks": 4.81,
+          "deliveryPerFrame": 0.87,
+          "calls": 545.56,
+          "triangles": 1992198,
+          "leadingReportedHooks": [
+            ["bld:ovAssemble:building-aggregate-shader:bindings", 6.9],
+            ["pedestrians", 1.3],
+            ["pedestrians:walkers", 1.22],
+            ["rails:terrainRefresh:structures", 1.14]
+          ]
+        }
+      },
+      "groundPreparationMs": [
+        {
+          "generation": 1,
+          "families": ["bootstrap", "planner", "stations", "water"],
+          "elapsed": 3157.9,
+          "cpu": 868.5,
+          "dependency": 1604.9,
+          "scheduling": 684.5,
+          "slowestStep": ["rail-generation:visual-preparation", 24.1]
+        },
+        {
+          "generation": 2,
+          "families": ["roads", "terrain-window", "curbs", "rails"],
+          "elapsed": 23654.3,
+          "cpu": 2098.7,
+          "dependency": 4573.4,
+          "scheduling": 16982.2,
+          "slowestStep": ["roads:aggregate-upload", 67.4]
+        },
+        {
+          "generation": 3,
+          "families": ["terrain-window"],
+          "elapsed": 7855.6,
+          "cpu": 396.1,
+          "dependency": 351.3,
+          "scheduling": 7108.2,
+          "slowestStep": ["rail-generation:visual-preparation", 25.9]
+        }
+      ],
+      "maxViewWaitMs": 23326.8,
+      "longestSampledNoProgressMs": {
+        "duration": 11334.4,
+        "pageMs": [62033.4, 73367.8],
+        "pending": [124, 124],
+        "visibleAtEnd": 100,
+        "groundSteps": 28271
+      },
+      "peakHeapMB": 1936.92,
+      "meshResponseCount": 13,
+      "expandedMeshMB": 306.95,
+      "detailEventsInFinalTrace": 9,
+      "lastLoaded": 9,
+      "remainingStream": 47,
+      "peakRetrying": 0,
+      "peakBuildFailed": 0,
+      "slowQueueItems": [
+        ["ground-generation", 4, 124.1, "road-structure-ground-generation:bindings"]
+      ],
+      "longestPageTasks": [
+        [23238, 347],
+        [41048, 232],
+        [41335, 185],
+        [45684, 177]
+      ]
+    }
+  },
+  "paced": {
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "load1m": [27.23, 19.31],
+      "hostLater": {
+        "level": "clean",
+        "ratio": 1,
+        "contended": false
+      },
+      "firstRequest": 12080,
+      "firstGround": 43731.8,
+      "open": 48110.5,
+      "medianIntervalMs": 33.3,
+      "detail": [
+        ["0_-1", 46512.5],
+        ["-1_-1", 46911],
+        ["-1_0", 47976.9],
+        ["0_0", 48118.6]
+      ],
+      "readyReason": "ready",
+      "pose": {
+        "lat": 45.81,
+        "lon": 15.97,
+        "headingDeg": 87
+      },
+      "errors": []
+    },
+    "candidate": {
+      "sha256": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "load1m": [18, 16.48],
+      "hostLater": {
+        "level": "clean",
+        "ratio": 1.09,
+        "contended": false
+      },
+      "firstRequest": 2381,
+      "firstGround": 32757,
+      "open": 37304.8,
+      "medianIntervalMs": 33.3,
+      "detail": [
+        ["0_-1", 35049.8],
+        ["-1_-1", 36186.9],
+        ["-1_0", 37271],
+        ["0_0", 37314.6]
+      ],
+      "readyReason": "ready",
+      "pose": {
+        "lat": 45.81,
+        "lon": 15.97,
+        "headingDeg": 87
+      },
+      "errors": []
+    }
+  },
+  "nightAuto": {
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "load1m": [9.07, 29.41],
+      "pose": {
+        "lat": 45.8,
+        "lon": 16,
+        "headingDeg": 90
+      },
+      "build": "ready",
+      "problems": [],
+      "http": [
+        [405, "/prijevoz/api/telemetry"]
+      ],
+      "panes": {
+        "count": 39,
+        "eligible": 21276,
+        "casements": 26274,
+        "mask": 47,
+        "atNight": 47,
+        "models": 151,
+        "details": 41
+      },
+      "still": {
+        "samples": 20,
+        "clean": 20,
+        "hostRatio": 1.05,
+        "dpr": 1.1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 16.35,
+        "peakMs": 54.7,
+        "hooksMs": 1.05,
+        "renderMs": 5.6,
+        "deliveryMsPerFrame": 0,
+        "calls": 782.55,
+        "triangles": 2331047.6,
+        "stutters": 1,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["carsUpd:drive", 0.35],
+          ["cars", 0.26],
+          ["cars:update", 0.24],
+          ["pedestrians", 0.21],
+          ["pedestrians:walkers", 0.19]
+        ],
+        "queues": [],
+        "stutterLog": [
+          {
+            "frameMs": 54.7,
+            "hooksMs": 1.2,
+            "renderMs": 5.8,
+            "layers": "",
+            "outside": ""
+          }
+        ]
+      },
+      "walk": {
+        "samples": 17,
+        "clean": 17,
+        "hostRatio": 1.07,
+        "dpr": 1.2,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 16.94,
+        "peakMs": 59.3,
+        "hooksMs": 1.93,
+        "renderMs": 5.94,
+        "deliveryMsPerFrame": 0,
+        "calls": 742.24,
+        "triangles": 2254658.12,
+        "stutters": 1,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["controller:foot", 0.93],
+          ["foot:ground", 0.77],
+          ["carsUpd:drive", 0.3],
+          ["cars", 0.24],
+          ["cars:update", 0.21]
+        ],
+        "queues": [],
+        "stutterLog": [
+          {
+            "frameMs": 59.3,
+            "hooksMs": 2.5,
+            "renderMs": 6.7,
+            "layers": "",
+            "outside": ""
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "sha256": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "load1m": [31.75, 44.83],
+      "pose": {
+        "lat": 45.8,
+        "lon": 16,
+        "headingDeg": 90
+      },
+      "build": "ready",
+      "problems": [],
+      "http": [
+        [405, "/prijevoz/api/telemetry"]
+      ],
+      "panes": {
+        "count": 39,
+        "eligible": 21276,
+        "casements": 26274,
+        "mask": 47,
+        "atNight": 47,
+        "models": 150,
+        "details": 41
+      },
+      "still": {
+        "samples": 20,
+        "clean": 20,
+        "hostRatio": 1.1,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 19.52,
+        "peakMs": 60,
+        "hooksMs": 1.62,
+        "renderMs": 7.26,
+        "deliveryMsPerFrame": 0,
+        "calls": 810.25,
+        "triangles": 2333878.2,
+        "stutters": 1,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["pedestrians", 0.5],
+          ["pedestrians:walkers", 0.49],
+          ["carsUpd:drive", 0.37],
+          ["cars", 0.33],
+          ["cars:update", 0.3]
+        ],
+        "queues": [],
+        "stutterLog": [
+          {
+            "frameMs": 60,
+            "hooksMs": 1.7,
+            "renderMs": 6.2,
+            "layers": "",
+            "outside": ""
+          }
+        ]
+      },
+      "walk": {
+        "samples": 19,
+        "clean": 19,
+        "hostRatio": 1.08,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 21.04,
+        "peakMs": 163.1,
+        "hooksMs": 2.94,
+        "renderMs": 7.47,
+        "deliveryMsPerFrame": 0,
+        "calls": 748.68,
+        "triangles": 2256863.47,
+        "stutters": 6,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["controller:foot", 1.28],
+          ["foot:ground", 1.05],
+          ["pedestrians", 0.41],
+          ["carsUpd:drive", 0.4],
+          ["cars", 0.4]
+        ],
+        "queues": [],
+        "stutterLog": [
+          {
+            "frameMs": 163.1,
+            "hooksMs": 73.7,
+            "renderMs": 76.7,
+            "layers": "pedestrians:55 pedestrians:walkers:54 cars:11 cars:update:11 carsUpd:drive:6 otherTrams:5 carsUpd:signals:5 controller:foot:2 foot:ground:2",
+            "outside": "perf:frameEvidence:5"
+          },
+          {
+            "frameMs": 147.2,
+            "hooksMs": 54.8,
+            "renderMs": 76,
+            "layers": "controller:foot:22 foot:ground:22 cars:11 cars:update:6 carsUpd:drive:6",
+            "outside": "perf:windowUpdate:9 perf:frameEvidence:5"
+          },
+          {
+            "frameMs": 133.8,
+            "hooksMs": 28.7,
+            "renderMs": 103.3,
+            "layers": "pedestrians:walkers:12 pedestrians:12 cars:11 cars:update:11 carsUpd:drive:5 carsUpd:crossBrake:5 controller:foot:3 foot:ground:3 terrain:2 terrain:gridStreaming:2",
+            "outside": ""
+          },
+          {
+            "frameMs": 99.3,
+            "hooksMs": 49.7,
+            "renderMs": 47.4,
+            "layers": "controller:foot:27 foot:ground:21 cars:update:11 cars:11 foot:collision:6 carsUpd:drive:6 street-audio:5 carsUpd:crossBrake:5",
+            "outside": ""
+          }
+        ]
+      }
+    }
+  },
+  "nightFixed": {
+    "candidate": {
+      "sha256": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "load1m": [17.51, 27.33],
+      "pose": {
+        "lat": 45.8,
+        "lon": 16,
+        "headingDeg": 90
+      },
+      "build": "ready",
+      "problems": [],
+      "http": [
+        [405, "/prijevoz/api/telemetry"]
+      ],
+      "panes": {
+        "count": 39,
+        "eligible": 21276,
+        "casements": 26274,
+        "mask": 48,
+        "atNight": 48,
+        "models": 151,
+        "details": 42
+      },
+      "still": {
+        "samples": 20,
+        "clean": 20,
+        "hostRatio": 1.08,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 18.36,
+        "peakMs": 109.9,
+        "hooksMs": 1.48,
+        "renderMs": 6.92,
+        "deliveryMsPerFrame": 0,
+        "calls": 785.65,
+        "triangles": 2329079.8,
+        "stutters": 4,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["carsUpd:drive", 0.44],
+          ["pedestrians", 0.39],
+          ["pedestrians:walkers", 0.37],
+          ["cars", 0.36],
+          ["cars:update", 0.32]
+        ],
+        "queues": [],
+        "stutterLog": [
+          {
+            "frameMs": 109.9,
+            "hooksMs": 24.7,
+            "renderMs": 82.4,
+            "layers": "cars:11 cars:update:11 carsUpd:drive:11 pedestrians:walkers:8 pedestrians:8",
+            "outside": ""
+          },
+          {
+            "frameMs": 96,
+            "hooksMs": 29.2,
+            "renderMs": 65.1,
+            "layers": "cars:update:11 cars:11 carsUpd:drive:11 pedestrians:walkers:6 pedestrians:6 controller:foot:6 foot:ground:6 street-audio:5",
+            "outside": ""
+          },
+          {
+            "frameMs": 89.3,
+            "hooksMs": 23,
+            "renderMs": 65.2,
+            "layers": "cars:16 cars:update:11 carsUpd:drive:6 carsUpd:signals:5 cars:autopilot:5 terrain:gridStreaming:5 terrain:5",
+            "outside": ""
+          },
+          {
+            "frameMs": 89.1,
+            "hooksMs": 22.3,
+            "renderMs": 60.5,
+            "layers": "cars:16 cars:update:16 carsUpd:drive:11 carsUpd:laneGaps:5",
+            "outside": "perf:frameEvidence:5"
+          }
+        ]
+      },
+      "walk": {
+        "samples": 19,
+        "clean": 19,
+        "hostRatio": 1.08,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 19.09,
+        "peakMs": 43,
+        "hooksMs": 2.34,
+        "renderMs": 6.88,
+        "deliveryMsPerFrame": 0,
+        "calls": 748.26,
+        "triangles": 2254730.11,
+        "stutters": 0,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["controller:foot", 1.07],
+          ["foot:ground", 0.89],
+          ["carsUpd:drive", 0.29],
+          ["pedestrians", 0.28],
+          ["cars", 0.27]
+        ],
+        "queues": [],
+        "stutterLog": []
+      }
+    },
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "load1m": [25.32, 18.52],
+      "pose": {
+        "lat": 45.8,
+        "lon": 16,
+        "headingDeg": 90
+      },
+      "build": "ready",
+      "problems": [],
+      "http": [
+        [405, "/prijevoz/api/telemetry"]
+      ],
+      "panes": {
+        "count": 39,
+        "eligible": 21276,
+        "casements": 26274,
+        "mask": 48,
+        "atNight": 48,
+        "models": 151,
+        "details": 41
+      },
+      "still": {
+        "samples": 20,
+        "clean": 20,
+        "hostRatio": 1.11,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 19.21,
+        "peakMs": 48.2,
+        "hooksMs": 1.46,
+        "renderMs": 7.32,
+        "deliveryMsPerFrame": 0,
+        "calls": 796.65,
+        "triangles": 2336307.8,
+        "stutters": 0,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["carsUpd:drive", 0.37],
+          ["pedestrians", 0.35],
+          ["cars", 0.34],
+          ["cars:update", 0.31],
+          ["pedestrians:walkers", 0.31]
+        ],
+        "queues": [],
+        "stutterLog": []
+      },
+      "walk": {
+        "samples": 19,
+        "clean": 19,
+        "hostRatio": 1.08,
+        "dpr": 1,
+        "pose": {
+          "lat": 45.8,
+          "lon": 16,
+          "headingDeg": 90
+        },
+        "frameMs": 20.26,
+        "peakMs": 40.8,
+        "hooksMs": 2.31,
+        "renderMs": 7.06,
+        "deliveryMsPerFrame": 0,
+        "calls": 739.05,
+        "triangles": 2247236.05,
+        "stutters": 0,
+        "threshold": 50,
+        "over50": 0,
+        "pendingAtEnd": 0,
+        "peakRetrying": 0,
+        "peakBuildFailed": 0,
+        "peakFetchFailed": 0,
+        "reportedHooks": [
+          ["controller:foot", 1.07],
+          ["foot:ground", 0.88],
+          ["cars", 0.24],
+          ["pedestrians", 0.24],
+          ["carsUpd:drive", 0.23]
+        ],
+        "queues": [],
+        "stutterLog": []
+      }
+    }
+  },
+  "exploratory": {
+    "main": {
+      "sha256": "f9c155f0f30091ef62724bae2c7c481e85b1028eb9f60fd96c76d775853dd536",
+      "host": {
+        "load1m": [14.46, 22.95],
+        "windows": 74,
+        "contended": 0,
+        "median": 1.03
+      },
+      "problems": [
+        [502, "/prijevoz/api/street-facing/facades"]
+      ],
+      "fromBuildMs": {
+        "firstRequest": 3229.8,
+        "inputs": [4301.6, 5683.4, 6769, 7234.7],
+        "firstGround": 15344.5,
+        "supportDetails": 17960.7,
+        "firstDetail": 17380.6,
+        "open": 17961.3,
+        "railVisualBlockSample": [6225, 12147.7],
+        "lastCurbBlockSample": 10593.7,
+        "terrainReady": 3243.6,
+        "receiverWait": 1483.4
+      },
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 881,
+        "staged": 0,
+        "published": 0
+      },
+      "longestVisibleNoStepsMs": 10234,
+      "after": {
+        "ms": 50095.4,
+        "frames": 1434,
+        "mean": 34.9,
+        "p95": 49.2,
+        "p99": 106.7,
+        "max": 200.3,
+        "over50": 50,
+        "cleanWindows": 50,
+        "render": 6.57,
+        "hooks": 6.44,
+        "deliveryPerFrame": 0.78,
+        "calls": 548.82,
+        "triangles": 1927190,
+        "leadingReportedHooks": [
+          ["bld:ovAssemble:building-aggregate-shader:bindings", 3.94],
+          ["pedestrians", 3.44],
+          ["pedestrians:walkers", 3.39],
+          ["rails:terrainRefresh:structures", 1.19]
+        ]
+      },
+      "slowQueueItems": [
+        ["ground-generation", 4, 109, "road-structure-ground-generation:bindings"]
+      ]
+    },
+    "next": {
+      "sha256": "744e55786e0b75ad2855f99397f9df06c457fa0812f74c287a7a60aea7648db4",
+      "host": {
+        "load1m": [20.11, 9.52],
+        "windows": 71,
+        "contended": 0,
+        "median": 1.07
+      },
+      "problems": [],
+      "fromBuildMs": {
+        "firstRequest": 898.2,
+        "inputs": [2772.8, 3404.9, 4384.8, 4784.7],
+        "firstGround": 12491.3,
+        "supportDetails": 14959.7,
+        "firstDetail": 14120,
+        "open": 14960.5,
+        "railVisualBlockSample": [3675.8, 9237],
+        "lastCurbBlockSample": 5323.4,
+        "terrainReady": 908.9,
+        "receiverWait": 1419.9
+      },
+      "lastSampleBeforeGround": {
+        "estimatedHeapMB": 965,
+        "staged": 107,
+        "published": 0
+      },
+      "longestVisibleNoStepsMs": 0,
+      "after": {
+        "ms": 50230.8,
+        "frames": 1484,
+        "mean": 33.83,
+        "p95": 48.8,
+        "p99": 102.9,
+        "max": 530.8,
+        "over50": 52,
+        "cleanWindows": 50,
+        "render": 6.38,
+        "hooks": 7.22,
+        "deliveryPerFrame": 0.72,
+        "calls": 541.64,
+        "triangles": 1929076,
+        "leadingReportedHooks": [
+          ["bld:ovAssemble:building-aggregate-shader:bindings", 10.65],
+          ["pedestrians", 4.63],
+          ["pedestrians:walkers", 4.49],
+          ["rails:terrainRefresh:structures", 1.29]
+        ]
+      },
+      "slowQueueItems": [
+        ["ground-generation", 2, 78.9, "road-structure-ground-generation:bindings"]
+      ]
+    }
+  }
+}

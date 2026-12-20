@@ -547,6 +547,7 @@ const buildQueue = createFrameChunkQueue({
     preferAnimationFrame: true,
     workClass: 'near',
     buildDuringFlight: true,
+    hasAgedVisibleWork: hasAgedVisibleBuildingWork,
     activityDetails: buildingActivityDetails,
     // Roads retain their four-millisecond support/surface reservation, but
     // visible unfinished buildings outrank cosmetic curb work for the rest of
@@ -563,6 +564,21 @@ const BUILD_GEOMETRY_TRIANGLES_PER_STAGE = 128;
 
 function buildingNowMs() {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+const VISIBLE_BUILDING_WAIT_MS = 500;
+
+function hasAgedVisibleBuildingWork(job, now) {
+    // Reuse cached view scores and stop at the first qualifying feature.
+    // The full diagnostics snapshot also walks materials and geometry.
+    for (let i = job.index; i < job.items.length; i++) {
+        const item = job.items[i];
+        if (!Number.isFinite(item.enqueuedAtMs) || now - item.enqueuedAtMs < VISIBLE_BUILDING_WAIT_MS
+            || item.isDone() || item.dependencyPending?.()) continue;
+        const { tier } = item.viewPriority();
+        if (tier === 'visible' || tier === 'support') return true;
+    }
+    return false;
 }
 
 function buildingActivityDetails() {
@@ -4826,6 +4842,12 @@ const DEPENDENCY_PENDING_PRIORITY_PENALTY = 1e9;
 
 function buildingWorkItemPriority(item) {
     if (!item || item.isDone()) return -Number.MAX_SAFE_INTEGER;
+    // A close foundation or staged owner must not keep a lower view tier
+    // from preparing. Keep the finalizer (minimum score) behind both.
+    if (item.waitingForInitialGround?.()) return -Number.MAX_SAFE_INTEGER + 1;
+    // Once ground arrives, release staged owners before a duplicate can
+    // wait on its own tile. These parts have only publication left.
+    if (item.stagedForGround) return Number.MAX_SAFE_INTEGER;
     const score = item.viewPriority().score;
     return item.dependencyPending?.() === true ? score - DEPENDENCY_PENDING_PRIORITY_PENALTY : score;
 }
@@ -9197,19 +9219,28 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
     let dependencyPending = false;
     const visibilityBounds = buildingVisibilityBounds(feature);
     const enqueuedAtMs = buildingNowMs();
+    // Only the initial tiles may retain detached parts. Stated geometry
+    // uses the fixed vertical datum. Survey walls share a registry and
+    // foundations sample live ground, so retain their normal ordering.
+    const stated = !!feature?.properties?.material;
+    const prepareEarly = stated && !feature.properties.__proposalBuilding
+        && !feature.properties.__proposalTrackDemolished && initialBuildingGroundCoordinator
+        && initialNearTileKeys.has(String(tileKey));
+    let staged = false;
+
+    function waitingForInitialGround() {
+        return !!initialBuildingGroundCoordinator && (!prepareEarly || staged || lastPhase === 'reservation-wait');
+    }
+
+    function waitForGround() {
+        inProgress = false;
+        if (lastPhase !== 'reservation-wait') lastPhase = 'ground-startup-wait';
+        return 'defer';
+    }
 
     function step() {
         if (done) return 'done';
-        // Buildings are downstream of the first coherent ground publication.
-        // Fetch their inputs concurrently, but do not construct a foundation
-        // against the provisional startup surface and then rebuild the tile.
-        // The ground producer has no building-layer dependency; decoded tile
-        // delivery has already returned its global network slot.
-        if (initialBuildingGroundCoordinator) {
-            lastPhase = 'ground-startup-wait';
-            dependencyPending = true;
-            return 'defer';
-        }
+        if (waitingForInitialGround()) return waitForGround();
         dependencyPending = false;
         return withTileBuildingSource(source, () => {
             if (buildingFeatureNeedsTerrainEvidence(feature)) {
@@ -9240,7 +9271,6 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                 }
                 dependencyPending = false;
             }
-            const stated = !!feature?.properties?.material;
             if ((stated || BUILDING_SOURCE === 'gdi') && !feature?.properties?.__proposalTrackDemolished) {
                 if (!task) task = stated
                     ? createStatedBuildingTask(feature, tileKey)
@@ -9268,6 +9298,12 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
                 }
                 const outcome = task.step();
                 lastPhase = outcome.phase || (outcome.done ? 'done' : lastPhase);
+                // The next step attaches meshes and registers walk surfaces.
+                // Keep the reservation until normal publication or cancellation.
+                if (initialBuildingGroundCoordinator && outcome.readyToPublish) {
+                    staged = true;
+                    return waitForGround();
+                }
                 done = outcome.done;
                 if (done) {
                     inProgress = false;
@@ -9320,7 +9356,9 @@ function createBuildingFeatureWorkItem(feature, tileKey, buildContext, source = 
         cancel,
         isDone: () => done,
         isInProgress: () => inProgress && !done,
-        dependencyPending: () => dependencyPending && !done,
+        waitingForInitialGround,
+        get stagedForGround() { return staged; },
+        dependencyPending: () => !done && (dependencyPending || waitingForInitialGround()),
         lastPhase: () => lastPhase,
         viewPriority: () => classifyBuildingWorkItem(item),
     };
@@ -9429,6 +9467,7 @@ function createBuildingTileFinalizationWorkItem({
     const item = {
         feature: null,
         pipeline: 'tile-finalize',
+        enqueuedAtMs: buildingNowMs(),
         visibilityBounds,
         step() {
             if (done) return 'done';
