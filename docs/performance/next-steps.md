@@ -175,6 +175,16 @@ aggregates. The comparison measures these together. Isolate their costs next.
 
 ### 4. Control resident facade cost
 
+Use the [populated walk comparison](audit.md#frame-cadence-on-the-populated-walk)
+as a reference for the next measurement. Check sustained frame delivery
+through the busy stretch and the first seconds of newly arriving tiles.
+Record the slowest second, intervals over 50 ms, attachment and shader
+waits, memory reclamation, resolution changes and time for visible tiles
+to catch up. Repeat on integrated graphics and on battery. Keep the
+older depth path, animated shadow casters, night windows and movable
+passage openings in the comparison. Verify road, rail, flight and static
+sessions separately before generalizing the walk result.
+
 Use the [local light comparison](audit.md#local-lights-on-dense-streets)
 to separate fragment work from CPU submission. Repeat with no lamps,
 several distant groups and an unlimited light. Measure walking against

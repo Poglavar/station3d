@@ -118,6 +118,47 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Frame cadence on the populated walk
+
+The [packed walk comparison](../../performance/station3d/frame-cadence-2026-12-21.summary.json)
+uses the same rainy start, provider replies, viewport and timed forward
+input. Turning three degrees after spawn keeps the walk on the street.
+The original heading reaches a roof corner early and spends much of the
+measurement stationary. The comparison separates curtain removal, the
+first observed ready state, steady rendering and movement. Averages can
+hide stalls. Check the interval distribution, supersampling and host load
+alongside FPS.
+
+On capable WebGL devices a small depth test verifies that nearby values
+remain distinguishable before opting into reversed depth. Other devices
+keep the existing depth path. Native depth rejection helps most where
+many detailed walls overlap. The camera can also omit an opaque draw
+when intact wall triangles cover its entire projected bound. Passages
+and excavations interrupt coverage. Shadow casters and physical surfaces
+retain their original geometry. A separate comparison found a small
+change in contact shading at window edges with native depth.
+
+With one stable sun and supported opaque casters, moving objects clear
+only their old bounds on the shadow map. Redrawing contributors in those
+rectangles restores any surface that becomes exposed. Moving casters draw
+at their new positions. A changed light or set of casters, uncertain
+motion bounds or unsupported depth effects require a complete pass.
+Depth samples were checked against full redraws, including overlapping
+casters and objects crossing the edge of the map.
+
+Detailed model batches share exact vertices and store normalized normals
+in signed shorts. Reuse preserves owner order, support and selection.
+The tests cover expansion for campaign capture, edits to hidden exteriors
+and cancellation before publication. Street updates also reuse immutable
+road evidence and unchanged rail spans, and split long rail and collision
+jobs across frames. Automatic quality reserves time for motion when the
+display has demonstrated fast cadence.
+
+The measured laptop exceeded 60 FPS on average on this route. Busy
+seconds still fell below it. The result covers one GPU and a short walk
+with local provider replay. It leaves sustained travel, other controllers,
+low-power hardware and network variability open.
+
 ### Local lights on dense streets
 
 The [point light comparison](../../performance/station3d/local-light-bounds-2026-12-20.summary.json)
@@ -130,7 +171,7 @@ left the costs of submitting geometry and evaluating the simulation.
 Standard and physical materials now bound groups of point lights in view
 space using the same positions and cutoffs as Three. A fragment outside
 the padded box can skip the whole group. Inside the box, or when any
-range is unlimited, all the old point light calculations still run.
+range is unlimited, individual finite cutoffs can still exclude lights.
 Spotlights still evaluate cookies and shadows but skip material response
 where Three reports no light. Camera motion changes uniforms without
 changing the number of lights or selecting a new shader variant.
@@ -143,8 +184,9 @@ were within a single channel step in these views.
 
 CPU profiles also showed repeated frustum construction and shadow cache
 scans. Static building draws reuse the last frustum only when all three
-matrices, coordinate system and depth convention still match. When a
-previously moving caster changes again, the renderer can redraw shadows
+matrices, coordinate system and depth convention still match. On the
+original shadow path, if a previously moving caster changes again,
+the renderer can redraw shadows
 without checking every other object. Only a full scan can authorize
 reuse. Reestablishing that baseline can cost an extra redraw after motion
 stops.

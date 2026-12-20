@@ -1,0 +1,1575 @@
+{
+  "date": "2026-12-21",
+  "baseline": "d312fa12b2681f4a31663e30b7422826cc37a9bd",
+  "source": "cefab7d09a37d74297eba0637e6c90a7468433dc",
+  "sourceChanges": [
+    "6577464 Limit transient indexed building failures to affected tiles",
+    "98c0bd4 Start linking visible materials while the world is building",
+    "0af677e Merge compatible rail draws after cooperative chord and normal builds",
+    "eb5fb5f Restrict vertical support queries to nearby contact strips and gutters",
+    "b5f55b4 Use native reversed depth when the drawing buffer proves sufficient precision",
+    "588a27f Batch compatible model finishes by lighting path and local cell",
+    "af199bc Give the offscreen road painter a projection-aware camera",
+    "3ba4cc6 Skip far colour draws fully covered by intact near walls",
+    "622a36b Reuse matching road queries and trim work projecting surface markings",
+    "013f9af Reuse adjacent owner segment lists within immutable road snapshots",
+    "816cdc8 Slice landmark walls on demand for audible traffic",
+    "7e2b1c0 Reject distant water polygons before testing boat and pedestrian positions",
+    "65a297c Link approaching display and vehicle materials before their first visible draw",
+    "9208196 Share published model buffers with rebuilds and detach hidden exteriors on write",
+    "eefbfa6 Resolve ready approach shader bindings in bounded frame steps",
+    "b791967 Keep transparent and opaque draw order consistent under reversed depth",
+    "3a8d9b5 Share the physical lighting loop for unshadowed bulbs",
+    "ced9d86 Prove coverage across shared diagonals on intact walls",
+    "b7e5d29 Preserve batched model finishes and owners in campaign captures",
+    "ea0cbab Store authored face normals as signed normalized shorts",
+    "87ca1aa Respond to sustained missed frames above native resolution in automatic quality",
+    "aad5e60 Skip direct sun and shadow work for standard surfaces with zero irradiance",
+    "6aafd16 Link the ordinary shadow caster on the first live sun target",
+    "8e42afa Test padded owner bounds directly against camera and sun planes",
+    "2976dca Keep intact wall coverage when local opening bounds are unchanged",
+    "2ba0cdb Slice only intersected landmark walls and read floor support from one cell",
+    "41d4769 Resolve bounded road alignment misses without projecting every approach segment",
+    "7bc9468 Keep native depth rejection for the base window atlas on precise buffers",
+    "e7f7a4a Keep duplicate signatures out of long-lived facade indexes",
+    "4617065 Limit repeated collision boxes to the swept walk and vehicle query area",
+    "6bcab9e Reuse exact visible span inputs for viaduct decks and hardware",
+    "370f498 Stage rail decks, fittings and pier checks across streaming frames",
+    "ceeae19 Reserve automatic resolution headroom and avoid clearing the canvas twice",
+    "ca6b069 Skip masked fragment shading on models clear of published excavations",
+    "4c37a94 Share the rail endpoint index and slice junction work during movement",
+    "afb7ad8 Reuse exact flat model vertices and preserve indexed capture and owner order",
+    "b53b37c Resolve crowded curb heights once for proven in-cell road winners",
+    "1e2673d Share exact lifted model coordinates between collision walls and floors",
+    "ac74dd7 Reserve presentation time during fast ground-level frame cadence",
+    "bc80770 Bound rail signature work across retained cells and reuse hex byte strings",
+    "350cd1b Gather complete rail junction arms once per published window",
+    "7ef344c Sample formation heights without copying boundary point objects",
+    "9c36e78 Require fresh motion evidence before raising automatic supersampling",
+    "7f4bfb7 Compact detached rail windows and publish shared position slices",
+    "e12064e Skip inner boundary jobs on uninterrupted formation segments",
+    "f06b3fe Compute flat normals and rail chunk bounds in bounded steps",
+    "7e3e292 Check captured road support only after registry mutations",
+    "d4a1e15 Keep source validation live without rebuilding diagnostic objects per step",
+    "fc6843b Collect passage extents without retaining every model triangle",
+    "b1e1faf Slice courtyard footprints and cancel detached collision tiles on eviction",
+    "b6c0266 Upload tram doors only on pose changes and refresh their bounds",
+    "cefab7d Repair moving sun shadows in place with conservative caster bounds"
+  ],
+  "testFilesChanged": [
+    "building-interior-exterior.test.mjs",
+    "building-tile-preparation.test.mjs",
+    "campaign-pack-capture-three.test.mjs",
+    "courtyard-passage-publication.test.mjs",
+    "decor-ground-publication.test.mjs",
+    "facade-close-lod.test.mjs",
+    "formation-dressing-steps.test.mjs",
+    "frame-chunk-queue.test.mjs",
+    "frame-work-policy.test.mjs",
+    "geometry-batch.test.mjs",
+    "ground-mask-publication.test.mjs",
+    "ground-paint-update.test.mjs",
+    "indexed-building-mesh.test.mjs",
+    "landmark-walk-surfaces.test.mjs",
+    "lane-marking-geometry.test.mjs",
+    "loading-render-policy.test.mjs",
+    "local-light-bounds.test.mjs",
+    "opaque-sort.test.mjs",
+    "owner-range-draw.test.mjs",
+    "owner-range-raycast.test.mjs",
+    "passage-face-accumulation.test.mjs",
+    "precision-depth.test.mjs",
+    "quality-profile.test.mjs",
+    "rail-dressing-preparation.test.mjs",
+    "rail-render-cell-batches.test.mjs",
+    "rail-render-cells.test.mjs",
+    "rail-steel-bridge-detail.test.mjs",
+    "rail-track-smoothing.test.mjs",
+    "rail-viaduct-deck.test.mjs",
+    "render-budgets.test.mjs",
+    "rendered-rail-surface.test.mjs",
+    "rendered-road-surface.test.mjs",
+    "road-build-input-snapshot.test.mjs",
+    "road-formation-owner-query.test.mjs",
+    "road-formation.test.mjs",
+    "road-ground-lifetime.test.mjs",
+    "road-vertical-alignment.test.mjs",
+    "shadow-repair.test.mjs",
+    "stated-finish.test.mjs",
+    "street-sound.test.mjs",
+    "tram-fleet.test.mjs",
+    "triangle-geometry-chunks.test.mjs",
+    "viaduct-parapet.test.mjs",
+    "walk-collision.test.mjs",
+    "wall-occlusion.test.mjs"
+  ],
+  "sourceTree": "2220b5954a772b04108ef0caa8b786bb9b332dd0",
+  "patchSha256": "7d55ccdd5b38ad2bef1069055e7f5c5c2c9276ff487a8f387e8e151df2ae7e02",
+  "responseCache": {
+    "entries": 1181,
+    "urlKeyAndContentDigest": "849732f811e2bff3b2cd24b07afe93d5d0b07a611ab37d18fe70cdd9edfed741"
+  },
+  "packedTarballSha256": "048899a8ee442defbe8cb75dd90ca27224d0c07911f302da55ef606c20e91749",
+  "method": {
+    "scene": "45.81292,15.97425 heading 87 elevation 1 pitch 0 rain 17:00. Start on foot, then restore the camera at 90 degrees after readiness. Forward for 15 seconds after 15 seconds still. The original 87 degree path encounters a roof at about 89 m. The matched walk continues down the street.",
+    "host": "Apple M1 Pro 16 GB on AC. Dedicated headed Chrome, real WebGL2, high automatic profile, CSS viewport 1440 by 900 including the host controls, device pixel ratio 2, four samples, diagnostics panel closed. The engine can choose different supersampling on each run.",
+    "inputs": "Same local consumer and read-only GET replay cache, keyed by complete provider path and query. First misses read public data. A local 405 for the telemetry POST is intentional. This is a rendering comparison with warm provider data. No production service timing claim.",
+    "assetIdentity": "Complete packed and installed engine with the consumer overlay, checked by the browser probe. The source tree and binary patch identify the measured code. The response digest covers the sorted local replay library, including the other locations.",
+    "timing": "Per-browser animation frame intervals with FPS computed from total time. Thresholds of 16.7 and 33.4 ms allow for rounding. Open is the curtain milestone. First ready observation is polled approximately every 1.9 seconds. Draw counts cover one ready frame. Main and shadow are separate.",
+    "contention": "Host load averages at start and end plus a CPU probe once a second relative to the fastest sample per visit. Clean counts include probes below 1.6 times the best. Review both runs. Contention during startup makes first-ready comparisons approximate.",
+    "limits": "One short route. Averages above 60 still include late frames. No claim for continuous 60 on every device. Other GPUs, battery, network, road, rail, flight, static or long-session acceptance matrix remains separate."
+  },
+  "comparison": {
+    "before": {
+      "engineSha256": "8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee",
+      "hostLoad": [
+        [
+          6.07,
+          19.35,
+          23.3
+        ],
+        [
+          17.86,
+          17.3,
+          21.71
+        ]
+      ],
+      "loadHost": {
+        "samples": 114,
+        "clean": 108,
+        "ratio": 1.28,
+        "worstRatio": 5.61
+      },
+      "quality": "auto",
+      "profile": "high",
+      "antialias": true,
+      "msaaSamples": 4,
+      "reversed": false,
+      "logDepth": true,
+      "start": {
+        "lat": 45.81308121626269,
+        "lon": 15.974139675989962,
+        "headingDeg": 90
+      },
+      "end": {
+        "lat": 45.81308119531452,
+        "lon": 15.978986572996602,
+        "headingDeg": 90
+      },
+      "lengthM": 375.09,
+      "openMs": 17088.6,
+      "overlayVisibleSample": {
+        "time": 18730.79999998212,
+        "t": 17660,
+        "nextCallback": 18177.69999998808
+      },
+      "firstGreenSampleMs": 110543,
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "panes": {
+        "count": 207,
+        "eligible": 15806,
+        "casements": 142042,
+        "mask": 104,
+        "atNight": 104,
+        "models": 832,
+        "details": 52
+      },
+      "maxSampledPending": {
+        "tile-delivery": 137,
+        "buildings": 215,
+        "ground-generation": 1
+      },
+      "readyFrame": {
+        "main": {
+          "calls": 1539,
+          "triangles": 3363475,
+          "materials": 539
+        },
+        "shadow": {
+          "calls": 483,
+          "triangles": 1329789,
+          "materials": 1
+        }
+      },
+      "memoryAtReady": {
+        "geometryBytes": 837290620,
+        "atlasBytes": 844103703,
+        "heap": 2208858654
+      },
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "shaderFailures": 0,
+      "still": {
+        "frames": 320,
+        "meanMs": 47.13,
+        "p95": 58.5,
+        "p99": 66.5,
+        "max": 74.5,
+        "over50": 99,
+        "hostRatio": 1.11,
+        "clean": 15,
+        "total": 15,
+        "fps": 21.22,
+        "within33msPercent": 2.19,
+        "within16msPercent": 0,
+        "elapsedMs": 15082.6,
+        "fullSeconds": [
+          24,
+          23,
+          22,
+          17,
+          19,
+          20,
+          21,
+          21,
+          20,
+          22,
+          21,
+          23,
+          23,
+          22,
+          21
+        ],
+        "dprAtEnd": 1,
+        "changes": []
+      },
+      "walk": {
+        "frames": 383,
+        "meanMs": 39.35,
+        "p95": 58.3,
+        "p99": 83.3,
+        "max": 117,
+        "over50": 52,
+        "hostRatio": 1.16,
+        "clean": 14,
+        "total": 15,
+        "fps": 25.41,
+        "within33msPercent": 33.42,
+        "within16msPercent": 1.57,
+        "elapsedMs": 15070.4,
+        "fullSeconds": [
+          23,
+          23,
+          22,
+          19,
+          18,
+          23,
+          28,
+          23,
+          23,
+          31,
+          30,
+          28,
+          29,
+          29,
+          32
+        ],
+        "dprAtEnd": 1,
+        "changes": []
+      },
+      "captureSha256": {
+        "ready": "aacc39aa8939140a08a342ef815cc74cb5276809d9d23ca1e76ad869d6ec8286",
+        "end": "8d007696e2ed94e32e865388d6529fd1bccef81ff62c151c6a7173d3576c8400"
+      }
+    },
+    "after": {
+      "engineSha256": "27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a",
+      "hostLoad": [
+        [
+          15.93,
+          16.86,
+          21.43
+        ],
+        [
+          24.49,
+          19.02,
+          21.75
+        ]
+      ],
+      "loadHost": {
+        "samples": 62,
+        "clean": 54,
+        "ratio": 1.53,
+        "worstRatio": 5.26
+      },
+      "quality": "auto",
+      "profile": "high",
+      "antialias": true,
+      "msaaSamples": 4,
+      "reversed": true,
+      "logDepth": false,
+      "start": {
+        "lat": 45.81308121626269,
+        "lon": 15.974139675989962,
+        "headingDeg": 90
+      },
+      "end": {
+        "lat": 45.813081121186706,
+        "lon": 15.978973636768202,
+        "headingDeg": 90
+      },
+      "lengthM": 374.29,
+      "openMs": 15062.3,
+      "overlayVisibleSample": {
+        "time": 16523.80000001192,
+        "t": 15795.300000011921,
+        "nextCallback": 15972.5
+      },
+      "firstGreenSampleMs": 59124,
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "panes": {
+        "count": 64,
+        "eligible": 15806,
+        "casements": 142042,
+        "mask": 114,
+        "atNight": 114,
+        "models": 247,
+        "details": 51
+      },
+      "maxSampledPending": {
+        "tile-delivery": 140,
+        "buildings": 235,
+        "ground-generation": 1
+      },
+      "readyFrame": {
+        "main": {
+          "calls": 714,
+          "triangles": 2004728,
+          "materials": 198
+        },
+        "shadow": {
+          "calls": 67,
+          "triangles": 490496,
+          "materials": 1
+        }
+      },
+      "memoryAtReady": {
+        "geometryBytes": 629382032,
+        "atlasBytes": 844103703,
+        "heap": 1757912359
+      },
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "shaderFailures": 0,
+      "still": {
+        "frames": 1160,
+        "meanMs": 12.93,
+        "p95": 17.3,
+        "p99": 17.6,
+        "max": 58,
+        "over50": 1,
+        "hostRatio": 1.07,
+        "clean": 15,
+        "total": 15,
+        "fps": 77.33,
+        "within33msPercent": 99.91,
+        "within16msPercent": 86.81,
+        "elapsedMs": 15000,
+        "fullSeconds": [
+          82,
+          77,
+          76,
+          77,
+          76,
+          78,
+          77,
+          75,
+          77,
+          77,
+          79,
+          77,
+          77,
+          78
+        ],
+        "dprAtEnd": 1.25,
+        "changes": [
+          [
+            [
+              1655,
+              968
+            ],
+            [
+              1800,
+              1052
+            ]
+          ]
+        ]
+      },
+      "walk": {
+        "frames": 956,
+        "meanMs": 15.74,
+        "p95": 24.9,
+        "p99": 41.2,
+        "max": 116.6,
+        "over50": 5,
+        "hostRatio": 1.07,
+        "clean": 15,
+        "total": 15,
+        "fps": 63.54,
+        "within33msPercent": 98.54,
+        "within16msPercent": 70.08,
+        "elapsedMs": 15044.9,
+        "fullSeconds": [
+          65,
+          64,
+          64,
+          64,
+          64,
+          54,
+          26,
+          56,
+          66,
+          70,
+          71,
+          72,
+          72,
+          73,
+          73
+        ],
+        "dprAtEnd": 1.25,
+        "changes": []
+      },
+      "captureSha256": {
+        "ready": "0efc1f3e75623263b976ac727680022b2c2cbad31dedb5dafc13494c12278889",
+        "end": "2eb29c4779d46d13413e616dd5813d95ba99e3781c9d72bc946688054ca5c5c9"
+      }
+    },
+    "sameRoute": {
+      "sameStart": true,
+      "endSeparationM": 1,
+      "ground": {
+        "samples": 121,
+        "finite": 121,
+        "different": 0,
+        "maxDifferenceM": 0
+      }
+    },
+    "additionalAfter": {
+      "engineSha256": "27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a",
+      "hostLoad": [
+        [
+          10.56,
+          27.28,
+          26.35
+        ],
+        [
+          8.97,
+          21.92,
+          24.37
+        ]
+      ],
+      "loadHost": {
+        "samples": 56,
+        "clean": 50,
+        "ratio": 1.5,
+        "worstRatio": 5.29
+      },
+      "quality": "auto",
+      "profile": "high",
+      "antialias": true,
+      "msaaSamples": 4,
+      "reversed": true,
+      "logDepth": false,
+      "start": {
+        "lat": 45.81308121626269,
+        "lon": 15.974139675989962,
+        "headingDeg": 90
+      },
+      "end": {
+        "lat": 45.81308081320207,
+        "lon": 15.978982761515168,
+        "headingDeg": 90
+      },
+      "lengthM": 374.91,
+      "openMs": 14543.5,
+      "overlayVisibleSample": {
+        "time": 15627.700000017881,
+        "t": 15094.700000017881,
+        "nextCallback": 15303.700000017881
+      },
+      "firstGreenSampleMs": 52741,
+      "finalStream": {
+        "loaded": 52,
+        "pending": 0,
+        "failed": 0,
+        "retrying": 0
+      },
+      "panes": {
+        "count": 64,
+        "eligible": 15806,
+        "casements": 142042,
+        "mask": 121,
+        "atNight": 121,
+        "models": 247,
+        "details": 51
+      },
+      "maxSampledPending": {
+        "tile-delivery": 136,
+        "buildings": 208,
+        "ground-generation": 1
+      },
+      "readyFrame": {
+        "main": {
+          "calls": 730,
+          "triangles": 2008762,
+          "materials": 205
+        },
+        "shadow": {
+          "calls": 114,
+          "triangles": 731664,
+          "materials": 1
+        }
+      },
+      "memoryAtReady": {
+        "geometryBytes": 629378132,
+        "atlasBytes": 844103703,
+        "heap": 1631881728
+      },
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "shaderFailures": 0,
+      "still": {
+        "frames": 1108,
+        "meanMs": 13.56,
+        "p95": 17.4,
+        "p99": 17.6,
+        "max": 50.1,
+        "over50": 1,
+        "hostRatio": 1.08,
+        "clean": 15,
+        "total": 15,
+        "fps": 73.74,
+        "within33msPercent": 99.82,
+        "within16msPercent": 82.04,
+        "elapsedMs": 15025,
+        "fullSeconds": [
+          77,
+          75,
+          74,
+          73,
+          76,
+          75,
+          74,
+          74,
+          73,
+          73,
+          74,
+          73,
+          75,
+          71,
+          69
+        ],
+        "dprAtEnd": 1.4,
+        "changes": [
+          [
+            [
+              1728,
+              1010
+            ],
+            [
+              1872,
+              1094
+            ]
+          ],
+          [
+            [
+              1872,
+              1094
+            ],
+            [
+              2015,
+              1178
+            ]
+          ]
+        ]
+      },
+      "walk": {
+        "frames": 975,
+        "meanMs": 15.44,
+        "p95": 24.2,
+        "p99": 25.8,
+        "max": 58.3,
+        "over50": 1,
+        "hostRatio": 1.05,
+        "clean": 15,
+        "total": 15,
+        "fps": 64.79,
+        "within33msPercent": 99.38,
+        "within16msPercent": 70.46,
+        "elapsedMs": 15049.3,
+        "fullSeconds": [
+          68,
+          65,
+          60,
+          61,
+          61,
+          51,
+          67,
+          63,
+          62,
+          69,
+          69,
+          70,
+          70,
+          72,
+          65
+        ],
+        "dprAtEnd": 1.4,
+        "changes": []
+      },
+      "captureSha256": {
+        "ready": "45734ac730418ea4fefe8071ef047da4929d49851a9ae711c40c2d17b80f4ce6",
+        "end": "397009b082e2211e99ace2d833eb6a1dae75b5d3b75d1169bdeb18b1a54727a1"
+      }
+    },
+    "additionalRoute": {
+      "sameStart": true,
+      "endSeparationM": 0.3,
+      "ground": {
+        "samples": 121,
+        "finite": 121,
+        "different": 0,
+        "maxDifferenceM": 0
+      }
+    },
+    "arrival": {
+      "secondsToGreenAfterStop": 18.22,
+      "pendingAtStop": [
+        [
+          "buildings",
+          "stream",
+          19,
+          38,
+          0
+        ]
+      ],
+      "after": [
+        [
+          "buildings",
+          "stream",
+          0,
+          54,
+          0
+        ]
+      ]
+    },
+    "lateFramesMs": [
+      [
+        5745.1,
+        50.6
+      ],
+      [
+        6265.4,
+        105.3
+      ],
+      [
+        6371.5,
+        97
+      ],
+      [
+        6469.1,
+        118.6
+      ],
+      [
+        6588.2,
+        103.1
+      ]
+    ],
+    "intervalNote": "Each pair in lateFramesMs gives a start relative to forward input and a duration from the browser Long Animation Frames API. Frame budgets and FPS use rAF intervals, a different measurement."
+  },
+  "controlledChecks": {
+    "wallCoverage": {
+      "poses": 15,
+      "comparedPixels": 11439360,
+      "changedPixels": 0,
+      "maxChannelDelta": 0,
+      "initialSaved": {
+        "calls": 159,
+        "triangles": 1167954
+      }
+    },
+    "packedFinishes": {
+      "px": 762624,
+      "n": 1,
+      "max": 1,
+      "large": 0,
+      "total": 1
+    },
+    "shortNormals": {
+      "poses": 15,
+      "comparedPixels": 11439360,
+      "changedPixels": 1074,
+      "maxChannelDelta": 1
+    },
+    "nativePanes": {
+      "withContact": {
+        "poses": 16,
+        "comparedPixels": 19399680,
+        "changedPixels": 45288,
+        "maxChannelDelta": 80
+      },
+      "withoutContact": {
+        "poses": 16,
+        "comparedPixels": 19399680,
+        "changedPixels": 1201,
+        "maxChannelDelta": 80
+      },
+      "observation": "Most changes appear where existing contact shading meets lower window edges. This is a measured visual difference."
+    },
+    "shadowRepair": {
+      "method": "Reuse the same view at the busy stretch and compare with a forced full redraw before advancing simulation. Read the depth texture through a nearest sampler with comparison disabled. Compare packed float bits on the entire 2048 square map. Move a near prop over two other casters, through several orientations and across a boundary.",
+      "elementCount": 4194304,
+      "liveChecks": 10,
+      "liveDifferent": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "objectEdits": 16,
+      "objectDifferences": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "sweepColumns": [
+        "repaired",
+        "changedFromLast",
+        "differentFromFull",
+        "firstIndex",
+        "maxDelta",
+        "glError"
+      ],
+      "sweep": [
+        [
+          1,
+          20926,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          33951,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37521,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          36939,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37579,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37581,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37582,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37575,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37576,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37581,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37580,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          37582,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          36835,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          27453,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "phaseTrials": [
+        {
+          "key": "base1",
+          "fps": 63.44,
+          "host": 1.06,
+          "gpu": 8.86,
+          "gpu95": 9.68,
+          "cpu": [
+            9.7,
+            856,
+            3029652
+          ],
+          "shadow": [
+            2.2,
+            299,
+            1525049
+          ],
+          "frames": 153,
+          "cache": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "key": "repair1",
+          "fps": 68.64,
+          "host": 1.06,
+          "gpu": 7.89,
+          "gpu95": 9.16,
+          "cpu": [
+            8.8,
+            856,
+            3029652
+          ],
+          "shadow": [
+            1.7,
+            71,
+            413869
+          ],
+          "frames": 165,
+          "cache": [
+            199,
+            0,
+            200
+          ]
+        },
+        {
+          "key": "base2",
+          "fps": 66.3,
+          "host": 1.03,
+          "gpu": 8.65,
+          "gpu95": 9.23,
+          "cpu": [
+            8.8,
+            856,
+            3029652
+          ],
+          "shadow": [
+            1.8,
+            299,
+            1525049
+          ],
+          "frames": 160,
+          "cache": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "key": "repair2",
+          "fps": 70.38,
+          "host": 1.03,
+          "gpu": 7.95,
+          "gpu95": 8.76,
+          "cpu": [
+            8.6,
+            856,
+            3029652
+          ],
+          "shadow": [
+            1.6,
+            73,
+            437815
+          ],
+          "frames": 170,
+          "cache": [
+            207,
+            0,
+            208
+          ]
+        },
+        {
+          "key": "base3",
+          "fps": 66.66,
+          "host": 1.06,
+          "gpu": 8.55,
+          "gpu95": 9.2,
+          "cpu": [
+            8.3,
+            856,
+            3029652
+          ],
+          "shadow": [
+            1.6,
+            299,
+            1525049
+          ],
+          "frames": 160,
+          "cache": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "key": "repair3",
+          "fps": 70.17,
+          "host": 1.06,
+          "gpu": 8.08,
+          "gpu95": 9.03,
+          "cpu": [
+            8.7,
+            856,
+            3029652
+          ],
+          "shadow": [
+            1.8,
+            74,
+            438170
+          ],
+          "frames": 169,
+          "cache": [
+            166,
+            0,
+            207
+          ]
+        }
+      ],
+      "qualifier": "Diagnostic before skipping unchanged door poses. Some trams forced full refreshes every other frame. Two sets of doors uploaded 41 unchanged matrix buffers over 42 frames."
+    },
+    "physical": {
+      "indexedFaces": "Expanded 11,795,316 original render corners bit for bit. Eliminated 2,093,732 duplicate vertices.",
+      "walls": "18,512 collision comparisons on 1,157 captured wall parts and their heights. Shared lifted model positions saved 63,567,892 bytes across all admitted parts.",
+      "footsteps": "13,155 swept moves and 4,385 candidate queries over the captured rail structures compared exactly.",
+      "audiblePaths": "630 audible traffic paths and 131 obstructions matched.",
+      "road": "45,000 dressing heights, 24,000 nearby owner queries, 176,685 projected vertices and UV outputs compared with earlier calculations.",
+      "rail": "7,645 regions with 95 junctions matched across 80 cells. Rail dressing checks reproduced 455,496 uncut and 297,060 clipped vertices, normals, texture coordinates and collider boxes. Retained viaduct comparisons covered 59 meshes and 24,900 instances.",
+      "courtyard": "Compared 1,291 packed parts containing 4,234,981 triangles and 4,235 ordinary features. All 383 and 3,919 accepted footprints and all rejections matched, including ring order, elevation and fallback state."
+    }
+  },
+  "validation": {
+    "headlessUnit": {
+      "scope": "Targeted Node runs. Counts across runs overlap. No full unit suite.",
+      "directory": "website/station-3d/__tests__/",
+      "fileSuffix": ".test.mjs",
+      "files": [
+        "aggregate-gate",
+        "ambient-pedestrian-water",
+        "ambient-tram-provider",
+        "ambient-tram-wiring",
+        "boat-moorings",
+        "boat-navigation",
+        "bounds-grid",
+        "building-aggregate-drain-policy",
+        "building-atlas-resource-ownership",
+        "building-facade-coverage-staging",
+        "building-facade-resource-ownership",
+        "building-geometry-memory",
+        "building-ground-rebuild",
+        "building-interior-exterior",
+        "building-interior-plan",
+        "building-lazy-facade",
+        "building-roof-raycast",
+        "building-shell",
+        "building-tile-preparation",
+        "building-visual-quality",
+        "cached-shadow-map",
+        "campaign-pack-binary",
+        "campaign-pack-building-collision",
+        "campaign-pack-capture-three",
+        "campaign-pack-loader",
+        "campaign-pack-upload",
+        "contact-ao-batch",
+        "courtyard-passage-draw-batching",
+        "courtyard-passage-publication",
+        "curb-ground-publication",
+        "curb-profile",
+        "curb-receiver-generation",
+        "curb-terrain-drape",
+        "decor-bench-shadow-budget",
+        "decor-ground-paint",
+        "decor-ground-publication",
+        "decor-paint-yield-accounting",
+        "decor-vegetation",
+        "decor-water-edge-resumable",
+        "decor-water-ownership",
+        "detached-gpu-prewarm",
+        "detached-shader-bindings",
+        "electrification-scheduling",
+        "facade-close-lod",
+        "facade-surfaces",
+        "facade-topology-cache",
+        "fish-jumps",
+        "fish-jumps-wiring",
+        "formation-dressing-collider-bubble",
+        "formation-dressing-steps",
+        "formation-terrain-cutout-query",
+        "frame-chunk-queue",
+        "frame-work-policy",
+        "free-roam-progress",
+        "gdi-face-localization",
+        "geometry-batch",
+        "geometry-memory-budget",
+        "gpu-frame-timer",
+        "ground-generation-coordinator",
+        "ground-generation-publication",
+        "ground-mask-publication",
+        "ground-ownership-mask-task",
+        "ground-paint-packet",
+        "ground-paint-update",
+        "ground-read-evidence",
+        "ground-source-admission",
+        "ground-terrain-window",
+        "ground-validation-scope",
+        "ground-world-cleanup",
+        "gta-ambient-trams",
+        "gta-collision-groups",
+        "gta-physics-frame-budget",
+        "gta-rail-surface",
+        "gta-special-vehicle-spawns",
+        "gta-special-vehicle-wiring",
+        "heavy-rail-dressing",
+        "indexed-building-mesh",
+        "landmark-walk-surfaces",
+        "lane-marking-geometry",
+        "lane-markings-resumable-build",
+        "loading-render-policy",
+        "local-light-bounds",
+        "mesh-depth",
+        "model-factories",
+        "opaque-sort",
+        "overture-capture-contract",
+        "owner-range-draw",
+        "owner-range-raycast",
+        "passage-elevation",
+        "passage-face-accumulation",
+        "passage-feature-eligibility",
+        "passage-geometry",
+        "passage-slabs",
+        "pedestrian-roof-activity",
+        "pedestrian-routing",
+        "perf-overlay-layout",
+        "perf-overlay-model",
+        "photo-covered-station-shell",
+        "precision-depth",
+        "quality-profile",
+        "queued-shader-warmup",
+        "rail-boundary-generation",
+        "rail-build-reporting",
+        "rail-cell-draws",
+        "rail-coverage-publication",
+        "rail-dressing-preparation",
+        "rail-formation",
+        "rail-formation-build-policy",
+        "rail-formation-publication",
+        "rail-formation-reuse",
+        "rail-formation-snapshot",
+        "rail-ground-refresh-request",
+        "rail-head-normal-smoothing",
+        "rail-managed-readiness",
+        "rail-preparation",
+        "rail-render-cell-batches",
+        "rail-render-cells",
+        "rail-road-grade-separation",
+        "rail-steel-bridge-detail",
+        "rail-track-smoothing",
+        "rail-viaduct-deck",
+        "rail-viaduct-supports",
+        "receiver-detail-projection",
+        "receiver-support-read",
+        "render-budgets",
+        "render-call-attribution",
+        "render-origin",
+        "rendered-rail-surface",
+        "rendered-road-surface",
+        "road-aggregate-publication",
+        "road-alignment-input-snapshot",
+        "road-alignment-publication",
+        "road-alignment-read-changes",
+        "road-build-input-snapshot",
+        "road-construction-dependencies",
+        "road-formation",
+        "road-formation-own-segment-index",
+        "road-formation-owner-query",
+        "road-formation-read-changes",
+        "road-formation-snapshot",
+        "road-grade-separation-performance",
+        "road-ground-lifetime",
+        "road-receiver-bucket-capacity",
+        "road-structure-ground-generation",
+        "road-structure-trace",
+        "road-support-read-window",
+        "road-surface-alignment-inputs",
+        "road-vertical-alignment",
+        "session-capabilities",
+        "shadow-caster-cache",
+        "shadow-repair",
+        "shared-tile-session",
+        "stated-finish",
+        "stated-night-lights",
+        "static-batched-mesh",
+        "station-ground-publication",
+        "street-sound",
+        "strip-geometry-cache",
+        "structural-tram-corridor",
+        "surface-hierarchy",
+        "terrain-ground-publication",
+        "terrain-packet-delivery",
+        "terrain-publication",
+        "terrain-receiver-query",
+        "tram-cab-profile",
+        "tram-draw-batching",
+        "tram-fleet",
+        "triangle-geometry-chunks",
+        "vehicle-building-collision-index",
+        "viaduct-parapet",
+        "walk-building-collision",
+        "walk-camera",
+        "walk-collision",
+        "wall-occlusion",
+        "water-coast-dressing-queue",
+        "window-occupancy",
+        "world-ready"
+      ],
+      "columns": [
+        "id",
+        "files",
+        "tests",
+        "pass",
+        "fail",
+        "cancelled",
+        "skipped",
+        "zeroBasedFileIds"
+      ],
+      "runs": [
+        ["rev",8,40,40,0,0,0,[98,82,43,86,20,126,99,80]],
+        ["stream",2,66,66,0,0,0,[76,151]],
+        ["warm",4,74,74,0,0,0,[80,40,176,126]],
+        ["rail",10,110,110,0,0,0,[115,116,112,102,114,104,113,101,117,40]],
+        ["railscan",6,45,45,0,0,0,[115,112,102,114,104,40]],
+        ["finish",15,173,173,0,0,0,[152,153,55,13,11,12,16,7,10,8,15,85,76,82,77]],
+        ["roof",7,52,52,0,0,0,[87,26,16,13,12,11,93]],
+        ["finishowners",6,28,27,1,0,0,[98,46,47,13,152,82]],
+        ["finishowners2",6,28,28,0,0,0,[98,46,47,13,152,82]],
+        ["paint",4,55,55,0,0,0,[63,62,98,40]],
+        ["wall",14,93,93,0,0,0,[173,86,20,126,98,92,60,159,8,16,37,115,116,112]],
+        ["wallbounds",11,71,71,0,0,0,[173,86,20,126,92,60,8,16,37,115,116]],
+        ["strips",5,48,48,0,0,0,[78,79,122,128,157]],
+        ["projection",8,62,62,0,0,0,[78,79,122,128,157,34,36,163]],
+        ["projection2",9,80,80,0,0,0,[162,78,79,122,128,157,34,36,163]],
+        ["own",7,119,119,0,0,0,[137,136,139,138,30,32,135]],
+        ["audioslice",8,94,94,0,0,0,[77,156,170,13,14,94,17,12]],
+        ["waterring",8,32,32,0,0,0,[35,39,5,4,73,74,1,38]],
+        ["approach",9,67,66,1,0,0,[80,3,165,166,83,53,69,2,148]],
+        ["approach2",9,67,67,0,0,0,[80,3,165,166,83,53,69,2,148]],
+        ["share",9,90,90,0,0,0,[55,13,12,56,0,86,87,173,7]],
+        ["bindings",8,89,89,0,0,0,[80,40,41,3,165,166,83,161]],
+        ["sort",8,41,41,0,0,0,[84,98,82,20,86,126,173,99]],
+        ["bulbs",8,45,45,0,0,0,[81,98,84,20,82,173,80,99]],
+        ["quad",8,41,41,0,0,0,[173,86,81,98,84,82,20,126]],
+        ["collected",8,59,59,0,0,0,[23,21,24,25,22,152,153,76]],
+        ["snorm",13,139,139,0,0,0,[55,56,152,153,76,13,12,0,86,87,173,7,23]],
+        ["cadence",7,56,56,0,0,0,[99,57,19,98,80,96,84]],
+        ["sunbounds",8,53,53,0,0,0,[81,98,84,20,82,173,80,99]],
+        ["casterprep",10,102,102,0,0,0,[80,40,41,3,165,166,83,161,20,81]],
+        ["corners",9,54,54,0,0,0,[84,98,82,20,86,87,126,173,99]],
+        ["localgaps",8,45,45,0,0,0,[173,86,81,98,84,82,20,126]],
+        ["castgrid",8,96,96,0,0,0,[77,156,170,13,14,94,17,12]],
+        ["corridor",11,180,180,0,0,0,[147,130,131,132,143,144,146,6,64,137,135]],
+        ["earlywindows",8,82,82,0,0,0,[43,82,98,10,15,173,175,81]],
+        ["wallfaces",8,75,75,0,0,0,[18,54,76,45,44,43,26,173]],
+        ["crop",9,98,98,0,0,0,[172,171,170,126,97,70,71,117,108]],
+        ["decks",11,130,130,0,0,0,[120,121,169,118,105,117,140,141,108,113,103]],
+        ["decks2",11,130,130,0,0,0,[120,121,169,118,105,117,140,141,108,113,103]],
+        ["bridgeStages",11,131,131,0,0,0,[120,121,169,118,105,117,140,141,108,113,103]],
+        ["autostart",8,66,65,1,0,0,[99,57,80,19,95,96,98,82]],
+        ["autostart2",8,66,66,0,0,0,[99,57,80,19,95,96,98,82]],
+        ["excavations",10,95,95,0,0,0,[60,61,126,92,159,173,152,153,76,11]],
+        ["junctions",14,199,199,0,0,0,[119,158,117,108,110,109,106,107,113,141,112,111,105,103]],
+        ["junctions2",14,199,199,0,0,0,[119,158,117,108,110,109,106,107,113,141,112,111,105,103]],
+        ["vertexreuse",11,135,135,0,0,0,[76,152,23,55,13,12,87,86,173,18,77]],
+        ["vertexexport",9,51,51,0,0,0,[56,0,7,21,24,25,22,153,16]],
+        ["ownlocal",7,120,120,0,0,0,[137,136,139,138,30,32,135]],
+        ["pacework",4,67,66,1,0,0,[52,51,99,95]],
+        ["pacework2",7,80,80,0,0,0,[52,51,99,95,42,100,174]],
+        ["physical",9,108,108,0,0,0,[76,152,77,156,170,12,13,87,94]],
+        ["physical2",11,135,135,0,0,0,[76,152,77,156,170,12,13,87,94,17,14]],
+        ["cellclock",7,85,85,0,0,0,[116,115,117,108,105,155,119]],
+        ["cellclock2",7,85,85,0,0,0,[116,115,117,108,105,155,119]],
+        ["celljunctions",9,105,105,0,0,0,[127,116,115,117,108,72,105,155,119]],
+        ["drape",12,188,188,0,0,0,[135,139,138,49,48,50,105,117,137,136,30,32]],
+        ["movescale",10,113,113,0,0,0,[99,57,80,19,95,96,98,82,51,52]],
+        ["compactrail",8,157,157,0,0,0,[124,105,117,115,49,75,135,48]],
+        ["unclipped",11,174,174,0,0,0,[124,105,117,115,49,75,135,48,139,50,138]],
+        ["flatmesh",12,169,168,1,0,0,[167,124,105,117,115,49,75,135,48,139,50,138]],
+        ["flatmesh2",12,169,168,1,0,0,[167,124,105,117,115,49,75,135,48,139,50,138]],
+        ["flatmesh3",12,177,177,0,0,0,[167,124,105,117,115,49,75,135,48,139,50,138]],
+        ["roadproof",9,82,82,0,0,0,[128,145,129,142,122,59,160,29,78]],
+        ["roadproof2",13,145,145,0,0,0,[128,145,129,142,122,59,160,29,78,65,133,141,134]],
+        ["shortgate",14,165,165,0,0,0,[67,59,58,65,66,68,133,141,129,123,31,29,160,128]],
+        ["foot",11,98,98,0,0,0,[89,168,90,91,88,28,27,76,92,15,9]],
+        ["passsteps",11,142,136,1,5,0,[89,168,90,91,88,28,27,76,92,151,51]],
+        ["passsteps2",11,142,142,0,0,0,[89,168,90,91,88,28,27,76,92,151,51]],
+        ["sunblocks",6,19,18,1,0,0,[20,149,150,86,154,33]],
+        ["sunblocks2",8,29,29,0,0,0,[20,149,150,86,154,33,125,98]],
+        ["sunblocks3",9,43,43,0,0,0,[20,149,150,86,154,33,125,98,173]],
+        ["doorwrite",9,72,72,0,0,0,[83,166,165,164,2,3,69,150,20]],
+        ["sunblocks4",12,71,71,0,0,0,[20,149,150,86,154,33,125,98,173,83,166,165]]
+      ],
+      "failures": {
+        "finishowners": "VM fixture omitted the Region Tiles binding. Corrected in finishowners2.",
+        "approach": "Fixture kept a visible material. Corrected in approach2.",
+        "autostart": "Shader preparation interrupted overlay initialization order. Corrected in autostart2.",
+        "pacework": "Reset starts in slow motion. Corrected expected budget in pacework2.",
+        "flatmesh": "Stopped a stuck worker after a cross-realm typed array was rejected. The fixture waited indefinitely.",
+        "flatmesh2": "Same worker stopped again. Updated the array guard and made the fixture reject promptly. Passed in flatmesh3.",
+        "passsteps": "Cross-realm proposal promise had not resumed. One fixture assertion failed and five tests cancelled. Corrected in passsteps2.",
+        "sunblocks": "Non-axis-aligned inverse left w one double step from unity, forcing full redraw. Check GPU precision. Passed in sunblocks2, sunblocks3 and sunblocks4."
+      },
+      "distinctFileCount": 177,
+      "passedRuns": 65,
+      "rerunCheck": true,
+      "allChangedFilesCovered": true
+    },
+    "headedPlaywright": {
+      "scope": "One targeted headed Chrome scenario per entry. Includes experiments and failed pilots. Only the paired runs above are direct comparisons.",
+      "columns": [
+        "id",
+        "engineLabel",
+        "observation",
+        "availableProbe"
+      ],
+      "periodColumns": [
+        "frames",
+        "fps",
+        "maxMs",
+        "over50"
+      ],
+      "runs": [
+        ["reference","old","First profile completed but the follow-up distance diagnostic used Box3.distanceTo. 258 errors after timing. Discarded diagnostic, browser closed and idle driver stopped, exit 143.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[2,3.13,5.75],[10.71,9.02,7.79]],"pageErrors":258,"still":[325,25.76,141.1,20],"walk":[292,23.93,117.6,33]}],
+        ["street","old","Fixed distance diagnostic. Original still 25.79 ms GPU. Omitting all aggregates 7.58 ms and just their colour pass 9.15 ms. Shader flat or without logarithmic depth about 11 ms each. Diagnostic only.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[8.9,8.84,7.81],[10.65,12.56,10.06]],"pageErrors":0}],
+        ["reverse","rev","Three transport failures, source-wide fallback to 35 larger tiles. 653 MB, 52 tiles complete in 242s, 8.55s shader wait. Post-load script failed referencing scene instead of root. Discarded.",{"host":[[8.44,9.99,9.42],[37.17,29.3,18.45]],"pageErrors":0}],
+        ["capture","rev","First local recording. System heavily loaded, use for diagnostics only.",{"engine":"49b04f16e813e6f2bd827ed6ec7e72b2133d28099396e9822541c443d517a350","host":[[16.89,25.09,17.74],[93.79,49.59,28.5]],"pageErrors":0,"still":[431,35.64,84,1],"walk":[388,32.17,141.2,13]}],
+        ["control","old","Original 87 degree route, speed and CPU samples. 8.21s in 23 shader waits on reveal.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[8.66,26.71,23.44],[25.44,25.2,23.3]],"pageErrors":0,"still":[418,27.86,67.5,7],"walk":[450,29.68,150.8,14]}],
+        ["prep","warm","Shader timing, removal trials. Omitting distant geometry gains speed but changes output.",{"engine":"367186a4a9e9a223e23012be10fd0b5641bf105a0afb10249657d60feb6e9818","host":[[14.35,22.54,22.46],[12.77,19.31,21.15]],"pageErrors":0}],
+        ["depth","warm","Original route and CPU sampling.",{"engine":"367186a4a9e9a223e23012be10fd0b5641bf105a0afb10249657d60feb6e9818","host":[[3.68,13.75,18.71],[14.6,15.05,18.53]],"pageErrors":0,"still":[636,42.28,50.4,1],"walk":[520,34.5,368.8,11]}],
+        ["track","joined","Rail batching pilot. 99 main rail calls vs 401 original.",{"engine":"15826de7f7c4b047cb63528b19f848d840bebd2c9a2b0a3ffc1ab11b12384eb8","host":[[12.46,14.56,18.27],[8.9,13.05,17.25]],"pageErrors":0,"still":[806,53.66,26.4,0],"walk":[637,42.19,74.6,4]}],
+        ["finish","finish","Surface batching pilot, original walk and CPU sampling.",{"engine":"06bdc84badb346286c8369c716a848528cb30013a74ba76ec19d758990eb4c83","host":[[7.3,12.33,16.87],[13.88,12.92,16.55]],"pageErrors":0,"shaderFailures":0,"still":[840,55.97,26,0],"walk":[744,49.45,91.7,7]}],
+        ["opt","finish","Finish parity and support costs. One optional isolation script assumed an unavailable road uniform, corrected in the same visit.",{"engine":"06bdc84badb346286c8369c716a848528cb30013a74ba76ec19d758990eb4c83","host":[[9.16,11.59,15.67],[10.03,11.33,14.52]],"pageErrors":0}],
+        ["contact","contact","Contact and gutter pilot, original route.",{"engine":"2830d27708d755c4b46a274011fbf383984b4a89fa36a7cc0dc14f1db0c4bb20","host":[[8.93,9.51,12.87],[14.59,11.37,13.21]],"pageErrors":0,"shaderFailures":0,"still":[660,43.94,57.6,1],"walk":[568,37.82,191.2,13]}],
+        ["cfast","contact","142 support queries. First two removal trials had wrong render list nesting. Corrected within visit. Static removal upper bound.",{"engine":"2830d27708d755c4b46a274011fbf383984b4a89fa36a7cc0dc14f1db0c4bb20","host":[[14.43,11.79,13.29],[10.22,12.83,13.57]],"pageErrors":0}],
+        ["view","wall","Wall proof pilot. Detected caught error on first offscreen road paint affecting reversed runs to this point. Fixed with a projection-aware painter.",{"engine":"e0666f5d1baf9a34a15808bd581196861da9831fd5ebaa0f139cdd2eecab2297","host":[[13.27,10.79,11.98],[10.98,10.74,11.77]],"pageErrors":0}],
+        ["wallroad","wallroad","Corrected paint. Original 87 degree walk.",{"engine":"1df24ebbe3a5a4b77189931adf36f2f2c37bd09da05c27ad70f9bdc82479b29d","host":[[10.89,10.72,11.74],[11.21,11.09,11.78]],"pageErrors":0,"shaderFailures":0,"still":[896,59.65,57.5,1],"walk":[792,52.62,75,2]}],
+        ["cover","cover","Fourteen additional orientations, walk, wall coverage and pixel comparison. Empty diagnostic repeated in same visit.",{"engine":"f23a8f1b7d1523e4a25f5c7db17df42ef8e14550fe1454c1709109eb6776360e","host":[[7.41,10.12,11.39],[10.43,11.61,11.85]],"pageErrors":0}],
+        ["streetbase","old","Changing spawn URL to 90 degrees selected another sidewalk and 48 tiles. Excluded.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[10.02,11.43,11.78],[5.6,9.44,10.95]],"pageErrors":0,"shaderFailures":0,"still":[423,28.15,42.6,0],"walk":[415,27.66,81.3,3]}],
+        ["along","cover","Heading 90 after opening original location. Long walk.",{"engine":"f23a8f1b7d1523e4a25f5c7db17df42ef8e14550fe1454c1709109eb6776360e","host":[[4.43,8.66,10.59],[21.97,13.72,12.31]],"pageErrors":0,"shaderFailures":0,"still":[864,57.34,57.5,1],"walk":[761,50.6,273.6,13]}],
+        ["control90","old","Long walk comparison.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[4.63,9.89,10.98],[10.95,10.62,11.1]],"pageErrors":0,"shaderFailures":0,"still":[409,27.12,75.4,4],"walk":[494,32.47,358.5,16]}],
+        ["lane90","lane","Road work and long walk.",{"engine":"eb669b95fed1051cb92a93dca7d5be32adf9b031a53b41e1bdcf6adc85747c7a","host":[[4.32,7.6,9.71],[8.17,7.96,9.59]],"pageErrors":0,"shaderFailures":0,"still":[890,59.24,26.1,0],"walk":[783,52.04,191.1,12]}],
+        ["stalls","lane","Long walk CPU profile including audio, water and shader pauses.",{"engine":"eb669b95fed1051cb92a93dca7d5be32adf9b031a53b41e1bdcf6adc85747c7a","host":[[6.22,7.52,9.39],[7.76,7.85,9.33]],"pageErrors":0,"shaderFailures":0,"still":[910,60.6,25.8,0],"walk":[770,50.8,1392.9,9]}],
+        ["shadow","lane","Freezing shadow map did not improve frame time. Position-only indexing trial rejected.",{"engine":"eb669b95fed1051cb92a93dca7d5be32adf9b031a53b41e1bdcf6adc85747c7a","host":[[6.15,7.48,9.16],[41.28,21.84,14.75]],"pageErrors":0}],
+        ["sound90","sound","Long walk with GL waits measured under load.",{"engine":"c04d17af0d400d4275b611d4a3e0e5482637417db8dd2981ea8302e71cd3c8c3","host":[[8.47,15.14,13.42],[38.91,27.82,18.92]],"pageErrors":0,"shaderFailures":0,"still":[735,45.87,59.2,1],"walk":[668,41.15,92.1,9]}],
+        ["harvest","sound","Captured wall geometry and late shader programs. End capture under memory pressure cancelled obsolete request. No shader failures.",{"engine":"c04d17af0d400d4275b611d4a3e0e5482637417db8dd2981ea8302e71cd3c8c3","host":[[11.71,22.17,17.76],[64.02,33.72,22.65]],"pageErrors":0}],
+        ["space90","space","Sign still blocked 65ms on binding, isolated depth shader also late.",{"engine":"607f3faca7413608689b53b04b1f39c329bd13c23de348bdcc9f057d30be7be8","host":[[6.39,17.62,18.37],[35.61,24.29,20.84]],"pageErrors":0,"shaderFailures":0,"still":[891,54.83,42.1,0],"walk":[786,48.99,200.6,14]}],
+        ["hot90","waitshader","Sign wait gone, one remaining 35ms depth program. CPU and GL probes.",{"engine":"cf1a616e777b89e8c18e0ce6176356b94f4fc0d9b10e75ec5317518a4424e0db","host":[[15.75,19.11,19.2],[43.57,27.35,22.34]],"pageErrors":0,"shaderFailures":0,"still":[707,43.85,35.1,0],"walk":[699,42.3,125.1,12]}],
+        ["lod","waitshader","Dropping tiny faces saved time but changed 1092–6441 pixels and was rejected.",{"engine":"cf1a616e777b89e8c18e0ce6176356b94f4fc0d9b10e75ec5317518a4424e0db","host":[[5.54,17.67,19.26],[5.31,11.56,16.19]],"pageErrors":0}],
+        ["ready90","waitshader","Long walk, high, 1152 by 720.",{"engine":"cf1a616e777b89e8c18e0ce6176356b94f4fc0d9b10e75ec5317518a4424e0db","host":[[4.34,10.83,15.79],[9.7,10.62,15.19]],"pageErrors":0,"shaderFailures":0,"still":[907,60.42,26,0],"walk":[886,58.66,95,2]}],
+        ["retina","waitshader","Automatic 1440 by 900 with pixel reads at resolution changes.",{"engine":"cf1a616e777b89e8c18e0ce6176356b94f4fc0d9b10e75ec5317518a4424e0db","host":[[11.21,10.93,15.25],[10.06,10.75,14.73]],"pageErrors":0,"shaderFailures":0,"still":[771,51.34,27.8,0],"walk":[794,52.83,108.9,6]}],
+        ["shade","waitshader","Light and scale isolation at 1152 by 720, bulb appearance checks. Shadow-only vertex indexing no gain.",{"engine":"cf1a616e777b89e8c18e0ce6176356b94f4fc0d9b10e75ec5317518a4424e0db","host":[[8.75,10.43,14.55],[35.64,23.13,18.37]],"pageErrors":0}],
+        ["bulb90","bulb","High long walk with reordered draws and point light bounds.",{"engine":"bed26c3a3ab0e7722763009b78ac8862eccbc0309cae59668755b0ee528d4239","host":[[24.68,22.07,18.25],[48.74,37.75,25.3]],"pageErrors":0,"shaderFailures":0,"still":[920,61.11,26,0],"walk":[871,57.91,92.3,4]}],
+        ["quads","faces","Wall coverage and normal representation comparisons. 16 poses, wall culling pixel exact, normals max channel error one.",{"engine":"d98a6a6fb7a67a506b3ec3d2a33ea7732750027f99a626646039d8212afb091b","host":[[14.62,22.7,21.65],[51.71,38.32,28.31]],"pageErrors":0}],
+        ["stockauto","old","Original 1440 by 900 automatic. No ratio change during timed phases.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[6.08,22.72,23.7],[5.85,16.08,20.82]],"pageErrors":0,"shaderFailures":0,"still":[357,23.74,57.4,36],"walk":[440,29.27,141.9,16]}],
+        ["shortauto","compact","1440 by 900 automatic. Pixel readback on buffer change cost 139ms. Subsequent timings omit readbacks.",{"engine":"5f1741dc6d5b1fbdd71d2578f4bfd67872f89a6e53d59fec94b1e36ad740ac3f","host":[[6.01,15.47,20.49],[19.74,19.76,21.77]],"pageErrors":0,"shaderFailures":0,"still":[725,48.27,32.6,0],"walk":[735,48.9,282.6,7]}],
+        ["shade2","compact","Directional lighting and visual comparison. At most nine pixels differed by one per view.",{"engine":"5f1741dc6d5b1fbdd71d2578f4bfd67872f89a6e53d59fec94b1e36ad740ac3f","host":[[14.61,18.59,21.3],[5.56,10.63,16.66]],"pageErrors":0}],
+        ["paceauto","paced","Automatic quality governor, late 26.6ms depth program.",{"engine":"a8aa0e8330de5b549aa442643ae4b6d77cacbe7e77d9f05facce851cd442acfa","host":[[4.69,9.28,15.68],[13.55,12.34,16.27]],"pageErrors":0,"shaderFailures":0,"still":[869,57.87,58.4,1],"walk":[850,56.52,182.9,5]}],
+        ["paced90","paced","Explicit high, late depth program.",{"engine":"a8aa0e8330de5b549aa442643ae4b6d77cacbe7e77d9f05facce851cd442acfa","host":[[10.95,11.83,16],[10.7,11.15,15.29]],"pageErrors":0,"shaderFailures":0,"still":[980,65.3,25.2,0],"walk":[917,60.65,150.6,5]}],
+        ["hitches","paced","Profiling recorded two 100ms plus garbage collection pauses.",{"engine":"a8aa0e8330de5b549aa442643ae4b6d77cacbe7e77d9f05facce851cd442acfa","host":[[9.16,10.77,15.06],[11.35,11.13,14.74]],"pageErrors":0,"shaderFailures":0,"still":[1073,66.98,25.1,0],"walk":[965,58.93,200.2,5]}],
+        ["castauto","backlit","Automatic, cold start 3.717s initial link waits. No late depth program.",{"engine":"02f1437399a377a21b2a89145e191ecfb536d4b93e7379c9cef10ba9bc1420e1","host":[[9.18,10.64,14.48],[12.75,12.1,14.65]],"pageErrors":0,"shaderFailures":0,"still":[768,51.16,33.2,0],"walk":[734,48.8,191.6,6]}],
+        ["heap","backlit","Startup retained heap sampling. Diagnostics only.",{"engine":"02f1437399a377a21b2a89145e191ecfb536d4b93e7379c9cef10ba9bc1420e1","host":[[12.38,12.04,14.58],[16.82,13.82,15.01]],"pageErrors":0,"shaderFailures":0,"still":[989,65.82,25.9,0],"walk":[845,55.83,200.8,5]}],
+        ["movemem","backlit","Walking allocation profile including garbage.",{"engine":"02f1437399a377a21b2a89145e191ecfb536d4b93e7379c9cef10ba9bc1420e1","host":[[15.05,13.71,14.93],[15.51,14.7,15.21]],"pageErrors":0,"shaderFailures":0,"still":[997,66.39,25.6,0],"walk":[914,60.77,67.6,3]}],
+        ["gapmem","gaps","Walking allocation profile, local wall triangle reconstruction 395 to 21 MB.",{"engine":"e5c0041de078fde4f1abfc63ca45a91de7589e43acdb2bfb032f85c3d1e2ee6a","host":[[4.85,11.05,13.71],[16.09,12.86,14.12]],"pageErrors":0,"shaderFailures":0,"still":[1020,67.77,50.8,1],"walk":[940,62.48,59.2,2]}],
+        ["dirauto","direct","18 second phases, late collection stalls.",{"engine":"a8e6f2ba0da9a2d87466c4430bef6ad8ef4d716907fb7e3096ee7c73fd677a99","host":[[7.79,9.92,12.65],[12.58,11.28,12.91]],"pageErrors":0,"shaderFailures":0,"still":[1040,57.75,59.2,2],"walk":[910,50.16,149.9,7]}],
+        ["room","direct","1440 by 900 window shader and visibility trials, 16 views. Native depth plus slope offset for base atlas kept.",{"engine":"a8e6f2ba0da9a2d87466c4430bef6ad8ef4d716907fb7e3096ee7c73fd677a99","host":[[12.02,11.23,12.87],[6.76,8.36,10.74]],"pageErrors":0}],
+        ["glow","early","Night 21:00 future projects. 15 culling views, identical pixels.",{"engine":"4d33853c579acb455842e147c80eb40ede4cc193f33f4e6160d0d848058402a3","host":[[6.28,7.84,10.4],[6.37,8.48,10.26]],"pageErrors":0}],
+        ["earlyauto","early","Window depth on automatic. Ratio 1.4–1.5 still and 1.35 ending.",{"engine":"4d33853c579acb455842e147c80eb40ede4cc193f33f4e6160d0d848058402a3","host":[[5.24,7.53,9.71],[9.01,8.12,9.71]],"pageErrors":0,"shaderFailures":0,"still":[896,59.67,58.3,1],"walk":[781,51.92,67.5,7]}],
+        ["crystal","early","Night 21:00. Prior versus current window shader at 16 views, identical starting frame. No repeat differences.",{"engine":"4d33853c579acb455842e147c80eb40ede4cc193f33f4e6160d0d848058402a3","host":[[8.06,7.96,9.62],[7.69,7.81,9.46]],"pageErrors":0}],
+        ["earlynative","early","Same 1440 by 900 at high, scale 1.",{"engine":"4d33853c579acb455842e147c80eb40ede4cc193f33f4e6160d0d848058402a3","host":[[6.9,7.64,9.37],[6.98,7.48,9.13]],"pageErrors":0,"shaderFailures":0,"still":[1029,68.53,26.1,0],"walk":[884,58.74,57.6,1]}],
+        ["planepanel","plane","Automatic with in-app performance HUD. High host load. Bridge builds and walk collider costs.",{"engine":"ba5a6d229f515417332f1f8b8d0dc91ddf1d4e3a7befa69a6a185b3d99a14b97","host":[[14.55,9,9.6],[47.16,24.04,15.51]],"pageErrors":0,"shaderFailures":0,"still":[929,57.91,58.2,1],"walk":[828,51.59,150.9,7]}],
+        ["bridges","plane","Recorded near/far collision boxes, shadow and colour cost, hidden triangles on mid-street ray. Offsets present in diagnostic only.",{"engine":"ba5a6d229f515417332f1f8b8d0dc91ddf1d4e3a7befa69a6a185b3d99a14b97","host":[[10.62,17.44,14.11],[14.65,16.37,14.27]],"pageErrors":0}],
+        ["deckpanel","deck","High-pressure performance HUD. Viaduct builds 8.7/23.8 ms, startup shader checks still delayed first frame under load.",{"engine":"624b43f5ba8080a6b9162e7dc3b8983798dccacac94d79d560c60f85ad568626","host":[[14.17,9.06,10.77],[45.48,27.96,18.45]],"pageErrors":0,"shaderFailures":0,"still":[916,57.19,49.5,0],"walk":[825,51.19,283.2,6]}],
+        ["shadertrace","deck","Short linked-program diagnostic. 121 linked programs, 51 unused before first 3 s of visibility.",{"engine":"624b43f5ba8080a6b9162e7dc3b8983798dccacac94d79d560c60f85ad568626","host":[[24.81,25.03,17.9],[22.42,24.43,17.85]],"pageErrors":0}],
+        ["deckauto","deck","Auto after deck reuse, quieter load. 59.77/56.92 FPS. Three long frames during the walk.",{"engine":"624b43f5ba8080a6b9162e7dc3b8983798dccacac94d79d560c60f85ad568626","host":[[4.92,11.1,13.55],[17.48,13.83,14.34]],"pageErrors":0,"shaderFailures":0,"still":[898,59.77,26,0],"walk":[859,56.91,166.7,4]}],
+        ["stagedpanel","staged","Performance HUD while building bridges over time. 0.6–1.3 ms mean phases, three DPR adjustments aligned with 61–92 ms frame spikes.",{"engine":"99d51b904ff849579fbe1c33b1eb744bcd0cd3d0955042cb0cf61ede31d093bc","host":[[7.69,11,13.12],[7.38,10.44,12.72]],"pageErrors":0,"shaderFailures":0,"still":[887,59.13,58.2,1],"walk":[818,54.05,116.8,5]}],
+        ["spike","staged","Profiled 23 s high walk incl last stationary seconds at corner. CPU profiling pressure, repeated GC and 570 MB heap drop during long frame cluster.",{"engine":"99d51b904ff849579fbe1c33b1eb744bcd0cd3d0955042cb0cf61ede31d093bc","host":[[6.25,9.99,12.51],[38.16,17.26,14.9]],"pageErrors":0,"shaderFailures":0,"still":[417,69.3,24.9,0],"walk":[1244,51.16,133.4,16]}],
+        ["sizedauto","sizing","1440x900 automatic high display 2x. 66.8 and 62.34 FPS (one 50.5 ms frame). One visible resizing at rest, none during walk.",{"engine":"8e6e9f87d4c6b7e8f5a05931a5cce5d82fc61ef36ed895109fdffaa0ed437da5","host":[[16.62,16.43,14.93],[12.72,15.48,14.74]],"pageErrors":0,"shaderFailures":0,"still":[1002,66.78,41.7,0],"walk":[937,62.36,50.5,1]}],
+        ["drill","sizing","1440px GPU/CPU isolation 4.3s into walk. Model no-discard experiment, matrix skips rejected.",{"engine":"8e6e9f87d4c6b7e8f5a05931a5cce5d82fc61ef36ed895109fdffaa0ed437da5","host":[[7.97,13.82,14.17],[5.3,8.26,11.36]],"pageErrors":0}],
+        ["footprint","verge","Excavation A/B readbacks and model indexing experiments.",{"engine":"a54c1ff5be59667e6f98b6070af64b1acf9c371c9a7ad1c328d39780e31d8280","host":[[5.07,6.96,10.44],[7.88,8.41,10.49]],"pageErrors":0}],
+        ["jointauto","junction","1440x900 automatic after sharing rail endpoint index. 58.69/55.93 FPS. One dynamic change at rest and one >50 ms frame walking. Later tightened timing checks.",{"engine":"9aa26ffb1034aaae326486fd6f52d8532b76773319617304b474add64e0641d0","host":[[5.63,6.1,8.73],[12.11,8.92,9.6]],"pageErrors":0,"shaderFailures":0,"still":[881,58.68,59.2,1],"walk":[841,55.93,57.6,1]}],
+        ["weldauto","weld","Full-detail street model index and compaction. 71 authored draws and 753936 visible model triangles match jointauto. Competing renderer saturated host, load hit 54.67, exclude from timings.",{"engine":"1a3ad66805d32a6012797f612ea49a0da135b59eee42b4830c30a770265a4ce2","host":[[9.03,7.23,8.52],[38.94,20.86,13.85]],"pageErrors":0,"shaderFailures":0,"still":[1008,67.11,100,8],"walk":[813,54.08,141.7,4]}],
+        ["hidden","weld","Current-frame visibility upper bounds using conservative GPU box queries and shadow checks. 1.7M of 3.13M hidden. Reusing the stale query loses 4 pixels, not used. Prospective shadow frustum savings only two draws. Three readbacks and repeated serialization diagnostics.",{"engine":"1a3ad66805d32a6012797f612ea49a0da135b59eee42b4830c30a770265a4ce2","host":[[7.64,12.15,12.32],[34.31,19.21,15.06]],"pageErrors":0}],
+        ["workcalls","owner","1440x900 high work item sampling. Median render loop 11.3 ms plus 4.3 ms queues per walk frame. VM active, diagnostic only.",{"engine":"e378894c32d12d3ca038f7ab0484d3249ed1aae18c35abaf7a0d5b5efe861508","host":[[14.26,15.06,14.38],[40.61,26.77,19.17]],"pageErrors":0,"shaderFailures":0,"still":[1015,67.55,25.9,0],"walk":[871,57.97,124.9,6]}],
+        ["flowstart","owner","1440x900 high instrumented walk and settle after motion control. 19 building tiles pending, generation 4 at end and 6 after settling. Contended host.",{"engine":"e378894c32d12d3ca038f7ab0484d3249ed1aae18c35abaf7a0d5b5efe861508","host":[[10.06,19.76,17.52],[43.11,29.52,21.76]],"pageErrors":0,"shaderFailures":0,"still":[1034,68.76,25.7,0],"walk":[770,51.05,91.5,4]}],
+        ["flowpace","headroom","High 1440x900 native, trail instrumented 70.32/62.23 fps. Same 19 pending tiles at arrival as flowstart. All 54 delivered by +16s, ready +26s.",{"engine":"5887d6156693bb568d83ac85d67cb0f0ee73e28d990bb2293a1b4c7380c52eb9","host":[[2.03,9.03,14.42],[10.33,10.51,14.33]],"pageErrors":0,"shaderFailures":0,"still":[1056,70.32,25.2,0],"walk":[936,62.23,50.8,1]}],
+        ["allocs","walkbuf","Instrumented heap movement after coordinate compaction, 3522 MB sampled at 64 KB interval. 404 MB under rail dressing.",{"engine":"1aa9b94fa20d625585d041e50bb07ae149f0af80181419c1c39faefa5d537680","host":[[11.22,10.6,14.21],[13.03,11.89,14.37]],"pageErrors":0,"shaderFailures":0,"still":[1005,66.91,26,0],"walk":[1036,68.86,49.9,0]}],
+        ["railsauto","junctions","1440x900 auto headroom/junction update, 72.36/60.24 fps, 5 walking hitches, max 182.8 ms, supersampling increase 1.15 to 1.25, VM/host activity peak 39, 19 tiles left to prepare. All 54 delivered by +16s, ready +23s.",{"engine":"297ec5f6a781e0780f422049b080eca089e328b8857b3dca4dfb41be3f7e802f","host":[[6.9,8.6,12.4],[27.51,18.77,16.12]],"pageErrors":0,"shaderFailures":0,"still":[1087,72.35,41.5,0],"walk":[906,60.25,182.8,5]}],
+        ["leafauto","leaves","1440x900 auto trial. 68.49/60.72 fps DPR1.2 stable while moving. System load 38. 3 consecutive 114–140 ms long-animation frames at +7.4s as heap dropped 334 MB. 19 building tiles left to prepare. All 54 delivered by +21s, ready +27s.",{"engine":"dd5953f124478f678064409dc526b8c6cc8b320cfa654df2b4621028e4cf058e","host":[[13.29,12.44,13.31],[29.11,20.36,16.46]],"pageErrors":0,"shaderFailures":0,"still":[1029,68.49,50.1,1],"walk":[913,60.7,141.7,4]}],
+        ["shifts","leaves","Shadow region proof 1440x900 high, x99m. 20 moving pedestrians cover 0.049% of map. Simulated scissor and static masks gave 66.15–67.61 to 70.78–71.23 fps and 8.57–8.68 to 8.08–8.1 ms. Candidate only, measured before guard overhead.",{"engine":"dd5953f124478f678064409dc526b8c6cc8b320cfa654df2b4621028e4cf058e","host":[[14.71,17.8,15.75],[11.45,15.38,15.12]],"pageErrors":0}],
+        ["footauto","footprints","1440×900 auto 15+15s aligned trail. High contention, 52 tiles fully built at start, no courtyard queue left on arrival, 54/54 buildings caught up within 21s of stopping, rail still pending at 25s.",{"engine":"ae01f42ae7a0c38514977fa90dc896718fba10c47bd5822c6c8792361a0b2f90","host":[[15.05,11.06,11.92],[31.18,19.15,15.12]],"pageErrors":0,"shaderFailures":0,"still":[1072,71.32,40.9,0],"walk":[801,53.22,67.3,2]}],
+        ["repair","refresh","1440 native lab amid extreme competing load. First trial always did full redraw. Discovered unsupported static prop batch plus homogeneous projection roundoff. No parity or speed claim.",{"engine":"e525ced428c354a2cd1c3ba4a92cc0eb3b9febc4dc6f5e2478f5ef0fea98c471","host":[[11.24,14.8,13.95],[133.21,58.9,31.5]],"pageErrors":0}],
+        ["repair2","spot","1440 native lab. No depth differences on 10 live, 16 scene edits and 24 synthetic depth comparisons. 14 synthetic sweeps changed 20,926–37,582 samples each. Found unchanged tram door writes block repair. Busy host, same-scene three A/Bs show ~4 FPS gain at rest.",{"engine":"bd8ec10877dda6523a753b9a321017089ca0864c36d725a9cea85c7bc8902660","host":[[29.49,43.15,29.47],[19.12,35.47,28.8]],"pageErrors":0}],
+        ["sunauto","cast","1440 auto 15+15s aligned trail clean 52/52 → 54. First green 52.74s and +18.22 after walking. 1.4x supersampled throughout walk. 73.75/64.77, one >50ms each. Earlier castauto log name blocked launch, this used same packed build.",{"engine":"27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a","host":[[10.56,27.28,26.35],[8.97,21.92,24.37]],"pageErrors":0,"shaderFailures":0,"still":[1108,73.74,50.1,1],"walk":[975,64.79,58.3,1]}],
+        ["basefinal","old","Matched first visit, high automatic profile, timed 15 seconds still then 15 walking, CSS 1440 by 900.",{"engine":"8d27f29df564af19be5796e923a9290a04a5cb62e39e9873c056db187b6d39ee","host":[[6.07,19.35,23.3],[17.86,17.3,21.71]],"pageErrors":0,"shaderFailures":0,"still":[320,21.22,74.5,99],"walk":[383,25.41,117,52]}],
+        ["comparefinal","cast","Matched second visit on the final engine, identical control and automatic settings. 1.25x throughout movement.",{"engine":"27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a","host":[[15.93,16.86,21.43],[24.49,19.02,21.75]],"pageErrors":0,"shaderFailures":0,"still":[1160,77.33,58,1],"walk":[956,63.54,116.6,5]}],
+        ["legacy","cast","Fallback night window facade at 03:30 with proposals. With EXT_clip_control withheld, the walk reached green with all 46 tiles using logarithmic depth. No page or shader failure.",{"engine":"27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a","host":[[19.35,18.15,21.39],[20.32,19.01,21.51]],"pageErrors":0,"shaderFailures":0,"still":[245,60.85,25.5,0],"walk":[216,52.95,65.9,2]}],
+        ["spires","cast","Proposals at 21:00 with reversed depth. All 52 tiles loaded. Inspected lit and dark custom panels. Spawn snapped about 22 m from the requested footprint.",{"engine":"27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a","host":[[22.58,19.49,21.63],[22.29,19.99,21.67]],"pageErrors":0,"shaderFailures":0,"still":[411,102.33,25.5,0],"walk":[414,103.06,25.5,0]}],
+        ["standalonefinal","standalone","Installed tarball, vendored loader, synthetic provider and host. GTA walking session reached ready, with nonzero sound output after gesture. Optional pedestrian conversation recordings were unavailable in the fixture.",null]
+      ],
+      "night": {
+        "conventional": {
+          "view": "45.8038,16.000251 heading 188.7 time 03:30 with proposals",
+          "engine": "27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a",
+          "viewport": [
+            1152,
+            662
+          ],
+          "reversed": false,
+          "logDepth": true,
+          "hostLoad": [
+            [
+              19.35,
+              18.15,
+              21.39
+            ],
+            [
+              20.32,
+              19.01,
+              21.51
+            ]
+          ],
+          "ready": "ready",
+          "materials": {
+            "count": 17,
+            "eligible": 19909,
+            "casements": 33046,
+            "mask": 51,
+            "atNight": 51,
+            "models": 81,
+            "details": 43
+          },
+          "shaderFailures": 0,
+          "errors": 0,
+          "http": [
+            [
+              405,
+              "telemetry"
+            ]
+          ],
+          "startImage": "7b2069cf95a3320a705cf60640f9e6b3a928ee75ad3d2881f5f73bfba6f05e88"
+        },
+        "reversed": {
+          "view": "45.805742,15.994218 heading 92.9 pitch 17 time 21:00 with proposals",
+          "engine": "27e90c924c1566aa565eb84482f9e68d08feb13bb75ec23ee284beb738efdc6a",
+          "viewport": [
+            1152,
+            662
+          ],
+          "reversed": true,
+          "logDepth": false,
+          "hostLoad": [
+            [
+              22.58,
+              19.49,
+              21.63
+            ],
+            [
+              22.29,
+              19.99,
+              21.67
+            ]
+          ],
+          "ready": "ready",
+          "materials": {
+            "count": 17,
+            "eligible": 21122,
+            "casements": 23643,
+            "mask": 68,
+            "atNight": 68,
+            "models": 79,
+            "details": 51
+          },
+          "shaderFailures": 0,
+          "errors": 0,
+          "http": [
+            [
+              405,
+              "telemetry"
+            ]
+          ],
+          "startImage": "b765635284ef955d53b45c6b30e5c9c771609fe24471cafb33e0ff1ec27b3f05"
+        }
+      }
+    },
+    "discarded": "The early reversed-depth experiments up to and including view exposed a caught first road-paint failure. The camera correction precedes wallroad. The first repair experiment stayed on the full path because it rejected a static batch and a non-axis-aligned matrix. Intermediate profiles with instrumentation, scene overrides, low memory or high host load are diagnostics.",
+    "boundary": "The browser runs intentionally probe walking. Keep previous support, appearance, materials, selection, movement and publication checks in force across controllers.",
+    "package": {
+      "node": "22.23.2",
+      "manifestFiles": 737,
+      "reviewRequired": 0,
+      "releaseAssetAudit": "passed",
+      "tarballInstallVendorFixture": "passed",
+      "files": 921,
+      "standalone": "Vendored loader opened the synthetic walk with a valid pose and two stereo layers after user activation. The synthetic host lacks optional pedestrian recordings.",
+      "scope": "The manifest check verifies registration only. No full test suite or publication."
+    }
+  }
+}

@@ -588,6 +588,7 @@
     "__tests__/session-start-paused.test.mjs",
     "__tests__/settle-gate.test.mjs",
     "__tests__/shadow-caster-cache.test.mjs",
+    "__tests__/shadow-repair.test.mjs",
     "__tests__/shared-tile-session.test.mjs",
     "__tests__/shelter-fit.test.mjs",
     "__tests__/shore-audit-runtime.test.mjs",
