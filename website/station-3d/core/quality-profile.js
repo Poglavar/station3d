@@ -131,6 +131,9 @@ export function createRenderQualityWindow(windowMs = 1000) {
             if (nowMs - startedMs < windowMs || count === 0) return null;
             const sample = {
                 frameAvgMs: frameMs / count,
+                // One shader link or upload can account for an entire
+                // missed window. Keep it in the reported mean and peak.
+                steadyFrameMs: count > 1 ? (frameMs - peakFrameMs) / (count - 1) : frameMs,
                 hooksMs: hooksMs / count,
                 renderMs: renderMs / count,
                 stallMs: Math.max(0, (frameMs - hooksMs - renderMs - skyMs) / count),
@@ -196,7 +199,17 @@ export function createAutoDprGovernor({
             return { changed: false, dpr, reason: 'no-gpu-evidence' };
         }
         lastGpuMs = gpuMs;
-        const pressure = gpuMs > targetFrameMs * 0.85 && frameMs > targetFrameMs * 1.05;
+        const steadyMs = finite(sample.steadyFrameMs) || frameMs;
+        // The GPU timer covers the scene. The rest of the frame also has
+        // to fit: at 12–14 ms GPU time a supersampled street can consistently
+        // present at 48 Hz. Require measured GPU work, repeated late frames
+        // and time waiting outside the hooks and submission. This extra
+        // signal can remove supersampling only, never go below CSS size.
+        const late = steadyMs > targetFrameMs * 1.025;
+        const supersampled = dpr > 1 && late && gpuMs > targetFrameMs * 0.62
+            && finite(sample.stallMs) > targetFrameMs * 0.18
+            && finite(sample.hooksMs) + finite(sample.renderMs) < targetFrameMs * 0.85;
+        const pressure = supersampled || (gpuMs > targetFrameMs * 0.85 && steadyMs > targetFrameMs * 1.05);
         if (probing) {
             if (pressure) {
                 const back = probing.fromDpr;
@@ -220,14 +233,21 @@ export function createAutoDprGovernor({
                 // visibly jump. Severe overload retains the full step so it
                 // can recover promptly.
                 const nearTarget = gpuMs <= targetFrameMs * 0.95
-                    && frameMs <= targetFrameMs * 1.15;
-                const downStep = nearTarget ? step / 2 : step;
+                    && steadyMs <= targetFrameMs * 1.15;
+                const amount = nearTarget ? step / 2 : step;
+                const downStep = supersampled ? Math.min(dpr - 1, amount) : amount;
                 return setDpr(dpr - downStep, nearTarget ? 'gpu-pressure-smooth' : 'gpu-pressure');
             }
             return { changed: false, dpr, reason: 'gpu-pressure-hysteresis' };
         }
         slowGpuWindows = 0;
         if (dpr >= maximum) return { changed: false, dpr, reason: 'at-cap' };
+        // An inexpensive scene render alone cannot justify raising DPR
+        // while simulation or presentation is already missing the target.
+        if (late) {
+            fastGpuWindows = quietWindows = 0;
+            return { changed: false, dpr, reason: 'gpu-neutral' };
+        }
         const next = Math.min(maximum, dpr + step);
         const predictedGpuMs = gpuMs * (next / dpr) ** 2;
         fastGpuWindows = predictedGpuMs < targetFrameMs * 0.7 ? fastGpuWindows + 1 : 0;

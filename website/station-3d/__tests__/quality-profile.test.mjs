@@ -17,13 +17,13 @@ test('quality sampling pairs completed periods with their work without requiring
     window.addFrame({ hooksMs: 40, renderMs: 8, skyMs: 2 }, 80, 51);
     assert.equal(window.takeSample(1099), null);
     assert.deepEqual(window.takeSample(1100), {
-        frameAvgMs: 48, hooksMs: 21, renderMs: 7, stallMs: 18.5,
+        frameAvgMs: 48, steadyFrameMs: 16, hooksMs: 21, renderMs: 7, stallMs: 18.5,
         peakFrameMs: 80, longTaskMs: 51, stuttered: true,
     });
     assert.equal(window.takeSample(2100), null);
     window.addFrame({ hooksMs: 1, renderMs: 3, skyMs: 1 }, 10);
     assert.deepEqual(window.takeSample(2100), {
-        frameAvgMs: 10, hooksMs: 1, renderMs: 3, stallMs: 5,
+        frameAvgMs: 10, steadyFrameMs: 10, hooksMs: 1, renderMs: 3, stallMs: 5,
         peakFrameMs: 10, longTaskMs: 0, stuttered: false,
     });
 });
@@ -132,4 +132,34 @@ test('auto DPR uses a half-step near the pressure threshold but a full step unde
     assert.deepEqual(urgent.observe({ frameAvgMs: 30, gpuMs: 22 }), {
         changed: true, dpr: 1.3, reason: 'gpu-pressure',
     });
+});
+
+test('auto DPR can recover late supersampled frames even below the GPU-only threshold', () => {
+    const governor = createAutoDprGovernor({ initialDpr: 1.4, minDpr: 1, maxDpr: 1.5 });
+    const dense = { gpuMs: 13.1, frameAvgMs: 20.7, steadyFrameMs: 20.5, hooksMs: 3.2, renderMs: 8.3, stallMs: 9 };
+    for (let i = 0; i < 2; i++) assert.equal(governor.observe(dense).changed, false);
+    assert.deepEqual(governor.observe(dense), { changed: true, dpr: 1.3, reason: 'gpu-pressure' });
+    for (let i = 0; i < 3; i++) governor.observe({ ...dense, steadyFrameMs: 17.7 });
+    assert.equal(governor.snapshot().dpr, 1.25);
+    for (let i = 0; i < 60; i++) governor.observe(dense);
+    assert.equal(governor.snapshot().dpr, 1);
+    assert.equal(governor.snapshot().probing, false);
+});
+
+test('an isolated long frame, saturated CPU or missing GPU timing cannot remove supersampling', () => {
+    const sample = { frameAvgMs: 20.6, steadyFrameMs: 20, stallMs: 7, hooksMs: 3, renderMs: 8, gpuMs: 12.5 };
+    for (const change of [{ gpuMs: null }, { gpuMs: 8 }, { stallMs: 1 }, { renderMs: 12 },
+        { steadyFrameMs: 16.7, gpuMs: 15 }, { steadyFrameMs: 16.7 }]) {
+        const governor = createAutoDprGovernor({ initialDpr: 1.5, minDpr: 1, maxDpr: 1.5 });
+        for (let i = 0; i < 40; i++) assert.equal(governor.observe({ ...sample, ...change }).changed, false);
+    }
+});
+
+test('no upscale on a late CPU-bound window and no extra downward signal below one pixel per CSS pixel', () => {
+    const governor = createAutoDprGovernor({ initialDpr: 1.05, minDpr: 0.8, maxDpr: 1.5, downWindows: 1 });
+    const sample = { frameAvgMs: 21, stallMs: 7, renderMs: 9, gpuMs: 13 };
+    assert.equal(governor.observe(sample).dpr, 1);
+    for (let i = 0; i < 50; i++) assert.equal(governor.observe(sample).dpr, 1);
+    for (let i = 0; i < 50; i++) assert.equal(governor.observe({ ...sample, gpuMs: 4 }).dpr, 1);
+    assert.equal(governor.observe({ ...sample, gpuMs: 20 }).dpr, 0.9);
 });
