@@ -136,12 +136,12 @@ test('switching off live plans removes only their exterior walls and walkable fl
     assert.equal(c.footprintExteriorHidden(live), false);
 });
 
-test('two planned outlines in one batch keep distinct floors and can be hidden and restored independently', () => {
+function checkBatchedOwners(tile, features) {
     const { c } = context();
     const batcher = createGeometryBatcher();
     let bucket;
     Object.assign(c, {
-        buildingEntityMetadata, isProposalBuildingObjectId, tileVisualReplacements: new Map(),
+        buildingEntityMetadata, isProposalBuildingObjectId, tileVisualReplacements: new Map(), OVERTURE_REGION_TILES: 2,
         buildingsGroup: new THREE.Group(), isShared: () => false, facadeOverlayBindings: new Map(),
         passageBaseMaterialByMesh: new Map(), overtureMaterialExcluded: () => false,
         overtureColorFamilyFor: () => null, overtureMaterialIds: new Map(), nextOvertureMaterialId: 0,
@@ -152,10 +152,6 @@ test('two planned outlines in one batch keep distinct floors and can be hidden a
         },
     });
     load(['overtureRegionForScope', 'captureBuildingMeshesForBatching'], c);
-    const outlines = [0, .0002].map(x => ({
-        ring: [[x, 0], [x + .0001, 0], [x, .0001], [x, 0]], heightM: 8,
-    }));
-    const [[tile, features]] = proposalBuildingFeaturesByTile(outlines, { anchorLat: 0, anchorLon: 0 });
     const material = new THREE.MeshBasicMaterial();
     for (const [i, feature] of features.entries()) {
         const geometry = new THREE.BufferGeometry();
@@ -181,6 +177,20 @@ test('two planned outlines in one batch keep distinct floors and can be hidden a
     assert.deepEqual(attributes.position.slice(9), before.slice(9));
     c.setBuildingExteriorHidden(ids[0], false);
     assert.deepEqual(attributes.position, before);
+}
+
+test('two planned outlines in one batch keep distinct floors and can be hidden and restored independently', () => {
+    const outlines = [0, .0002].map(x => ({
+        ring: [[x, 0], [x + .0001, 0], [x, .0001], [x, 0]], heightM: 8,
+    }));
+    const [[tile, features]] = proposalBuildingFeaturesByTile(outlines, { anchorLat: 0, anchorLon: 0 });
+    checkBatchedOwners(tile, features);
+});
+
+test('model parts sharing the same finish and child index keep distinct owners without survey metadata', () => {
+    checkBatchedOwners('0_0', [105, 107].map(id => ({
+        properties: { source: 'model', object_id: id, material: { kind: 'stone' } },
+    })));
 });
 
 test('hiding a building collapses only its own triangles and switches off its own meshes; showing restores them', () => {

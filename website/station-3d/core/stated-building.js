@@ -31,13 +31,15 @@ function* statedPositions(geometry, zMin, aLat, aLon) {
 }
 
 export function* statedBuildingSteps(geometry, {
-    zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm, windowProfile,
+    zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm, windowProfile, finish,
 }) {
     const raw = yield* statedPositions(geometry, zMin, anchorLat, anchorLon);
     if (!raw.length) return null;
     const depthLift = yield* depthLiftSteps(depthLiftMm, raw.length / 9);
     const position = new Float32Array(raw.length);
-    const colors = new Float32Array(raw.length);
+    const colors = finish ? null : new Float32Array(raw.length);
+    const statedFinish = finish ? new Float32Array(raw.length / 3 * 2) : null;
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     const normal = new Float32Array(raw.length);
     const uv = texture || windowProfile ? new Float32Array(raw.length / 3 * 2) : null;
     const metres = DEG_TO_RAD * EARTH_RADIUS_M;
@@ -67,7 +69,14 @@ export function* statedBuildingSteps(geometry, {
             }
             for (let j = i; j < i + 9; j += 3) {
                 c.toArray(normal, j);
-                colors[j] = color.r; colors[j + 1] = color.g; colors[j + 2] = color.b;
+                if (finish) {
+                    statedFinish[j / 3 * 2] = finish[0];
+                    statedFinish[j / 3 * 2 + 1] = finish[1];
+                    minX = Math.min(minX, position[j]); maxX = Math.max(maxX, position[j]);
+                    minZ = Math.min(minZ, position[j + 2]); maxZ = Math.max(maxZ, position[j + 2]);
+                } else {
+                    colors[j] = color.r; colors[j + 1] = color.g; colors[j + 2] = color.b;
+                }
             }
         }
         // UV projection still uses the original double precision.
@@ -76,5 +85,10 @@ export function* statedBuildingSteps(geometry, {
     }
     if (highestPane) yield* markCrownSteps(uv, raw, windowProfile, highestPane);
     const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY }) : null;
-    return { position, colors, normal, uv, index, depthLift };
+    // Keep material sharing local. A single block-wide draw can otherwise
+    // bring hundreds of thousands of offscreen triangles into each pass.
+    const cellM = 32;
+    const cell = finish ? Math.floor((minX + maxX) * 0.5 / cellM) + '_'
+        + Math.floor((minZ + maxZ) * 0.5 / cellM) : null;
+    return { position, colors, normal, uv, index, depthLift, statedFinish, cell };
 }

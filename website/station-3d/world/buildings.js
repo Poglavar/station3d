@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { logStamp } from '../core/log-stamp.js';
 import { statedBuildingSteps } from '../core/stated-building.js';
+import { applyStatedFinish, packStatedFinish } from '../core/stated-finish.js';
 import { applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLevels } from '../core/window-occupancy.js';
 import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
@@ -7769,7 +7770,11 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
     // id must survive merging, even when consecutive captures reuse startIndex.
     const outlineId = feature?.properties?.__proposalBuilding && isProposalBuildingObjectId(feature.properties.object_id)
         ? feature.properties.object_id : null;
-    const buildingOwner = `${scope}|${outlineId ?? metadata?.key ?? `i${startIndex}`}`;
+    // Unlabelled model parts can be emitted at the same child index. Their
+    // real object IDs still own distinct ranges for hiding and restoration.
+    const modelId = feature?.properties?.material && feature.properties.object_id != null
+        ? `model:${feature.properties.object_id}` : null;
+    const buildingOwner = `${scope}|${outlineId ?? metadata?.key ?? modelId ?? `i${startIndex}`}`;
     const replacement = staging || tileVisualReplacements.get(scope);
     // Only whole, identified survey buildings and extrusions can take over
     // their prism independently. Authored parts and swaps stay transactional.
@@ -7857,6 +7862,8 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
         }
         const depthLift = geometry.getAttribute('depthLift');
         if (depthLift) attributes.depthLift = depthLift.array;
+        const finish = geometry.getAttribute('statedFinish');
+        if (finish) attributes.statedFinish = finish.array;
         if (bucketMaterial.vertexColors && !attributes.color) {
             batchColorMismatches += 1;
             console.error('[Station3D] batch part has no colour attribute but its '
@@ -7868,7 +7875,8 @@ function captureBuildingMeshesForBatching(feature, tileKey, startIndex, source =
             overtureMaterialIds.set(bucketMaterial, materialId);
         }
         const fingerprint = `${uv ? 'u' : ''}${normal ? 'n' : ''}`
-            + `${attributes.color ? 'k' : ''}${depthLift ? 'd' : ''}${geometry.index ? 'i' : ''}`;
+            + `${attributes.color ? 'k' : ''}${depthLift ? 'd' : ''}${geometry.index ? 'i' : ''}`
+            + (finish ? `f${mesh.userData.statedCell}` : '');
         const bucketKey = `ov#${materialId}@${Number(mesh.renderOrder) || 0}`
             + `${mesh.castShadow ? 'c' : ''}${mesh.receiveShadow ? 'r' : ''}`
             + `:${fingerprint}/${region}`;
@@ -7987,6 +7995,9 @@ function buildOvertureAggregateMesh({
         }
         if (assembled.attributes.depthLift) {
             geometry.setAttribute('depthLift', new THREE.BufferAttribute(assembled.attributes.depthLift, 1));
+        }
+        if (assembled.attributes.statedFinish) {
+            geometry.setAttribute('statedFinish', new THREE.BufferAttribute(assembled.attributes.statedFinish, 2));
         }
         if (assembled.index) geometry.setIndex(new THREE.BufferAttribute(assembled.index, 1));
         if (assembled.bounds) {
@@ -8923,12 +8934,10 @@ function noteBuildingGroundCoverage(feature) {
 // the DATA and not about landmarks — the client never learns that these are
 // hand-modelled, only that the source specified how they should look.
 //
-// Colour rides in a vertex attribute over a shared white material, which is the
-// same trick the roof and Overture-wall families use. Every part in the city
-// that agrees on (kind, optics) then shares one material and merges into one
-// bucket, so 200-odd landmark parts cost a handful of draw calls rather than
-// one each.
-const statedMaterialFamilies = new Map();   // kind|optics -> { material, kind, lightsUp }
+// Plain finishes carry tint, roughness and metalness in a single attribute.
+// Nearby parts can share a material within the same lighting and depth path.
+// Emission, textures and higher precision finishes retain individual optics.
+const statedMaterialFamilies = new Map();
 
 // A stated part may also declare a procedural texture ({kind:'brick', scale,
 // accent, mortar} riding on landmark_mesh.texture). The generated map carries
@@ -8976,19 +8985,31 @@ function statedMaterialFamily(stated) {
     // must stay white — a `#c9a183` vertex under a `#c9a183` map would square
     // the tint. The base colour still keys the family: it is baked into the map.
     const color = new THREE.Color(texture ? '#ffffff' : `#${stated.color || 'ffffff'}`);
-    const key = `${stated.kind}|${stated.metalness}|${stated.roughness}`
+    let metalness = Number.isFinite(stated.metalness) ? stated.metalness : 0.1;
+    let roughness = Number.isFinite(stated.roughness) ? stated.roughness : 0.8;
+    if (windowProfile) {
+        // Retain a diffuse component and filter pin-sharp highlights.
+        metalness = Math.min(metalness, 0.78);
+        roughness = Math.max(roughness, 0.16);
+    }
+    const filterGlints = !!windowProfile || stated.kind === 'metal';
+    const finish = !stated.emissive && !stated.texture && THREE.ColorManagement.enabled
+        && THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace
+        ? packStatedFinish(color.getHex(), metalness, roughness) : null;
+    const key = (finish ? `packed|${!!windowProfile}|${filterGlints}`
+        : `${stated.kind}|${stated.metalness}|${stated.roughness}`)
         + `|${stated.env_map_intensity}|${stated.emissive || ''}`
         + (hasDepthLift ? '|lift' : '')
         + (texture ? `|brick:${stated.color}:${texture.accent}:${texture.mortar}:${texture.scale}` : '');
     let family = statedMaterialFamilies.get(key);
-    if (family) return { material: family.material, color, windowProfile };
+    if (family) return { material: family.material, color, windowProfile, finish };
     const material = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        vertexColors: true,
+        vertexColors: !finish,
         side: THREE.DoubleSide,
         ...(texture ? { map: statedBrickTexture(stated.color || 'c9a183', texture) } : {}),
-        metalness: Number.isFinite(stated.metalness) ? stated.metalness : 0.1,
-        roughness: Number.isFinite(stated.roughness) ? stated.roughness : 0.8,
+        metalness: finish ? 1 : metalness,
+        roughness: finish ? 1 : roughness,
         envMapIntensity: Number.isFinite(stated.env_map_intensity) ? stated.env_map_intensity : 1,
         // Born already lit when the family is minted after dusk. Landmarks
         // STREAM, so a family first seen at 22:00 would otherwise stay dark for
@@ -9002,27 +9023,22 @@ function statedMaterialFamily(stated) {
     // Survives batching and passage variants (Material.clone copies userData):
     // the walker's roof ray must not lift anyone onto a landmark, whose floors
     // support through getLandmarkSupportYNear instead.
-    const filterGlints = !!windowProfile || stated.kind === 'metal';
-    if (hasDepthLift || filterGlints) {
+    if (finish || hasDepthLift || filterGlints) {
         material.onBeforeCompile = shader => {
             if (hasDepthLift) applyMeshDepthLift(shader);
             if (filterGlints) filterSpecularHighlights(shader);
             if (windowProfile) applyPaneLighting(shader);
+            if (finish) applyStatedFinish(shader);
         };
-        material.customProgramCacheKey = () => 'stated-' + !!windowProfile + '-' + hasDepthLift + '-' + filterGlints;
+        material.customProgramCacheKey = () => 'stated-' + !!windowProfile + '-' + hasDepthLift
+            + '-' + filterGlints + '-' + !!finish;
     }
-    if (windowProfile) {
-        material.userData.roomGlass = true;
-        // Retain the supplied tint and reflection strength. Leave a diffuse
-        // component in high-metalness glass and filter pin-sharp highlights.
-        material.metalness = Math.min(material.metalness, 0.78);
-        material.roughness = Math.max(material.roughness, 0.16);
-    }
+    if (windowProfile) material.userData.roomGlass = true;
     material.userData.landmarkSurface = true;
     registerShared(material);
     family = { material, kind: stated.kind, lightsUp: !!stated.emissive };
     statedMaterialFamilies.set(key, family);
-    return { material, color, windowProfile };
+    return { material, color, windowProfile, finish };
 }
 
 function createStatedBuildingTask(feature, tileKey) {
@@ -9045,12 +9061,12 @@ function createStatedBuildingTask(feature, tileKey) {
             }
             reservedBuildingIds.set(key, reservation);
         }
-        const { material, color, windowProfile } = statedMaterialFamily(properties.material);
+        const { material, color, windowProfile, finish } = statedMaterialFamily(properties.material);
         const zMin = Number(properties.z_min) || 0;
         const liftY = terrainReference && Number.isFinite(zMin)
             ? terrainReference.absoluteToSceneY(zMin) : 0;
         const part = yield* statedBuildingSteps(geometry, {
-            anchorLat, anchorLon, zMin, liftY, color,
+            anchorLat, anchorLon, zMin, liftY, color, finish,
             texture: statedTextureConfig(properties.material),
             windowProfile,
             depthLiftMm: properties.material.depth_lift_mm,
@@ -9065,11 +9081,13 @@ function createStatedBuildingTask(feature, tileKey) {
             || (!properties.__proposalBuilding && isFeatureMaskedByProposalBuildings(feature, false))) return 0;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
-        geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+        if (part.colors) geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+        if (part.statedFinish) geo.setAttribute('statedFinish', new THREE.BufferAttribute(part.statedFinish, 2));
         geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
         if (part.uv) geo.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
         if (part.depthLift) geo.setAttribute('depthLift', new THREE.BufferAttribute(part.depthLift, 1));
         const mesh = new THREE.Mesh(geo, part.material);
+        if (part.statedFinish) mesh.userData.statedCell = part.cell;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         if (properties.object_id != null) mesh.userData.objectId = properties.object_id;

@@ -601,6 +601,7 @@
     "__tests__/special-vehicle-audio-mix.test.mjs",
     "__tests__/special-vehicle-publication.test.mjs",
     "__tests__/staggered-spatial-cache.test.mjs",
+    "__tests__/stated-finish.test.mjs",
     "__tests__/stated-night-lights.test.mjs",
     "__tests__/static-batched-mesh.test.mjs",
     "__tests__/station-contract.test.mjs",
