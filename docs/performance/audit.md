@@ -7,6 +7,13 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
+**[Terrain validation](#what-holds-up-the-first-street) delayed the first
+building request.** Grouping cheap checks in a browser experiment advanced
+street reveal by 9.8 s at about 30 Hz. A separate [scheduling trial](#building-progress-during-travel-and-after-stopping)
+delivered more buildings but slowed ground updates and frame rendering.
+Both experiments ran in isolated browser sessions on the packed walk engine.
+The runtime retains its original scheduling.
+
 **v1.2.0 checkpoint.** Building delivery now prioritizes the approaching
 street, shares repeated geometry when the provider opts in and preserves
 nearby detail during terrain changes. The [last landing comparison](#finishing-a-tile-at-the-edge-of-the-view)
@@ -102,6 +109,126 @@ recorded heading the walk opened with terrain and roads, travelled 49 m,
 loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
+
+### What holds up the first street
+
+The [building wait measurements](../../performance/station3d/building-waits-2026-12-20.summary.json)
+separate the first network request, inputs available to the builder, publication
+of detailed geometry, release of the loading screen and later work. They cover
+two live starting locations on the packed engine after the rail snapshot fix. They
+measure publication events. A separate pixel comparison is still needed for
+visibility and appearance.
+
+**Terrain preparation delays even the first request.**
+[Terrain startup](../../website/station-3d/world/terrain.js) awaits the surrounding
+base cells and nine support meshes before the ordinary building layer starts.
+The bootstrap path processes one terrain mesh at a time. Its upload iterator
+limits every yield to one per frame, including cheap validation steps before
+graphics work. Four central tiles yielded 59 times each for validation. In one
+run the checks used 8.6 ms of CPU time spread across about 1.94 s.
+
+The [startup order](../../website/station-3d/world/terrain.js#L2498) also
+ranks by distance while the start waits for a square of nine tiles. Four tiles
+outside that square went ahead of its final corner. Test putting the nine
+required keys first during startup and retaining distance ordering in motion.
+
+An in-browser experiment grouped consecutive validation steps and checked
+the elapsed time after each one, stopping at 1 ms or 64 steps.
+It kept the checks, shader waits and publication boundaries.
+The first detailed request moved from 3.19–3.22 s to 1.08 s in two runs per
+variant. With animation callbacks paced at about 30 Hz, the first request
+moved from 11.34 s to 3.11 s and the street opened in 34.97 s instead of
+44.76 s. Both runs published the same four support tile keys before reveal.
+The paced result represents one live pair on the same machine.
+This is the first change to qualify on real terrain across modes. Keep the
+movement path, invalid-packet rejection, cancellation and support tests intact.
+
+**Data arriving early does not guarantee a detailed street.**
+In the dense control all four [building tiles](../../website/station-3d/world/buildings.js)
+had their inputs by 7.48 s. All queued features waited for coherent ground at
+15.92 s, including parts with authored heights. Rail visual preparation was
+still pending near 12.43 s. The coordinated ground pass included 1.49 s of
+waiting for terrain compilation. The first detailed tile published at 17.82 s
+and the street opened at 18.20 s.
+
+Test preparing immutable model geometry off scene while ground is pending.
+Keep foundations, clipping, collision, picking and the transfer from coarse to
+detailed geometry tied to the correct published surface and tile ownership.
+Check memory before moving more downloads forward. Of 123.77 MB in the first
+four expanded mesh responses, 71.92 MB was repeated feature content. 143 of
+420 serialized features were exact repeats. The [shared parts pilot](#shared-geometry-pilot)
+needs provider support and ownership checks across tile eviction. These are
+expanded bytes and cannot predict compressed transfer savings.
+
+**A single slow response can hold up the whole start.** Each trial after the
+control held one response after it reached the browser. Times start at world build.
+
+| Response held | Added wait | First mesh request | First ground | Street open |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 0 s | 3.25 s | 15.92 s | 18.20 s |
+| Outer base terrain cell | 7.60 s | 10.73 s | 22.88 s | 25.49 s |
+| Greenery and parking | 7.60 s | 3.22 s | 18.94 s | 21.66 s |
+| Tree positions | 7.60 s | 3.20 s | 15.33 s | 17.90 s |
+| One street-facing façade tile | 16.95 s | 3.23 s | 15.37 s | 23.62 s |
+
+[Curbs](../../website/station-3d/world/curbs.js) need the parking and green
+surface boundaries in the [greenery index](../../website/station-3d/world/decor.js).
+A slow index keeps the ground transaction waiting. Prioritize those polygons
+separately from decoration. [Street-facing data](../../website/station-3d/world/street-facing.js)
+affects window placement. One delayed tile held the last near tile even after
+the other three had published. Both reads have cancellation signals but lack the
+ordinary JSON tile deadline. Test a bounded retry and an explicit late update
+before allowing a provisional façade. Keep proposal cuts and demolition
+decisions authoritative.
+
+The second location had 0.42 MB of initial meshes. All four tiles had inputs
+by 3.59 s. Nearby detail was ready at 12.80 s, but the street opened at 19.60 s
+after a second road, rail and curb generation. [Startup readiness](../../website/station-3d/core/initial-world-support.js)
+requires settled ground. Trace whether a successor affects the observer's
+support before narrowing that condition. Skipping a local change can leave
+a vehicle on a different surface from the visible road.
+
+### Building progress during travel and after stopping
+
+The [frame scheduler](../../website/station-3d/core/frame-chunk-queue.js)
+reserves nearby work exclusively for a runnable [ground generation](../../website/station-3d/world/ground-generations.js)
+during ordinary interaction. Flight and its arrival window can share that
+budget. In a synthetic 600-frame run at each of four speeds the ordinary
+building queue advanced zero steps until ground explicitly waited. In the
+dense street after a 70 m walk, 214 building tasks made no progress for
+9.41 s. During that interval the scheduler refused runnable building work
+210 times while ground advanced 25,415 steps.
+
+**Reject unconditional sharing.** A browser-only trial extended flight
+admission to ordinary building work. It improved detail delivery but delayed
+ground and worsened frame pacing in the 50 s after stopping.
+
+| Measure | Current | Always share |
+| --- | ---: | ---: |
+| Detailed tile publications by end of capture | 9 | 15 |
+| Oldest item classified in view, maximum age | 23.09 s | 10.06 s |
+| Second ground preparation | 25.15 s | 37.29 s |
+| Mean frame interval after stopping | 34.48 ms | 40.81 ms |
+| 95th percentile after stopping | 50.2 ms | 57.4 ms |
+| Worst interval after stopping | 302.9 ms | 422.0 ms |
+
+Test giving a small slice of time to nearby buildings that have been waiting
+longest and can actually progress. Protect ground support and keep the total
+frame budget unchanged.
+Track requests waiting behind the four occupied [delivery slots](../../website/station-3d/core/shared-tile-session.js).
+The global network slot returns after decoding, but each building delivery
+keeps one of four source slots until subscriber work completes. Raising the
+count alone risks keeping more large responses in memory.
+
+The second route covered 649 m in flight. The average interval between
+frames was 16.95 ms. One gap reached 325 ms during travel and another
+reached 633 ms after release. The building stream drained, with no sampled
+retries or build failures. Capture a browser trace around the gaps before
+assigning a cause. On the dense route, separate
+queue measurements identified a 156 ms road-structure shader binding step.
+Investigate first-use graphics work alongside delivery and memory pressure.
+These live comparisons had clean engine host samples but different arrival
+orders and workloads. They leave the existing cross-mode acceptance gates open.
 
 ### What a turn exposed
 
