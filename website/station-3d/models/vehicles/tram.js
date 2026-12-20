@@ -646,19 +646,29 @@ export function setTramDoorsOpen(group, ratio) {
     const parts = group && group.userData && group.userData.doorParts;
     if (!parts) return;
     const r = ratio < 0 ? 0 : ratio > 1 ? 1 : ratio;
-    const updatedInstances = new Set();
+    let updatedInstances;
     for (const p of parts) {
         const z = p.closedZ + p.dir * DOOR_SLIDE_M * r;
         if (Number.isInteger(p.instanceId) && p.anchor) {
+            // The factory installs the closed transforms. Most traffic ticks
+            // repeat that pose and need neither an upload nor a shadow update.
+            if (p.anchor.position.z === z) continue;
             p.anchor.position.z = z;
             p.anchor.updateMatrix();
             p.mesh.setMatrixAt(p.instanceId, p.anchor.matrix);
-            updatedInstances.add(p.mesh);
+            (updatedInstances ??= new Set()).add(p.mesh);
         } else {
             p.mesh.position.z = z;
         }
     }
-    for (const mesh of updatedInstances) mesh.instanceMatrix.needsUpdate = true;
+    if (!updatedInstances) return;
+    for (const mesh of updatedInstances) {
+        mesh.instanceMatrix.needsUpdate = true;
+        // Keep the entire pocketed leaf inside the bounds used by raycasts
+        // and by the next frame's directional shadow pass.
+        if (mesh.boundingBox) mesh.computeBoundingBox();
+        mesh.computeBoundingSphere();
+    }
 }
 
 function mergeCompatibleTramGeometry(sourceGeometry, transform) {

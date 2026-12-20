@@ -118,6 +118,28 @@ test('pantograph steel is one connected assembly from roof support to contact sh
     assert.ok(assembly, 'pantograph arms/support/shoe must connect within 7.5cm');
 });
 
+test('only changed door poses upload, with current instance bounds through the full slide', () => {
+    const group = make();
+    const doors = ['TramDoorLeaves', 'TramDoorWindows'].map(name => group.getObjectByName(name));
+    const versions = () => doors.map(o => o.instanceMatrix.version);
+    for (const mesh of doors) { mesh.computeBoundingBox(); mesh.computeBoundingSphere(); }
+    const closed = versions(), extent = doors.map(o => o.boundingBox.max.z);
+    tram.setTramDoorsOpen(group, -1);
+    assert.deepEqual(versions(), closed);
+    for (const amount of [0.2, 1, 0.6, 0]) {
+        const prior = versions();
+        tram.setTramDoorsOpen(group, amount);
+        tram.setTramDoorsOpen(group, amount);
+        assert.deepEqual(versions(), prior.map(v => v + 1));
+        for (const [i, mesh] of doors.entries()) {
+            assert.ok(Math.abs(mesh.boundingBox.max.z - extent[i] - amount * 0.78) < 1e-5);
+            const sphere = mesh.boundingSphere.clone();
+            mesh.computeBoundingSphere();
+            assert.deepEqual(sphere, mesh.boundingSphere);
+        }
+    }
+});
+
 test('right-side open doors clear the body at all four door centres', () => {
     const group = make();
     tram.setTramDoorsOpen(group, 1);
