@@ -193,6 +193,23 @@ test('auto preserves headroom for motion and still allows a cautious probe under
     assert.equal(governor.snapshot().dpr, 1.1);
 });
 
+test('supersampling must earn its headroom again after starting or stopping motion', () => {
+    const fast = { gpuMs: 6, frameAvgMs: 14 };
+    const governor = createAutoDprGovernor({ initialDpr: 1, maxDpr: 1.5, upWindows: 3, probeWindows: 4 });
+    for (const moving of [false, true, false, true]) {
+        for (let i = 0; i < 2; i++) assert.equal(governor.observe({ ...fast, moving }).changed, false);
+    }
+    assert.equal(governor.observe({ ...fast, moving: true, stuttered: true }).changed, false);
+    for (let i = 0; i < 3; i++) governor.observe({ ...fast, moving: true });
+    assert.equal(governor.snapshot().dpr, 1.1);
+    const pressure = { frameAvgMs: 23, gpuMs: 20 };
+    for (const moving of [true, false, true]) governor.observe({ ...pressure, moving });
+    assert.equal(governor.snapshot().dpr, 1);
+    const low = createAutoDprGovernor({ initialDpr: .9, maxDpr: 1.5, upWindows: 3 });
+    for (const moving of [true, false, true]) low.observe({ ...fast, moving });
+    assert.equal(low.snapshot().dpr, 1);
+});
+
 test('an isolated long frame, saturated CPU or missing GPU timing cannot remove supersampling', () => {
     const sample = { frameAvgMs: 20.6, steadyFrameMs: 20, stallMs: 7, hooksMs: 3, renderMs: 8, gpuMs: 12.5 };
     for (const change of [{ gpuMs: null }, { gpuMs: 8 }, { stallMs: 1 }, { renderMs: 12 },

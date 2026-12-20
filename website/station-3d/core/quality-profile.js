@@ -185,6 +185,7 @@ export function createAutoDprGovernor({
     let dpr = Math.max(minimum, Math.min(maximum, finite(initialDpr) || maximum));
     let slowGpuWindows = 0;
     let fastGpuWindows = 0;
+    let lastMoving = false;
     let quietWindows = 0;
     let ignoredWindows = 0;
     let adjustments = 0;
@@ -200,6 +201,12 @@ export function createAutoDprGovernor({
     }
 
     function observe(sample = {}) {
+        // A quiet view can accumulate enough headroom to trigger a resize
+        // just as movement starts. Require evidence in the new state before
+        // adding supersampling. Preserve pressure and recovery to CSS size.
+        const moving = sample.moving === true;
+        if (dpr >= 1 && moving !== lastMoving) fastGpuWindows = quietWindows = 0;
+        lastMoving = moving;
         const gpuMs = Number(sample.gpuMs);
         const frameMs = finite(sample.frameAvgMs);
         if (!(gpuMs > 0) || !(frameMs > 0)) {
@@ -252,7 +259,7 @@ export function createAutoDprGovernor({
         if (dpr >= maximum) return { changed: false, dpr, reason: 'at-cap' };
         // An inexpensive scene render alone cannot justify raising DPR
         // while simulation or presentation is already missing the target.
-        if (late) {
+        if (late || (dpr >= 1 && moving && sample.stuttered)) {
             fastGpuWindows = quietWindows = 0;
             return { changed: false, dpr, reason: 'gpu-neutral' };
         }

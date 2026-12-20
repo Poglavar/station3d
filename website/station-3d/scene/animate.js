@@ -21,6 +21,7 @@ import { updateSky } from './sky.js';
 import { updateRain } from './rain.js';
 import { getBackgroundActivitySnapshot } from '../core/background-activity.js';
 import {
+    frameChunkObserverIsSettled,
     getFrameChunkMotionState,
     getFrameChunkSchedulerSnapshot,
     noteFrameChunkSceneWork,
@@ -301,30 +302,9 @@ function stopLongTaskObserver() {
 function observeQualityIfDue(nowMs) {
     const timing = qualityWindow.takeSample(nowMs);
     if (!timing) return null;
-    // These inventories are already maintained by the scheduler/producers.
-    // Snapshot them once per second; never construct per-frame descriptions in
-    // production just to drive adaptive DPR.
-    const scheduler = getFrameChunkSchedulerSnapshot();
-    const background = getBackgroundActivitySnapshot();
-    const backgroundPending = (scheduler.queues || []).some(queue => (
-        (queue.workClass === 'near' || queue.workClass === 'delivery')
-        && Number(queue.pendingItems) > 0
-    ));
-    const compilerPending = background.some(entry => (
-        /compiler|worker/i.test(String(entry?.label || entry?.kind || ''))
-        && Number(entry?.pending) > 0
-    ));
-    const uploadPending = (scheduler.queues || []).some(queue => (
-        (queue.workClass === 'delivery'
-            || /upload|delivery|packet/i.test(String(queue.label || '')))
-        && Number(queue.pendingItems) > 0
-    ));
-    const sample = {
-        ...timing,
-        backgroundPending,
-        compilerPending,
-        uploadPending,
-    };
+    // The governor only needs cadence, measured GPU time and motion. Leave
+    // producer inventories to the diagnostics panel, even on streaming frames.
+    const sample = { ...timing, moving: !frameChunkObserverIsSettled() };
     const gpu = gpuFrameTimer?.takeWindow() || null;
     sample.gpuMs = gpu?.medianMs ?? null;
     sample.gpuFrames = gpu?.frames ?? 0;
