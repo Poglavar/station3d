@@ -107,7 +107,7 @@ export function createBuildingMeshLoader({
         }
     }
 
-    async function load({ signal, loadLive }) {
+    async function loadIndexed({ signal, loadLive }) {
         const data = await loadLive();
         signal.throwIfAborted();
         if (closed || data?.meshFormat !== 'indexed-v1' || !Array.isArray(data.features)
@@ -173,6 +173,38 @@ export function createBuildingMeshLoader({
                 }
             }
         }
+    }
+
+    // A provider rollout, missing packet or blocked module worker must not
+    // leave a street on coarse massing. Discard the failed representation
+    // and request the canonical tile in the same slot. Never mix responses.
+    let inlineOnly = false;
+    async function load(request) {
+        const { signal, loadLive, sourceUrl } = request;
+        const suffix = '&format=indexed-v1';
+        const url = sourceUrl?.();
+        if (!url?.endsWith(suffix)) return loadIndexed(request);
+        if (!inlineOnly) {
+            try {
+                return await loadIndexed(request);
+            } catch (error) {
+                if (closed || signal.aborted || sourceSignal?.aborted) throw error;
+                // Keep the downgrade local to this source and session. A
+                // subsequent session can try the newer provider again.
+                inlineOnly = true;
+            }
+        }
+        signal.throwIfAborted();
+        sourceSignal?.throwIfAborted();
+        if (closed) throw new DOMException('Building source closed', 'AbortError');
+        const plain = await loadLive(url.slice(0, -suffix.length));
+        signal.throwIfAborted();
+        if (closed || plain?.type !== 'FeatureCollection' || plain.error || plain.metadata?.truncated
+            || plain.meshFormat != null || !Array.isArray(plain.features)
+            || plain.features.some(feature => feature?.geometry?.type === 'IndexedMesh')) {
+            throw new Error('Invalid inline building tile');
+        }
+        return plain;
     }
 
     load.dispose = () => {

@@ -31,6 +31,57 @@ function safePositiveInteger(value, fallback) {
     return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
 }
 
+// The normal wire order puts geometry last. One material can contain tens
+// of thousands of triangles, so even parsing a single feature can block a
+// frame. Split that final coordinates array only at whole polygon boundaries.
+// Other layouts keep the general decoder. Both the envelope and every batch
+// still go through JSON.parse, including punctuation and number validation.
+const COORDINATE_BATCH = 64 * 1024;
+function largePolygonTask(text, start, end) {
+    if (end - start < 2 * COORDINATE_BATCH || !text.startsWith(']}}', end - 3)) return null;
+    const prefix = text.slice(start, start + COORDINATE_BATCH);
+    const marker = /"geometry":\{"type":"MultiPolygon","coordinates":\[/u.exec(prefix);
+    if (!marker) return null;
+    const first = start + marker.index + marker[0].length;
+    // A similarly named nested property may be followed by extra fields.
+    // Probe the exact path before committing to this fast path.
+    let feature;
+    try {
+        feature = JSON.parse(text.slice(start, first - 1) + 'null}}');
+    } catch { return null; }
+    if (feature.geometry?.coordinates !== null) return null;
+    const coordinates = [];
+    feature.geometry.coordinates = coordinates;
+    let cursor = first, from = first, depth = 0;
+    const last = end - 3;
+    const tokens = /[\[\],"{}]/g;
+    return function parseNext() {
+        const stop = Math.min(cursor + COORDINATE_BATCH, last);
+        const chunk = text.slice(cursor, stop);
+        tokens.lastIndex = 0;
+        let split = -1;
+        for (let match; (match = tokens.exec(chunk));) {
+            if (match[0] === '[') depth++;
+            else if (match[0] === ']') depth--;
+            else if (match[0] !== ',') return JSON.parse(text.slice(start, end));
+            else if (depth === 0) split = cursor + match.index;
+            // The final ]}} can instead belong to a later property. Let
+            // the general parser validate the entire original feature.
+            if (depth < 0) return JSON.parse(text.slice(start, end));
+        }
+        cursor = stop;
+        if (cursor === last) split = last;
+        if (split < 0) return null;
+        const batch = JSON.parse('[' + text.slice(from, split) + ']');
+        if (!batch.length && (from !== first || split !== last)) {
+            throw syntaxError('Empty coordinate batch', from);
+        }
+        for (const polygon of batch) coordinates.push(polygon);
+        from = split + 1;
+        return cursor === last ? feature : null;
+    };
+}
+
 // The task deliberately has the same tiny interface as the other resumable
 // Station3D jobs: one bounded step returns { done, result? }. The shared tile
 // session owns scheduling and cancellation, so this module stays pure and is
@@ -160,6 +211,7 @@ export function createFeatureCollectionJsonParseTask(serialized, {
     // stretch of coordinates or a string without delimiters inside this step.
     const boundary = /["\\{}]/g;
     let featureDepth = 0;
+    let parseLarge = null;
     function parseFeatures(end) {
         const start = cursor;
         const chunk = text.slice(start, end);
@@ -214,6 +266,8 @@ export function createFeatureCollectionJsonParseTask(serialized, {
             } else if (code === CHAR_OPEN_OBJECT) {
                 featureDepth++;
             } else if (code === CHAR_CLOSE_OBJECT && --featureDepth === 0) {
+                parseLarge = largePolygonTask(text, featureStart, cursor);
+                if (parseLarge) return;
                 features.push(JSON.parse(text.slice(featureStart, cursor)));
                 featureStart = -1;
                 arrayState = 'comma-or-end';
@@ -250,6 +304,16 @@ export function createFeatureCollectionJsonParseTask(serialized, {
         if (done) return { done: true, result, phase: 'done' };
         const currentPhase = phase;
         const scanEnd = Math.min(text.length, cursor + scanLimit);
+        if (parseLarge) {
+            const feature = parseLarge();
+            if (feature) {
+                features.push(feature);
+                parseLarge = null;
+                featureStart = -1;
+                arrayState = 'comma-or-end';
+            }
+            return { done: false, phase: 'parse-coordinates', cursor, featureCount: features.length };
+        }
         if (phase === 'locate-features') locateFeaturesArray();
         if (phase === 'parse-features') parseFeatures(scanEnd);
         else if (phase === 'parse-envelope') parseEnvelope();

@@ -65,6 +65,9 @@ set `buildings: 'mesh', buildingMeshFormat: 'indexed-v1'` inside `worldProfile`.
 Use HTTPS or loopback, allow same-origin module workers, and vendor the complete
 distribution including `building-mesh-worker.js`. The worker verifies and
 projects the geometry. Leave the option unset for ordinary GeoJSON services.
+Keep ordinary tiles available at the same endpoint without the format query.
+A failed indexed read switches that source to ordinary tiles for the rest
+of the session. A new session tries the configured format again.
 
 Configuration must happen before the first `open*()` call. For provider fields,
 endpoint families and data-licence responsibilities, read

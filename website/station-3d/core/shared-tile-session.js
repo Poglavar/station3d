@@ -1125,8 +1125,10 @@ class SharedTileSource {
         this.pendingTileCount += 1;
         const { tx, tz } = entry;
         const bbox = tileBbox(tx, tz, this.anchorLat, this.anchorLon, this.tileM);
-        const loadLive = () => this.requestJson(
-            this.url(bbox),
+        let liveUrl;
+        const sourceUrl = () => (liveUrl ??= this.url(bbox));
+        const loadLive = (requestUrl = sourceUrl()) => this.requestJson(
+            requestUrl,
             this.allowDuringMovement,
             this.decodeBody,
             this.createTextDecodeTask,
@@ -1155,7 +1157,7 @@ class SharedTileSource {
                 throw new DOMException('Tile request cancelled before loading', 'AbortError');
             }
             const payload = this.loadPayload
-                ? this.loadPayload({ bbox, tileKey, signal: entry.requestController.signal, loadLive })
+                ? this.loadPayload({ bbox, tileKey, signal: entry.requestController.signal, loadLive, sourceUrl })
                 : loadLive();
             // Start independent reads only once a tile has won a network
             // slot. The synchronous hook may schedule work but must not join

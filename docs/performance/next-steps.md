@@ -13,7 +13,7 @@ The [implementation results](audit.md#verdict) follow the 1.1.1 baseline.
 The first objective is a street that looks complete before the player reaches
 it. The engine now implements the first scheduling changes in 1–3, partial
 instrumentation in 0, an offscreen ordering experiment in 5 and an opt-in
-shared geometry prototype in 6. The table
+shared geometry delivery path in 6. The table
 lists the scope and decision criteria for each track. Full-session acceptance
 remains open.
 
@@ -387,8 +387,16 @@ JSON and a record for each request including repeats. Keep recordings outside
 the package. An optional second argument names a directory for the provider's
 binary parts and manifests. The last column assumes no part eviction.
 
+The [packed street check](audit.md#shared-parts-and-roof-queries) covers a
+provider with pre-baked immutable parts, a cache reversal, matching triangle
+and support data and two walk views. Faster arrivals increased the number
+of buildings drawn during streaming. Compare the same visible owners at
+the same camera pose before attributing frame changes to the decoder.
+Track GPU time, detail ownership, offscreen ranges and first visible pixels
+together. Preserve lighting, selection and collision across every replacement.
+
 1. Measure the extra HTTP round trips on a cold, latency-limited connection.
-   Pre-bake immutable packets at the provider. Compare early delivery of small
+   Compare early delivery of small
    inline features with waiting for the slowest part of a mixed tile. Track
    first visible pixels, near-camera coverage and startup separately.
 2. Record peak and post-collection memory for source text, decoded coordinates,

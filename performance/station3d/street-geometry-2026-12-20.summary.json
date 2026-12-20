@@ -1,0 +1,804 @@
+{
+  "scope": "Local packed walk on a dense rainy street and a night street with proposals. No production change. Other consumers keep the ordinary provider profile.",
+  "method": "Separate muted headed Chrome processes at 1152x720, high quality, DPR 1. First pair uses uncompressed mesh tiles. Second pair uses cached level 4 gzip tiles and provider encoder with 96-triangle threshold. Other layers use live GETs. Same entry and controls, 2.5 seconds forward then 38 or 44 seconds stopped. Comparisons while streaming differ in detail. Settled windows begin after the status light clears. Frame intervals cover all recorded callbacks. Render and hook means use clean trace windows. Sampled JS heap excludes workers and GPU.",
+  "baseline": "5baa4dd5757ff0749a01b9a8daf9a8b2d2115571",
+  "api": "e2a8f94d21dbcfa5f86b5f43b5b2eaeb12338fb4",
+  "profile": {
+    "samplingUs": 600,
+    "durationMs": 70322,
+    "walkerSamplesMs": 3543,
+    "actorSupportSamplesMs": 3151,
+    "verticalRoofRaySamplesMs": 2608,
+    "notes": "Sample totals include scheduling and GC. The previously seen single 457 ms walker event was not isolated again."
+  },
+  "inline": {
+    "before": {
+      "bundle": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "pageErrors": 0,
+      "host": {
+        "load1m": [
+          14.44,
+          25.87
+        ],
+        "windows": 60,
+        "contended": 0,
+        "median": 1.03
+      },
+      "timingFromWorldBuildMs": {
+        "open": 15859.4,
+        "firstDetail": 15503.2
+      },
+      "meanReportedWalkerMs": 5,
+      "detailPublications": 8,
+      "peakSampledHeapMB": 1826.84,
+      "meshRequests": 12,
+      "partRequests": 0,
+      "indexedManifests": 0,
+      "expandedMB": 306.6,
+      "maxTileJsonStepMs": 82.1,
+      "queuesOver50": [
+        {
+          "name": "tile-json-decode",
+          "count": 1,
+          "ms": 82.1,
+          "step": "parse /buildings-mesh"
+        },
+        {
+          "name": "ground-generation",
+          "count": 2,
+          "ms": 107.1,
+          "step": "road-structure-ground-generation:bindings"
+        }
+      ],
+      "forwardM": 68.42,
+      "stages": {
+        "before": {
+          "ms": 6108.7,
+          "frames": 186,
+          "mean": 32.23,
+          "p95": 38.8,
+          "p99": 41.3,
+          "max": 105.2,
+          "over50": 1,
+          "cleanWindows": 6,
+          "render": 5.13,
+          "hooks": 7.16,
+          "calls": 463.5,
+          "triangles": 1553246
+        },
+        "forward": {
+          "ms": 2761.2,
+          "frames": 89,
+          "mean": 30.43,
+          "p95": 41.1,
+          "p99": 89.3,
+          "max": 89.3,
+          "over50": 3,
+          "cleanWindows": 3,
+          "render": 4.65,
+          "hooks": 8.02,
+          "calls": 427,
+          "triangles": 1460399
+        },
+        "after": {
+          "ms": 38469.7,
+          "frames": 1117,
+          "mean": 34.44,
+          "p95": 50.7,
+          "p99": 124.7,
+          "max": 441.6,
+          "over50": 68,
+          "cleanWindows": 38,
+          "render": 6.62,
+          "hooks": 8.58,
+          "calls": 498.63,
+          "triangles": 1757227
+        }
+      }
+    },
+    "after": {
+      "bundle": "24c4dd77aa3a0bff580e3c2be97c6a5b447c73c3dde2ded92da4e0b406cafadb",
+      "pageErrors": 0,
+      "host": {
+        "load1m": [
+          28.3,
+          25.11
+        ],
+        "windows": 60,
+        "contended": 1,
+        "median": 1.03
+      },
+      "timingFromWorldBuildMs": {
+        "open": 15947.6,
+        "firstDetail": 15015.6
+      },
+      "meanReportedWalkerMs": 0.96,
+      "detailPublications": 5,
+      "peakSampledHeapMB": 1521.66,
+      "meshRequests": 10,
+      "partRequests": 0,
+      "indexedManifests": 0,
+      "expandedMB": 273.71,
+      "maxTileJsonStepMs": 54.7,
+      "queuesOver50": [
+        {
+          "name": "tile-json-decode",
+          "count": 1,
+          "ms": 54.7,
+          "step": "parse /buildings-mesh"
+        }
+      ],
+      "forwardM": 69.24,
+      "stages": {
+        "before": {
+          "ms": 6047.8,
+          "frames": 177,
+          "mean": 33.23,
+          "p95": 41.1,
+          "p99": 42.8,
+          "max": 48.6,
+          "over50": 0,
+          "cleanWindows": 5,
+          "render": 5.29,
+          "hooks": 4.15,
+          "calls": 482,
+          "triangles": 1556334
+        },
+        "forward": {
+          "ms": 2768.2,
+          "frames": 90,
+          "mean": 30.55,
+          "p95": 39.6,
+          "p99": 91.1,
+          "max": 91.1,
+          "over50": 1,
+          "cleanWindows": 3,
+          "render": 5.17,
+          "hooks": 4.49,
+          "calls": 441.33,
+          "triangles": 1468266
+        },
+        "after": {
+          "ms": 38330.5,
+          "frames": 1474,
+          "mean": 25.99,
+          "p95": 35.7,
+          "p99": 76,
+          "max": 245,
+          "over50": 30,
+          "cleanWindows": 38,
+          "render": 5.57,
+          "hooks": 3.38,
+          "calls": 424.47,
+          "triangles": 1483804
+        }
+      }
+    }
+  },
+  "shared": {
+    "before": {
+      "bundle": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "pageErrors": 0,
+      "host": {
+        "load1m": [
+          9.69,
+          9.76
+        ],
+        "windows": 65,
+        "contended": 0,
+        "median": 1.06
+      },
+      "timingFromWorldBuildMs": {
+        "open": 15625.3,
+        "firstDetail": 15283.6
+      },
+      "meanReportedWalkerMs": 3.08,
+      "detailPublications": 8,
+      "peakSampledHeapMB": 1823.92,
+      "meshRequests": 12,
+      "partRequests": 0,
+      "indexedManifests": 0,
+      "expandedMB": 306.6,
+      "maxTileJsonStepMs": 17.9,
+      "queuesOver50": [
+        {
+          "name": "ground-generation",
+          "count": 2,
+          "ms": 59.3,
+          "step": "roads:aggregate-upload:bindings"
+        }
+      ],
+      "forwardM": 69.39,
+      "stages": {
+        "before": {
+          "ms": 6104,
+          "frames": 181,
+          "mean": 32.87,
+          "p95": 40,
+          "p99": 44.1,
+          "max": 103,
+          "over50": 1,
+          "cleanWindows": 5,
+          "render": 4.58,
+          "hooks": 6.25,
+          "calls": 488.4,
+          "triangles": 1556004
+        },
+        "forward": {
+          "ms": 2782.7,
+          "frames": 92,
+          "mean": 29.77,
+          "p95": 40.3,
+          "p99": 74.9,
+          "max": 74.9,
+          "over50": 3,
+          "cleanWindows": 3,
+          "render": 4.66,
+          "hooks": 7.62,
+          "calls": 443.67,
+          "triangles": 1465820
+        },
+        "after": {
+          "ms": 44072.1,
+          "frames": 1250,
+          "mean": 35.23,
+          "p95": 49.9,
+          "p99": 104.4,
+          "max": 337.7,
+          "over50": 58,
+          "cleanWindows": 44,
+          "render": 6.74,
+          "hooks": 7.42,
+          "calls": 525.7,
+          "triangles": 1874217
+        }
+      }
+    },
+    "after": {
+      "bundle": "01bc97469b0a348915915d79c0bfbd6b495a68c81ebdb3d5fba72e6612ba4ca9",
+      "pageErrors": 0,
+      "host": {
+        "load1m": [
+          9.09,
+          13.55
+        ],
+        "windows": 65,
+        "contended": 0,
+        "median": 1.03
+      },
+      "timingFromWorldBuildMs": {
+        "open": 15091.4,
+        "firstDetail": 14025
+      },
+      "meanReportedWalkerMs": 2.43,
+      "detailPublications": 15,
+      "peakSampledHeapMB": 1397.16,
+      "meshRequests": 40,
+      "partRequests": 21,
+      "indexedManifests": 19,
+      "expandedMB": 69.05,
+      "maxTileJsonStepMs": 4.2,
+      "queuesOver50": [],
+      "forwardM": 69.17,
+      "stages": {
+        "before": {
+          "ms": 6210,
+          "frames": 147,
+          "mean": 41.21,
+          "p95": 50.9,
+          "p99": 71.2,
+          "max": 72,
+          "over50": 9,
+          "cleanWindows": 6,
+          "render": 5.75,
+          "hooks": 6.91,
+          "calls": 520.17,
+          "triangles": 1919359
+        },
+        "forward": {
+          "ms": 2779.9,
+          "frames": 57,
+          "mean": 47.91,
+          "p95": 57.7,
+          "p99": 119.9,
+          "max": 119.9,
+          "over50": 8,
+          "cleanWindows": 2,
+          "render": 6.24,
+          "hooks": 7.39,
+          "calls": 553,
+          "triangles": 2135240
+        },
+        "after": {
+          "ms": 44294.8,
+          "frames": 933,
+          "mean": 47.43,
+          "p95": 58.9,
+          "p99": 66.2,
+          "max": 214.5,
+          "over50": 313,
+          "cleanWindows": 44,
+          "render": 8.36,
+          "hooks": 5.91,
+          "calls": 692.02,
+          "triangles": 2527997
+        }
+      }
+    },
+    "ground": {
+      "samples": 25,
+      "finite": 25,
+      "different": 0,
+      "maxDifferenceM": 0
+    }
+  },
+  "parity": {
+    "tiles": 4,
+    "totalFeatures": 420,
+    "refs": 191,
+    "facesChecked": 280984,
+    "glass": 9,
+    "depth": 3,
+    "picked": 88,
+    "support": 41,
+    "walls": 36,
+    "bytes": {
+      "plain": 123765039,
+      "indexed": 13278294,
+      "plainGzip": 11234923,
+      "indexedGzip": 3909961
+    },
+    "uniqueParts": 88,
+    "models": 88,
+    "minimumBatches": 3,
+    "method": "First four baseline responses. Exact properties, coordinates, render attributes, depth runs and walk indices. One normal ray per unique part and local support and wall probes. Gzip estimate concatenates unique packets greedily across all four manifests. Actual scheduling can split more batches."
+  },
+  "database": {
+    "method": "Temporary local PostGIS tables, rolled back. Landmark branch only. Repeated bake added zero packets. Changing one shape returned inline geometry and left old bytes accessible. Query execution excludes network and subsequent packet reads.",
+    "rows": 104,
+    "parts": 87,
+    "packetBytes": 7443438,
+    "matchingDigestsAndBytes": 87,
+    "plainMs": [
+      816.293,
+      618.199,
+      608.762
+    ],
+    "indexedMs": [
+      86.721,
+      69.232,
+      74.877
+    ]
+  },
+  "checks": [
+    "One diagnostic initially supplied unprefixed colours. Repeated with hex colours before accepting buffer parity.",
+    "Telemetry writes blocked by the local replay. A planned model read failed on the night baseline. One road alignment read failed on the long rainy baseline. Keep these timing comparisons directional.",
+    "Package install required a network retry. A separate unchanged API mount coverage failure was reproduced on the baseline.",
+    "Browser comparisons precede the final change to memoize the bbox URL and handle empty or non-final coordinate arrays. The fixture wire order was unchanged. Settled night request counts are incomplete because of the browser resource timing buffer limit."
+  ],
+  "night": {
+    "before": {
+      "bundle": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "ready": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          502,
+          "planned model"
+        ],
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "peakSampledHeapMB": null,
+      "elapsedAtCheckMs": 58797.4,
+      "meshRequestsObserved": 4,
+      "measuredGzipBytes": 46247,
+      "measuredExpandedBytes": 419602,
+      "partBatches": 0,
+      "indexedManifests": 0,
+      "still": {
+        "frames": 912,
+        "meanMs": 20.08,
+        "p95": 25.6,
+        "p99": 27,
+        "max": 41.7,
+        "over50": 0,
+        "clean": 17,
+        "total": 17,
+        "hostRatio": 1.06,
+        "calls": 810.65,
+        "triangles": 2290172.82,
+        "render": 6.33,
+        "hooks": 1.25,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 881,
+        "meanMs": 20.47,
+        "p95": 25.9,
+        "p99": 40.9,
+        "max": 49.5,
+        "over50": 0,
+        "clean": 17,
+        "total": 17,
+        "hostRatio": 1.07,
+        "calls": 816.47,
+        "triangles": 2365244.82,
+        "render": 6.39,
+        "hooks": 2.79,
+        "dpr": 1
+      }
+    },
+    "after": {
+      "bundle": "01bc97469b0a348915915d79c0bfbd6b495a68c81ebdb3d5fba72e6612ba4ca9",
+      "ready": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "peakSampledHeapMB": null,
+      "elapsedAtCheckMs": 66459.8,
+      "meshRequestsObserved": 4,
+      "measuredGzipBytes": 46351,
+      "measuredExpandedBytes": 419706,
+      "partBatches": 0,
+      "indexedManifests": 4,
+      "still": {
+        "frames": 920,
+        "meanMs": 19.93,
+        "p95": 25.7,
+        "p99": 28.3,
+        "max": 50.2,
+        "over50": 1,
+        "clean": 17,
+        "total": 17,
+        "hostRatio": 1.08,
+        "calls": 791.88,
+        "triangles": 2283026.94,
+        "render": 6.38,
+        "hooks": 1.05,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 842,
+        "meanMs": 21.41,
+        "p95": 25.9,
+        "p99": 41.7,
+        "max": 250.1,
+        "over50": 4,
+        "clean": 16,
+        "total": 16,
+        "hostRatio": 1.07,
+        "calls": 793.63,
+        "triangles": 2348220.38,
+        "render": 6.76,
+        "hooks": 3.26,
+        "dpr": 1
+      }
+    },
+    "ground": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    }
+  },
+  "rain": {
+    "before": {
+      "bundle": "07dcbd8bc4aa97abbd0867c1019f2461401705bd7e2ac3992033b0f98c2cdafb",
+      "ready": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ],
+        [
+          502,
+          "vertical-alignments"
+        ]
+      ],
+      "firstReadySampleMs": 315723,
+      "peakSampledHeapMB": 4484.18,
+      "elapsedAtCheckMs": 318259.8,
+      "meshRequestsObserved": 52,
+      "measuredGzipBytes": 103537518,
+      "measuredExpandedBytes": 997404679,
+      "partBatches": 0,
+      "indexedManifests": 0,
+      "trace": [
+        [
+          16744,
+          4,
+          930.7
+        ],
+        [
+          42338,
+          5,
+          1123.36
+        ],
+        [
+          67877,
+          8,
+          1810.11
+        ],
+        [
+          93540,
+          9,
+          1620.84
+        ],
+        [
+          119087,
+          10,
+          1890.38
+        ],
+        [
+          144654,
+          11,
+          2083.7
+        ],
+        [
+          170217,
+          14,
+          2099.36
+        ],
+        [
+          195817,
+          19,
+          2557.27
+        ],
+        [
+          221362,
+          27,
+          2823.79
+        ],
+        [
+          247470,
+          38,
+          3328.97
+        ],
+        [
+          273039,
+          42,
+          3734.92
+        ],
+        [
+          298664,
+          44,
+          4321.89
+        ],
+        [
+          315723,
+          52,
+          4215.57
+        ]
+      ],
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 52,
+        "pending": 0
+      },
+      "queuePeaks": [
+        {
+          "queue": "tile-json-decode",
+          "ms": 430.7,
+          "over50": 3
+        },
+        {
+          "queue": "ground-generation",
+          "ms": 86.2,
+          "over50": 3
+        }
+      ],
+      "still": {
+        "frames": 249,
+        "meanMs": 68.72,
+        "p95": 83.9,
+        "p99": 91.9,
+        "max": 166.5,
+        "over50": 241,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.09,
+        "calls": 1482.8,
+        "triangles": 4268932,
+        "render": 15.38,
+        "hooks": 5.65,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 266,
+        "meanMs": 60.34,
+        "p95": 75.3,
+        "p99": 124.8,
+        "max": 353.3,
+        "over50": 223,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.14,
+        "calls": 1352.73,
+        "triangles": 3904662.87,
+        "render": 16.87,
+        "hooks": 11.75,
+        "dpr": 1
+      }
+    },
+    "after": {
+      "bundle": "01bc97469b0a348915915d79c0bfbd6b495a68c81ebdb3d5fba72e6612ba4ca9",
+      "ready": "ready",
+      "errors": 0,
+      "httpIssues": [
+        [
+          405,
+          "telemetry"
+        ]
+      ],
+      "firstReadySampleMs": 217220,
+      "peakSampledHeapMB": 2350.15,
+      "elapsedAtCheckMs": 219686.6,
+      "meshRequestsObserved": 99,
+      "measuredGzipBytes": 53409278,
+      "measuredExpandedBytes": 155071300,
+      "partBatches": 47,
+      "indexedManifests": 52,
+      "trace": [
+        [
+          16889,
+          4,
+          747.84
+        ],
+        [
+          42440,
+          12,
+          1041.05
+        ],
+        [
+          68004,
+          15,
+          1255.97
+        ],
+        [
+          93627,
+          18,
+          1381.75
+        ],
+        [
+          119187,
+          19,
+          1524.37
+        ],
+        [
+          144733,
+          21,
+          1634.35
+        ],
+        [
+          170257,
+          24,
+          1690.08
+        ],
+        [
+          195806,
+          39,
+          2221.84
+        ],
+        [
+          217220,
+          52,
+          2350.15
+        ]
+      ],
+      "atReady": {
+        "status": "ready",
+        "detailTiles": 52,
+        "pending": 0
+      },
+      "queuePeaks": [
+        {
+          "queue": "tile-json-decode",
+          "ms": 2.4,
+          "over50": 0
+        },
+        {
+          "queue": "ground-generation",
+          "ms": 29.8,
+          "over50": 0
+        }
+      ],
+      "still": {
+        "frames": 270,
+        "meanMs": 61.43,
+        "p95": 67.3,
+        "p99": 74.9,
+        "max": 124.5,
+        "over50": 266,
+        "clean": 15,
+        "total": 15,
+        "hostRatio": 1.09,
+        "calls": 1514.2,
+        "triangles": 4230602.27,
+        "render": 13.67,
+        "hooks": 2.95,
+        "dpr": 1
+      },
+      "walk": {
+        "frames": 289,
+        "meanMs": 55.44,
+        "p95": 66.7,
+        "p99": 156.5,
+        "max": 324.9,
+        "over50": 188,
+        "clean": 14,
+        "total": 14,
+        "hostRatio": 1.06,
+        "calls": 1359.14,
+        "triangles": 3864357.86,
+        "render": 15.28,
+        "hooks": 6.7,
+        "dpr": 1
+      }
+    },
+    "ground": {
+      "samples": 121,
+      "finite": 121,
+      "different": 0,
+      "maxDifferenceM": 0
+    }
+  },
+  "cacheStress": {
+    "budget": 100663296,
+    "forward": {
+      "requests": 55,
+      "packets": 1265,
+      "bytes": 117571304,
+      "distinctDecodedBytes": 176212700,
+      "unique": 1064
+    },
+    "reverse": {
+      "requests": 32,
+      "packets": 715,
+      "bytes": 64833700
+    },
+    "ownerSurvived": true,
+    "firstWasRefetched": true,
+    "method": "Sequential source loads in filename hash order and reverse over the local dense street recordings, including neighbouring requests. Retain the first owner through cache eviction and disposal. Compare its original and reloaded positions and metadata. No network timing."
+  },
+  "pixels": {
+    "nightFacade": {
+      "bounds": [
+        560,
+        250,
+        1060,
+        445
+      ],
+      "count": 97500,
+      "same": 97500,
+      "under5": 97500,
+      "meanAbsoluteError": 0
+    },
+    "rainRight": {
+      "bounds": [
+        740,
+        164,
+        1060,
+        405
+      ],
+      "count": 77120,
+      "same": 76749,
+      "under5": 76801,
+      "meanAbsoluteError": 0.1549
+    }
+  },
+  "recovery": {
+    "bundle": "4204665c67ab6d65c145bd7dc0a25f76606e2b5042adeb8ff0f0d6fc6b943fd6",
+    "forcedPacketStatus": 503,
+    "opened": "ready",
+    "inlineReads": 6,
+    "standalone": "Vendored synthetic walk reached ready and produced audio. Optional conversation clips were absent from the demo."
+  }
+}

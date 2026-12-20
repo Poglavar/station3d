@@ -80,7 +80,12 @@ test('actual roof support uses visible traversal and retains passage, water and 
     const group = new THREE.Group(), floor = roof(10), water = roof(20), ghost = roof(30), passage = roof(40);
     water.material.userData.walkSupport = false;
     ghost.userData.proposalTrackDemolitionGhost = true;
-    group.add(floor, water, ghost, passage); group.updateMatrixWorld(true);
+    const landmark = roof(34);
+    landmark.material.userData.landmarkSurface = true;
+    for (const skipped of [landmark, water, ghost]) {
+        skipped.raycast = () => assert.fail('excluded leaf reached the triangle loop');
+    }
+    group.add(floor, water, ghost, passage, landmark); group.updateMatrixWorld(true);
     const context = vm.createContext({ _walkRayOrigin: new THREE.Vector3(), _walkRayDir: new THREE.Vector3(0,-1,0),
         _walkRaycaster: ray(), collectVisibleRayHits, getBuildingsGroup: () => group,
         getProposalsBuildingsGroup: () => null, isEffectivelyVisible: visible,
@@ -90,4 +95,15 @@ test('actual roof support uses visible traversal and retains passage, water and 
     assert.equal(getRoofY(0, 0), 10);
     floor.visible = false;
     assert.equal(getRoofY(0, 0), null);
+    landmark.raycast = THREE.Mesh.prototype.raycast;
+    const poolBottom = roof(0);
+    landmark.add(poolBottom);
+    group.updateMatrixWorld(true);
+    assert.equal(getRoofY(0, 0), 33.5, 'an excluded parent can carry a physical child');
+    landmark.raycast = () => false;
+    assert.equal(getRoofY(0, 0), null, 'a custom parent can suppress recursion');
+    landmark.raycast = THREE.Mesh.prototype.raycast;
+    landmark.remove(poolBottom);
+    landmark.material.userData.landmarkSurface = false;
+    assert.equal(getRoofY(0, 0), 34, 'eligibility follows live material changes');
 });

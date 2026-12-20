@@ -3893,6 +3893,15 @@ function isEffectivelyVisible(object) {
 // Highest building surface above a point, ignoring the step-up limit. Hits
 // inside a shader-cut volume are invisible in the scene and must not count.
 function getBuildingRoofY(localX, localZ) {
+    // Reject whole leaf meshes before testing their triangles. Landmark
+    // floors have separate step-capped support. Water and demolished
+    // silhouettes let the ray through to the next physical roof.
+    function supportsRoof(object) {
+        if (object?.userData?.proposalTrackDemolitionGhost) return false;
+        const material = object?.material;
+        return Array.isArray(material) || (material?.userData?.walkSupport !== false
+            && !material?.userData?.landmarkSurface);
+    }
     _walkRayOrigin.set(localX, 1000, localZ);
     _walkRaycaster.set(_walkRayOrigin, _walkRayDir);
     _walkRaycaster.far = 2000;
@@ -3902,19 +3911,9 @@ function getBuildingRoofY(localX, localZ) {
     // walking into one is stopped by the same ray as any other wall.
     for (const group of [getBuildingsGroup(), getProposalsBuildingsGroup()]) {
         if (!group || group.visible === false) continue;
-        for (const hit of collectVisibleRayHits(_walkRaycaster, group)) {
-            // Demolished proposal-track buildings remain only as transparent
-            // planning silhouettes; they are not physical roofs or walls.
-            if (hit.object?.userData?.proposalTrackDemolitionGhost) continue;
-            // A transparent rooftop-pool surface is visible water, not firm
-            // roof support. Its shared material carries this through regional
-            // batching, so the ray continues to the modeled basin bottom.
-            const hitMaterial = hit.object?.material;
-            if (!Array.isArray(hitMaterial)
-                && hitMaterial?.userData?.walkSupport === false) continue;
-            // Landmark floors support through getLandmarkSupportYNear, capped at a
-            // step; the highest landmark surface is usually a roof far overhead.
-            if (!Array.isArray(hitMaterial) && hitMaterial?.userData?.landmarkSurface) continue;
+        for (const hit of collectVisibleRayHits(_walkRaycaster, group, [], supportsRoof)) {
+            // Parent meshes and custom raycasts can also produce hits.
+            if (!supportsRoof(hit.object)) continue;
             // Raycaster does not honour visibility, so a HIDDEN proposal
             // building (display state ghost/off) would still lift the walker
             // onto an invisible roof. Effective visibility = the whole chain:

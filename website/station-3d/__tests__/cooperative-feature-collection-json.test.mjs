@@ -5,6 +5,31 @@ import {
     createFeatureCollectionJsonParseTask,
 } from '../core/cooperative-feature-collection-json.js';
 
+test('one very large authored feature yields within its coordinates and preserves every triangle', () => {
+    const triangle = [[[1.25, 2, 3], [4, 5, 6], [7, 8, 9], [1.25, 2, 3]]];
+    const value = { features: [{}, { properties: { name: 'roof' },
+        geometry: { type: 'MultiPolygon', coordinates: Array(6000).fill(triangle) } }, {}] };
+    const text = JSON.stringify(value);
+    const task = createFeatureCollectionJsonParseTask(text);
+    let steps = 0, out;
+    do {
+        out = task.step();
+        if (out.phase === 'parse-coordinates') steps++;
+    } while (!out.done);
+    assert.ok(steps >= 3);
+    assert.deepEqual(out.result, value);
+    for (const invalid of [text.replace(']}}', ',]}}'), text.replace('1.25', '1.')]) {
+        assert.throws(() => finish(createFeatureCollectionJsonParseTask(invalid)), SyntaxError);
+    }
+    const unusual = text.replace('"roof"', '{"geometry":{"type":"MultiPolygon","coordinates":[]}}');
+    assert.deepEqual(finish(createFeatureCollectionJsonParseTask(unusual)).result, JSON.parse(unusual));
+    const extraFields = text.replace(']}}', ']},"metadata":{"values":[]}}');
+    assert.deepEqual(finish(createFeatureCollectionJsonParseTask(extraFields)).result, JSON.parse(extraFields));
+    const empty = '{"features":[{"geometry":{"type":"MultiPolygon","coordinates":['
+        + ' '.repeat(140000) + ']}}]}';
+    assert.deepEqual(finish(createFeatureCollectionJsonParseTask(empty)).result, JSON.parse(empty));
+});
+
 function finish(task) {
     let outcome;
     let steps = 0;

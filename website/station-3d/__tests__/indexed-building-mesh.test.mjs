@@ -324,6 +324,77 @@ test('expanded response length and HTTP failures are checked before worker dispa
     await assert.rejects(request(tile), /503/);
 });
 
+test('evicting shared parts in either order preserves surviving selection, heights and support', async () => {
+    for (const heights of [[18, 19], [19, 18]]) {
+        const [a, b] = heights.map(h => model(h));
+        const { packets, tile } = await bake(a, b);
+        const { calls, request, load } = source(packets, { maxBytes: 240 });
+        const one = i => ({ ...tile, features: [tile.features[i]] });
+        const held = (await request(one(0))).features[0];
+        const positions = () => meshPositions(held.geometry, 2, anchorLat, anchorLon);
+        const before = buildLandmarkWalkIndex(positions());
+        assert.deepEqual((await request(one(1))).features, [b]);
+        assert.deepEqual((await request(one(1))).features, [b]);
+        assert.equal(calls.length, 2, 'warm part should remain cached');
+        const returned = (await request(one(0))).features[0];
+        assert.equal(calls.length, 3, 'oldest packet is refetched');
+        assert.notEqual(indexedMesh(held.geometry), indexedMesh(returned.geometry));
+        assert.deepEqual(returned, a);
+        assert.deepEqual(buildLandmarkWalkIndex(positions()), before);
+        load.dispose();
+        assert.deepEqual(held, a, 'a visible owner can outlive the source');
+    }
+});
+
+test('failed indexed reads fall back once in the same slot and cannot publish partial tiles', async () => {
+    const { tile } = await bake(model());
+    const { load } = source(new Map());
+    const calls = [];
+    const sourceUrl = () => '/buildings-mesh?bbox=0,0,1,1&fill=overture&format=indexed-v1';
+    const plainUrl = sourceUrl().split('&format=')[0];
+    const plain = { type: 'FeatureCollection', features: [model(32)] };
+    const controller = new AbortController();
+    const request = { sourceUrl, signal: controller.signal, loadLive: async (url = sourceUrl()) => {
+        calls.push(url);
+        return url === plainUrl ? plain : tile;
+    } };
+    assert.deepEqual(await load(request), plain);
+    assert.deepEqual(await load(request), plain);
+    assert.deepEqual(calls, [sourceUrl(), plainUrl, plainUrl]);
+    await assert.rejects(load({ ...request, loadLive: async () => tile }), /Invalid inline/);
+    controller.abort();
+    await assert.rejects(load(request), { name: 'AbortError' });
+    assert.equal(calls.length, 3);
+    load.dispose();
+});
+
+test('legacy provider recovery uses one request slot and the same bbox without changing source identity', async t => {
+    const original = globalThis.fetch;
+    const session = createSharedTileSession({
+        anchorLat, anchorLon, fetchController: new AbortController(), maxConcurrentRequests: 1,
+    });
+    t.after(() => { session.abort(); globalThis.fetch = original; });
+    const calls = [], features = [model()];
+    let generated = 0;
+    globalThis.fetch = async url => {
+        calls.push(url);
+        return Response.json({ type: 'FeatureCollection', features });
+    };
+    const shared = session.getSource({
+        label: 'buildings', key, url: () => '/tile?bbox=' + (++generated) + '&format=indexed-v1',
+        createPayloadLoader: createBuildingMeshLoader, tileM: 100, ring: 0, keepRing: 0,
+    });
+    const delivered = [];
+    shared.subscribe({ onFetch: rows => delivered.push(rows) });
+    shared.ensureAround(0, 0);
+    for (let i = 0; i < 100 && !shared.getDebugCounts().loaded; i++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(calls, ['/tile?bbox=1&format=indexed-v1', '/tile?bbox=1']);
+    assert.deepEqual(delivered, [features]);
+    assert.equal(shared.getDebugCounts().pending, 0);
+});
+
 test('one network slot delivers material and inline features to both subscribers without nested grants', async t => {
     const feature = model(), survey = model();
     delete survey.properties.material;

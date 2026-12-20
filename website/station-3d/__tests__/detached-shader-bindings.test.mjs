@@ -61,6 +61,37 @@ function fixture({ holdLink = false, failBindings = false } = {}) {
     };
 }
 
+test('only verified linked programs skip synchronous logs and the debug flag survives exceptions', async () => {
+    const f = fixture();
+    try {
+        const program = f.program('ordinary');
+        program.program = {};
+        let linked = false, calls = 0;
+        f.renderer.debug = { checkShaderErrors: true };
+        f.renderer.getContext = () => ({
+            LINK_STATUS: 0x8B82,
+            getProgramParameter(handle, key) {
+                assert.equal(handle, program.program);
+                assert.equal(key, 0x8B82);
+                return linked;
+            },
+        });
+        program.getUniforms = () => {
+            calls++;
+            assert.equal(f.renderer.debug.checkShaderErrors, !linked);
+            if (calls === 2) throw new Error('binding failure');
+            program.bound = true;
+        };
+        await assert.rejects(drain(f.steps()), /Shader program failed/);
+        linked = true;
+        await assert.rejects(drain(f.steps()), /binding failure/);
+        assert.equal(f.renderer.debug.checkShaderErrors, true);
+        await drain(f.steps());
+        assert.equal(calls, 3);
+        assert.equal(f.renderer.debug.checkShaderErrors, true);
+    } finally { f.close(); }
+});
+
 async function drain(iterator) {
     const steps = [];
     for (let value = iterator.next(); !value.done; value = iterator.next()) {

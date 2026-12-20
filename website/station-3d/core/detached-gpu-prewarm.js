@@ -131,6 +131,27 @@ function shaderFailureMessage(program, label) {
     return `Shader program failed: ${program?.name || label}${suffix}`;
 }
 
+// Three r184 requests three synchronous info logs even for successfully
+// linked programs. After compileAsync, ask for the actual link result first.
+// A failed link must still take Three's diagnostic path. Never change the
+// renderer's debug setting across a yield or while another program is drawn.
+function discoverBindings(renderer, program, asyncShaders, label) {
+    const debug = renderer.debug;
+    const gl = asyncShaders && program.program && debug?.checkShaderErrors === true
+        ? renderer.getContext?.() : null;
+    const linked = gl?.getProgramParameter?.(program.program, gl.LINK_STATUS);
+    if (linked === true) debug.checkShaderErrors = false;
+    try {
+        program.getUniforms();
+        program.getAttributes();
+    } finally {
+        if (linked === true) debug.checkShaderErrors = true;
+    }
+    if (linked === false || program.diagnostics?.runnable === false) {
+        throw new Error(shaderFailureMessage(program, label));
+    }
+}
+
 function materialList(material) {
     if (Array.isArray(material)) return material.filter(Boolean);
     return material ? [material] : [];
@@ -411,13 +432,7 @@ function* compileShaderBatch(shaderRoot, {
     }
     for (const program of programs) {
         if (initialized.has(program)) continue;
-        // Three r184 links asynchronously, but its lazy first-use path still
-        // queries shader logs and discovers bindings synchronously. Complete
-        // it before publication, one linked program per cooperative visit.
-        // Keep diagnostics enabled; a failure must not enter the ready cache.
-        program.getUniforms();
-        program.getAttributes();
-        if (program.diagnostics?.runnable === false) throw new Error(shaderFailureMessage(program, label));
+        discoverBindings(renderer, program, asyncShaders, label);
         initialized.add(program);
         yield { phase: `${label}:bindings`, deferFrame: true };
     }

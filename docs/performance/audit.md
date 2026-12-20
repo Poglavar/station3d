@@ -7,6 +7,11 @@ and older failed comparisons below retain their original scope.
 
 ## Verdict
 
+The [dense street comparison](#shared-parts-and-roof-queries) found less
+time spent on pedestrian support and much smaller building responses.
+The street can still be GPU-bound as more buildings arrive. Keep
+the provider choice local to the consumer.
+
 **[Startup](#what-holds-up-the-first-street) now prepares the nine required
 terrain tiles first and overlaps custom model preparation with ground work.**
 The [scheduler](#building-progress-during-travel-and-after-stopping) also gives
@@ -381,6 +386,67 @@ equal building totals. Keep the [appearance, selection and support checks](next-
 open before enabling this on a production provider. Earlier attempts,
 including the wrong drain count and reused-browser memory sample, remain
 in the receipt.
+
+### Shared parts and roof queries
+
+The [packed walk receipt](../../performance/station3d/street-geometry-2026-12-20.summary.json)
+separates the inline changes from enabling the provider. In the initial
+profile, 3.15 of 3.54 sampled seconds in pedestrian updates were actor
+support, including 2.61 seconds on the vertical roof ray. Much of that
+work tested faces already excluded from roof support. Skip excluded leaves
+before raycasting. Preserve child traversal, passage cuts and the separate
+step-capped floor query. Picking continues to use the original meshes.
+Average reported walker time in the inline pair fell from 5.00 to 0.96 ms.
+The earlier single 457 ms pause was not isolated again.
+
+Detached first use now checks link status before asking Three to discover
+bindings. A successful link skips synchronous driver log reads. Failed
+links retain error diagnostics. Neither new run of the short route recorded
+a road binding step over 50 ms. Batching the final MultiPolygon array
+reduced the longest inline JSON step from 82 to 55 ms. In the compressed
+pair the longest JSON step was 18 ms before and 4 ms with the new provider.
+Individual driver calls, allocations and collection can still exceed a frame.
+
+In the first four tiles, 191 references reused 88 packets. The comparison
+checked all 280,984 triangles, including order and winding, material and
+selection metadata, buffers, walk indices and one pick per part. Estimated
+gzip bytes fell from 11.23 to 3.91 MB with greedy batching. The adapter
+keeps small parts inline and retains immutable packets across source changes.
+In a separate cache stress run, 176 MB of distinct decoded geometry exceeded
+the 96 MiB cache. The reverse order read 64.8 MB of packets again. The
+first visible owner kept its positions through eviction and source teardown.
+
+**Arrival and frame pacing differ.** In the compressed pair the first
+detail arrived at 14.0 s versus 15.3 s and the curtain opened at 15.1 s
+versus 15.6 s. At the end of the short trip, the new run had published
+15 tiles versus 8. The 44 seconds after stopping averaged 2.53 million
+triangles versus 1.87 million. Mean frame time rose from 35.2 to 47.4 ms
+even as p99 fell from 104 to 66 ms. This comparison mixes changes in
+delivery, visibility and rendering cost.
+
+With **all 52 tiles loaded** the two rainy walks started at the same
+pose. The indicator first read ready at 316 s and 217 s respectively
+(4.25 s sampling). Peak sampled JS heap fell from 4.48 to 2.35 GB.
+The 52 inline reads totalled 103.5 MB compressed and 997 MB expanded.
+The 52 manifests and 47 packet reads totalled 53.4 MB compressed and
+155 MB expanded. These are local replays with no wide-area latency.
+One baseline road request failed. The new build matched 121 ground
+samples. In the right-hand facade sample 76,749 of 77,120 pixels matched
+exactly during rain.
+
+At rest the mean frame interval fell from 68.7 to 61.4 ms. During the
+16-second walk it fell from 60.3 to 55.4 ms at about 3.9 million triangles
+per frame. Walking p95 improved from 75 to 67 ms but p99 increased from
+125 to 157 ms. The longest interval was still 325 ms. The baseline
+reported three tile JSON and three ground queue steps over 50 ms,
+the candidate zero in both queues. Other sources of stalls remain.
+
+The settled night check preserved all 121 ground samples and the sampled
+facade pixels. Mean walking frame time was 20.5 ms before and 21.4 ms
+after. Both p95 values were 25.9 ms. Four intervals exceeded 50 ms in
+the candidate, including a 250 ms pause. A baseline proposal request
+failed, so this is a limited view check. Other layers came from live reads.
+Keep long-distance, mobile and cross-mode qualification open.
 
 ### Close window detail
 

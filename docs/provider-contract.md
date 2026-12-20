@@ -173,8 +173,13 @@ for Web Crypto and allow module workers.
   `application/octet-stream` with packets concatenated in request order.
   Accept up to 32 distinct IDs and 8 MiB expanded per batch, or one packet
   up to 16 MiB. HTTP compression is independent. Fail the complete request
-  for a missing ID. The client treats corrupt packets or a missing format
-  marker as tile failures and uses the existing retry policy.
+  for a missing ID. If an indexed manifest or part fails, including a
+  missing format marker or a failed digest check, the streamed source
+  discards the failed tile and requests the same bbox without the format
+  suffix in its existing request slot. Serve complete ordinary GeoJSON
+  there. Further reads for this source use ordinary tiles until the next
+  session. The usual retry policy applies if the ordinary read also fails.
+  Cancellation never starts a fallback read.
 * Each little-endian packet begins with ASCII `SBM1`, uint32 vertex count,
   uint32 index count and a reserved uint32 zero. Next come packed float64
   triples of longitude, latitude and absolute height in metres, then
