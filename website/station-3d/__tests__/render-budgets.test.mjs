@@ -7,6 +7,9 @@ import {
     boundsIntersectRenderWindow,
     clipRingToWindow,
     filterTrianglePositionsByRenderWindow,
+    filterTrianglePositionsByRenderWindowSteps,
+    filterTriangleGeometryByRenderWindow,
+    filterTriangleGeometryByRenderWindowSteps,
     isPointWithinRenderWindow,
     sampleSpacingForBudget,
     surfaceRefinementEdgeForArea,
@@ -50,6 +53,29 @@ test('triangle filtering keeps only retaining faces in the visible window', () =
         filterTrianglePositionsByRenderWindow([...far, ...near], 1_000, 0, 100),
         near,
     );
+});
+
+test('detached window filters can append walls and compact matching position and UV ranges', () => {
+    const finish = steps => { let item; do item = steps.next(); while (!item.done); return item.value; };
+    const near = [0, 0, 0, 1, 0, 0, 2, 0, 0];
+    const far = near.map(x => x + 20);
+    const positions = [...near, ...far, ...near, ...far];
+    const accumulated = [...far];
+    assert.equal(finish(filterTrianglePositionsByRenderWindowSteps(positions, 0, 0, 5, accumulated)), accumulated);
+    assert.deepEqual(accumulated, [...far, ...near, ...near]);
+    const uvs = Array.from({ length: 24 }, (_, i) => i);
+    const expected = filterTriangleGeometryByRenderWindow({ positions, uvs }, 0, 0, 5);
+    for (const typed of [false, true]) {
+        const input = { positions: positions.slice(), uvs: typed ? new Float32Array(uvs) : uvs.slice() };
+        const kept = finish(filterTriangleGeometryByRenderWindowSteps(input, 0, 0, 5, { compact: true }));
+        assert.equal(kept.positions, input.positions);
+        if (typed) assert.equal(kept.uvs.buffer, input.uvs.buffer);
+        assert.deepEqual(kept.positions, expected.positions);
+        assert.deepEqual([...kept.uvs], [...uvs.slice(0, 6), ...uvs.slice(12, 18)]);
+        assert.deepEqual([...kept.uvs], expected.uvs);
+    }
+    assert.equal(positions.length, 36);
+    assert.equal(uvs.length, 24);
 });
 
 test('clipRingToWindow keeps inside rings, trims crossing ones, drops outside ones', () => {

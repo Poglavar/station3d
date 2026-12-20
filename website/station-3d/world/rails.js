@@ -3354,10 +3354,17 @@ function* addRailDressingMeshChunksSteps(target, {
         for (let chunkIndex = 0; chunkIndex < ranges.length; chunkIndex++) {
             yield { phase: 'mesh-chunk', chunkIndex };
             const range = ranges[chunkIndex];
-            const chunkPositions = new Float32Array(range.positionEnd - range.positionStart);
-            for (let index = range.positionStart; index < range.positionEnd; index++) {
-                if ((index - range.positionStart) % 2048 === 0) yield { phase: 'mesh-positions' };
-                chunkPositions[index - range.positionStart] = positions[index];
+            // A collar already owns an exact Float32 buffer. All of its
+            // chunks retire together, so publish views instead of copies.
+            let chunkPositions;
+            if (positions instanceof Float32Array) {
+                chunkPositions = positions.subarray(range.positionStart, range.positionEnd);
+            } else {
+                chunkPositions = new Float32Array(range.positionEnd - range.positionStart);
+                for (let index = range.positionStart; index < range.positionEnd; index++) {
+                    if ((index - range.positionStart) % 2048 === 0) yield { phase: 'mesh-positions' };
+                    chunkPositions[index - range.positionStart] = positions[index];
+                }
             }
             let chunkUvs;
             if (wallUvs) {
@@ -3416,16 +3423,10 @@ function* addRailFormationRetainingWallsSteps(
             || profile.outerBounds
             || profile.bounds;
         if (bounds && !boundsIntersectRenderWindow(bounds, centerX, centerZ, wallRadiusM)) continue;
-        const visiblePositions = yield* filterTrianglePositionsByRenderWindowSteps(
+        yield* filterTrianglePositionsByRenderWindowSteps(
             yield* buildRetainingWallPositionsSteps(profile, TRACKBED_Y),
-            centerX,
-            centerZ,
-            wallRadiusM,
+            centerX, centerZ, wallRadiusM, positions,
         );
-        for (let index = 0; index < visiblePositions.length; index++) {
-            if (index % 2048 === 0) yield { phase: 'wall-positions' };
-            positions.push(visiblePositions[index]);
-        }
     }
     if (positions.length === 0) return;
     // Board-formed concrete — a flat, coursed face, deliberately a different
@@ -3541,6 +3542,7 @@ function* addRailFormationTerrainCollarsSteps(
                 centerX,
                 centerZ,
                 collarRadiusM,
+                { compact: true },
             );
             if (visible.positions.length === 0) continue;
             positionChunks.push(visible.positions);
@@ -4898,12 +4900,20 @@ function addRailTunnels(
 // Collars, walls and their collider boxes share the same captured generation.
 // The caller owns this detached root throughout preparation and cancellation.
 function* createRailFormationDressingSteps(dressing, railFormation, centerX, centerZ, maxRadiusM) {
+    // The queue only displays the phase. Reuse its description across the
+    // many thousands of visits to a given profile, segment or upload step.
     for (const [kind, buildSteps] of [
         ['collars', addRailFormationTerrainCollarsSteps],
         ['retainingWalls', addRailFormationRetainingWallsSteps],
     ]) {
+        const descriptions = new Map();
         for (const step of buildSteps(dressing, railFormation, centerX, centerZ, maxRadiusM)) {
-            yield { ...step, phase: kind + ':' + step.phase };
+            let description = descriptions.get(step.phase);
+            if (!description) {
+                description = { phase: kind + ':' + step.phase };
+                descriptions.set(step.phase, description);
+            }
+            yield description;
         }
     }
 }

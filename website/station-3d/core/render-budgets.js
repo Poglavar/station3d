@@ -151,9 +151,10 @@ export function* filterTrianglePositionsByRenderWindowSteps(
     centerX = 0,
     centerZ = 0,
     radiusM = Infinity,
+    filtered = [],
 ) {
     const source = Array.isArray(positions) || ArrayBuffer.isView(positions) ? positions : [];
-    const filtered = [];
+    if (filtered === source) throw new TypeError('Render window output cannot append to its own input');
     for (let offset = 0; offset + 8 < source.length; offset += 9) {
         if (offset % (64 * 9) === 0) yield { phase: 'filter-wall-triangles', triangle: offset / 9 };
         const centroidX = (source[offset] + source[offset + 3] + source[offset + 6]) / 3;
@@ -179,19 +180,34 @@ export function* filterTriangleGeometryByRenderWindowSteps(
     centerX = 0,
     centerZ = 0,
     radiusM = Infinity,
+    { compact = false } = {},
 ) {
     const source = Array.isArray(positions) || ArrayBuffer.isView(positions) ? positions : [];
     const sourceUvs = Array.isArray(uvs) || ArrayBuffer.isView(uvs) ? uvs : [];
-    const filtered = [];
-    const filteredUvs = [];
+    // A detached producer may give the filter exclusive ownership of both
+    // arrays. Kept triangles only move toward the start, preserving order.
+    const filtered = compact ? source : [];
+    const filteredUvs = compact ? sourceUvs : [];
+    let pos = 0, uv = 0;
     for (let offset = 0; offset + 8 < source.length; offset += 9) {
         if (offset % (64 * 9) === 0) yield { phase: 'filter-collar-triangles', triangle: offset / 9 };
         const centroidX = (source[offset] + source[offset + 3] + source[offset + 6]) / 3;
         const centroidZ = (source[offset + 2] + source[offset + 5] + source[offset + 8]) / 3;
         if (!isPointWithinRenderWindow(centroidX, centroidZ, centerX, centerZ, radiusM)) continue;
-        for (let index = 0; index < 9; index++) filtered.push(source[offset + index]);
-        const uvOffset = (offset / 9) * 6;
-        for (let index = 0; index < 6; index++) filteredUvs.push(sourceUvs[uvOffset + index]);
+        if (!compact || pos !== offset) {
+            for (let i = 0; i < 9; i++) filtered[pos + i] = source[offset + i];
+            const uvOffset = (offset / 9) * 6;
+            for (let i = 0; i < 6; i++) filteredUvs[uv + i] = sourceUvs[uvOffset + i];
+        }
+        pos += 9;
+        uv += 6;
     }
-    return { positions: filtered, uvs: filteredUvs };
+    return { positions: prefix(filtered, pos), uvs: prefix(filteredUvs, uv) };
+}
+
+function prefix(array, length) {
+    if (array.length === length) return array;
+    if (ArrayBuffer.isView(array)) return array.subarray(0, length);
+    array.length = length;
+    return array;
 }
