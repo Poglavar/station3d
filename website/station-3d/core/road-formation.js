@@ -3621,7 +3621,21 @@ export class RoadFormationModel {
         // no gathering and no allocation. A hit closer than the nearest cell
         // EDGE is provably the global nearest: anything closer would have to
         // pass through this cell, and would therefore be indexed in it.
-        const ownCell = this._ownSegmentIndex.get(`${requestedId}:${cellX}_${cellZ}`);
+        // A captured grid never changes. Retain the last cell's segment
+        // lists for adjacent drape samples, including misses. The live
+        // compiler can exchange indexes, so it always looks them up afresh.
+        const cache = this._ownerQueryCache;
+        if (cache && (cache.segmentX !== cellX || cache.segmentZ !== cellZ)) {
+            cache.segments.clear();
+            cache.segmentX = cellX;
+            cache.segmentZ = cellZ;
+        }
+        let entry = cache?.segments.get(requestedId);
+        const ownCell = entry ? entry.own : this._ownSegmentIndex.get(`${requestedId}:${cellX}_${cellZ}`);
+        if (!entry && cache && cache.segments.size < 96) {
+            entry = { own: ownCell, near: null };
+            cache.segments.set(requestedId, entry);
+        }
         if (ownCell) {
             const best = this._nearestOnSegments(x, z, ownCell, Infinity);
             if (best) {
@@ -3635,14 +3649,20 @@ export class RoadFormationModel {
             }
         }
 
-        const near = [];
-        for (let dz = -1; dz <= 1; dz++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                const cell = this._ownSegmentIndex.get(
-                    `${requestedId}:${cellX + dx}_${cellZ + dz}`,
-                );
-                if (cell) near.push(...cell);
+        let near = entry?.near;
+        if (!near) {
+            // Preserve the encounter order, including repeated segments.
+            // The last equally close segment wins the height query.
+            near = [];
+            for (let dz = -1; dz <= 1; dz++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const cell = dx === 0 && dz === 0 ? ownCell : this._ownSegmentIndex.get(
+                        `${requestedId}:${cellX + dx}_${cellZ + dz}`,
+                    );
+                    if (cell) near.push(...cell);
+                }
             }
+            if (entry) entry.near = near;
         }
         if (near.length > 0) {
             const best = this._nearestOnSegments(x, z, near, Infinity);
@@ -5149,7 +5169,7 @@ export class RoadFormationModel {
                 replacementTerrainCutoutRegions: () => replacementRegions,
                 _segmentsByOsmId: compiled.segmentsByOsmId,
                 _segmentIndex: compiled.segmentIndex,
-                _ownerQueryCache: { ids: new WeakMap() },
+                _ownerQueryCache: { ids: new WeakMap(), segments: new Map() },
                 _ownSegmentIndex: compiled.ownSegmentIndex,
                 _surfaceIndex: new Map(),
                 _civilGroundProfileIndex: new Map(),

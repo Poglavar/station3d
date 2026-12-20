@@ -65,6 +65,30 @@ test('one captured cell scan serves different curb unions without caching the wi
     } finally { index.get = lookup; read.release(); }
 });
 
+test('captured drape samples share segment lookups but keep exact projections and read evidence', () => {
+    const value = model([line(1, [[-40, 22], [50, 22], [160, 12]]), line(2, [[20, -8], [100, -8]])]);
+    const read = snapshot(value);
+    const index = value._ownSegmentIndex, lookup = index.get;
+    let lookups = 0;
+    // Collect the uncached answers before measuring the captured lookups.
+    const samples = Array.from({ length: 60 }, (_, i) => [10 + i, .1, i % 3 + 1]);
+    const expected = samples.map(([x, z, osmId]) => value.formationAtLocal(x, z, { osmId }));
+    index.get = function (key) { lookups++; return lookup.call(this, key); };
+    try {
+        read.formationAtLocal(40, 21, { osmId: 1 });
+        assert.equal(lookups, 1, 'nearby owners need no neighbourhood allocation');
+        for (const [i, [x, z, osmId]] of samples.entries()) {
+            const evidence = createGroundReadEvidence();
+            const answer = withGroundReadEvidence(evidence, () => read.formationAtLocal(x, z, { osmId }));
+            assert.deepEqual([...evidence.ids], [String(osmId)]);
+            assert.deepEqual(answer, expected[i]);
+        }
+        assert.equal(lookups, 27, 'three 3×3 searches, including the absent road');
+        read.formationAtLocal(80.1, .1, { osmId: 1 });
+        assert.equal(lookups, 36, 'crossing a cell replaces the cached lists');
+    } finally { index.get = lookup; read.release(); }
+});
+
 test('multi-owner queries match exhaustive queries at cell edges, negative coordinates and distant points', () => {
     const value = model([...union(32), line(50, [[-200, -80], [200, 80]]),
         line(51, [[-160, -40], [-80, -40], [-80, 80]])]);
