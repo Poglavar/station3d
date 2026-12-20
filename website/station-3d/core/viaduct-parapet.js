@@ -116,9 +116,10 @@ export function viaductSlabMesh(samples, {
     halfWidthM,
     topOffsetM = 0,
     bottomOffsetM,
+    joins = null,
 } = {}) {
     if (!samples || samples.length < 2 || !Number.isFinite(halfWidthM)) return null;
-    const joins = viaductSampleJoins(samples);
+    joins ??= viaductSampleJoins(samples);
     const positions = [];
     const indices = [];
     for (let index = 0; index < samples.length; index++) {
@@ -159,14 +160,19 @@ export function viaductSlabMesh(samples, {
 // segment and offsetting along the segment's own normal. `baseOffsetM` lifts
 // the returned y to the walkway surface; the picket's own height is the
 // caller's to apply.
-export function viaductParapetPickets(samples, {
+export function viaductParapetPickets(samples, options) {
+    return Array.from(viaductParapetPicketSteps(samples, options));
+}
+
+// Stream each placement so long spans never have to allocate all pickets
+// before a caller can check its frame budget or cancel the build.
+export function* viaductParapetPicketSteps(samples, {
     offsetM,
     spacingM = VIADUCT_PARAPET_PICKET_SPACING_M,
     baseOffsetM = 0,
 } = {}) {
-    if (!samples || samples.length < 2 || !Number.isFinite(offsetM)) return [];
+    if (!samples || samples.length < 2 || !Number.isFinite(offsetM) || !(spacingM > 0)) return;
     const frames = segmentFrames(samples);
-    const pickets = [];
     let carryM = 0;
     for (let index = 0; index < samples.length - 1; index++) {
         const a = samples[index];
@@ -177,15 +183,14 @@ export function viaductParapetPickets(samples, {
         const angle = Math.atan2(b.x - a.x, b.z - a.z);
         for (let s = carryM; s < lengthM; s += spacingM) {
             const t = s / lengthM;
-            pickets.push({
+            yield {
                 x: a.x + (b.x - a.x) * t + frame.x * offsetM,
                 z: a.z + (b.z - a.z) * t + frame.z * offsetM,
                 y: a.railY + (b.railY - a.railY) * t + baseOffsetM,
                 angle,
-            });
+            };
         }
         carryM = (carryM - lengthM) % spacingM;
         while (carryM < 0) carryM += spacingM;
     }
-    return pickets;
 }

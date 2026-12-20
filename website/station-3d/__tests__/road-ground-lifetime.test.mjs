@@ -558,10 +558,13 @@ function railVisualRuntime(f) {
         },
         addRailFormationTerrainCollarsSteps: function* (root, rail) { phases.push(['collars', rail]); yield { phase: 'collars' }; },
         addRailFormationRetainingWallsSteps: function* (root, rail) { phases.push(['walls', rail]); yield { phase: 'walls' }; },
-        railPillarRoadSurfaceSignature: () => 'pillar-input', railStructuresBuildKey: () => 'structures-key',
-        createRailStructuresGroup: (rail, terrain, flares, x, z, radius, phase, road, mappedWater) => {
-            phases.push(['structures', { rail, terrain, road, mappedWater }]); return new THREE.Group();
+        *railPillarRoadSurfaceSignatureSteps() { yield { phase: 'pillar-roads' }; return 'pillar-input'; },
+        railStructuresBuildKey: () => 'structures-key',
+        *addRailViaducts(root, rail, terrain, x, z, radius, road, mappedWater) {
+            phases.push(['structures', { rail, terrain, road, mappedWater }]);
+            yield { phase: 'piers' };
         },
+        addRailTunnels() {},
         createRailGpuPrewarm: () => (function* () {})(),
         enqueueRailGpuUploadStage: (refresh, options) => { refresh[options.readyProperty] = true; },
         ensureRailCellQueue: () => ({ enqueue: (_items, _step) => {
@@ -705,6 +708,7 @@ test('every actual visual preparation stage receives one shared ground and a lat
     assert.equal(get('structures').terrain, ground.terrain);
     assert.equal(get('structures').road, ground.roadFormation);
     assert.equal(get('candidate'), ground);
+    assert.equal(r.refresh.candidate.pillarSignature, 'pillar-input');
     const candidate = r.refresh.candidate.root;
     r.changeMask();
     assert.equal(r.step(), false);
@@ -785,7 +789,10 @@ function railStructuresRuntime(f) {
         lastMaxRadiusM: 80, lastRailPillarRoadSignature: 'pillar-input',
         lastPhotoTrackFrame: null, lastAnchorLat: lat, lastAnchorLon: lon,
         railStructuresBuildKey: () => 'structures-key',
-        addRailViaducts: (root, rail, terrain, x, z, radius, road) => r.phases.push(['viaducts', { root, rail, terrain, road }]),
+        *addRailViaducts(root, rail, terrain, x, z, radius, road) {
+            r.phases.push(['viaducts', { root, rail, terrain, road }]);
+            yield { phase: 'piers' };
+        },
         addRailTunnels: (root, rail) => r.phases.push(['tunnels', rail]),
         annotateRailInspectionLayers() {},
         railStructuresRefreshIsCurrent: null,
@@ -818,6 +825,34 @@ test('standalone rail structures retain shared captured ground and release it on
     assert.equal(r.context.pendingRailStructuresRefresh, null);
     r.context.lastRailFormation.dispose(); f.retire();
     assert.equal(f.terrain.usage().readSnapshots, 0); f.terrain.close();
+});
+
+test('cancelling while building viaducts closes the iterator and retires only the partial replacement', () => {
+    const f = fixture(), r = railStructuresRuntime(f);
+    r.context.lastRailFormation = railRuntime(f).createRailFormationModel(railFeatures);
+    f.setRail(r.context.lastRailFormation);
+    const previous = r.context.railStructuresGroup = new THREE.Group();
+    r.active.add(previous);
+    let stopped = 0;
+    r.context.addRailViaducts = function* (root) {
+        try {
+            root.add(new THREE.Group());
+            yield { phase: 'pickets' };
+            assert.fail('cancelled bridge resumed');
+        } finally { stopped++; }
+    };
+    r.schedule('pillarRoad');
+    const pending = r.context.pendingRailStructuresRefresh;
+    for (let i = 0; i < 10000 && !pending.viaductBuild; ++i) r.stepStructures();
+    const partial = pending.structuresGroup;
+    assert.equal(partial.children.length, 1);
+    assert.equal(pending.stage, 'viaducts');
+    assert.equal(partial.parent, null);
+    r.discardStructures();
+    assert.equal(stopped, 1);
+    assert.deepEqual(r.retired, [partial]);
+    assert.deepEqual(r.active.children, [previous]);
+    finishRailLifetime(f, r.context.lastRailFormation);
 });
 
 test('rail structures use one captured ground for viaducts and publish after GPU readiness', () => {

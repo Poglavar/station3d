@@ -10,6 +10,7 @@ import {
     viaductDeckHalfWidthM,
     viaductParapetOffsetM,
     viaductParapetPickets,
+    viaductParapetPicketSteps,
     viaductSlabMesh,
 } from '../core/viaduct-parapet.js';
 
@@ -75,5 +76,10 @@ test('slab ribbon offsets to a deck edge and keeps the deck-quad layout', () => 
 test('degenerate input produces nothing rather than junk', () => {
     assert.equal(viaductSlabMesh([{ x: 0, z: 0, railY: 1 }], { halfWidthM: 1, bottomOffsetM: -1 }), null);
     assert.deepEqual(viaductParapetPickets([], { offsetM: 1 }), []);
+    assert.deepEqual(viaductParapetPickets(SPAN, { offsetM: 1, spacingM: 0 }), []);
+    const steps = viaductParapetPicketSteps(SPAN, { offsetM: -4 });
+    assert.equal(steps.next().done, false);
+    steps.return();
+    assert.equal(steps.next().done, true);
     assert.deepEqual(viaductParapetPickets(SPAN, { offsetM: Number.NaN }), []);
 });

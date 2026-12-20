@@ -61,9 +61,10 @@ test('a short steel bridge still gets one central detail frame', () => {
 
 test('a moving window rebuilds supports but copies unchanged deck and fitting buffers privately', () => {
     const source = readFileSync(new URL('../world/rails.js', import.meta.url), 'utf8');
-    let slabs = 0, terrainY = 0, style = 'steel-girder';
+    let slabs = 0, terrainY = 0, style = 'steel-girder', ticks = 0;
     const f = {
         THREE, instanceCell, planSteelBridgeDetailStations, ...deck, ...parapet,
+        performance: { now: () => (ticks += .04) },
         TRACKBED_Y: 0.1, RAIL_WALL_WINDOW_PADDING_M: 40, SURFACE_RENDER_ORDER: { RAIL_STRUCTURE: 2 },
         lastBridgeStyleLocationId: 0, lastBridgeStyleCityId: 0, railStructuresGroup: null,
         railBridgeStyleForLocation: () => ({ kind: style }),
@@ -80,8 +81,17 @@ test('a moving window rebuilds supports but copies unchanged deck and fitting bu
     const run = { alignment: { halfWidthM: 4 }, startStation: 0, endStation: 265, lengthM: 265, samples };
     const render = x => {
         const group = new THREE.Group();
-        f.addRailViaducts(group, { getViaductRuns: () => [structuredClone(run)] },
+        const steps = f.addRailViaducts(group, { getViaductRuns: () => [structuredClone(run)] },
             { evidenceSceneYAtLocal: () => terrainY }, x, 0, 400, null, { contains: () => false });
+        const phases = [...steps].map(step => step.phase);
+        if (!f.railStructuresGroup) {
+            assert.ok(phases.includes('pickets'));
+            assert.ok(phases.includes('steel-fittings'));
+        }
+        const rails = group.children.find(mesh => mesh.name.endsWith('ParapetRails'));
+        const originalNormals = rails.geometry.attributes.normal.array.slice();
+        rails.geometry.computeVertexNormals();
+        assert.deepEqual([...rails.geometry.attributes.normal.array], [...originalNormals]);
         return group;
     };
     const original = f.railStructuresGroup = render(0);

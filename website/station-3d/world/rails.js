@@ -659,7 +659,8 @@ import {
     VIADUCT_PARAPET_RAIL_HALF_WIDTH_M,
     viaductDeckHalfWidthM,
     viaductParapetOffsetM,
-    viaductParapetPickets,
+    viaductParapetPicketSteps,
+    viaductSampleJoinsSteps,
     viaductSlabMesh,
 } from '../core/viaduct-parapet.js';
 import {
@@ -1007,6 +1008,7 @@ function discardRailVisualRefresh(refresh) {
     refresh?.groundBuild?.return?.();
     refresh?.segmentBuild?.return?.();
     refresh?.ownershipBuild?.return?.();
+    refresh?.structuresBuild?.return?.();
     cancelRailDressingPreparation(refresh);
     cancelRailGpuUploadStage(refresh, {
         iteratorProperty: 'dressingPrewarm',
@@ -1115,6 +1117,43 @@ function* prepareRailSegmentOwnershipSteps(segments) {
     // Evidence obligations are metadata on the solved array, not one chord.
     for (const key of Object.keys(segments)) if (!/^\d+$/.test(key)) result[key] = segments[key];
     return result;
+}
+
+function* prepareRailVisualStructuresSteps(refresh) {
+    if (!Array.isArray(refresh.stationFlares)) {
+        refresh.stationFlares = buildUndergroundStationFlareProfiles(
+            refresh.features || lastFeatures,
+            lastStops,
+            lastAnchorLat,
+            lastAnchorLon,
+            lastPhotoTrackFrame,
+        );
+    }
+    refresh.pillarSignature = yield* railPillarRoadSurfaceSignatureSteps(
+        refresh.ground.railFormation, refresh.ground.roadFormation,
+    );
+    refresh.structuresKey = railStructuresBuildKey(
+        refresh.ground.railFormation,
+        refresh.stationFlares,
+        refresh.centerX,
+        refresh.centerZ,
+        lastMaxRadiusM,
+        refresh.pillarSignature,
+        refresh.ground.mappedWater,
+        refresh.formationPublication?.preparedClearance,
+    );
+    if (railStructuresGroup && refresh.structuresKey === railStructuresKey) {
+        refresh.structuresGpuReady = true;
+        return;
+    }
+    const root = refresh.structuresGroup = new THREE.Group();
+    root.name = 'RailStructures';
+    yield { phase: 'inputs' };
+    const { railFormation, terrain, roadFormation, mappedWater } = refresh.ground;
+    yield* addRailViaducts(root, railFormation, terrain, refresh.centerX, refresh.centerZ,
+        lastMaxRadiusM, roadFormation, mappedWater, refresh.formationPublication?.preparedClearance);
+    yield { phase: 'viaducts' };
+    addRailTunnels(root, railFormation, refresh.stationFlares, refresh.centerX, refresh.centerZ, lastMaxRadiusM);
 }
 
 // One visit advances the existing deferred visual pipeline. Queries come
@@ -1232,56 +1271,18 @@ function stepRailVisualPreparation(refresh, publish = true) {
         // consume the dressing GPU buffers. Prepare them while it uploads.
     }
     if (!refresh.structuresPrepared) {
-        const structuresStarted = railStreamNowMs();
-        if (!Array.isArray(refresh.stationFlares)) {
-            refresh.stationFlares = buildUndergroundStationFlareProfiles(
-                refresh.features || lastFeatures,
-                lastStops,
-                lastAnchorLat,
-                lastAnchorLon,
-                lastPhotoTrackFrame,
-            );
+        const started = railStreamNowMs();
+        refresh.structuresBuild ||= prepareRailVisualStructuresSteps(refresh);
+        const next = refresh.structuresBuild.next();
+        if (next.done) {
+            refresh.structuresPrepared = true;
+            refresh.structuresBuild = null;
         }
-        refresh.structuresKey = railStructuresBuildKey(
-            refresh.ground.railFormation,
-            refresh.stationFlares,
-            refresh.centerX,
-            refresh.centerZ,
-            lastMaxRadiusM,
-            railPillarRoadSurfaceSignature(refresh.ground.railFormation, refresh.ground.roadFormation),
-            refresh.ground.mappedWater,
-            refresh.formationPublication?.preparedClearance,
-        );
-        if (!railStructuresGroup
-            || refresh.structuresKey !== railStructuresKey) {
-            let structurePhaseStarted = structuresStarted;
-            refresh.structuresGroup = createRailStructuresGroup(
-                refresh.ground.railFormation,
-                refresh.ground.terrain,
-                refresh.stationFlares,
-                refresh.centerX,
-                refresh.centerZ,
-                lastMaxRadiusM,
-                name => {
-                    const completedAt = railStreamNowMs();
-                    recordLayerFrameMs(
-                        `rails:${refreshPhase}:structures:${name}`,
-                        completedAt - structurePhaseStarted,
-                    );
-                    structurePhaseStarted = completedAt;
-                },
-                refresh.ground.roadFormation,
-                refresh.ground.mappedWater,
-                refresh.formationPublication?.preparedClearance,
-            );
-        } else {
-            refresh.structuresGpuReady = true;
-        }
-        refresh.structuresPrepared = true;
-        recordLayerFrameMs(
-            `rails:${refreshPhase}:structures`,
-            railStreamNowMs() - structuresStarted,
-        );
+        const phase = next.value?.phase || (refresh.structuresGpuReady ? 'reuse' : 'tunnels');
+        refresh.visualPreparationPhase = `rail-generation:structures:${phase}`;
+        const elapsed = railStreamNowMs() - started;
+        recordLayerFrameMs(`rails:${refreshPhase}:structures:${phase}`, elapsed);
+        recordLayerFrameMs(`rails:${refreshPhase}:structures`, elapsed);
         return false;
     }
     if (!refresh.structuresGpuReady) {
@@ -1315,6 +1316,7 @@ function stepRailVisualPreparation(refresh, publish = true) {
                 features: refresh.features || lastFeatures,
             },
         );
+        if (refresh.candidate) refresh.candidate.pillarSignature = refresh.pillarSignature;
         refresh.candidatePrepared = true;
         recordLayerFrameMs(
             `rails:${refreshPhase}:visualBuild`,
@@ -1729,6 +1731,8 @@ function discardPendingRailStructuresRefresh() {
     if (!refresh) return;
     refresh.groundBuild?.return?.();
     refresh.groundBuild = null;
+    refresh.viaductBuild?.return?.();
+    refresh.viaductBuild = null;
     cancelRailGpuUploadStage(refresh, {
         iteratorProperty: 'prewarm',
         jobProperty: 'prewarmJob',
@@ -3280,6 +3284,14 @@ function refreshEmbeddedTramRoadGeometry() {
 }
 
 function railPillarRoadSurfaceSignature(railFormation, roadFormation) {
+    const steps = railPillarRoadSurfaceSignatureSteps(railFormation, roadFormation);
+    let next;
+    do { next = steps.next(); } while (!next.done);
+    return next.value;
+}
+
+function* railPillarRoadSurfaceSignatureSteps(railFormation, roadFormation) {
+    let started = performance.now();
     if (!railFormation?.getViaductRuns || !roadFormation?.surfaceAtLocal) return '';
     const entries = [];
     for (const run of railFormation.getViaductRuns() || []) {
@@ -3306,6 +3318,10 @@ function railPillarRoadSurfaceSignature(railFormation, roadFormation) {
                     ? roadFormation.surfaceAtLocal(sample.x, sample.z)
                     : null;
                 occupancy.push(surface?.osmId == null ? '-' : String(surface.osmId));
+                if (performance.now() - started >= .6) {
+                    yield { phase: 'pillar-roads' };
+                    started = performance.now();
+                }
             }
             entries.push(`${station.toFixed(1)}:${occupancy.join(',')}`);
         }
@@ -3757,13 +3773,14 @@ function pushBridgeBoxMatrix(matrices, dummy, {
     recordBridgeFitting(matrices, dummy);
 }
 
-function appendSteelBridgeDetailMatrices(
+function* appendSteelBridgeDetailMatrices(
     samples,
     halfWidthM,
     boxMatrices,
     boltMatrices,
     dummy,
 ) {
+    let started = performance.now();
     for (let index = 0; index + 1 < samples.length; index++) {
         const a = samples[index];
         const b = samples[index + 1];
@@ -3795,6 +3812,10 @@ function appendSteelBridgeDetailMatrices(
                     depth: lengthM + 0.08,
                 });
             }
+        }
+        if (performance.now() - started >= .6) {
+            yield { phase: 'steel-flanges' };
+            started = performance.now();
         }
     }
 
@@ -3829,6 +3850,10 @@ function appendSteelBridgeDetailMatrices(
                 dummy.updateMatrix();
                 recordBridgeFitting(boltMatrices, dummy);
             }
+        }
+        if (performance.now() - started >= .6) {
+            yield { phase: 'steel-fittings' };
+            started = performance.now();
         }
     }
 }
@@ -3939,7 +3964,7 @@ function addSteelBridgeDetailInstances(target, boxMatrices, boltMatrices, style)
 // materials and its own GPU lifetime, including on cancellation or rollback.
 const viaductDecks = new WeakMap();
 
-function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRadiusM,
+function* addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRadiusM,
     roadFormation = lastRoadFormation, mappedWater = null, preparedClearance = null) {
     const runs = railFormation?.getViaductRuns?.() || [];
     if (runs.length === 0) return;
@@ -3947,16 +3972,8 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
         locationId: lastBridgeStyleLocationId,
         styleCityId: lastBridgeStyleCityId,
     });
-    const deckMaterial = new THREE.MeshStandardMaterial({
-        ...style.deck,
-        side: THREE.DoubleSide,
-        flatShading: true,
-    });
-    const pierMaterial = new THREE.MeshStandardMaterial({
-        ...style.piers,
-        side: THREE.DoubleSide,
-    });
-    let deckCount = 0;
+    let deckMaterial;
+    let started = performance.now();
     const shaftMatrices = [];
     const capMatrices = [];
     const steelBoxMatrices = new Map();
@@ -3995,16 +4012,22 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                 : buildViaductDeckGeometry(extendedSamples, deckHalfWidthM);
             decks.push(geometry);
             if (!geometry) continue;
+            deckMaterial ??= new THREE.MeshStandardMaterial({
+                ...style.deck, side: THREE.DoubleSide, flatShading: true,
+            });
             const mesh = new THREE.Mesh(geometry, deckMaterial);
             mesh.name = 'ProposalRailViaductDeck';
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             mesh.renderOrder = SURFACE_RENDER_ORDER.RAIL_STRUCTURE;
             target.add(mesh);
-            deckCount += 1;
+            if (performance.now() - started >= .6) {
+                yield { phase: 'decks' };
+                started = performance.now();
+            }
             if (reuse) continue;
             if (style.kind === 'steel-girder') {
-                appendSteelBridgeDetailMatrices(
+                yield* appendSteelBridgeDetailMatrices(
                     extendedSamples,
                     deckHalfWidthM,
                     steelBoxMatrices,
@@ -4012,8 +4035,10 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                     dummy,
                 );
             }
+            // Four rails on the same centreline have the same mitred joins.
+            const joins = yield* viaductSampleJoinsSteps(samples);
             for (const side of [-1, 1]) {
-                for (const picket of viaductParapetPickets(samples, {
+                for (const picket of viaductParapetPicketSteps(samples, {
                     offsetM: parapetOffsetM * side,
                     baseOffsetM: VIADUCT_DECK_TOP_OFFSET_M,
                 })) {
@@ -4026,15 +4051,24 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                     );
                     dummy.updateMatrix();
                     recordBridgeFitting(picketMatrices, dummy);
+                    if (performance.now() - started >= .6) {
+                        yield { phase: 'pickets' };
+                        started = performance.now();
+                    }
                 }
                 for (const band of VIADUCT_PARAPET_RAIL_BANDS_M) {
                     const slab = viaductSlabMesh(samples, {
+                        joins,
                         centerOffsetM: parapetOffsetM * side,
                         halfWidthM: VIADUCT_PARAPET_RAIL_HALF_WIDTH_M,
                         topOffsetM: VIADUCT_DECK_TOP_OFFSET_M + band.top,
                         bottomOffsetM: VIADUCT_DECK_TOP_OFFSET_M + band.bottom,
                     });
                     if (slab) parapetSlabs.push(slab);
+                    if (performance.now() - started >= .6) {
+                        yield { phase: 'rail-bands' };
+                        started = performance.now();
+                    }
                 }
             }
         }
@@ -4101,6 +4135,10 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                     dummy.updateMatrix();
                     capMatrices.push(dummy.matrix.clone());
                 }
+                if (performance.now() - started >= .6) {
+                    yield { phase: 'piers' };
+                    started = performance.now();
+                }
             }
         }
     }
@@ -4110,18 +4148,20 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
         reuse?.steel?.bolts ?? steelBoltMatrices,
         style,
     );
-    addViaductPierInstances(target, shaftMatrices, capMatrices, pierMaterial);
-    const parapet = addViaductParapetMeshes(
+    if (shaftMatrices.length || capMatrices.length) {
+        const pierMaterial = new THREE.MeshStandardMaterial({ ...style.piers, side: THREE.DoubleSide });
+        addViaductPierInstances(target, shaftMatrices, capMatrices, pierMaterial);
+    }
+    if (performance.now() - started >= .6) yield { phase: 'fittings' };
+    const parapet = yield* addViaductParapetMeshes(
         target, reuse?.parapet?.pickets ?? picketMatrices, parapetSlabs, reuse?.parapet?.rails,
     );
     viaductDecks.set(target, { inputs, kind: style.kind, decks, steel, parapet });
-    if (deckCount === 0) deckMaterial.dispose();
-    if (shaftMatrices.length === 0 && capMatrices.length === 0) pierMaterial.dispose();
 }
 
 // The pickets share one box across cells. The merged top and middle
 // rails use the same white material. Thin members cast no shadows.
-function addViaductParapetMeshes(target, picketMatrices, parapetSlabs, priorRails) {
+function* addViaductParapetMeshes(target, picketMatrices, parapetSlabs, priorRails) {
     if (!picketMatrices.size && parapetSlabs.length === 0 && !priorRails) return;
     const white = new THREE.MeshStandardMaterial({
         color: 0xf2f4f6,
@@ -4134,21 +4174,31 @@ function addViaductParapetMeshes(target, picketMatrices, parapetSlabs, priorRail
             new THREE.BoxGeometry(1, 1, 1), white, false);
     }
     if (parapetSlabs.length > 0) {
-        const positions = [];
-        const indices = [];
+        // Slabs are disconnected. Computing their normals independently
+        // preserves the triangle order and avoids one long normals pass.
+        let started = performance.now();
+        const size = parapetSlabs.reduce((n, slab) => n + slab.positions.length, 0);
+        const indexCount = parapetSlabs.reduce((n, slab) => n + slab.indices.length, 0);
+        const positions = new Float32Array(size), normals = new Float32Array(size);
+        const indices = size / 3 >= 65536 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+        let offset = 0, index = 0;
         for (const slab of parapetSlabs) {
-            const base = positions.length / 3;
-            for (let index = 0; index < slab.positions.length; index++) {
-                positions.push(slab.positions[index]);
-            }
-            for (let index = 0; index < slab.indices.length; index++) {
-                indices.push(base + slab.indices[index]);
+            const part = viaductGeometryFromSlab(slab);
+            positions.set(part.attributes.position.array, offset);
+            normals.set(part.attributes.normal.array, offset);
+            part.dispose();
+            const base = offset / 3;
+            for (let i = 0; i < slab.indices.length; ++i) indices[index++] = base + slab.indices[i];
+            offset += slab.positions.length;
+            if (performance.now() - started >= .6) {
+                yield { phase: 'rail-normals' };
+                started = performance.now();
             }
         }
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geometry.setIndex(indices);
-        geometry.computeVertexNormals();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+        geometry.setIndex(new THREE.BufferAttribute(indices, 1));
         geometry.computeBoundingSphere();
         rails = geometry;
     }
@@ -4864,7 +4914,9 @@ function createRailStructuresGroup(
 ) {
     const structures = new THREE.Group();
     structures.name = 'RailStructures';
-    addRailViaducts(structures, railFormation, terrain, centerX, centerZ, maxRadiusM, roadFormation, mappedWater, preparedClearance);
+    const viaducts = addRailViaducts(structures, railFormation, terrain, centerX, centerZ, maxRadiusM,
+        roadFormation, mappedWater, preparedClearance);
+    while (!viaducts.next().done) { /* synchronous initial build */ }
     phase('viaducts');
     addRailTunnels(structures, railFormation, stationFlares, centerX, centerZ, maxRadiusM);
     phase('tunnels');
@@ -5823,7 +5875,7 @@ function stepRailStructuresPreparation(refresh) {
     }
     const started = railStreamNowMs();
     if (refresh.stage === 'viaducts') {
-        addRailViaducts(
+        refresh.viaductBuild ||= addRailViaducts(
             refresh.structuresGroup,
             refresh.ground.railFormation,
             refresh.ground.terrain,
@@ -5833,7 +5885,10 @@ function stepRailStructuresPreparation(refresh) {
             refresh.ground.roadFormation,
             refresh.ground.mappedWater,
         );
-        refresh.stage = 'tunnels';
+        if (refresh.viaductBuild.next().done) {
+            refresh.viaductBuild = null;
+            refresh.stage = 'tunnels';
+        }
         recordLayerFrameMs(
             `rails:${refresh.reason}:viaducts`,
             railStreamNowMs() - started,
@@ -7106,7 +7161,11 @@ function* prepareRailCandidatePublicationSteps(candidate, {
             if (!physics || !current()) return false;
         }
         const deck = roadCarriedTramDeckSignature(ground.verticalAlignments, candidate.segments);
-        const pillar = railPillarRoadSurfaceSignature(ground.railFormation, ground.roadFormation);
+        // A complete visual candidate already checked the very same retained
+        // road + rail snapshots when it chose the structures to publish.
+        const pillar = candidate.pillarSignature
+            ?? (yield* railPillarRoadSurfaceSignatureSteps(ground.railFormation, ground.roadFormation));
+        if (!current()) return false;
         const embedded = ground.roadFormation ? Number(ground.roadFormation.revision) || 0 : -1;
         if (replaceRoot) annotateRailInspectionLayers(candidate.root);
         if (formationPublication) entries.push({ ...formationPublication.entry, discard() {},
