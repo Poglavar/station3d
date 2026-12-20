@@ -147,6 +147,71 @@ test('even a narrow gap between projected faces admits a distant object', () => 
     }
 });
 
+test('only an exact shared diagonal can hide an object spanning both triangles', () => {
+    const camera = new PerspectiveCamera(65, 1.5, 0.5, 2000);
+    const m = camera.projectionMatrix.elements, mask = createWallCoverage();
+    const a = [-10, -9, -18], b = [10, -9, -20], c = [10, 9, -20], d = [-10, 9, -18];
+    const probe = (pair, end) => {
+        mask.reset(1000, 620, 0.5);
+        const paired = mask.projectTriangle(m, pair.flat(), 0, end);
+        const hidden = mask.coversBox(m, new Vector3(-2, -2, -210), new Vector3(2, 2, -190));
+        return [!!paired, hidden];
+    };
+    for (const first of [[a, b, c], [c, a, b], [b, c, a], [c, b, a]]) {
+        for (const second of [[c, a, d], [a, d, c], [d, c, a], [a, c, d]]) {
+            assert.deepEqual(probe([...first, ...second]), [true, true]);
+        }
+    }
+    assert.deepEqual(probe([a, b, c, a, c, d], 9), [false, false], 'outside this frame’s budget');
+    for (const second of [
+        [[-10.00001, -9, -18], c, d], // almost coincident
+        [[-20, -18, -36], c, d], // same projection, different depth
+        [a, c, b], [a, c, c], [a, c, [5, -5, -20]], // same side or degenerate
+        [a, c, [-16, -12, -20]], // outside the endpoint of the diagonal
+        [a, c, [-10, 9, -101]], [a, c, [-10, 9, -0.5]],
+    ]) assert.deepEqual(probe([a, b, c, ...second]), [false, false], JSON.stringify(second));
+});
+
+test('the colour pass pairs a wall but never covers a cut across its diagonal', () => {
+    const { state, filter, wall } = example();
+    const a = [-12, -10, -20], b = [12, -10, -20], c = [12, 10, -20], d = [-12, 10, -20];
+    wall.geometry.setAttribute('position', new Float32BufferAttribute([a, b, c, a, c, d].flat(), 3));
+    wall.geometry.computeBoundingBox();
+    assert.equal(filter(), 1);
+    state.gaps = [{ minX: -0.01, maxX: 0.01, minY: -1, maxY: 1, minZ: -21, maxZ: -19 }];
+    assert.equal(filter(), 0);
+});
+
+test('paired projections cover only the union of the two faces, even for folded walls', () => {
+    const camera = new PerspectiveCamera(66, 1.65, 0.5, 2000);
+    const m = camera.projectionMatrix.elements, mask = createWallCoverage();
+    let seed = 193, covered = 0;
+    const random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 2 ** 32;
+    function inside(a, b, c, p) {
+        const side = (u, v) => (v.x - u.x) * (p.y - u.y) - (v.y - u.y) * (p.x - u.x);
+        const sides = [side(a, b), side(b, c), side(c, a)];
+        return Math.min(...sides) >= 0 || Math.max(...sides) <= 0;
+    }
+    for (let i = 0; i < 1000; i++) {
+        const points = Array.from({ length: 4 }, () =>
+            new Vector3((random() - 0.5) * 70, (random() - 0.5) * 60, -8 - random() * 50));
+        const [a, b, c, d] = points;
+        const pair = [a, b, c, d, a, c].flatMap(p => p.toArray());
+        mask.reset(960, 600, 0.5);
+        if (!mask.projectTriangle(m, pair, 0)) continue;
+        const lo = new Vector3((random() - 0.5) * 112, (random() - 0.5) * 88, -210);
+        const hi = lo.clone().addScalar(3 + 15 * random());
+        if (!mask.coversBox(m, lo, hi)) continue;
+        covered++;
+        for (const p of points) p.project(camera);
+        for (const x of [lo.x, hi.x]) for (const y of [lo.y, hi.y]) for (const z of [lo.z, hi.z]) {
+            const p = new Vector3(x, y, z).project(camera);
+            assert.ok(inside(a, b, c, p) || inside(d, a, c, p));
+        }
+    }
+    assert.ok(covered > 20);
+});
+
 test('a perspective proof covers every projected box corner inside the actual triangle', () => {
     let seed = 41;
     const random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 2 ** 32;

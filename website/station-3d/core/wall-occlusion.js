@@ -119,7 +119,9 @@ export function createWallOcclusion() {
                 budget = Math.max(0, budget - Math.max((state.cursor - cursor) / 9, triangles.length / 9 - used));
             }
             const end = Math.min(triangles.length, remaining * 9);
-            for (let k = 0; k < end; k += 9) coverage.projectTriangle(local.elements, triangles, k);
+            for (let k = 0; k < end; k += 9) {
+                if (coverage.projectTriangle(local.elements, triangles, k, end)) k += 9;
+            }
             remaining -= end / 9;
         }
         if (!coverage.hasCoverage()) return 0;
