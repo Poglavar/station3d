@@ -629,40 +629,45 @@ function extractBuildingFootprint(feature) {
     if (!geom || geom.type !== 'MultiPolygon') return null;
     const scaleLon = DEG_TO_RAD * EARTH_RADIUS_M * Math.cos(anchorLat * DEG_TO_RAD);
     const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
-    const faceAccum = makeFaceAccumulator();
+    const part = indexedMesh(geom);
+    if (part) {
+        // Count indexed occurrences, not distinct points. This is the same
+        // necessary condition as the groundWallVerts check below. Elevated
+        // model parts can stop here without classifying any wall planes.
+        let ground = 0;
+        for (let i = 0; i < part.indices.length && ground < 3; i++) {
+            if (part.local[part.indices[i] * 3 + 1] - zMin < 0.5) ground++;
+        }
+        if (ground < 3) return null;
+    }
+    const faceAccum = makeFaceAccumulator({ footprintOnly: true });
     let maxY = 0;
     // Collect every ground-level wall vertex (y < 0.5 m) so we can compute
     // a robust bbox + convex-hull fallback ring. Buildings with passages
     // cut through them produce fragmented outer-perimeter graphs that the
     // loop walker can mis-thread; the hull is correct in all cases.
     const groundWallVerts = [];
-    const part = indexedMesh(geom);
     const polygons = part ? null : geom.coordinates;
     const count = part ? part.indices.length / 3 : polygons.length;
-    const vertex = i => {
-        const offset = part.indices[i] * 3;
-        return [part.local[offset], part.local[offset + 1] - zMin, part.local[offset + 2]];
-    };
+    const triangle = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     for (let face = 0; face < count; face++) {
-        const verts = part
-            ? [vertex(face * 3), vertex(face * 3 + 1), vertex(face * 3 + 2)]
-            : trimmedRing(polygons[face][0]).map(([lon, lat, z]) => [
-                (lon - anchorLon) * scaleLon, (z ?? zMin) - zMin, -(lat - anchorLat) * scaleLat,
-            ]);
+        if (part) {
+            // The footprint accumulator copies scalar extents immediately.
+            for (let i = 0; i < 3; i++) {
+                const offset = part.indices[face * 3 + i] * 3;
+                const v = triangle[i];
+                v[0] = part.local[offset];
+                v[1] = part.local[offset + 1] - zMin;
+                v[2] = part.local[offset + 2];
+            }
+        }
+        const verts = part ? triangle : trimmedRing(polygons[face][0]).map(([lon, lat, z]) => [
+            (lon - anchorLon) * scaleLon, (z ?? zMin) - zMin, -(lat - anchorLat) * scaleLat,
+        ]);
         if (verts.length < 3) continue;
         const v0 = verts[0];
         for (let i = 1; i < verts.length - 1; i++) {
-            const v1 = verts[i];
-            const v2 = verts[i + 1];
-            const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
-            const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
-            const cnx = e1y * e2z - e1z * e2y;
-            const cny = e1z * e2x - e1x * e2z;
-            const cnz = e1x * e2y - e1y * e2x;
-            const cnLen = Math.hypot(cnx, cny, cnz);
-            if (cnLen < 1e-6) continue;
-            if (Math.abs(cny) / cnLen > 0.5) continue;
-            faceAccum.push(v0, v1, v2);
+            faceAccum.push(v0, verts[i], verts[i + 1]);
         }
         for (const v of verts) {
             if (v[1] > maxY) maxY = v[1];

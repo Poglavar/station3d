@@ -54,3 +54,24 @@ test('oblique walls keep their original plane groups through rounding boundaries
     }
     assert.deepEqual([...acc.faces().values()].map(f => f.tris.map(t => t[0])), [...expected.values()]);
 });
+
+test('footprint extents survive scratch corner reuse and a late ground-level triangle', () => {
+    const all = makeFaceAccumulator(), footprint = makeFaceAccumulator({ footprintOnly: true });
+    const scratch = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const push = (...tri) => {
+        all.push(...tri);
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) scratch[i][j] = tri[i][j];
+        footprint.push(...scratch);
+    };
+    // A setback, a pair on a sloped plane, reversed winding, plus a roof.
+    push([0, 0.5, 0], [1, 0.5, 0], [0, 1, 0]);
+    push([3, 5, 3.5], [6, 5, 3.5], [3, 10, 4]);
+    push([-2, 0, 0], [-2, 3, 0], [2, 0, 0]);
+    push([-4, 0, 3], [3, 0, 3], [3, 5, 3.5]);
+    push([3, 0, 3], [5, 0, 3], [3, 0, 5]);
+    const expected = recoverFaces(all.faces()).filter(f => f.vMin < 0.5);
+    assert.equal(expected.length, 2);
+    assert.equal(expected[0].width, 10);
+    assert.deepEqual(recoverFaces(footprint.faces()), expected);
+    assert.ok([...footprint.faces().values()].every(f => !f.tris));
+});

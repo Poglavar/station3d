@@ -122,7 +122,7 @@ function hashStr(s) {
 // ─── Triangle accumulator ──────────────────────────────────────────────────
 // Caller streams wall triangles into push(); we group them by quantised
 // plane signature so we can recover face rectangles per wall plane.
-export function makeFaceAccumulator() {
+export function makeFaceAccumulator({ footprintOnly = false } = {}) {
     const faces = new Map();
     // Each signed normal bin is in [-20, 20]. In base 41 any two
     // distinct triples differ by less than one distance bin. Keep the
@@ -137,6 +137,12 @@ export function makeFaceAccumulator() {
             const cnx = e1y*e2z - e1z*e2y;
             const cny = e1z*e2x - e1x*e2z;
             const cnz = e1x*e2y - e1y*e2x;
+            if (footprintOnly) {
+                // Preserve both wall tests. The original ground pass used hypot
+                // for eligibility, then sqrt for the signed plane signature.
+                const length = Math.hypot(cnx, cny, cnz);
+                if (length < 1e-6 || Math.abs(cny) / length > 0.5) return;
+            }
             const len = Math.sqrt(cnx*cnx + cny*cny + cnz*cnz);
             if (len < 1e-6) return;
             const nx = cnx/len, ny = cny/len, nz = cnz/len;
@@ -150,10 +156,19 @@ export function makeFaceAccumulator() {
                 : `${qx}|${qy}|${qz}|${(qd * PLANE_D_QUANT).toFixed(1)}`;
             let f = faces.get(key);
             if (!f) {
-                f = { nx, ny, nz, tris: [] };
+                // The first normal and reference corner define the whole
+                // plane, even if a later triangle is the first at ground level.
+                f = footprintOnly
+                    ? { nx, ny, nz, bounds: faceBounds(nx, ny, nz, v0) }
+                    : { nx, ny, nz, tris: [] };
                 faces.set(key, f);
             }
-            f.tris.push([v0, v1, v2]);
+            if (!footprintOnly) f.tris.push([v0, v1, v2]);
+            else if (f.bounds) {
+                includeFaceVertex(f.bounds, v0);
+                includeFaceVertex(f.bounds, v1);
+                includeFaceVertex(f.bounds, v2);
+            }
         },
         faces() { return faces; },
     };
@@ -281,31 +296,39 @@ function dedupeNearCoplanar(faces) {
 // tangent along the wall and v is world-Y. We assume vertical walls; a
 // sloped wall still gets a usable AABB but openings might land slightly
 // off the actual face. Real buildings in the centre are vertical.
+function faceBounds(nx, ny, nz, ref) {
+    if (Math.abs(ny) > 0.5) return null;
+    const length = Math.sqrt(nz*nz + nx*nx);
+    if (length < 1e-6) return null;
+    return {
+        tx: nz / length, tz: -nx / length,
+        refX: ref[0], refZ: ref[2],
+        uMin: Infinity, uMax: -Infinity, vMin: Infinity, vMax: -Infinity,
+        cx: 0, cz: 0, n: 0,
+    };
+}
+
+function includeFaceVertex(b, v) {
+    const u = (v[0] - b.refX) * b.tx + (v[2] - b.refZ) * b.tz;
+    if (u < b.uMin) b.uMin = u;
+    if (u > b.uMax) b.uMax = u;
+    if (v[1] < b.vMin) b.vMin = v[1];
+    if (v[1] > b.vMax) b.vMax = v[1];
+    b.cx += v[0]; b.cz += v[2]; b.n++;
+}
+
 export function recoverFaces(faceMap) {
     const out = [];
     for (const f of faceMap.values()) {
-        if (Math.abs(f.ny) > 0.5) continue;        // skip horizontal-ish (defensive — caller passes only walls)
-        let tx = f.nz, tz = -f.nx;
-        const tlen = Math.sqrt(tx*tx + tz*tz);
-        if (tlen < 1e-6) continue;
-        tx /= tlen; tz /= tlen;
-
-        const ref = f.tris[0][0];
-        let uMin = Infinity, uMax = -Infinity;
-        let vMin = Infinity, vMax = -Infinity;
-        let cx = 0, cz = 0, n = 0;
-        for (const tri of f.tris) {
-            for (const v of tri) {
-                const u = (v[0] - ref[0]) * tx + (v[2] - ref[2]) * tz;
-                if (u < uMin) uMin = u;
-                if (u > uMax) uMax = u;
-                if (v[1] < vMin) vMin = v[1];
-                if (v[1] > vMax) vMax = v[1];
-                cx += v[0]; cz += v[2]; n++;
-            }
-        }
+        let b = f.bounds;
+        if (f.tris) {
+            b = faceBounds(f.nx, f.ny, f.nz, f.tris[0][0]);
+            if (!b) continue;
+            for (const tri of f.tris) for (const v of tri) includeFaceVertex(b, v);
+        } else if (!b || b.vMin >= 0.5) continue;
+        const { tx, tz, refX, refZ, uMin, uMax, vMin, vMax, cx, cz, n } = b;
         // Shift origin so face-local u runs [0, width]
-        const origin = [ref[0] + uMin * tx, 0, ref[2] + uMin * tz];
+        const origin = [refX + uMin * tx, 0, refZ + uMin * tz];
         out.push({
             normal: [f.nx, f.ny, f.nz],
             uTangent: [tx, 0, tz],
