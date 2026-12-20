@@ -285,6 +285,8 @@ IndexedDB cache after reading the current tile manifest.
 
 Providers can specify [depth lifts for overlapping finishes](docs/provider-contract.md#modelled-surface-depth)
 on individual triangles in a modelled building. The renderer keeps their original physical geometry.
+Mesh and planned-building worlds select reversed depth when the drawing buffer
+passes a precision check and use logarithmic depth otherwise.
 
 The v0.1 provider boundary configures an HTTP base URL; it is not yet a set of
 JavaScript callback methods. A custom application therefore has two choices:

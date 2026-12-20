@@ -15,6 +15,7 @@ import {
     planFishJump,
     sampleFishJump,
 } from '../core/fish-jumps.js';
+import { isProjectedPointVisible } from '../core/precision-depth.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
 import { camera, scene } from '../scene/setup.js';
 import { playFishSplash, preloadFishSplashSfx } from '../ui/fish-splash-sfx.js';
@@ -346,7 +347,7 @@ export function fishJumpsSnapshot() {
                 visible: jump.fish.visible,
                 position: jump.fish.position.toArray().map(round),
                 aheadM: round(jump.fish.position.distanceTo(camera.position)),
-                onScreen: ndc.z < 1 && Math.abs(ndc.x) <= 1 && Math.abs(ndc.y) <= 1,
+                onScreen: isProjectedPointVisible(ndc, camera),
                 screen: [round((ndc.x * 0.5 + 0.5) * 100), round((0.5 - ndc.y * 0.5) * 100)],
             };
         }),

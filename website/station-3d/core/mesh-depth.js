@@ -10,9 +10,22 @@ export function useCoveredDepthSamples(chunks) {
     }
 }
 
-// Only the depth varying changes. Preserve gl_Position, clipping, picking,
-// shadow maps, pedestrian support, flat normals and shared model edges.
+// The native depth is D / distance - C. A lift L adds D * L / (distance - L)
+// to clip Z before the perspective divide. Keep XY and W untouched so even
+// lifted parts retain shared screen edges. Bound the divisor at the near plane
+// for triangles crossing the eye. Only colour materials carry these lifts.
 export function applyMeshDepthLift(shader) {
+    if (shader.reversedDepthBuffer) {
+        shader.vertexShader = 'attribute float depthLift;\n' + shader.vertexShader.replace(
+            '#include <logdepthbuf_vertex>',
+            `#include <logdepthbuf_vertex>
+            if (isPerspectiveMatrix(projectionMatrix)) {
+                float d = projectionMatrix[3].z;
+                gl_Position.z += d * depthLift / max(gl_Position.w - depthLift, d);
+            }`,
+        );
+        return;
+    }
     shader.vertexShader = 'attribute float depthLift;\n' + shader.vertexShader.replace(
         '#include <logdepthbuf_vertex>',
         `#include <logdepthbuf_vertex>
@@ -28,6 +41,20 @@ export function applyMeshDepthLift(shader) {
 // slope, capped at 4 cm to avoid pulling windows through nearby geometry.
 // Close detail gets a further 2 mm. No geometry or shadow map is moved.
 export function applyFacadeDepth(shader, close = false) {
+    if (shader.reversedDepthBuffer) {
+        shader.fragmentShader = 'uniform mat4 projectionMatrix;\n' + shader.fragmentShader.replace(
+            '#include <logdepthbuf_fragment>',
+            `#include <logdepthbuf_fragment>
+            float slopeM = min(fwidth(vViewPosition.z), 0.04);
+            float liftM = max(slopeM, 0.002) + ${close ? '0.002' : '0.0'};
+            float viewDepth = max(vViewPosition.z, 0.05);
+            gl_FragDepth = gl_FragCoord.z;
+            if (!isOrthographic) {
+                gl_FragDepth += projectionMatrix[3].z * liftM / (viewDepth * (viewDepth - liftM));
+            }`,
+        );
+        return;
+    }
     shader.fragmentShader = shader.fragmentShader.replace(
         '#include <logdepthbuf_fragment>',
         `#include <logdepthbuf_fragment>

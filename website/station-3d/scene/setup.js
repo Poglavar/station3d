@@ -9,6 +9,7 @@ import { registerShared } from '../core/dispose.js';
 import { getLocation } from '../core/locations.js';
 import { useLocalLightBounds } from '../core/local-light-bounds.js';
 import { useCoveredDepthSamples } from '../core/mesh-depth.js';
+import { prepareDepthCamera, supportsPreciseReverseDepth } from '../core/precision-depth.js';
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { createCachedShadowMap } from '../core/cached-shadow-map.js';
 import { createProgramGroupedOpaqueSort, rendererProgramLookup } from '../core/opaque-sort.js';
@@ -421,9 +422,19 @@ export function applyRenderGrade(name, exposureOverride) {
 function createRenderer(options) {
     // Test hook: browser ES module imports cannot be replaced through window.THREE.
     const override = typeof window !== 'undefined' && window.__Station3DWebGLRenderer;
-    return typeof override === 'function'
-        ? new override(options)
-        : new THREE.WebGLRenderer(options);
+    if (typeof override === 'function') return new override(options);
+    if (!options.logarithmicDepthBuffer) return new THREE.WebGLRenderer(options);
+    const canvas = document.createElement('canvas');
+    canvas.style.display = 'block';
+    canvas.width = 3;
+    canvas.height = 1;
+    const gl = canvas.getContext('webgl2', {
+        alpha: true, depth: true, stencil: options.stencil, antialias: options.antialias,
+    });
+    const reverse = supportsPreciseReverseDepth(gl);
+    return new THREE.WebGLRenderer({
+        ...options, canvas, reversedDepthBuffer: reverse, logarithmicDepthBuffer: !reverse,
+    });
 }
 
 function getRendererPixelRatio() {
@@ -668,6 +679,7 @@ export function initScene(container) {
     renderer = createRenderer({
         antialias: qualitySelection.profile.antialias, stencil: true, logarithmicDepthBuffer,
     });
+    prepareDepthCamera(camera, renderer);
     rendererAntialias = renderer.getContextAttributes?.().antialias
         ?? qualitySelection.profile.antialias;
     renderer.setPixelRatio(getRendererPixelRatio());
@@ -712,6 +724,7 @@ export function initScene(container) {
     sun.shadow.camera.right = shadowDistanceM;
     sun.shadow.camera.near = 0.5;
     sun.shadow.camera.far = 1600;
+    prepareDepthCamera(sun.shadow.camera, renderer);
     sun.shadow.mapSize.width = qualitySelection.profile.shadowMapSize;
     sun.shadow.mapSize.height = qualitySelection.profile.shadowMapSize;
     sun.shadow.bias = -0.002;

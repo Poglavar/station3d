@@ -199,7 +199,11 @@ exact version.
 
 For modelled buildings, keep the provider's [optional triangle depth runs](provider-contract.md#modelled-surface-depth)
 with their material and preserve face order when indexing. Mesh and planned-building
-worlds use logarithmic depth automatically. No host configuration change is needed.
+worlds test the drawing buffer with its actual antialiasing settings. When
+`EXT_clip_control` is available and the buffer separates closely spaced depths,
+the renderer uses reversed depth. Other devices keep logarithmic depth. Both
+paths preserve lift distances and leave picking, support and collision
+geometry unchanged. No host configuration change is needed.
 
 ## Upgrade procedure
 
