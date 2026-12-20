@@ -4,6 +4,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
+import { clearOfExcavations, excavationBounds } from '../core/wall-openings.js';
+import {
+    asSurfaceClaim, compileSurfaceClaim, GROUND_REMOVAL_CHANNELS, SURFACE_CLASS,
+    SURFACE_COVERAGE_STATE, SURFACE_VERTICAL_RELATION, surfaceGroundRemovalChannelsForClaim,
+} from '../core/surface-hierarchy.js';
 import { createSurfacePublicationRegistry } from '../core/surface-publication-registry.js';
 import { createGroundPublicationBoundary } from '../core/ground-publication-boundary.js';
 import { formationMaskTaskNeedsRestart } from '../core/ground-ownership-mask-task.js';
@@ -19,6 +24,70 @@ const queueCode = section('function terrainGridPrepAbortError(', 'function reset
     + section('function resolveTerrainGridPrepPriority(', 'function decodeTerrainGridPayloadQueued(');
 const syncCode = section('function syncRoadFormationMask(', 'function markUrbanMaskDirty(');
 const microtasks = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+
+test('model draws use the current excavation footprint, including rollback, clones and rebasing', () => {
+    const uniform = { value: new THREE.Vector2() };
+    const away = [excavationBounds([{ x: 51, z: 50 }, { x: 60, z: 65 }], 1)];
+    const crossing = [excavationBounds([{ x: 6, z: -5 }, { x: 10, z: 5 }], 1)];
+    let cuts = away;
+    const runtime = {
+        THREE, asSurfaceClaim, surfaceGroundRemovalChannelsForClaim, GROUND_REMOVAL_CHANNELS, SURFACE_CLASS,
+        renderOriginUniform: uniform, clearOfExcavations, publishedBuildingExcavations: () => cuts,
+        roadMaskUniforms: { uRoadFormationMask: { value: {} } }, bindRenderOriginShader() {},
+    };
+    vm.runInNewContext(section('export function applyGroundOwnership(', 'function clearRoadFormationMask()')
+        .slice('export '.length), runtime);
+    const claim = compileSurfaceClaim({
+        surfaceClass: SURFACE_CLASS.BUILDING, coverageState: SURFACE_COVERAGE_STATE.PUBLISHED,
+        verticalRelation: SURFACE_VERTICAL_RELATION.UNKNOWN, ownerId: 'test', sourceId: 'test',
+    });
+    const base = new THREE.MeshStandardMaterial();
+    base.userData.landmarkSurface = true;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 4, 10), base);
+    mesh.userData.overtureAggregate = true;
+    mesh.geometry.computeBoundingBox();
+    runtime.applyGroundOwnership(base, claim);
+    const render = (material = base) => {
+        material.onBeforeRender(null, null, null, mesh.geometry, mesh);
+        const shader = { uniforms: {}, vertexShader: '', fragmentShader: '#include <clipping_planes_fragment>' };
+        material.onBeforeCompile(shader);
+        assert.equal(shader.uniforms.uRoadFormationMask, runtime.roadMaskUniforms.uRoadFormationMask);
+        return shader.fragmentShader.includes('discard');
+    };
+    assert.equal(render(), false);
+    const key = base.customProgramCacheKey();
+    const clone = base.clone();
+    clone.onBeforeCompile = base.onBeforeCompile;
+    clone.customProgramCacheKey = base.customProgramCacheKey;
+    assert.equal(render(clone), true, 'passage variants remain conservative');
+    assert.notEqual(clone.customProgramCacheKey(), key);
+    cuts = crossing;
+    assert.equal(render(), true, 'padded edge reaches the building');
+    assert.notEqual(base.customProgramCacheKey(), key);
+    const version = base.version;
+    mesh.geometry.boundingBox.translate(new THREE.Vector3(-100, 0, 0));
+    assert.equal(render(), true);
+    assert.equal(base.version, version, 'other batches cannot thrash a shared program');
+    mesh.geometry.computeBoundingBox();
+    cuts = away;
+    assert.equal(render(), false, 'restoring the published mask restores the proof');
+    assert.equal(base.customProgramCacheKey(), key);
+    uniform.value.set(3200, -1800);
+    mesh.matrixWorld.makeTranslation(-3200, 0, 1800);
+    assert.equal(render(), false);
+    mesh.matrixWorld.elements[12] += 50;
+    assert.equal(render(), true, 'unexpected transforms keep exact sampling');
+    mesh.matrixWorld.elements[12] -= 50;
+    cuts = null;
+    assert.equal(render(), true, 'no metadata for this texture');
+    cuts = [];
+    assert.equal(render(), false);
+    mesh.geometry.boundingBox = null;
+    assert.equal(render(), true);
+    const ordinary = new THREE.MeshStandardMaterial();
+    runtime.applyGroundOwnership(ordinary, claim);
+    assert.equal(render(ordinary), true);
+});
 
 function fixture() {
     const registry = createSurfacePublicationRegistry(), boundary = createGroundPublicationBoundary();

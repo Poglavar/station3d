@@ -36,6 +36,28 @@ export function intersectsOpening(gap, x, y, z, X, Y, Z) {
         || gap.minY > Y || gap.maxY < y);
 }
 
+// Only a rigid aggregate whose coordinates are already session-local can
+// use its box directly against the published mask. The vertex shader adds
+// the floating origin back to the world position before sampling it.
+export function clearOfExcavations(object, geometry, origin, excavations) {
+    if (!excavations || !object?.userData?.overtureAggregate || object.geometry !== geometry
+        || object.isInstancedMesh || object.isSkinnedMesh || object.morphTargetInfluences
+        || object.material?.displacementMap) return false;
+    const m = object.matrixWorld.elements;
+    if (m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 0
+        || m[4] !== 0 || m[5] !== 1 || m[6] !== 0 || m[7] !== 0
+        || m[8] !== 0 || m[9] !== 0 || m[10] !== 1 || m[11] !== 0
+        || m[12] !== -origin.x || m[14] !== -origin.y || m[15] !== 1) return false;
+    const box = geometry.boundingBox;
+    if (!box || box.isEmpty()) return false;
+    const { min, max } = box;
+    for (let i = 0; i < excavations.length; i++) {
+        const cut = excavations[i];
+        if (!(max.x < cut.minX || max.z < cut.minZ || min.x > cut.maxX || min.z > cut.maxZ)) return false;
+    }
+    return true;
+}
+
 function collect(out, gaps, ax, ay, az, bx, by, bz, cx, cy, cz, depth) {
     const y = Math.min(ay, by, cy), Y = Math.max(ay, by, cy);
     if (Y - y < 1) return;

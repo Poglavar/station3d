@@ -123,8 +123,8 @@ import {
     formationMaskRevision,
     formationMaskTaskNeedsRestart,
 } from '../core/ground-ownership-mask-task.js';
-import { bindRenderOriginShader } from '../core/render-origin.js';
-import { excavationBounds } from '../core/wall-openings.js';
+import { bindRenderOriginShader, renderOriginUniform } from '../core/render-origin.js';
+import { clearOfExcavations, excavationBounds } from '../core/wall-openings.js';
 import { retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
 import { buildFormationTerrainCutoutQuerySteps } from '../core/formation-terrain-cutout-query.js';
 import { roadStructureMatchesAlignment, roadStructurePublicationKey } from '../core/road-replacement-publication.js';
@@ -138,6 +138,7 @@ import {
     asSurfaceClaim,
     compileSurfaceClaim,
     surfaceGroundOwnershipMaskFill,
+    GROUND_REMOVAL_CHANNELS,
     surfaceGroundRemovalChannelsForClaim,
 } from '../core/surface-hierarchy.js';
 
@@ -632,10 +633,35 @@ export function applyGroundOwnership(material, targetClaim) {
     const removalUniform = { value: new THREE.Vector3(...channels) };
     const previousCompile = material.onBeforeCompile;
     const previousCacheKey = material.customProgramCacheKey;
-    material.onBeforeCompile = (shader, renderer) => {
+    // A discard in the shader can force even completely hidden model faces
+    // through fragment shading. Prelink the common clear variant, then prove
+    // it for the actual draw before Three chooses the program. A passage
+    // clone uses the complete shader, as does any uncertain footprint.
+    let clear = material.userData.landmarkSurface === true
+        && claim.surfaceClass === SURFACE_CLASS.BUILDING
+        && channels === GROUND_REMOVAL_CHANNELS.RAIL_FINAL_SURFACE;
+    if (clear) {
+        const before = material.onBeforeRender;
+        let blocked;
+        material.onBeforeRender = function (renderer, scene, camera, geometry, object) {
+            before?.apply(this, arguments);
+            const cuts = publishedBuildingExcavations();
+            const next = cuts !== blocked && clearOfExcavations(object, geometry, renderOriginUniform.value, cuts);
+            // Do not repeatedly switch a shared family back and forth when
+            // only some batches overlap a trench in this mask generation.
+            if (!next && object?.userData?.overtureAggregate) blocked = cuts;
+            if (next === clear) return;
+            clear = next;
+            material.needsUpdate = true;
+        };
+    }
+    material.onBeforeCompile = function (shader, renderer) {
         if (typeof previousCompile === 'function') previousCompile.call(material, shader, renderer);
         bindRenderOriginShader(shader);
+        // Three reuses the most recent uniforms on a program-cache hit.
+        // Keep both sets complete, even when the lookup compiles away.
         Object.assign(shader.uniforms, roadMaskUniforms, { uGroundRemoval: removalUniform });
+        if (clear && this === material) return;
         shader.vertexShader = shader.vertexShader
             .replace('#include <common>', '#include <common>\nvarying vec3 vRoadFormationWorldPos;')
             .replace('#include <begin_vertex>', [
@@ -665,9 +691,9 @@ export function applyGroundOwnership(material, targetClaim) {
                 '#include <clipping_planes_fragment>',
             ].join('\n'));
     };
-    material.customProgramCacheKey = () => {
+    material.customProgramCacheKey = function () {
         const base = typeof previousCacheKey === 'function' ? previousCacheKey.call(material) : '';
-        return `${base}|ground-ownership-v3`;
+        return clear && this === material ? `${base}|clear-excavation` : `${base}|ground-ownership-v3`;
     };
     material.needsUpdate = true;
     return material;
