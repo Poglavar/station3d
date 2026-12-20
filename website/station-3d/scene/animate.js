@@ -42,7 +42,7 @@ import { getSessionHost } from '../core/session-host.js';
 import { createRenderCallAttributor } from '../core/render-call-attribution.js';
 import { createRenderQualityWindow } from '../core/quality-profile.js';
 import { createGpuFrameTimer } from '../core/gpu-frame-timer.js';
-import { shouldRenderWorldFrame } from '../core/loading-render-policy.js';
+import { createLoadingShaderPrep, shouldRenderWorldFrame } from '../core/loading-render-policy.js';
 import { restoreAbsoluteRenderCoordinates } from '../core/render-origin.js';
 import { isWorldBuilding } from '../core/world-ready.js';
 import {
@@ -875,6 +875,7 @@ export function startLoop() {
     // hook must not leave the PERF window absent precisely while loading is
     // stalled; its initial DOM carries an explicit warming state.
     maybeInitPerfOverlay();
+    const prepareShaders = createLoadingShaderPrep();
     const loop = frameTimestampMs => {
         animationHandle = requestAnimationFrame(loop);
         const tLoop0 = performance.now();
@@ -980,6 +981,7 @@ export function startLoop() {
             // operation. Scene.onAfterRender normally restores them; without a
             // draw we must do so now before queue RAFs observe the scene.
             restoreAbsoluteRenderCoordinates();
+            if (isWorldBuilding()) prepareShaders(renderer, scene, camera, tHooks1);
         }
         const frameGpuAttribution = renderFrame && perfOverlay && renderCallAttribution
             ? renderCallAttribution.endFrame(renderer?.info?.render?.calls || 0)

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { shouldRenderWorldFrame } from '../core/loading-render-policy.js';
+import * as THREE from 'three';
+import { createLoadingShaderPrep, shouldRenderWorldFrame } from '../core/loading-render-policy.js';
 
 const animate = await readFile(new URL('../scene/animate.js', import.meta.url), 'utf8');
 
@@ -16,6 +17,54 @@ test('opaque world construction skips only the main scene render', () => {
     assert.equal(shouldRenderWorldFrame({
         worldBuilding: false, canvasWidth: 0, canvasHeight: 720,
     }), false);
+});
+
+test('shader preparation borrows a bounded batch of visible materials without drawing or waiting', () => {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+    const first = new THREE.Mesh(), other = new THREE.Group(), masked = new THREE.Mesh();
+    const instance = new THREE.InstancedMesh(first.geometry, first.material, 1);
+    other.add(new THREE.Mesh());
+    other.visible = false;
+    masked.layers.set(3);
+    scene.add(new THREE.DirectionalLight(), first, first.clone(), instance, other, masked);
+    const extra = Array.from({ length: 10 }, () => new THREE.Mesh());
+    scene.add(...extra);
+    const batch = [];
+    const renderer = {
+        extensions: { has: name => name === 'KHR_parallel_shader_compile' },
+        getRenderTarget: () => null,
+        compile(objects, view, target) {
+            assert.equal(target, scene);
+            assert.equal(view, camera);
+            objects.traverseVisible(() => assert.fail('lights already belong to the target scene'));
+            objects.traverse(object => batch.push(object));
+        },
+    };
+    const prep = createLoadingShaderPrep();
+    prep(renderer, scene, camera, 1);
+    assert.deepEqual(batch, [first, instance, ...extra.slice(0, 6)]);
+    assert.ok(batch.every(item => item.parent === scene));
+    prep(renderer, scene, camera, 20);
+    assert.equal(batch.length, 8);
+    scene.remove(extra[6]);
+    prep(renderer, scene, camera, 36);
+    assert.deepEqual(batch.slice(8), extra.slice(7));
+    other.visible = true;
+    first.material = new THREE.MeshBasicMaterial();
+    prep(renderer, scene, camera, 200);
+    assert.deepEqual(batch.slice(11), [first, other.children[0]]);
+    prep(renderer, scene, camera, 500);
+    assert.equal(batch.length, 13);
+    createLoadingShaderPrep()(renderer, scene, camera, 1);
+    assert.equal(batch[13], first, 'a new session starts fresh');
+});
+
+test('shader preparation cannot block unsupported drivers, offscreen renders or world readiness', () => {
+    const prepare = createLoadingShaderPrep();
+    const scene = { isScene: true, traverseVisible() { assert.fail('unexpected traversal'); } };
+    prepare({ extensions: { has: () => false } }, scene, {}, 0);
+    prepare({ extensions: { has: () => true }, getRenderTarget: () => ({}) }, scene, {}, 1);
+    assert.match(animate, /restoreAbsoluteRenderCoordinates\(\);\s+if \(isWorldBuilding\(\)\) prepareShaders\(/);
 });
 
 test('the frame loop checks readiness after construction hooks and restores skipped origins', () => {
