@@ -249,6 +249,14 @@ export function createRenderedRoadSurfaceRegistry({
     const cells = new Map();
     const cellRevisions = new Map();
     let revision = 0;
+    // Rollback restores public revision numbers. Distinct writes can reuse a
+    // number, so keep an identity per change, shared by its touched cells.
+    // Between writes the captured maps need no repeated scans at each yield.
+    let stamp = { revision };
+    const markTouched = touched => {
+        stamp = { revision };
+        for (const key of touched) cellRevisions.set(key, stamp);
+    };
     let epoch = 0;
     let pendingPublication = null;
     const readSnapshots = new Set();
@@ -278,9 +286,12 @@ export function createRenderedRoadSurfaceRegistry({
             active = false; captured.clear(); sourceCells.clear(); readSnapshots.delete(release); return true;
         };
         readSnapshots.add(release);
+        let checked = stamp;
         const current = () => {
             if (!active || capturedEpoch !== epoch || !ownerCurrent() || !isCurrent()) return false;
+            if (checked === stamp) return true;
             for (const [key, value] of captured) if (cellRevisions.get(key) !== value) return false;
+            checked = stamp;
             return true;
         };
         const assertRead = (x, z, radius = 0) => {
@@ -507,10 +518,8 @@ export function createRenderedRoadSurfaceRegistry({
             }
         }
         if (prepared.parts.length > 0) owners.set(ownerId, prepared.parts);
-        if (touched.size > 0) {
-            revision += 1;
-            for (const key of touched) cellRevisions.set(key, revision);
-        }
+        if (touched.size) revision++;
+        markTouched(touched);
         return prepared.parts.length;
     };
 
@@ -543,10 +552,13 @@ export function createRenderedRoadSurfaceRegistry({
             if (capturedRevisions.size >= maxCells) throw new Error('Road support cell capacity exceeded');
             capturedRevisions.set(key, cellRevisions.get(key)); previousCells.set(key, cells.get(key) || null);
         };
+        let checked = stamp;
         const current = () => {
             if (pendingPublication !== token || epoch !== capturedEpoch) return false;
+            if (checked === stamp) return true;
             for (const [ownerId, parts] of previousOwners) if ((owners.get(ownerId) || null) !== parts) return false;
             for (const [key, captured] of capturedRevisions) if (cellRevisions.get(key) !== captured) return false;
+            checked = stamp;
             return true;
         };
         const release = () => {
@@ -637,13 +649,14 @@ export function createRenderedRoadSurfaceRegistry({
                     if (phase !== 'prepared' || !current()) return false;
                     priorRevision = revision;
                     if (writeCells.size) revision++;
+                    stamp = { revision };
                     for (const [ownerId, parts] of nextOwners) {
                         if (parts) owners.set(ownerId, parts); else owners.delete(ownerId);
                     }
                     for (const key of writeCells) {
                         const next = nextCells.get(key);
                         if (next.size) cells.set(key, next); else cells.delete(key);
-                        cellRevisions.set(key, revision);
+                        cellRevisions.set(key, stamp);
                     }
                     phase = 'committed'; return true;
                 },
@@ -657,7 +670,9 @@ export function createRenderedRoadSurfaceRegistry({
                         if (previous) cells.set(key, previous); else cells.delete(key);
                         if (captured === undefined) cellRevisions.delete(key); else cellRevisions.set(key, captured);
                     }
-                    revision = priorRevision; phase = 'prepared'; return true;
+                    revision = priorRevision;
+                    stamp = { revision };
+                    phase = 'prepared'; return true;
                 },
                 discard() {
                     if (phase === 'committed') throw new Error('Rollback road support before discarding');
@@ -692,8 +707,8 @@ export function createRenderedRoadSurfaceRegistry({
         remove(owner) {
             const touched = unregister(String(owner));
             if (!touched) return false;
-            revision += 1;
-            for (const key of touched) cellRevisions.set(key, revision);
+            revision++;
+            markTouched(touched);
             return true;
         },
 
@@ -704,8 +719,8 @@ export function createRenderedRoadSurfaceRegistry({
             const touched = new Set(cells.keys());
             owners.clear();
             cells.clear();
-            revision += 1;
-            for (const key of touched) cellRevisions.set(key, revision);
+            revision++;
+            markTouched(touched);
             return true;
         },
 
@@ -723,7 +738,7 @@ export function createRenderedRoadSurfaceRegistry({
                 for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
                     nearbyRevision = Math.max(
                         nearbyRevision,
-                        cellRevisions.get(cellKey(cellX, cellZ)) || 0,
+                        cellRevisions.get(cellKey(cellX, cellZ))?.revision || 0,
                     );
                 }
             }

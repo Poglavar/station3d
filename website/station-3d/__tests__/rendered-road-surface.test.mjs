@@ -282,6 +282,46 @@ test('empty publication candidate captures bounded read without changing owners'
     assert.equal(registry.supportYAt(500, 500), 9);
 });
 
+test('support checks survive unrelated writes and rollback without accepting a reused revision', () => {
+    const registry = createRenderedRoadSurfaceRegistry();
+    const part = (y, x = 0) => squarePart({ id: String(y), minX: x - 2, maxX: x + 2,
+        minZ: -2, maxZ: 2, y, drivable: true });
+    registry.replace('road', [part(1)]);
+    const before = registry.revisionNear(0, 0);
+    let allowed = true;
+    const capture = () => drain(registry.captureReadSnapshotSteps(publicationLimits.queryBounds,
+        { ...publicationLimits, isCurrent: () => allowed }));
+    const first = capture();
+    const tx = drain(registry.preparePublicationSteps([registry.prepare('road', [part(2)])], publicationLimits));
+    for (let i = 0; i < 10; i++) {
+        assert.ok(first.isCurrent());
+        assert.ok(tx.isCurrent());
+    }
+    allowed = false;
+    assert.equal(first.isCurrent(), false, 'external guards are always rechecked');
+    allowed = true;
+    registry.replace('other', [part(10, 500)]);
+    assert.ok(first.isCurrent());
+    assert.ok(tx.commit());
+    const during = capture();
+    const reused = registry.revisionNear(0, 0);
+    assert.equal(first.isCurrent(), false);
+    assert.ok(tx.rollback());
+    assert.ok(tx.isCurrent());
+    assert.ok(first.isCurrent());
+    assert.equal(registry.revisionNear(0, 0), before);
+    assert.equal(during.isCurrent(), false);
+    tx.discard();
+    registry.replace('road', [part(3)]);
+    assert.equal(registry.revisionNear(0, 0), reused);
+    assert.equal(during.isCurrent(), false, 'the rolled-back read contains a different surface');
+    assert.equal(first.isCurrent(), false);
+    assert.equal(during.supportYAt(0, 0), 2);
+    assert.equal(registry.supportYAt(0, 0), 3);
+    during.release();
+    first.release();
+});
+
 test('bounded empty candidate becomes stale on intersecting change and releases its read', () => {
     const registry = createRenderedRoadSurfaceRegistry({ cellSizeM: 20 });
     const part = y => squarePart({ id: 'road', minX: -2, minZ: -2, maxX: 2, maxZ: 2, y, drivable: true });
