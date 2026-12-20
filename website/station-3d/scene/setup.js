@@ -13,7 +13,7 @@ import { prepareDepthCamera, supportsPreciseReverseDepth } from '../core/precisi
 import { bindRenderOriginShader } from '../core/render-origin.js';
 import { createCachedShadowMap } from '../core/cached-shadow-map.js';
 import { installWallOcclusion } from '../core/wall-occlusion.js';
-import { createProgramGroupedOpaqueSort, rendererProgramLookup } from '../core/opaque-sort.js';
+import { createProgramGroupedOpaqueSort, rendererProgramLookup, reversedTransparentSort } from '../core/opaque-sort.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { markSurfaceClaim } from '../core/surface-claim.js';
 import { applyStreetLampSurfaceLighting } from '../world/streetlamp-lighting.js';
@@ -687,7 +687,8 @@ export function initScene(container) {
     renderer.setPixelRatio(getRendererPixelRatio());
     renderer.setSize(w, h);
     // Adjacent draws of one compiled program skip program re-binding.
-    renderer.setOpaqueSort(createProgramGroupedOpaqueSort(rendererProgramLookup(renderer)));
+    renderer.setOpaqueSort(createProgramGroupedOpaqueSort(rendererProgramLookup(renderer), camera.reversedDepth));
+    if (camera.reversedDepth) renderer.setTransparentSort(reversedTransparentSort);
     renderer.shadowMap.enabled = true;
     applyRenderGrade(renderGrade);
     containerEl.appendChild(renderer.domElement);

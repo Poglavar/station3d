@@ -7,7 +7,7 @@
 
 // programOf(material) returns a stable numeric id for the material's current
 // program, or null before its first compile.
-export function createProgramGroupedOpaqueSort(programOf) {
+export function createProgramGroupedOpaqueSort(programOf, reversedDepth = false) {
     if (typeof programOf !== 'function') throw new TypeError('Opaque sort requires a program lookup');
     return function programGroupedOpaqueSort(a, b) {
         if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
@@ -21,9 +21,19 @@ export function createProgramGroupedOpaqueSort(programOf) {
         }
         if (a.material.id !== b.material.id) return a.material.id - b.material.id;
         if (a.materialVariant !== b.materialVariant) return (a.materialVariant | 0) - (b.materialVariant | 0);
-        if (a.z !== b.z) return a.z - b.z;
+        if (a.z !== b.z) return reversedDepth ? b.z - a.z : a.z - b.z;
         return a.id - b.id;
     };
+}
+
+// Three r184 sorts the projected centre's clip Z, even with EXT_clip_control.
+// Nearer objects have larger Z under a reversed projection. Preserve Three's
+// other ordering keys and blend the far surface first, including transmission.
+export function reversedTransparentSort(a, b) {
+    if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+    if (a.renderOrder !== b.renderOrder) return a.renderOrder - b.renderOrder;
+    if (a.z !== b.z) return a.z - b.z;
+    return a.id - b.id;
 }
 
 // Program id lookup through three's renderer.properties (no-op-safe).
