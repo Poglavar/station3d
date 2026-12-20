@@ -61,6 +61,33 @@ function walker(index, feetY) {
         [landmarkWallFootprint(footprintOf(index), fromX, fromZ, 12, band)].filter(Boolean));
 }
 
+test('packet walls and floors share physical points independently of the visible mesh', () => {
+    const xyz = Float32Array.from([...wall(0, 0, 6, 0, 0, 5), ...slope(0, 6, 0, 0, 5, 1)]);
+    const packet = {
+        local: new Float64Array(6 * 3),
+        indices: Uint16Array.of(0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1),
+    };
+    const liftY = 3.14159;
+    const original = buildLandmarkWalkIndex(xyz, { liftY });
+    const grid = buildLandmarkWalkIndex(xyz, { liftY, packet });
+    assert.equal(grid.floors.tris, grid.walls.tris);
+    assert.deepEqual(grid.walls.corners, packet.indices.slice(0, 6));
+    assert.deepEqual(grid.floors.corners, packet.indices.slice(6));
+    const bytes = grid.walls.tris.byteLength + grid.walls.corners.byteLength + grid.floors.corners.byteLength;
+    assert.ok(bytes < xyz.byteLength);
+    const sparse = buildLandmarkWalkIndex(xyz, { packet: { ...packet, local: new Float64Array(36) } });
+    assert.equal(sparse.floors.corners, undefined, 'keep flat arrays if sharing would grow storage');
+    xyz.fill(0);
+    packet.indices.fill(0);
+    assert.deepEqual(landmarkWallSegments(grid, 1, 0.1, 0.5, 4),
+        landmarkWallSegments(original, 1, 0.1, 0.5, 4));
+    assert.ok(landmarkWallSegments(grid, 1, 0.1, 0.5, 4).length);
+    for (const z of [0, 0.25, 2, 4.5, 5]) {
+        assert.equal(landmarkSupportY(grid, 3, z, 10), landmarkSupportY(original, 3, z, 10));
+        assert.ok(landmarkSupportY(grid, 3, z, 10) >= 3);
+    }
+});
+
 test('a landmark far outline is not a walker wall; an ordinary building outline is', () => {
     assert.equal(farOutlineIsWalkerWall({ footprint_source: 'landmark' }), false);
     assert.equal(farOutlineIsWalkerWall({ footprint_source: 'gdi' }), true);

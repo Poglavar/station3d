@@ -47,8 +47,12 @@ function cellKey(i, j) {
     return (i + CELL_SPAN / 2) * CELL_SPAN + (j + CELL_SPAN / 2);
 }
 
-function createBucket(capacity) {
-    return { tris: new Float32Array(capacity * 9), yRange: new Float32Array(capacity * 2), cells: new Map(), count: 0 };
+function createBucket(capacity, points, Index) {
+    return {
+        tris: points || new Float32Array(capacity * 9),
+        corners: points ? new Index(capacity * 3) : null,
+        yRange: new Float32Array(capacity * 2), cells: new Map(), count: 0,
+    };
 }
 
 // x-range of the triangle's plan inside the strip z0..z1, or null.
@@ -73,13 +77,19 @@ function stripSpan(px, pz, z0, z1) {
 // a time. Its axis-aligned box would do for small faces, but a stadium's 164 m
 // lattice bars run at 17.6 degrees to the grid, and their boxes filed each thin
 // triangle in some 500 cells.
-function addToBucket(bucket, ax, ay, az, bx, by, bz, cx, cy, cz, cellM) {
+function addToBucket(bucket, ax, ay, az, bx, by, bz, cx, cy, cz, cellM, source, start) {
     const k = bucket.count++;
-    const { tris, yRange, cells } = bucket;
-    const offset = k * 9;
-    tris[offset] = ax; tris[offset + 1] = ay; tris[offset + 2] = az;
-    tris[offset + 3] = bx; tris[offset + 4] = by; tris[offset + 5] = bz;
-    tris[offset + 6] = cx; tris[offset + 7] = cy; tris[offset + 8] = cz;
+    const { tris, corners, yRange, cells } = bucket;
+    const offset = k * 3;
+    let a = offset, b = offset + 1, c = offset + 2;
+    if (corners) {
+        a = corners[offset] = source[start];
+        b = corners[offset + 1] = source[start + 1];
+        c = corners[offset + 2] = source[start + 2];
+    }
+    tris[a * 3] = ax; tris[a * 3 + 1] = ay; tris[a * 3 + 2] = az;
+    tris[b * 3] = bx; tris[b * 3 + 1] = by; tris[b * 3 + 2] = bz;
+    tris[c * 3] = cx; tris[c * 3 + 1] = cy; tris[c * 3 + 2] = cz;
     yRange[k * 2] = Math.min(ay, by, cy);
     yRange[k * 2 + 1] = Math.max(ay, by, cy);
     const j0 = Math.floor(Math.min(az, bz, cz) / cellM), j1 = Math.floor(Math.max(az, bz, cz) / cellM);
@@ -117,7 +127,7 @@ function* finishBucket(bucket, multiCell) {
         total += list.length;
         if (++visited % 512 === 0) yield 'landmark-count-cells';
     }
-    const entries = new Uint32Array(total);
+    const entries = bucket.corners && bucket.count <= 65536 ? new Uint16Array(total) : new Uint32Array(total);
     let offset = 0, cell = 0;
     for (const [key, list] of bucket.cells) {
         cells.set(key, cell);
@@ -128,6 +138,7 @@ function* finishBucket(bucket, multiCell) {
     }
     return {
         tris: bucket.tris,
+        ...(bucket.corners ? { corners: bucket.corners } : {}),
         yRange: bucket.yRange,
         cells,
         ends,
@@ -144,7 +155,7 @@ function sceneY(y, liftY) {
 }
 
 // positions: flat [x, y, z, ...] triangle soup in scene metres (Y up).
-export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_M, liftY = 0 } = {}) {
+export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_M, liftY = 0, packet = null } = {}) {
     const count = Math.floor((positions?.length || 0) / 9);
     // One byte per face avoids two worst-case buffers and a final, unbounded
     // copy. Both passes read the same detached positions in source order.
@@ -184,8 +195,17 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
         minX = Math.min(minX, ax, bx, cx); maxX = Math.max(maxX, ax, bx, cx);
         minZ = Math.min(minZ, az, bz, cz); maxZ = Math.max(maxZ, az, bz, cz);
     }
-    const walls = createBucket(wallCount);
-    const floors = createBucket(floorCount);
+    // A validated packet at this same origin already identifies identical
+    // positions, independent of hard normals, finish and window seams. Store
+    // their lifted Float32 values once for both queries. Keep no reference to
+    // the packet or the mutable render mesh after publication.
+    const corners = (floorCount + wallCount) * 3;
+    const Index = packet?.local.length <= 3 * 65536 ? Uint16Array : Uint32Array;
+    const points = packet && packet.indices.length === count * 3
+        && packet.local.length * 4 + corners * Index.BYTES_PER_ELEMENT < corners * 12
+        ? new Float32Array(packet.local.length) : null;
+    const walls = createBucket(wallCount, points, Index);
+    const floors = createBucket(floorCount, points, Index);
     for (let t = 0; t < count; t++) {
         if (t && t % 128 === 0) yield 'landmark-walk-faces';
         if (!kinds[t]) continue;
@@ -193,7 +213,7 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
         addToBucket(kinds[t] === FLOOR ? floors : walls,
             positions[p], sceneY(positions[p + 1], liftY), positions[p + 2],
             positions[p + 3], sceneY(positions[p + 4], liftY), positions[p + 5],
-            positions[p + 6], sceneY(positions[p + 7], liftY), positions[p + 8], cellM);
+            positions[p + 6], sceneY(positions[p + 7], liftY), positions[p + 8], cellM, packet?.indices, t * 3);
     }
     return {
         cellM,
@@ -236,11 +256,10 @@ export function landmarkWallSegments(index, x, z, radius, y) {
             if (cell === undefined) continue;
             for (let e = cell ? bucket.ends[cell - 1] : 0; e < bucket.ends[cell]; e++) {
                 const t = bucket.entries[e];
-                if (bucket.stamp[t] === query) continue;
-                bucket.stamp[t] = query;
                 const lo = yRange[t * 2], hi = yRange[t * 2 + 1];
-                if (y <= lo || y >= hi) continue;
-                const slice = sliceTriangle(tris, t * 9, y, lo, hi);
+                if (y <= lo || y >= hi || bucket.stamp[t] === query) continue;
+                bucket.stamp[t] = query;
+                const slice = sliceTriangle(tris, bucket.corners, t * 3, y, lo, hi);
                 if (slice) segments.push(slice);
             }
         }
@@ -255,11 +274,14 @@ function outside(index, x, z, radius) {
 
 // Preserve the edge order and the face's own vertical extent for the
 // walker's step-up and body-height checks. Only the final segment escapes.
-function sliceTriangle(tris, o, y, baseY, topY) {
+function sliceTriangle(tris, corners, o, y, baseY, topY) {
+    const first = (corners ? corners[o] : o) * 3;
+    const second = (corners ? corners[o + 1] : o + 1) * 3;
+    const last = (corners ? corners[o + 2] : o + 2) * 3;
     let ax, az;
     for (let e = 0; e < 3; e++) {
-        const p = o + e * 3;
-        const q = o + ((e + 1) % 3) * 3;
+        const p = e === 0 ? first : e === 1 ? second : last;
+        const q = e === 0 ? second : e === 1 ? last : first;
         const py = tris[p + 1] - y;
         const qy = tris[q + 1] - y;
         let bx, bz;
@@ -272,7 +294,10 @@ function sliceTriangle(tris, o, y, baseY, topY) {
             bz = tris[p + 2] + (tris[q + 2] - tris[p + 2]) * t;
         } else continue;
         if (ax !== undefined) {
-            return Math.hypot(bx - ax, bz - az) < MIN_SLICE_M ? null : { ax, az, bx, bz, baseY, topY };
+            const dx = bx - ax, dz = bz - az;
+            if (Math.abs(dx) < MIN_SLICE_M && Math.abs(dz) < MIN_SLICE_M
+                && Math.hypot(dx, dz) < MIN_SLICE_M) return null;
+            return { ax, az, bx, bz, baseY, topY };
         }
         ax = bx;
         az = bz;
@@ -285,17 +310,20 @@ export function landmarkSupportY(index, x, z, maxY) {
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(maxY) || outside(index, x, z, 0)) return null;
     // A point belongs to one cell. fileSpan stores each floor face in
     // that cell at most once, so no triangle stamp array is needed.
-    const { tris, yRange, cells, ends, entries } = index.floors;
+    const { tris, corners, yRange, cells, ends, entries } = index.floors;
     const cell = cells.get(cellKey(Math.floor(x / index.cellM), Math.floor(z / index.cellM)));
     if (cell === undefined) return null;
     let best = null;
     for (let e = cell ? ends[cell - 1] : 0; e < ends[cell]; e++) {
         const t = entries[e];
         if (yRange[t * 2] > maxY + 0.01 || (best !== null && yRange[t * 2 + 1] <= best)) continue;
-        const o = t * 9;
-        const ax = tris[o], ay = tris[o + 1], az = tris[o + 2];
-        const bx = tris[o + 3], by = tris[o + 4], bz = tris[o + 5];
-        const cx = tris[o + 6], cy = tris[o + 7], cz = tris[o + 8];
+        const o = t * 3;
+        const a = (corners ? corners[o] : o) * 3;
+        const b = (corners ? corners[o + 1] : o + 1) * 3;
+        const c = (corners ? corners[o + 2] : o + 2) * 3;
+        const ax = tris[a], ay = tris[a + 1], az = tris[a + 2];
+        const bx = tris[b], by = tris[b + 1], bz = tris[b + 2];
+        const cx = tris[c], cy = tris[c + 1], cz = tris[c + 2];
         const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
         if (Math.abs(det) < 1e-12) continue;
         const w0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;

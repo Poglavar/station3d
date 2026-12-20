@@ -276,7 +276,13 @@ test('flat model faces reuse packet vertices only across identical render normal
         });
         assert.deepEqual(expanded, plain[name], name);
     }
-    assert.deepEqual(packed.index, plain.index);
+    for (const role of ['walls', 'floors']) {
+        const { corners, tris, entries, ...rest } = packed.index[role];
+        assert.ok(corners instanceof Uint16Array);
+        const expanded = new Float32Array(corners.length * 3);
+        corners.forEach((v, i) => expanded.set(tris.subarray(v * 3, v * 3 + 3), i * 3));
+        assert.deepEqual({ ...rest, tris: expanded, entries: Uint32Array.from(entries) }, plain.index[role]);
+    }
     assert.equal(packed.cell, plain.cell);
     assert.equal(build(indexed, { texture: { scale: 2 } }).drawIndex, undefined);
     assert.equal(build(indexed, { depthLiftMm: [[0, 1, 2]] }).drawIndex, undefined);

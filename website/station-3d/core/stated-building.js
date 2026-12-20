@@ -132,16 +132,18 @@ export function* statedBuildingSteps(geometry, {
         if (end < raw.length) yield 'landmark-attributes';
     }
     if (highestPane) yield* markCrownSteps(uv, raw, windowProfile, highestPane);
-    const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY }) : null;
+    const candidate = compactNormals && indexedMesh(geometry);
+    const packet = candidate && candidate.anchorLat === anchorLat && candidate.anchorLon === anchorLon
+        ? candidate : null;
+    const index = walkable ? yield* landmarkWalkIndexSteps(position, { liftY, packet }) : null;
     // Keep material sharing local. A single block-wide draw can otherwise
     // bring hundreds of thousands of offscreen triangles into each pass.
     const cellM = 32;
     const cell = finish ? Math.floor((minX + maxX) * 0.5 / cellM) + '_'
         + Math.floor((minZ + maxZ) * 0.5 / cellM) : null;
     // Walking and contact tests above always see the original triangle list.
-    const source = compactNormals && statedFinish && !uv && !depthLift && indexedMesh(geometry);
-    if (source && source.anchorLat === anchorLat && source.anchorLon === anchorLon && source.indices.length >= 96) {
-        const compact = yield* compactStatedFaces(source, position, normal, statedFinish);
+    if (packet && statedFinish && !uv && !depthLift && packet.indices.length >= 96) {
+        const compact = yield* compactStatedFaces(packet, position, normal, statedFinish);
         if (compact) return { ...compact, colors, uv, index, depthLift, cell };
     }
     return { position, colors, normal, uv, index, depthLift, statedFinish, cell };
