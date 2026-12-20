@@ -24,8 +24,9 @@ export function createGroundSourceAdmission({ session, sourceKeys, firstSources,
         maxTiles: maxDependencyTiles,
     };
     let dependencies = null, sealed = false, released = false;
+    const current = value => value.isCurrent();
     const lease = {
-        isCurrent: () => !released && [...holds, ...retentions].every(value => value.isCurrent()),
+        isCurrent: () => !released && holds.every(current) && retentions.every(current),
         release() {
             if (released) return false;
             released = true;

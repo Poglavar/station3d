@@ -5329,13 +5329,14 @@ function* captureRoadFormationBuildInputsSteps({
             alignment: Object.freeze({ expected: alignmentRevision,
                 current: verticalAlignments?.revision }),
         });
-        const detailsCurrent = details => details.sources
-            && details.terrain.current === details.terrain.expected
-            && details.civil.current === details.civil.expected
-            && details.rail.current === details.rail.expected
-            && details.railMutation.current === details.railMutation.expected
-            && details.alignment.current === details.alignment.expected;
-        const isCurrent = () => detailsCurrent(currentDetails());
+        // Build the diagnostic object only when a caller asks which input
+        // changed. Every normal compiler visit still checks the live revisions.
+        const isCurrent = () => sourcesCurrent()
+            && terrain.revision === terrainRevision
+            && civilGround.registrationRevision === civilRevision
+            && railFormation?.revision === railRevision
+            && (railFormation?.civilGroundMutationRevision || 0) === railMutation
+            && verticalAlignments?.revision === alignmentRevision;
         if (preparedReads) {
             rail = retainReadSnapshot(preparedReads.railFormation, 'road-formation-rail-input');
             alignment = retainReadSnapshot(preparedReads.verticalAlignments, 'road-formation-alignment-input');

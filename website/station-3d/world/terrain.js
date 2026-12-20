@@ -2196,8 +2196,8 @@ function admitTerrainGroundGeneration({ tileKeys, removeKeys = [], maxChangedTil
     const localCurrent = () => terrainGroundGenerationLease === lease && generation === session
         && terrainGroup === parent && reference === source && renderCompiler === compiler && terrainMaterial === material
         && !activeTileBuild;
-    const current = () => localCurrent() && isCurrent()
-        && [...rows, ...removals].every(row => (tiles.get(row.key) || null) === row.previous);
+    const rowCurrent = row => (tiles.get(row.key) || null) === row.previous;
+    const current = () => localCurrent() && isCurrent() && rows.every(rowCurrent) && removals.every(rowCurrent);
     const release = () => {
         if (terrainGroundGenerationLease !== lease) return false;
         terrainGroundGenerationLease = null;

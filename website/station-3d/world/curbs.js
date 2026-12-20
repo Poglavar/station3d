@@ -2225,11 +2225,16 @@ function* prepareCurbReceiverGenerationSteps({ tileKeys, ground, isCurrent, maxT
     const tables = [tileFeatures, maskTileFeatures, tramTileFeatures, roadbedTileFeatures];
     const rows = tileKeys.map(tileKey => ({ tileKey, sources: tables.map(table => table.get(tileKey)),
         dependencyRevision: curbRebuildLedger.pendingRevision(tileKey) }));
+    const rowCurrent = row => {
+        for (let i = 0; i < tables.length; i++) {
+            if (tables[i].get(row.tileKey) !== row.sources[i]) return false;
+        }
+        return curbRebuildLedger.pendingRevision(row.tileKey) === row.dependencyRevision;
+    };
     const current = () => curbPublicationLease === lease && sessionId === thisSession && curbsGroup === parent
         && curbCollisionRevision === revision && parkingIndex === parkingSource && parkingIndexReady
         && plannerTrackVolumeGrid === plannerGrid && plannerTrackCorridorVolumes === plannerVolumes
-        && rows.every(row => tables.every((table, index) => table.get(row.tileKey) === row.sources[index])
-            && curbRebuildLedger.pendingRevision(row.tileKey) === row.dependencyRevision)
+        && rows.every(rowCurrent)
         && isCurrent() && ground.isCurrent();
     const members = [];
     let heldGround = null, buildGround = null, prep = null, group = null, handedOff = false, settled = false;

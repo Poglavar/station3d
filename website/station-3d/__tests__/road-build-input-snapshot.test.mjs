@@ -73,6 +73,27 @@ function fixture({ withRail = true } = {}) {
 const staleQueries = model => [model.sceneYAtLocal(0, 0, { osmId: 1, allowStale: true }),
     model.sceneYAtLocal(70, 70, { allowStale: true })];
 
+test('road generation guards agree with on-demand revision details before and after invalidation', () => {
+    for (const withRail of [true, false]) {
+        const f = fixture({ withRail });
+        const verify = expected => {
+            const details = f.firstInputs.currentDetails();
+            assert.ok(Object.isFrozen(details));
+            assert.equal(f.firstInputs.isCurrent(), expected);
+            assert.equal(details.sources && ['terrain', 'civil', 'rail', 'railMutation', 'alignment']
+                .every(key => details[key].expected === details[key].current), expected);
+        };
+        verify(true);
+        f.current(false);
+        verify(false);
+        f.current(true);
+        verify(true);
+        f.raise(1);
+        verify(false);
+        f.firstInputs.release();
+    }
+});
+
 test('production road input capture reuses read generations and preserves absent rail authority', () => {
     for (const withRail of [true, false]) {
         const f = fixture({ withRail });

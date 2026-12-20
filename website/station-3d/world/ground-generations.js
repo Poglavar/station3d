@@ -45,22 +45,31 @@ export function* prepareWorldGroundGenerationSteps(options) {
     // Share the admission check within a compiler visit or a complete registry
     // preflight. Never retain it across yields, resource preparation or commits.
     let validationDepth = 0, cached = null;
-    const readChecks = new Map();
+    // Keep storage for each live guard, never its validity across visits.
+    // Clearing and rebuilding a Map at every small yield creates garbage
+    // proportional to the number of triangles and source rows.
+    const readChecks = new WeakMap();
+    let visit = 0;
     const withValidationScope = check => {
         validationDepth++;
         try { return check(); }
-        finally { if (--validationDepth === 0) { cached = null; readChecks.clear(); } }
+        finally { if (--validationDepth === 0) { cached = null; visit++; } }
     };
     const checkSources = check => validationDepth ? (cached ??= check()) : check();
     const checkRead = check => {
         if (!validationDepth) return check();
-        if (!readChecks.has(check)) readChecks.set(check, check());
-        return readChecks.get(check);
+        const previous = readChecks.get(check);
+        if (previous?.visit === visit) return previous.result;
+        const result = check();
+        if (previous) { previous.visit = visit; previous.result = result; }
+        else readChecks.set(check, { visit, result });
+        return result;
     };
     const steps = prepareWorldGroundGraphSteps({ ...options, checkSources, checkRead });
+    const advance = () => steps.next();
     try {
         for (;;) {
-            const next = withValidationScope(() => steps.next());
+            const next = withValidationScope(advance);
             if (next.done) {
                 const candidate = next.value;
                 return Object.freeze({ ...candidate, withValidationScope,
@@ -79,8 +88,16 @@ function* prepareWorldGroundGraphSteps({ ctx, layers, admission, scope, limits,
     }
     const owned = [], ownedLabels = [], reads = [], entries = [], finalizers = [];
     let handedOff = false, settled = false, published = false;
-    const sourceCurrent = () => !settled && isCurrent()
-        && checkSources(() => Object.values(admission).every(value => !value?.isCurrent || value.isCurrent()));
+    const admissionCurrent = () => {
+        // Road admission can join the graph partway through preparation.
+        for (const key in admission) {
+            if (!Object.hasOwn(admission, key)) continue;
+            const source = admission[key];
+            if (source?.isCurrent && !source.isCurrent()) return false;
+        }
+        return true;
+    };
+    const sourceCurrent = () => !settled && isCurrent() && checkSources(admissionCurrent);
     const check = () => { if (!sourceCurrent()) fail('ground-generation-stale', 'Ground source admission expired'); };
     function keep(resource, label = null) {
         if (!resource) fail('ground-dependency-busy', 'A required ground receiver is unavailable');
