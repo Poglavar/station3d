@@ -108,7 +108,7 @@ function fileSpan(cells, k, j, lo, hi, cellM) {
 // Packs every cell's triangle list into one array: cell key ->
 // start in `entries`, with `ends` closing each run. Thousands of small arrays
 // cost more than the triangles themselves.
-function* finishBucket(bucket) {
+function* finishBucket(bucket, multiCell) {
     const cells = new Map();
     const ends = new Uint32Array(bucket.cells.size);
     let total = 0;
@@ -133,7 +133,7 @@ function* finishBucket(bucket) {
         ends,
         entries,
         count: bucket.count,
-        stamp: new Uint32Array(bucket.count),
+        stamp: multiCell ? new Uint32Array(bucket.count) : null,
         query: 0,
     };
 }
@@ -197,8 +197,8 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
     }
     return {
         cellM,
-        walls: yield* finishBucket(walls),
-        floors: yield* finishBucket(floors),
+        walls: yield* finishBucket(walls, true),
+        floors: yield* finishBucket(floors, false),
         // Match the rounded values in yRange, including lifted meshes.
         wallBottom: Math.fround(wallBottom), wallTop: Math.fround(wallTop),
         minX, maxX, minZ, maxZ,
@@ -212,8 +212,15 @@ export function buildLandmarkWalkIndex(positions, options) {
     return step.value;
 }
 
-// Distinct triangle ids of a bucket whose cells meet the square around (x, z).
-function* candidates(bucket, index, x, z, radius) {
+// Walls around (x, z) as they stand at height y. Walk the packed cell lists
+// directly. Most faces do not cross this plane, so neither the collision
+// loop nor a listener needs an iterator result for each candidate.
+export function landmarkWallSegments(index, x, z, radius, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || !Number.isFinite(y)
+        || outside(index, x, z, radius) || y <= index.wallBottom || y >= index.wallTop) return [];
+    const bucket = index.walls;
+    const { tris, yRange } = bucket;
+    const segments = [];
     // A listener can hear across several blocks. The occupied part of
     // that square is usually just a few cells of one model component.
     const { cellM } = index;
@@ -231,10 +238,14 @@ function* candidates(bucket, index, x, z, radius) {
                 const t = bucket.entries[e];
                 if (bucket.stamp[t] === query) continue;
                 bucket.stamp[t] = query;
-                yield t;
+                const lo = yRange[t * 2], hi = yRange[t * 2 + 1];
+                if (y <= lo || y >= hi) continue;
+                const slice = sliceTriangle(tris, t * 9, y, lo, hi);
+                if (slice) segments.push(slice);
             }
         }
     }
+    return segments;
 }
 
 function outside(index, x, z, radius) {
@@ -242,49 +253,44 @@ function outside(index, x, z, radius) {
         || z + radius < index.minZ || z - radius > index.maxZ;
 }
 
-// Where one triangle crosses the horizontal plane at y, or null.
-function sliceTriangle(tris, o, y) {
-    const points = [];
+// Preserve the edge order and the face's own vertical extent for the
+// walker's step-up and body-height checks. Only the final segment escapes.
+function sliceTriangle(tris, o, y, baseY, topY) {
+    let ax, az;
     for (let e = 0; e < 3; e++) {
         const p = o + e * 3;
         const q = o + ((e + 1) % 3) * 3;
         const py = tris[p + 1] - y;
         const qy = tris[q + 1] - y;
-        if (py === 0) points.push(tris[p], tris[p + 2]);
-        if ((py < 0 && qy > 0) || (py > 0 && qy < 0)) {
+        let bx, bz;
+        if (py === 0) {
+            bx = tris[p];
+            bz = tris[p + 2];
+        } else if ((py < 0 && qy > 0) || (py > 0 && qy < 0)) {
             const t = py / (py - qy);
-            points.push(tris[p] + (tris[q] - tris[p]) * t, tris[p + 2] + (tris[q + 2] - tris[p + 2]) * t);
+            bx = tris[p] + (tris[q] - tris[p]) * t;
+            bz = tris[p + 2] + (tris[q + 2] - tris[p + 2]) * t;
+        } else continue;
+        if (ax !== undefined) {
+            return Math.hypot(bx - ax, bz - az) < MIN_SLICE_M ? null : { ax, az, bx, bz, baseY, topY };
         }
+        ax = bx;
+        az = bz;
     }
-    if (points.length < 4) return null;
-    const [ax, az, bx, bz] = points;
-    return Math.hypot(bx - ax, bz - az) < MIN_SLICE_M ? null : { ax, az, bx, bz };
-}
-
-// Walls around (x, z) as they stand at height y: the segments where they
-// cross that plane, each carrying its face's own vertical extent so the
-// walker's step-up and body-height rules apply unchanged.
-export function landmarkWallSegments(index, x, z, radius, y) {
-    if (![x, z, radius, y].every(Number.isFinite) || outside(index, x, z, radius)
-        || y <= index.wallBottom || y >= index.wallTop) return [];
-    const { tris, yRange } = index.walls;
-    const segments = [];
-    for (const t of candidates(index.walls, index, x, z, radius)) {
-        const lo = yRange[t * 2];
-        const hi = yRange[t * 2 + 1];
-        if (y <= lo || y >= hi) continue;
-        const slice = sliceTriangle(tris, t * 9, y);
-        if (slice) segments.push({ ...slice, baseY: lo, topY: hi });
-    }
-    return segments;
+    return null;
 }
 
 // Height of the highest floor under (x, z) that is no higher than maxY, or null.
 export function landmarkSupportY(index, x, z, maxY) {
-    if (![x, z, maxY].every(Number.isFinite) || outside(index, x, z, 0)) return null;
-    const { tris, yRange } = index.floors;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(maxY) || outside(index, x, z, 0)) return null;
+    // A point belongs to one cell. fileSpan stores each floor face in
+    // that cell at most once, so no triangle stamp array is needed.
+    const { tris, yRange, cells, ends, entries } = index.floors;
+    const cell = cells.get(cellKey(Math.floor(x / index.cellM), Math.floor(z / index.cellM)));
+    if (cell === undefined) return null;
     let best = null;
-    for (const t of candidates(index.floors, index, x, z, 0)) {
+    for (let e = cell ? ends[cell - 1] : 0; e < ends[cell]; e++) {
+        const t = entries[e];
         if (yRange[t * 2] > maxY + 0.01 || (best !== null && yRange[t * 2 + 1] <= best)) continue;
         const o = t * 9;
         const ax = tris[o], ay = tris[o + 1], az = tris[o + 2];

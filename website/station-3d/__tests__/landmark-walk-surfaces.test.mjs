@@ -92,6 +92,23 @@ test('a wide sound query visits only occupied bounds and slices each relevant pa
     assert.equal(landmarkWallFootprint(gap, 1, 0, 4, { minY: 1, maxY: 3 }), null);
 });
 
+test('a slice through a vertex preserves edge order and a floor point needs only one cell', () => {
+    const index = buildLandmarkWalkIndex([
+        -12, 0, 0, 0, 1, 0, 4, 2, 0,
+        4, 2, 1, 0, 1, 1, -12, 0, 1,
+        ...plate(-12, 12, -8, 8, 0.5, 'down'),
+    ]);
+    assert.deepEqual(landmarkWallSegments(index, 0, 0, 15, 1), [
+        { ax: 0, az: 0, bx: -4, bz: 0, baseY: 0, topY: 2 },
+        { ax: 0, az: 1, bx: -4, bz: 1, baseY: 0, topY: 2 },
+    ]);
+    assert.equal(index.floors.stamp, null);
+    for (const x of [-12, -4, 0, 4, 12]) {
+        assert.equal(landmarkSupportY(index, x, 0, 1), 0.5);
+        assert.equal(landmarkSupportY(index, x, 0, 0), null);
+    }
+});
+
 test('classification and packing both yield and retain only accepted faces in source order', () => {
     const floor = plate(-4, 4, -4, 0, 1, 'down');
     const edge = wall(-4, 0, 4, 0, 0, 3);
