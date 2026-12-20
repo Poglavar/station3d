@@ -93,6 +93,39 @@ test('only hinted, attached hidden groups link ahead of approach, in small batch
     assert.match(animate, /prepareShaders\(renderer, scene, camera, tHooks1, false\)/);
 });
 
+test('approach hints discover one ready program at a time and forget released programs', () => {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+    const root = new THREE.Group();
+    root.visible = false;
+    root.add(new THREE.Mesh(), new THREE.Mesh(), new THREE.Mesh(), new THREE.Mesh());
+    scene.add(root);
+    let ready = false;
+    const calls = [];
+    const program = name => ({ program: {}, isReady: () => ready,
+        getUniforms() { calls.push(name); }, getAttributes() {} });
+    const shared = program('shared'), removed = program('removed'), last = program('last');
+    const programs = [shared, shared, removed, last];
+    const renderer = {
+        extensions: { has: () => true }, getRenderTarget: () => null, compile() {},
+        properties: { get: material => ({
+            currentProgram: programs[root.children.findIndex(x => x.material === material)],
+        }) },
+    };
+    const prepare = createLoadingShaderPrep();
+    prepareOnApproach(scene, root);
+    prepare(renderer, scene, camera, 1);
+    prepare(renderer, scene, camera, 18);
+    assert.deepEqual(calls, []);
+    ready = true;
+    removed.program = undefined;
+    prepare(renderer, scene, camera, 35, false);
+    prepare(renderer, scene, camera, 52, false);
+    assert.deepEqual(calls, ['last']);
+    prepare(renderer, scene, camera, 69, false);
+    prepare(renderer, scene, camera, 86, false);
+    assert.deepEqual(calls, ['last', 'shared']);
+});
+
 test('shader preparation cannot block unsupported drivers, offscreen renders or world readiness', () => {
     const prepare = createLoadingShaderPrep();
     const scene = { isScene: true, traverseVisible() { assert.fail('unexpected traversal'); } };
