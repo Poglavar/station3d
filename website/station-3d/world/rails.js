@@ -5877,6 +5877,9 @@ function stepPendingRailStructuresRefresh() {
     const previousStructures = railStructuresGroup;
     refresh.parent.add(refresh.structuresGroup);
     if (previousStructures?.parent) previousStructures.parent.remove(previousStructures);
+    // Swapping just the structures keeps both root identity and child count.
+    const data = refresh.parent.userData;
+    data.walkCollisionRevision = (data.walkCollisionRevision || 0) + 1;
     railStructuresGroup = refresh.structuresGroup;
     railStructuresKey = refresh.structuresKey;
     refresh.ground.release();

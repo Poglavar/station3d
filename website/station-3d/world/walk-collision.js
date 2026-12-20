@@ -30,20 +30,22 @@ let colliders = null;
 let colliderGrid = null;
 let colliderSignature = '';
 let sourceGroupsFn = null;
+let colliderWindow = null;
 // Broadphase: colliders are static once built, so they are bucketed into a
 // uniform grid and only the buckets around the walker are ever tested.
 const GRID_CELL_M = 8;
+const WINDOW_PADDING_M = 128;
 
 // Column-major 4x4 multiply (matches three's Matrix4.elements layout):
-// returns a 16-element array = a * b.
-function mat4Multiply(a, b) {
-    const out = new Array(16);
+// Fold an instance directly out of its buffer into a reusable matrix.
+function mat4Multiply(out, a, b, offset) {
     for (let c = 0; c < 4; c++) {
+        const index = offset + c * 4;
         for (let r = 0; r < 4; r++) {
-            out[c * 4 + r] = a[r] * b[c * 4]
-                + a[4 + r] * b[c * 4 + 1]
-                + a[8 + r] * b[c * 4 + 2]
-                + a[12 + r] * b[c * 4 + 3];
+            out[c * 4 + r] = a[r] * b[index]
+                + a[4 + r] * b[index + 1]
+                + a[8 + r] * b[index + 2]
+                + a[12 + r] * b[index + 3];
         }
     }
     return out;
@@ -52,13 +54,14 @@ function mat4Multiply(a, b) {
 // The scene is rebuilt per cab session; drop the cached boxes with it.
 export function setWalkColliderSource(getGroups) {
     sourceGroupsFn = typeof getGroups === 'function' ? getGroups : null;
-    colliders = null;
+    resetWalkColliders();
 }
 
 export function resetWalkColliders() {
     colliders = null;
     colliderGrid = null;
     colliderSignature = '';
+    colliderWindow = null;
 }
 
 // me is a 16-element column-major matrix (a Matrix4.elements-shaped array).
@@ -107,7 +110,41 @@ function pushCollider(out, mesh, me, boundingBox) {
     });
 }
 
-function collectGroup(group, out) {
+// Most repeated boxes (sleepers, bridge fittings) are centred on the
+// instance origin with an unrotated unit basis. Reject only those whose
+// entire reach misses the query window. Keep arbitrary parent transforms
+// and off-centre geometries on the general path.
+function collectInstances(out, mesh, world, box, area) {
+    const arr = mesh.instanceMatrix.array;
+    const { min, max } = box;
+    const centered = min.x === -max.x && min.y === -max.y && min.z === -max.z;
+    const translation = world[0] === 1 && world[5] === 1 && world[10] === 1
+        && world[1] === 0 && world[2] === 0 && world[4] === 0
+        && world[6] === 0 && world[8] === 0 && world[9] === 0;
+    const matrix = new Array(16);
+    const range = area.radius + GRID_CELL_M + WALK_BODY_RADIUS_M;
+    for (let i = 0; i < mesh.count * 16; i += 16) {
+        if (centered && translation && arr[i + 15] === 1) {
+            const dx = arr[i + 12] + world[12] - area.x;
+            const dz = arr[i + 14] + world[14] - area.z;
+            const gap = Math.max(Math.abs(dx), Math.abs(dz)) - range;
+            if (gap > 0) {
+                // Squared half-diagonal used by pushCollider, before the
+                // walker's radius. The extra whole grid cell above also
+                // preserves every candidate of a box query on a cell edge.
+                const hx2 = max.x ** 2 * (arr[i] ** 2 + arr[i + 1] ** 2 + arr[i + 2] ** 2);
+                const hz2 = max.z ** 2 * (arr[i + 8] ** 2 + arr[i + 9] ** 2 + arr[i + 10] ** 2);
+                if (gap * gap > hx2 + hz2) {
+                    area.filtered = true;
+                    continue;
+                }
+            }
+        }
+        pushCollider(out, mesh, mat4Multiply(matrix, world, arr, i), box);
+    }
+}
+
+function collectGroup(group, out, area) {
     // Rendering temporarily translates the scene root. Restore ancestor world
     // matrices as well as this subtree before caching absolute CPU colliders.
     group.updateWorldMatrix(true, true);
@@ -142,13 +179,7 @@ function collectGroup(group, out) {
         if (!boundingBox) return;
         const worldElements = object.matrixWorld.elements;
         if (object.isInstancedMesh) {
-            const arr = object.instanceMatrix.array;
-            for (let i = 0; i < object.count; i++) {
-                // getMatrixAt(i) is just this slice of the instance buffer; the
-                // world matrix folds in the mesh's own transform.
-                const instance = arr.slice(i * 16, i * 16 + 16);
-                pushCollider(out, object, mat4Multiply(worldElements, instance), boundingBox);
-            }
+            collectInstances(out, object, worldElements, boundingBox, area);
             return;
         }
         pushCollider(out, object, worldElements, boundingBox);
@@ -180,8 +211,8 @@ function buildGrid(list) {
 
 // Layers stream in and station geometry is rebuilt as the walker travels, so
 // the box list follows the scene rather than a clock: each source group's
-// identity and child count is a cheap signature, and only a change to it
-// triggers a rebuild.
+// identity, child count and any explicit revision form a cheap signature.
+// Filtered instances also need a refresh on leaving the padded window.
 function sceneSignature(groups) {
     let signature = '';
     for (const group of groups) {
@@ -190,17 +221,24 @@ function sceneSignature(groups) {
     return signature;
 }
 
-function ensureColliders() {
+function coversQuery(x, z, radius) {
+    return !colliderWindow || Math.max(Math.abs(x - colliderWindow.x), Math.abs(z - colliderWindow.z))
+        + radius <= colliderWindow.radius;
+}
+
+function ensureColliders(x, z, radius = 0) {
     const groups = sourceGroupsFn ? (sourceGroupsFn() || []) : [];
     const signature = sceneSignature(groups);
-    if (colliders && signature === colliderSignature) return colliders;
+    if (colliders && signature === colliderSignature && coversQuery(x, z, radius)) return colliders;
     const built = [];
+    const area = { x, z, radius: radius + WINDOW_PADDING_M, filtered: false };
     for (const group of groups) {
-        if (group) collectGroup(group, built);
+        if (group) collectGroup(group, built, area);
     }
     colliders = built;
     colliderGrid = buildGrid(built);
     colliderSignature = signature;
+    colliderWindow = area.filtered ? area : null;
     return colliders;
 }
 
@@ -248,6 +286,8 @@ function depenetrate(collider, x, z) {
 }
 
 function nearbyColliders(x, z) {
+    // A deep depenetration can take the walker beyond the planned segment.
+    if (!coversQuery(x, z, 0)) ensureColliders(x, z);
     if (!colliderGrid) return [];
     const bucket = colliderGrid.get(cellKey(x, z));
     return bucket || [];
@@ -276,12 +316,11 @@ function colliderStableKey(collider) {
 // gives each geometric box a deterministic session-local key so streamed
 // rebuilds replace rather than duplicate Rapier colliders.
 export function getWalkColliderBoxesNear(x, z, radiusM = 150, maxColliders = 320, { excludeGroundSurfaces = false } = {}) {
-    ensureColliders();
-    if (!colliderGrid) return [];
     const centerX = Number(x);
     const centerZ = Number(z);
     const radius = Math.max(0, Number(radiusM) || 0);
     if (!Number.isFinite(centerX) || !Number.isFinite(centerZ) || radius <= 0) return [];
+    ensureColliders(centerX, centerZ, radius);
     const minCellX = Math.floor((centerX - radius) / GRID_CELL_M);
     const maxCellX = Math.floor((centerX + radius) / GRID_CELL_M);
     const minCellZ = Math.floor((centerZ - radius) / GRID_CELL_M);
@@ -331,9 +370,11 @@ function resolveAt(x, z, feetY) {
 // Walks the move in short substeps so a brisk stride cannot tunnel through a
 // thin wall, depenetrating at each one.
 export function resolveWalkMove(fromX, fromZ, toX, toZ, feetY) {
-    if (!ensureColliders().length) return { x: toX, z: toZ };
     const dx = toX - fromX;
     const dz = toZ - fromZ;
+    if (!ensureColliders(fromX, fromZ, Math.max(Math.abs(dx), Math.abs(dz))).length) {
+        return { x: toX, z: toZ };
+    }
     const distance = Math.hypot(dx, dz);
     if (distance < 1e-6) return { x: toX, z: toZ };
     const substeps = Math.max(1, Math.ceil(distance / MAX_SUBSTEP_M));

@@ -51,6 +51,58 @@ function sourceOf(...meshes) {
 const WALL_MIN = { x: -2, y: 0, z: -0.1 };
 const WALL_MAX = { x: 2, y: 4, z: 0.1 };
 
+function repeatedBoxes(world, matrices, min = { x: -0.5, y: -2, z: -0.5 }, max = { x: 0.5, y: 2, z: 0.5 }) {
+    return {
+        ...boxMesh(world, min, max),
+        isInstancedMesh: true, count: matrices.length,
+        instanceMatrix: { array: new Float32Array(matrices.flat()) },
+    };
+}
+
+test('distant instances stay out of the local grid until the query reaches them', () => {
+    let visits = 0, reads = 0;
+    const mesh = repeatedBoxes(yawTranslate(0, 100, 2, 0), [
+        yawTranslate(0, -100, 0, 5), yawTranslate(0, 900, 0, 5),
+    ]);
+    Object.defineProperty(mesh.userData, 'guard', { get() { reads++; return false; } });
+    const group = {
+        uuid: 'batch', userData: {}, children: [mesh], updateWorldMatrix() {},
+        traverse(fn) { visits++; fn(mesh); },
+    };
+    setWalkColliderSource(() => [group]);
+    assert.ok(resolveWalkMove(0, 0, 0, 8, 0).z < 5);
+    assert.equal(reads, 1, 'only the first instance became a collider');
+    assert.equal(getWalkColliderBoxesNear(5, 0, 20).length, 1);
+    assert.equal(visits, 1, 'nearby calls reuse the prepared area');
+    assert.ok(resolveWalkMove(1000, 0, 1000, 8, 0).z < 5);
+    assert.equal(reads, 2);
+    assert.deepEqual(getWalkColliderBoxesNear(500, 5, 501).map(c => c.cx).sort((a, b) => a - b), [0, 1000]);
+    mesh.instanceMatrix.array[12] = -70;
+    group.userData.walkCollisionRevision = 1;
+    assert.equal(getWalkColliderBoxesNear(0, 0, 10).length, 0);
+    assert.equal(getWalkColliderBoxesNear(30, 0, 10)[0].cx, 30);
+});
+
+test('a remote instance origin cannot hide a scaled wall, shifted geometry or a transformed parent', () => {
+    const long = yawTranslate(0, 250, 2, 5);
+    long[0] = 501;
+    const shifted = repeatedBoxes(IDENTITY, [yawTranslate(0, 300, 0, 5)],
+        { x: -302, y: 0, z: -0.5 }, { x: -298, y: 4, z: 0.5 });
+    const rotated = repeatedBoxes(yawTranslate(Math.PI / 2, 0, 2, 205), [yawTranslate(0, 200, 0, 0)]);
+    for (const mesh of [repeatedBoxes(IDENTITY, [long]), shifted, rotated]) {
+        sourceOf(mesh);
+        assert.ok(resolveWalkMove(0, 0, 0, 8, 0).z < 5);
+        assert.equal(getWalkColliderBoxesNear(0, 0, 6).length, 1);
+    }
+});
+
+test('a single long movement covers its whole swept segment even when the start cell is empty', () => {
+    sourceOf(repeatedBoxes(IDENTITY, [yawTranslate(0, 0, 2, 256)]));
+    assert.equal(getWalkColliderBoxesNear(0, 0, 1).length, 0);
+    const hit = resolveWalkMove(0, 0, 0, 300, 0);
+    assert.ok(hit.z >= 255 && hit.z < 256);
+});
+
 test('axis-aligned tall box blocks a walker crossing into it', () => {
     // Wall centred at z = 5, spanning x in [-2, 2].
     sourceOf(boxMesh([...IDENTITY.slice(0, 12), 0, 0, 5, 1], WALL_MIN, WALL_MAX));
