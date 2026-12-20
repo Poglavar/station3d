@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { createAggregateGate } from '../core/aggregate-gate.js';
+import { localizeGdiFace } from '../core/gdi-face-localization.js';
+import { buildSharedWallIndex, wallFaceIsShortCopy } from '../world/facade-surfaces.js';
 
 // Exercise the real layer adapters with a manually advanced frame queue.
 const near = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
@@ -140,6 +142,41 @@ function fixture() {
     context.attachBuildingsTileSource({}, { getSource: () => source });
     return { source, builds, jobs, indexed, context, previews };
 }
+
+test('tile indexes share numeric wall records and only the strict render pass signs vertices', () => {
+    const { context: ctx } = fixture();
+    Object.assign(ctx, {
+        localizeGdiFace, WALL_FACE_NORMAL_QUANT: 0.05, WALL_FACE_D_QUANT: 0.1,
+        WALL_FACE_UV_QUANT: 0.05, WALL_FACE_PLANAR_EPS_M: 0.08,
+    });
+    vm.runInNewContext(['canonicalizeWallPlane', 'describeVerticalWallFace',
+        'quantizeWallFaceKey', 'quantizeWallFaceUv', 'makeWallFaceSignature']
+        .map(name => declaration(near, 'function ' + name + '(')).join('\n'), ctx);
+    const sign = ctx.makeWallFaceSignature;
+    let signed = 0;
+    ctx.makeWallFaceSignature = (...args) => { signed++; return sign(...args); };
+    const wall = (id, h, gap = 0) => ({
+        properties: { object_id: id },
+        geometry: { type: 'MultiPolygon', coordinates: [[[
+            [0, 0, 0], [4, 0, 0], [4, 0, h], [0, gap, h], [0, 0, 0],
+        ]]] },
+    });
+    const features = [wall(1, 3), wall(2, 8), wall(3, 5, 0.2)];
+    const walls = [];
+    const boundaries = ctx.collectFacadeBoundaryFaces(features, 0, 0, new Map(), walls).next().value;
+    assert.equal(signed, 0);
+    assert.equal(walls.length, 3);
+    assert.equal(boundaries.length, 2, 'the warped ring stays out of the strict boundary pass');
+    assert.equal(boundaries[0], walls[0]);
+    assert.equal(boundaries[1], walls[1]);
+    assert.ok(walls.every(w => !('signature' in w) && !('key' in w)));
+    assert.equal(wallFaceIsShortCopy(buildSharedWallIndex(walls), walls[0], 1), true);
+    const verts = localizeGdiFace(features[0].geometry.coordinates[0], 0, 0, 0, 1, 1);
+    const strict = ctx.describeVerticalWallFace(verts, { identify: true });
+    assert.equal(signed, 1);
+    assert.equal(strict.signature, '0.00|1.00|0.0|0.00,0.00;0.00,3.00;4.00,0.00;4.00,3.00');
+    assert.equal(ctx.describeVerticalWallFace(verts.reverse(), { identify: true }).signature, strict.signature);
+});
 
 test('one large mesh yields inside its face list and preserves the synchronous template', async () => {
     const { source, builds, jobs, indexed, context } = fixture();

@@ -4989,7 +4989,7 @@ function makeWallFaceSignature(planeKey, verts, tx, tz) {
 // walls standing in the same place is in front, where a few centimetres of warp change
 // nothing. The exact-duplicate registry and the AO skirts keep the strict verdict: they
 // compare walls for identity, and there a warped ring is not the same wall.
-function describeVerticalWallFace(verts, { tolerant = false } = {}) {
+function describeVerticalWallFace(verts, { tolerant = false, identify = false } = {}) {
     if (!Array.isArray(verts) || verts.length < 3) return null;
     let plane = null;
     const v0 = verts[0];
@@ -5014,12 +5014,10 @@ function describeVerticalWallFace(verts, { tolerant = false } = {}) {
         const outwardNx = cnx / horizontalLength;
         const outwardNz = cnz / horizontalLength;
         const outwardAlongCanonical = outwardNx * canonical.nx + outwardNz * canonical.nz;
-        plane = {
-            ...canonical,
-            // The ring normal points out of the GDI solid, so its interior is
-            // the opposite canonical half-plane.
-            interiorSide: outwardAlongCanonical >= 0 ? -1 : 1,
-        };
+        // The ring normal points out of the GDI solid, so its interior is
+        // the opposite canonical half-plane.
+        plane = canonical;
+        plane.interiorSide = outwardAlongCanonical >= 0 ? -1 : 1;
         break;
     }
     if (!plane) return null;
@@ -5033,10 +5031,7 @@ function describeVerticalWallFace(verts, { tolerant = false } = {}) {
         if (!tolerant) return null;
         // Best-fit depth across the whole ring rather than the first triangle's,
         // so a warped wall is placed at its middle instead of at one corner.
-        plane = {
-            ...plane,
-            d: verts.reduce((sum, v) => sum + plane.nx * v[0] + plane.nz * v[2], 0) / verts.length,
-        };
+        plane.d = verts.reduce((sum, v) => sum + plane.nx * v[0] + plane.nz * v[2], 0) / verts.length;
     }
 
     const tx = plane.nz;
@@ -5053,20 +5048,18 @@ function describeVerticalWallFace(verts, { tolerant = false } = {}) {
         if (v[1] > vMax) vMax = v[1];
     }
 
-    return {
-        ...plane,
-        key: quantizeWallFaceKey(plane.nx, plane.nz, plane.d),
-        signature: makeWallFaceSignature(
-            quantizeWallFaceKey(plane.nx, plane.nz, plane.d),
-            verts,
-            tx,
-            tz,
-        ),
-        uMin,
-        uMax,
-        vMin,
-        vMax,
+    const face = {
+        nx: plane.nx, nz: plane.nz, d: plane.d, interiorSide: plane.interiorSide,
+        uMin, uMax, vMin, vMax,
     };
+    // Only the exact-duplicate registry needs a sorted string of vertex
+    // coordinates. The two tile indexes outlive every rebuild and compare
+    // numeric planes and intervals, including for warped walls.
+    if (identify && !warped) {
+        const key = quantizeWallFaceKey(plane.nx, plane.nz, plane.d);
+        face.signature = makeWallFaceSignature(key, verts, tx, tz);
+    }
+    return face;
 }
 
 // Recover each building's footprint boundary from its ground-touching GDI
@@ -5111,20 +5104,24 @@ function* collectFacadeBoundaryFaces(features, aLat, aLon, objectKeys, allWallFa
             );
             const wallFace = describeVerticalWallFace(verts);
             if (wallFace) {
+                wallFace.objectId = objectKey;
                 if (wallFace.vMin <= 0.5 && wallFace.uMax - wallFace.uMin >= 0.8) {
-                    boundaryFaces.push({ ...wallFace, objectId: objectKey });
+                    boundaryFaces.push(wallFace);
                 }
                 // Every wall face, at any height, feeds the shared-wall index: a
                 // wall split into a lower and an upper ring would otherwise look
                 // short from the ground, and the taller copy would go unnoticed.
-                if (allWallFaces) allWallFaces.push({ ...wallFace, objectId: objectKey });
+                if (allWallFaces) allWallFaces.push(wallFace);
                 continue;
             }
             // Warped rings stand somewhere too, and a wall they hide behind still has
             // to know they are there.
             if (allWallFaces) {
                 const tolerantFace = describeVerticalWallFace(verts, { tolerant: true });
-                if (tolerantFace) allWallFaces.push({ ...tolerantFace, objectId: objectKey });
+                if (tolerantFace) {
+                    tolerantFace.objectId = objectKey;
+                    allWallFaces.push(tolerantFace);
+                }
             }
 
             // Slightly non-planar rings are recovered triangle-first by the
@@ -5564,7 +5561,7 @@ function* stageBuildingFeatureGdi(
             if (v[2] > footprintMaxZ) footprintMaxZ = v[2];
             cxSum += v[0]; czSum += v[2]; vCount++;
         }
-        const wallFace = describeVerticalWallFace(verts);
+        const wallFace = describeVerticalWallFace(verts, { identify: !!buildContext?.wallFaceRegistry });
         // Exact duplicate faces may share one procedural opening overlay, but
         // never suppress source building geometry. The base wall below is
         // emitted regardless of this window-only deduplication result.
