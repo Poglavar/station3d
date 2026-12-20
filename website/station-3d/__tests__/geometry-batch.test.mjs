@@ -390,6 +390,47 @@ test('assembly is deterministic for identical content', () => {
     assert.deepEqual(one.ranges, two.ranges);
 });
 
+test('only committed immutable parts share merged storage, through replacement and removal', () => {
+    const b = createGeometryBatcher();
+    const part = x => ({ attributes: {
+        position: Float32Array.of(x, 0, 0, x + 1, 0, 0, x, 1, 0),
+        statedFinish: Float32Array.of(x, 3, x, 3, x, 3),
+    } });
+    const add = (id, p) => b.addPart('static', id, p);
+    const stage = () => {
+        const job = b.beginAssembly('static', { shareSourceStorage: true, valuesPerStage: 3 });
+        job.step(Infinity);
+        return job;
+    };
+    const a = part(0), c = part(5), initial = a.attributes;
+    add('a', a);
+    const stale = stage().result();
+    add('c', c);
+    assert.equal(stale.adoptSourceViews(), false);
+    const cancelled = stage(), abandoned = cancelled.result();
+    cancelled.cancel();
+    assert.equal(abandoned.adoptSourceViews(), false);
+    const live = stage().result();
+    assert.equal(a.attributes, initial);
+    assert.equal(live.adoptSourceViews(), true);
+    assert.equal(live.adoptSourceViews(), false);
+    assert.deepEqual(a, part(0));
+    assert.deepEqual(c, part(5));
+    for (const [name, array] of Object.entries(live.attributes)) {
+        assert.equal(a.attributes[name].buffer, array.buffer);
+        assert.equal(c.attributes[name].buffer, array.buffer);
+        assert.equal(c.attributes[name].byteOffset, a.attributes[name].byteLength);
+    }
+    b.removeOwner('static', 'a');
+    const next = stage().result();
+    assert.deepEqual(next.attributes, part(5).attributes);
+    assert.equal(next.adoptSourceViews(), true);
+    assert.notEqual(c.attributes.position.buffer, live.attributes.position.buffer);
+    assert.equal(b.assemble('static').adoptSourceViews, undefined);
+    add('indexed', { ...part(6), index: Uint32Array.of(0, 2, 1) });
+    assert.equal(stage().result().adoptSourceViews, undefined);
+});
+
 test('cooperative assembly is byte-identical and spans bounded copy stages', () => {
     const batcher = createGeometryBatcher();
     for (let index = 0; index < 12; index++) {

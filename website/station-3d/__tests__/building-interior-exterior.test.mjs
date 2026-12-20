@@ -88,6 +88,38 @@ function context() {
     return { c, mesh, ownMesh };
 }
 
+test('entering a shared model never collapses the source of the next publication', () => {
+    const { c } = context();
+    Object.assign(c, { aggregateGate: { noteCommitted() {} }, publishGeometryMemory() {} });
+    load(['commitOvertureAggregate'], c);
+    const batch = createGeometryBatcher();
+    const points = x => Float32Array.of(x, 0, 0, x + 1, 0, 0, x, 1, 0);
+    for (const id of [7, 8]) batch.addPart('shared', id, {
+        ownerObjectId: String(id), attributes: { position: points(id) },
+    });
+    function publish() {
+        const job = batch.beginAssembly('shared', { shareSourceStorage: true });
+        job.step(Infinity);
+        const output = job.result();
+        const mesh = new THREE.Mesh(new THREE.BufferGeometry());
+        mesh.geometry.setAttribute('position', new THREE.BufferAttribute(output.attributes.position, 3));
+        mesh.userData.ownerRanges = output.ranges;
+        c.commitOvertureAggregate('shared', mesh, output);
+        return mesh.geometry.attributes.position;
+    }
+    const first = publish(), original = first.array;
+    c.setBuildingExteriorHidden(7, true);
+    assert.notEqual(first.array, original);
+    assert.deepEqual(original.slice(0, 9), points(7));
+    assert.notDeepEqual(first.array, original);
+    const next = publish();
+    assert.deepEqual(next.array, first.array);
+    assert.deepEqual(batch.assemble('shared').attributes.position, original);
+    c.setBuildingExteriorHidden(7, false);
+    assert.deepEqual(next.array, original);
+    assert.deepEqual(first.array, original);
+});
+
 test('a plan hides only the matching ranges, including late arrivals, then restores them immediately', () => {
     const { c, mesh, ownMesh } = context();
     const calls = [];

@@ -3559,8 +3559,14 @@ function blankBuildingRanges(mesh, ranges, owner, restores) {
         const itemSize = index ? 1 : 3;
         const from = range.start * itemSize;
         const length = range.count * itemSize;
-        const array = attribute?.array;
-        if (!array || from + length > array.length) continue;
+        if (!attribute?.array || from + length > attribute.array.length) continue;
+        if (!index && mesh.userData.sharesSourcePositions) {
+            // The batcher must still be able to rebuild the original
+            // exterior while someone is inside or a live plan is active.
+            position.array = position.array.slice();
+            mesh.userData.sharesSourcePositions = false;
+        }
+        const array = attribute.array;
         restores.push({ attribute, from, saved: array.slice(from, from + length) });
         for (let i = from + itemSize; i < from + length; i += itemSize) {
             for (let k = 0; k < itemSize; k++) array[i + k] = array[from + k];
@@ -6692,6 +6698,7 @@ function disposeOvertureAggregateMesh(mesh) {
 }
 
 function commitOvertureAggregate(bucketKey, mesh, assembled) {
+    if (assembled.adoptSourceViews?.()) mesh.userData.sharesSourcePositions = true;
     if (livePlotOwner) syncLivePlotMesh(mesh);
     for (const hidden of hiddenBuildingExteriors.values()) {
         blankBuildingRanges(mesh, assembled.ranges, hidden.owner, hidden.restores);
@@ -8207,6 +8214,7 @@ function assembleOvertureBuckets({
                     memoryReservation: null,
                     uploadBytes: 0,
                     task: overtureBatcher.beginAssembly(bucketKey, {
+                        shareSourceStorage: !!descriptor.material?.userData?.landmarkSurface,
                         valuesPerStage: OVERTURE_ASSEMBLY_VALUES_PER_STAGE,
                         partsPerStage: OVERTURE_ASSEMBLY_PARTS_PER_STAGE,
                         includeBounds: true,

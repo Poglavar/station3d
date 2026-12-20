@@ -105,6 +105,7 @@ export function createGeometryBatcher() {
         partsPerStage = DEFAULT_ASSEMBLY_PARTS_PER_STAGE,
         includeBounds = false,
         includeOwnerBounds = false,
+        shareSourceStorage = false,
         now = defaultNow,
         admitBytes = null,
     } = {}) {
@@ -178,6 +179,10 @@ export function createGeometryBatcher() {
                 maxZ: -Infinity,
             } : null;
             const ranges = [];
+            // Opt-in for private immutable parts. Stage views as we copy, but
+            // keep the old source arrays until the current mesh is published.
+            // Bound the number of pointer swaps in that synchronous commit.
+            const views = shareSourceStorage && !indexed ? [] : null;
             const surfaceAuditRanges = [];
             const hasSurfaceAuditClaims = owners.some(owner => owner.parts.some(part =>
                 Object.prototype.hasOwnProperty.call(part, 'surfaceClaim')));
@@ -191,6 +196,8 @@ export function createGeometryBatcher() {
                 } : null;
                 for (const part of owner.parts) {
                     const partStart = indexed ? indexAt : vertexAt;
+                    const view = views && views.length < DEFAULT_ASSEMBLY_PARTS_PER_STAGE
+                        ? {} : null;
                     for (const name of schema.names) {
                         const source = part.attributes[name];
                         const itemSize = ATTRIBUTE_ITEM_SIZES[name];
@@ -241,7 +248,9 @@ export function createGeometryBatcher() {
                             sourceAt = sourceEnd;
                             yield { phase: `copy-${name}` };
                         }
+                        if (view) view[name] = target.subarray(targetOffset, targetOffset + source.length);
                     }
+                    if (view) views.push({ part, view });
                     if (indexed) {
                         const sourceIndex = part.index;
                         const sourceLength = indexCountOf(part);
@@ -297,6 +306,16 @@ export function createGeometryBatcher() {
                 index,
                 ranges,
                 ...(hasSurfaceAuditClaims ? { surfaceAuditRanges } : {}),
+                ...(views?.length ? {
+                    // The consumer must detach an attribute before mutating
+                    // its published data. Abandoned assemblies share nothing.
+                    adoptSourceViews() {
+                        if (!views.length || cancelled || !current()) return false;
+                        for (const { part, view } of views) part.attributes = view;
+                        views.length = 0;
+                        return true;
+                    },
+                } : {}),
                 bounds: finiteBounds,
                 vertexCount: vertexTotal,
                 indexed,
