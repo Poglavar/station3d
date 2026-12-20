@@ -11,6 +11,30 @@ import { compileSurfaceClaim } from '../core/surface-hierarchy.js';
 import { releaseInspectionLayerObjects } from '../core/scene-inspection.js';
 const source = readFileSync(new URL('../world/decor.js', import.meta.url), 'utf8');
 const code = source.slice(source.indexOf('function prepareGreeneryPublicationGroup('), source.indexOf('function replaceGroup('));
+
+test('water probes skip distant rings and respect shorelines, holes and replacement groups', () => {
+    const ring = (a, b) => [{ x: a, z: a }, { x: b, z: a }, { x: b, z: b }, { x: a, z: b }];
+    const lake = { outerRing: ring(0, 10), holeRings: [ring(3, 5)] };
+    const runtime = vm.createContext({ currentWaterPolygons: [lake] });
+    vm.runInContext([
+        source.slice(source.indexOf('function pointInRing('), source.indexOf('function getDominantRingAxis(')),
+        source.slice(source.indexOf('function ringXZBounds('), source.indexOf('function pointSegmentDistanceSq(')),
+        source.slice(source.indexOf('function isPointInDecorWater('), source.indexOf('// Lake and river banks')),
+    ].join('\n'), runtime);
+    const probe = runtime.isPointInDecorWater;
+    assert.equal(probe(2, 1), true);
+    assert.equal(probe(4, 4), false);
+    for (const x of [0, 3, 5, 10]) for (const z of [0, 3, 5, 10]) {
+        assert.equal(probe(x, z), runtime.pointInPolygon(x, z, lake.outerRing, lake.holeRings));
+    }
+    Object.defineProperty(lake, 'outerRing', { get() { assert.fail('distant probe read the ring again'); } });
+    assert.equal(probe(20, 2), false);
+    assert.equal(probe(2, NaN), false);
+    runtime.currentWaterPolygons = [{ outerRing: ring(15, 25), holeRings: [] }];
+    assert.equal(probe(2, 1), false);
+    assert.equal(probe(20, 21), true);
+});
+
 function fixture() {
     const registry = createSurfacePublicationRegistry(), scene = new THREE.Scene();
     let paintValue = 'old', sequence = 0, finalized = 0;

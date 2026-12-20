@@ -1799,10 +1799,9 @@ function prepareGreeneryAsset(fc) {
 
 export function isPointInDecorWater(localX, localZ) {
     if (!Number.isFinite(localX) || !Number.isFinite(localZ)) return false;
-    for (const poly of currentWaterPolygons) {
-        if (pointInPolygon(localX, localZ, poly.outerRing, poly.holeRings)) return true;
-    }
-    return false;
+    // A boat search can test over a thousand points in one frame.
+    // Share the per-polygon bounds used by the other surface queries.
+    return isPointInsideAnyPolygon(localX, localZ, currentWaterPolygons);
 }
 
 // Lake and river banks as local [x, z] rings for moorings, converted once per
