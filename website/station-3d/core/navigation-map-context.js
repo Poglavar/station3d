@@ -34,6 +34,12 @@ export function createNavigationMapContext() {
     }
     return {
         setRoadTile,
+        // Traverse only existing street tiles along a predicted route. Never
+        // materialize the full map or keep segments after their tile retires.
+        *roadSegments(tileKey) {
+            const keys = tiles.get(tileKey);
+            if (keys) for (const key of keys) yield roads.get(key);
+        },
         removeRoadTile: key => setRoadTile(key),
         resetRoads() {
             tiles.clear();

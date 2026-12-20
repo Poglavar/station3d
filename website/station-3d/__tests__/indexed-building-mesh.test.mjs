@@ -9,6 +9,9 @@ import { statedBuildingSteps } from '../core/stated-building.js';
 import { indexBuildingTile, readBuildingBatch } from '../../../tools/lib/indexed-building-provider.mjs';
 import { buildingTileSourceForLocation } from '../core/locations.js';
 import { createSharedTileSession } from '../core/shared-tile-session.js';
+import {
+    packBuildingPart, restoreBuildingPart, pruneBuildingParts, createBuildingPartStore,
+} from '../core/building-part-store.js';
 import { createBuildingMeshLoader } from '../core/building-mesh-stream.js';
 import {
     decodeMeshBatch, indexedMesh, meshBatches, meshPositions,
@@ -44,13 +47,134 @@ function source(packets, options = {}) {
     const calls = [];
     async function fetchParts(url, { signal }) {
         const ids = url.split('?ids=')[1].split(',');
-        calls.push({ ids, signal });
+        calls.push({ ids, signal, abortedAtDispatch: signal.aborted });
         return new Response(await readBuildingBatch(ids, id => packets.get(id)));
     }
     const load = createBuildingMeshLoader({ key, anchorLat, anchorLon, decoder, fetchParts, ...options });
     const request = (tile, signal = new AbortController().signal) => load({ signal, loadLive: async () => tile });
     return { calls, request, load };
 }
+
+test('stored projections survive worker transfer and only apply at their exact survey origin', async () => {
+    const { packets, tile, refs: [ref] } = await bake(model());
+    const live = indexedMesh((await source(packets).request(tile)).features[0].geometry);
+    const saving = packBuildingPart(live, ref);
+    const sent = structuredClone(live, { transfer: [live.vertices.buffer, live.local.buffer] });
+    const row = await saving;
+    const restored = await restoreBuildingPart(row, ref, anchorLat, anchorLon);
+    assert.deepEqual(restored, sent);
+    assert.equal(restored.local.buffer, row.projection.buffer);
+    const shifted = await restoreBuildingPart(row, ref, anchorLat + 1, anchorLon + 1);
+    assert.notEqual(shifted.local.buffer, row.projection.buffer);
+    assert.deepEqual(shifted, (await decodeMeshBatch(row.packet, [ref], anchorLat + 1, anchorLon + 1))[0]);
+    assert.deepEqual(shifted.indices, sent.indices);
+});
+
+test('obsolete or damaged records miss locally and damaged derived coordinates are rebuilt', async () => {
+    const { packets, tile, refs: [ref, other] } = await bake(model(), model(40));
+    const live = indexedMesh((await source(packets).request(tile)).features[0].geometry);
+    const row = await packBuildingPart(live, ref);
+    const restore = (value, r = ref) => restoreBuildingPart(value, r, anchorLat, anchorLon);
+    assert.equal(await restore({ ...row, version: 0 }), null);
+    assert.equal(await restore(row, other), null);
+    assert.equal(await restore(row, { ...ref, bytes: ref.bytes + 1 }), null);
+    row.projection[10] += 1000;
+    assert.deepEqual(await restore(row), live);
+    new Uint8Array(row.packet)[16] ^= 1;
+    assert.equal(await restore(row), null);
+});
+
+test('a later session requests only missing packet IDs and still uses current feature metadata', async () => {
+    const { packets, tile, refs } = await bake(model(), model(40), model(60));
+    const first = await source(packets).request(tile);
+    const records = new Map();
+    for (const i of [0, 2]) {
+        const part = indexedMesh(first.features[i].geometry);
+        records.set(refs[i].id, await packBuildingPart(part, refs[i]));
+    }
+    const lookup = list => Promise.all(list.map(ref =>
+        restoreBuildingPart(records.get(ref.id), ref, anchorLat, anchorLon)));
+    const options = { decoder: { ...decoder, lookup } };
+    const next = source(packets, options);
+    tile.features[0].properties = { ...tile.features[0].properties, object_id: 17 };
+    const actual = await next.request(tile);
+    assert.deepEqual(next.calls.map(c => c.ids), [[refs[1].id]]);
+    assert.equal(actual.features[0].properties.object_id, 17);
+    assert.deepEqual(actual.features.map(f => indexedMesh(f.geometry)),
+        first.features.map(f => indexedMesh(f.geometry)));
+    records.set(refs[1].id, await packBuildingPart(indexedMesh(actual.features[1].geometry), refs[1]));
+    const allHits = source(packets, options);
+    assert.deepEqual(await allHits.request(tile), actual);
+    assert.equal(allHits.calls.length, 0);
+});
+
+test('denied storage never downgrades indexed transfer or delays later batches', async () => {
+    const { packets, tile, refs } = await bake(model(), model(40));
+    const unavailable = createBuildingPartStore();
+    assert.deepEqual(await unavailable.lookup(refs, anchorLat, anchorLon), []);
+    let attempts = 0;
+    const { calls, request } = source(packets, { decoder: { ...decoder, lookup: async () => {
+        attempts++;
+        throw new DOMException('Denied', 'SecurityError');
+    } } });
+    for (const feature of tile.features) {
+        const data = await request({ ...tile, features: [feature] });
+        assert.ok(indexedMesh(data.features[0].geometry));
+    }
+    assert.equal(calls.length, 2);
+    assert.equal(attempts, 1);
+});
+
+test('a stalled optional lookup yields to the network once and cannot disable indexed transfers', async t => {
+    const { packets, tile } = await bake(model(), model(40));
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', ms => ms === 180 ? deadline.signal : timeout(ms));
+    let attempts = 0;
+    const { request, calls } = source(packets, { decoder: { ...decoder,
+        lookup: (_, signal) => new Promise((resolve, reject) => {
+            attempts++;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            deadline.abort(new DOMException('Stalled', 'TimeoutError'));
+        }),
+    } });
+    for (const feature of tile.features) {
+        const data = await request({ ...tile, features: [feature] });
+        assert.ok(indexedMesh(data.features[0].geometry));
+    }
+    assert.equal(attempts, 1);
+    assert.equal(calls.length, 2);
+    // The final waiter releases its batch controller after a successful read.
+    assert.ok(calls.every(call => !call.abortedAtDispatch));
+});
+
+test('evicting the final waiter cancels its pending disk read without starting a network request', async () => {
+    const { packets, tile } = await bake(model());
+    const controller = new AbortController();
+    const started = Promise.withResolvers();
+    const { request, calls } = source(packets, { decoder: { ...decoder,
+        lookup: (_, signal) => new Promise((resolve, reject) => {
+            started.resolve(signal);
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    } });
+    const data = request(tile, controller.signal);
+    const signal = await started.promise;
+    controller.abort();
+    await assert.rejects(data, { name: 'AbortError' });
+    assert.ok(signal.aborted);
+    assert.equal(calls.length, 0);
+});
+
+test('persistent eviction uses recency, byte and count ceilings and accounts for replacements once', () => {
+    const a = { id: 'a', used: 2, bytes: 5 };
+    const b = { id: 'b', used: 1, bytes: 7 };
+    const c = { id: 'c', used: 3, bytes: 8 };
+    assert.deepEqual(pruneBuildingParts([a, b], [c], 13, 3), ['b']);
+    assert.deepEqual(pruneBuildingParts([a, b], [c], 20, 1), ['b', 'a']);
+    assert.deepEqual(pruneBuildingParts([a, b], [{ ...b, bytes: 3 }], 8, 2), []);
+    assert.deepEqual(pruneBuildingParts([a, b], [c], 7, 3), ['b', 'a', 'c']);
+});
 
 test('only streamed mesh opts in, with a distinct key and exactly one loader per source', () => {
     assert.equal(key, 'buildings:buildings-mesh&fill=overture&format=indexed-v1');

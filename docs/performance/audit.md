@@ -118,6 +118,36 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Predicting turns and reusing building parts
+
+The [packed comparison](../../performance/station3d/predictive-cache-2026-12-20.summary.json)
+separates the first view from a second visit to the same street. The
+worker reuses verified indexed packets and their local projections. It
+still reads each manifest. Inline survey geometry, terrain, roads, scene
+assembly and GPU work remain on the path to the first useful view.
+Reduced transfer is the most consistent benefit observed so far.
+
+The detailed layer estimates motion every 400 ms. It looks three to eight
+seconds ahead, subject to distance and memory limits. It uses loaded traffic
+segments to find crossing streets and samples the selected rail branch on
+a driven route. A crossing at another elevation can suggest an unnecessary
+tile. These suggestions only affect building delivery and build order.
+The observer, support and close visible street retain priority. A trail
+of at most eight previously visited centre tiles can extend retention
+for up to 45 seconds. Memory pressure disables this extension and the
+extra predictions. No trail entry can initiate a fetch.
+
+The repeat visits avoided requests for geometry already on disk. A slower
+cold traversal and differences in completed detail make an overall frame
+rate or startup improvement uncertain. The dense rainy street remained
+expensive. Entering it took seconds, loading all detailed tiles took
+minutes and the fully populated view was slow to render. Treat those
+as separate problems when measuring the next change. The settled night
+comparison matched the ground samples and the facade crop. The local
+worker test also exercised a moved origin, corrupt bytes and stale records.
+The remaining cross-mode
+checks are in [the backlog](next-steps.md#5-arrive-before-the-camera).
+
 ### Progressive building coverage and initial support
 
 The [packed walk comparisons and delayed responses](../../performance/station3d/progressive-street-2026-12-20.summary.json)

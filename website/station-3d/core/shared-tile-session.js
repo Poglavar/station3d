@@ -229,6 +229,7 @@ class SharedTileSource {
         // layer uses. keepRing (eviction radius) defaults to one ring beyond the
         // fetch ring, matching the original module-level KEEP_RING = CAB_RING + 1.
         this.tileM = tileM;
+        this.fetchRing = ring;
         this.ringOffsets = getTileRingOffsets(ring);
         this.keepRing = keepRing != null ? keepRing : ring + 1;
         // 15 s comfortably covers a look-round and a look-back; 64 tiles caps
@@ -284,6 +285,8 @@ class SharedTileSource {
         this.lastPinnedSignature = null;
         // tileKey -> ms when it left the corridor (grace before eviction)
         this.aheadLeftAtMs = new Map();
+        this.recentSupport = new Map();
+        this.deliveryMs = null;
         this.lastAheadSignature = null;
         this.lastAheadCenterTx = null;
         this.lastAheadCenterTz = null;
@@ -627,6 +630,11 @@ class SharedTileSource {
                 entry.status = 'retrying';
                 continue;
             }
+            if (entry.status !== 'loaded' && entry.startedAtMs != null) {
+                const ms = Math.min(15000, Math.max(0, evictNowMs() - entry.startedAtMs));
+                this.deliveryMs = this.deliveryMs == null ? ms : this.deliveryMs * 0.8 + ms * 0.2;
+                entry.startedAtMs = null;
+            }
             entry.status = 'loaded';
             if (this.failed.delete(key)) {
                 this.recomputeNextRetry();
@@ -793,6 +801,13 @@ class SharedTileSource {
         if (this.aborted) return;
         if (!this.fetchController || this.fetchController.signal.aborted) return;
         this.travelFocus = view?.travelFocus ?? null;
+        // Only a small trail of previously visited centres can extend the
+        // normal ring. Never start, retain or retry work on its behalf.
+        if (this.trailMs && !(view?.trailMs > 0) && this.recentSupport.size) {
+            this.recentSupport.clear();
+            this.nextEvictionAtMs = 0;
+        }
+        this.trailMs = view?.trailMs;
         const previousSupportX = this.supportX;
         const previousSupportZ = this.supportZ;
         const hadSupportFocus = this.hasSupportFocus;
@@ -825,6 +840,12 @@ class SharedTileSource {
         if (!moved && !this.retriesDue()) {
             if (priorityChanged || prefetch) this.pumpFetchQueue();
             return;
+        }
+        if (moved && this.trailMs > 0 && Number.isFinite(this.lastTx) && Number.isFinite(this.lastTz)) {
+            const key = this.lastTx + '_' + this.lastTz;
+            this.recentSupport.delete(key);
+            this.recentSupport.set(key, evictNowMs() + this.trailMs);
+            if (this.recentSupport.size > 8) this.recentSupport.delete(this.recentSupport.keys().next().value);
         }
         this.lastTx = cx;
         this.lastTz = cz;
@@ -912,7 +933,18 @@ class SharedTileSource {
         const safeStepM = Math.max(25, Number(stepM) || 100);
         const safeDistanceM = Math.max(0, Number(distanceM) || 0);
         const safeHalfWidthM = Math.max(0, Number(halfWidthM) || 0);
-        const signature = `${cx}:${cz}:${headingBucket}:${safeDistanceM}:${safeHalfWidthM}:${safeStepM}`;
+        const hints = anticipateTurns && this.travelFocus?.approach;
+        const extra = [];
+        if (hints) for (const p of hints) {
+            const tx = tileIndex(p.x, this.tileM), tz = tileIndex(p.z, this.tileM);
+            // Inside the current ring only priority changes. Do not resample
+            // the entire view corridor when a near prediction crosses a tile.
+            if (Math.max(Math.abs(tx - cx), Math.abs(tz - cz)) <= this.fetchRing) continue;
+            const key = tx + '_' + tz;
+            if (!extra.includes(key)) extra.push(key);
+        }
+        const signature = `${cx}:${cz}:${headingBucket}:${safeDistanceM}:${safeHalfWidthM}:${safeStepM}`
+            + (extra.length ? ':' + extra.join(',') : '');
         const request = {
             localX,
             localZ,
@@ -923,6 +955,7 @@ class SharedTileSource {
             safeHalfWidthM,
             safeStepM,
             anticipateTurns,
+            extra,
             signature,
         };
         const centerTileChanged = cx !== this.lastAheadCenterTx
@@ -985,7 +1018,7 @@ class SharedTileSource {
         const forwardZ = -Math.cos(h);
         const rightX = Math.cos(h);
         const rightZ = Math.sin(h);
-        const nextAheadTileKeys = new Set();
+        const nextAheadTileKeys = new Set(request.extra);
         const lateralOffsets = safeHalfWidthM > 0
             ? [-safeHalfWidthM, 0, safeHalfWidthM]
             : [0];
@@ -1120,6 +1153,7 @@ class SharedTileSource {
     startQueuedTile(tileKey, entry) {
         if (this.aborted || this.tiles.get(tileKey) !== entry || entry.status !== 'queued') return;
         entry.status = 'fetching';
+        entry.startedAtMs = evictNowMs();
         if (startupTrace.enabled) startupTrace.tileEvent('request-start', this.label, tileKey);
         this.activeRequestCount += 1;
         this.pendingTileCount += 1;
@@ -1241,6 +1275,12 @@ class SharedTileSource {
             // delivery results are detached so their eventual result is
             // discarded instead of consuming build/publication time.
             if (entry && entry.status !== 'loaded') return true;
+            const until = this.recentSupport.get(tileKey);
+            if (until > graceNowMs + expiryLeadMs) {
+                this.nextEvictionAtMs = Math.min(this.nextEvictionAtMs, until);
+                return false;
+            }
+            this.recentSupport.delete(tileKey);
             const leftAtMs = this.aheadLeftAtMs.get(tileKey);
             if (withinAheadGrace(leftAtMs, graceNowMs + expiryLeadMs, {
                 graceMs: this.aheadGraceMs,
@@ -1474,6 +1514,7 @@ class SharedTileSource {
         this.pinnedTileKeys.clear();
         this.lastPinnedSignature = null;
         this.aheadLeftAtMs.clear();
+        this.recentSupport.clear();
         this.lastAheadSignature = null;
         this.lastAheadCenterTx = null;
         this.lastAheadCenterTz = null;

@@ -192,6 +192,15 @@ lost details, prolonged duplicate pages or repeated repacking during play.
 
 ### 5. Arrive before the camera
 
+The current predictor samples recent motion, the loaded traffic map and
+the driver's selected rail branch. The [repeat visit comparison](audit.md#predicting-turns-and-reusing-building-parts)
+covers walks. Repeat on a drive with two consecutive junctions, a reversing
+tram through a switch and a flight with a landing. Compare committed
+predictions with actual camera positions, useful hits, wasted bytes and
+retained geometry under pressure. Repeat with a different starting origin,
+blocked storage and a full cache. Keep support, selection and visual checks
+on both visits. Separate geometry bytes saved from time to enter the world.
+
 **Next landing experiment (M).** Check the first useful view after a
 second turn. The [edge tile](audit.md#finishing-a-tile-at-the-edge-of-the-view)
 can hold a slot for seconds while every building it owns lies just outside

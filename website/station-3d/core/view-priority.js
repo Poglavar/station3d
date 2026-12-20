@@ -207,6 +207,22 @@ export function classifyViewPriority(bounds, {
         const remaining = Math.sqrt(distanceSqToBounds(bounds, travelFocus.x, travelFocus.z));
         approachScore = Math.min(100, Math.max(0, distance - remaining)) * 500_000;
     }
+    // Anticipated streets may pass distant visible work, but never the
+    // observer or the street currently in view. Keep the true visibility
+    // tier for culling, fairness and diagnostics.
+    if (travelFocus?.approach?.length && tier !== 'support') {
+        if (tier === 'visible' && distance <= 100) {
+            approachScore = Math.max(approachScore, TIER_STRIDE * 0.35);
+        } else {
+            for (const point of travelFocus.approach) {
+                const d = distanceSqToBounds(bounds, point.x, point.z);
+                if (d > 40 * 40) continue;
+                approachScore = Math.max(approachScore,
+                    (VIEW_PRIORITY_TIERS.visible - tierRank + 0.1) * TIER_STRIDE
+                    + DISTANCE_WEIGHT / (1 + Math.sqrt(d)));
+            }
+        }
+    }
     const score = tierRank * TIER_STRIDE
         + distanceScore
         + centerScore

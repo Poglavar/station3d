@@ -1925,29 +1925,42 @@ function withPlannerChordHeading(cabState, pose) {
 
 function railSurfaceStreamingFocus(cabState, local, pose) {
     if (!cabState?.driver?.enabled || !cabState.driverGraph) return null;
+    function sampleRouteLocal(offsetM) {
+        const sampledState = sampleDriverStateAtOffset(
+            cabState.driver,
+            cabState.driverGraph,
+            offsetM,
+            cabState.switchRules,
+        );
+        if (!sampledState) return null;
+        const sampledPose = computeDriverPose(sampledState, cabState.driverGraph, {
+            switchRules: cabState.switchRules,
+        });
+        const sampledLocal = geoToLocal(
+            sampledPose.lon,
+            sampledPose.lat,
+            cabState.anchorLon,
+            cabState.anchorLat,
+        );
+        return { ...sampledLocal, headingDeg: sampledPose.headingDeg };
+    }
+    const speed = cabState.driver.speed;
+    const now = performance.now();
+    const previous = cabState.buildingRoute;
+    if (Math.abs(speed) < 0.7) cabState.buildingRoute = null;
+    else if (!previous || now - previous.at >= 400 || previous.direction !== Math.sign(speed)) {
+        const points = [];
+        for (const seconds of [3, 5, 8]) {
+            const metres = Math.min(450, Math.abs(speed) * seconds);
+            const point = sampleRouteLocal(Math.sign(speed) * metres);
+            if (point) points.push({ ...point, metres });
+            if (metres === 450) break;
+        }
+        cabState.buildingRoute = { at: now, direction: Math.sign(speed), points };
+    }
+    pose.buildingRoute = cabState.buildingRoute?.points;
     return routedVehicleSurfaceStreamingFocus({
-        local,
-        speedMps: cabState.driver.speed,
-        headingDeg: pose?.headingDeg,
-        sampleRouteLocal(offsetM) {
-            const sampledState = sampleDriverStateAtOffset(
-                cabState.driver,
-                cabState.driverGraph,
-                offsetM,
-                cabState.switchRules,
-            );
-            if (!sampledState) return null;
-            const sampledPose = computeDriverPose(sampledState, cabState.driverGraph, {
-                switchRules: cabState.switchRules,
-            });
-            const sampledLocal = geoToLocal(
-                sampledPose.lon,
-                sampledPose.lat,
-                cabState.anchorLon,
-                cabState.anchorLat,
-            );
-            return { ...sampledLocal, headingDeg: sampledPose.headingDeg };
-        },
+        local, speedMps: speed, headingDeg: pose?.headingDeg, sampleRouteLocal,
     });
 }
 

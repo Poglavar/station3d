@@ -188,6 +188,15 @@ for Web Crypto and allow module workers.
   in order form one polygon with one closed outer ring. Repeat the first
   point implicitly. Preserve winding and triangle order.
 
+The worker can reuse previously decoded parts between visits. A current
+manifest supplies the digest and byte length for each lookup. Always publish
+a new digest when a packet changes and keep manifest freshness independent
+of immutable packet caching. The worker verifies the packet before reuse,
+and checks the stored projection against the packet ID and local origin.
+A changed origin or a damaged projection causes a fresh projection. An
+obsolete or corrupt packet is a cache miss. The client requests only the
+missing IDs, in manifest order, and restores the original feature order.
+
 The repository includes a Node reference encoder and batch reader in
 `tools/lib/indexed-building-provider.mjs`. Call `indexBuildingTile(collection,
 putPart)` during baking, store the bytes supplied to `putPart(id, packet)`

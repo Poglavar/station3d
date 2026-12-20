@@ -69,6 +69,15 @@ Keep ordinary tiles available at the same endpoint without the format query.
 A failed indexed read switches that source to ordinary tiles for the rest
 of the session. A new session tries the configured format again.
 
+For indexed worlds the building worker uses the host origin's IndexedDB
+database `station3d-building-parts` when available. It retains up to 4,096
+parts and 128 MiB of binary data across sessions, plus browser storage
+overhead. Least recently used parts leave first. Clearing site data removes
+the cache. If storage is unavailable or slow, the worker can still load
+geometry from the network. A fresh manifest is required on every new visit.
+Only indexed geometry is reusable. Materials, metadata and inline geometry
+still come from the provider.
+
 Configuration must happen before the first `open*()` call. For provider fields,
 endpoint families and data-licence responsibilities, read
 [Provider contract](provider-contract.md).

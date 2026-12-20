@@ -21,6 +21,8 @@ import { statedBuildingSteps } from '../core/stated-building.js';
 import { applyPaneLighting, filterSpecularHighlights, glassProfile, updateRoomLevels } from '../core/window-occupancy.js';
 import { applyMeshDepthLift } from '../core/mesh-depth.js';
 import { indexedMesh } from '../core/indexed-building-mesh.js';
+import { createBuildingTravel } from '../core/building-travel.js';
+import { navigationMapContext } from '../core/navigation-map-context.js';
 import { appendArrayValues } from '../core/array-append.js';
 import { createProposalTerrainBacklog } from '../core/proposal-terrain.js';
 import { createMutableBoundsGrid } from '../core/bounds-grid.js';
@@ -524,6 +526,7 @@ let currentBuildLocalZ = 0;
 let currentBuildViewHeadingDeg = Number.NaN;
 let currentBuildViewFovDeg = 90;
 let currentBuildTravelFocus = null;
+let predictBuildings = null;
 let buildViewRevision = 0;
 let staticBuildToken = 0;
 let staticBuildJob = null;
@@ -10684,6 +10687,17 @@ export const buildingsLayer = {
         // world from a point that could sit on either side of it: anchor on the
         // station and every tile the walker actually stood in came back empty, with
         // nothing pending and no error. A tile knows its own coverage.
+        predictBuildings = createBuildingTravel({
+            roads: navigationMapContext.roadSegments, tileM: DETAILED_BUILDING_TILE_M,
+            memory() {
+                const heap = performance.memory;
+                return {
+                    bytes: buildingGeometryMemory.snapshot().estimatedBytes,
+                    deviceGB: globalThis.navigator?.deviceMemory,
+                    heapRatio: heap?.usedJSHeapSize / heap?.jsHeapSizeLimit,
+                };
+            },
+        });
         attachBuildingsTileSource(buildingTileSourceForLocation(location), sharedTileSession);
     },
     onFrame(pose, local) {
@@ -10721,7 +10735,10 @@ export const buildingsLayer = {
         const viewFovDeg = Number.isFinite(Number(pose?.viewFovDeg))
             ? Number(pose.viewFovDeg)
             : 90;
-        const travelFocus = pose?.airborneFocus ?? pose?.surfaceStreamingFocus ?? null;
+        const focus = pose?.airborneFocus ?? pose?.surfaceStreamingFocus ?? null;
+        const prediction = tileSource && !isWorldBuilding() && !pose?.surfaceStreamingPreload
+            ? predictBuildings?.(local, performance.now(), tileSource.deliveryMs, focus, pose?.buildingRoute) : null;
+        const travelFocus = prediction?.points.length ? { ...focus, approach: prediction.points } : focus;
         setBuildFocus(local && local.x, local && local.z, viewHeadingDeg, viewFovDeg, travelFocus);
         recordLayerFrameMs('buildings:focus', performance.now() - phaseStartedMs);
         phaseStartedMs = performance.now();
@@ -10755,6 +10772,7 @@ export const buildingsLayer = {
                 headingDeg: viewHeadingDeg,
                 fovDeg: viewFovDeg,
                 travelFocus,
+                trailMs: prediction?.trailMs,
             });
             recordLayerFrameMs('buildings:tileAround', performance.now() - phaseStartedMs);
             // Build the initial view corridor behind the same loading curtain
@@ -10814,6 +10832,7 @@ export const buildingsLayer = {
         tileSubscription = null;
         terrainBuildingRebuildQueue = [];
         tileSource = null;
+        predictBuildings = null;
         buildingDeliveryPressure = false;
         finishedBuildingFeatures = 0;
         if (streetFacingFetchController) {

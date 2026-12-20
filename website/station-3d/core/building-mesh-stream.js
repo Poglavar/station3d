@@ -26,13 +26,13 @@ function createDecoder(anchorLat, anchorLon) {
         return new Promise((resolve, reject) => {
             jobs.set(job, { resolve, reject });
             signal.addEventListener('abort', onAbort, { once: true });
-            worker.postMessage({ job, buffer, refs, anchorLat, anchorLon }, [buffer]);
+            worker.postMessage({ job, buffer, refs, anchorLat, anchorLon }, buffer ? [buffer] : []);
         }).finally(() => {
             jobs.delete(job);
             signal.removeEventListener('abort', onAbort);
         });
     }
-    return { decode, stop };
+    return { decode, stop, lookup: (refs, signal) => decode(null, refs, signal) };
 }
 
 // Content-Length may be compressed. Enforce the manifest's expanded byte
@@ -71,15 +71,15 @@ export function createBuildingMeshLoader({
     decoder ??= createDecoder(anchorLat, anchorLon);
     const endpoint = getApiBase() + '/buildings-mesh/parts?ids=';
     const cache = new Map(), pending = new Map();
-    let bytes = 0, closed = false;
+    let bytes = 0, closed = false, lookup = decoder.lookup;
 
     function remember(id, part) {
         cache.set(id, part);
-        bytes += part.vertices.buffer.byteLength + part.local.byteLength;
+        bytes += part.vertices.buffer.byteLength + part.local.buffer.byteLength;
         while (bytes > maxBytes || cache.size > 4096) {
             const oldest = cache.keys().next().value;
             const evicted = cache.get(oldest);
-            bytes -= evicted.vertices.buffer.byteLength + evicted.local.byteLength;
+            bytes -= evicted.vertices.buffer.byteLength + evicted.local.buffer.byteLength;
             cache.delete(oldest);
         }
     }
@@ -90,12 +90,32 @@ export function createBuildingMeshLoader({
         if (sourceSignal) signals.push(sourceSignal);
         const signal = AbortSignal.any(signals);
         signal.throwIfAborted();
-        const ids = refs.map(ref => ref.id).join(',');
-        const response = await fetchParts(endpoint + ids, { signal });
-        if (!response.ok) throw new Error('Building parts HTTP ' + response.status);
-        const buffer = await readPacketBytes(response, refs.reduce((n, ref) => n + ref.bytes, 0));
+        let parts = [];
+        if (lookup) {
+            // Storage is optional. Do not spend a normal transfer deadline
+            // waiting on a blocked database, or retry a stalled store on
+            // every batch. Keep partial hits in their original positions.
+            const deadline = AbortSignal.timeout(180);
+            const readSignal = AbortSignal.any([signal, deadline]);
+            try {
+                parts = await lookup(refs, readSignal);
+            } catch {
+                signal.throwIfAborted();
+                lookup = null;
+            }
+        }
         signal.throwIfAborted();
-        const parts = await decoder.decode(buffer, refs, signal);
+        const missing = refs.filter((ref, i) => !parts[i]);
+        if (missing.length) {
+            const ids = missing.map(ref => ref.id).join(',');
+            const response = await fetchParts(endpoint + ids, { signal });
+            if (!response.ok) throw new Error('Building parts HTTP ' + response.status);
+            const buffer = await readPacketBytes(response, missing.reduce((n, ref) => n + ref.bytes, 0));
+            signal.throwIfAborted();
+            const decoded = await decoder.decode(buffer, missing, signal);
+            let next = 0;
+            for (let i = 0; i < refs.length; i++) parts[i] ??= decoded[next++];
+        }
         signal.throwIfAborted();
         for (const [i, ref] of refs.entries()) remember(ref.id, parts[i]);
         return parts;

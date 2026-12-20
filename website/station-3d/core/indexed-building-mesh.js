@@ -27,7 +27,7 @@ export function* meshBatches(refs) {
     if (batch.length) yield batch;
 }
 
-function readMesh(buffer, anchorLat, anchorLon) {
+function readMesh(buffer, anchorLat, anchorLon, projection) {
     const header = new DataView(buffer);
     const count = header.getUint32(4, true);
     const corners = header.getUint32(8, true);
@@ -40,6 +40,13 @@ function readMesh(buffer, anchorLat, anchorLon) {
     }
     const vertices = new Float64Array(buffer, HEADER, count * 3);
     const indices = new Indices(buffer, start, corners);
+    // The persistent worker verified this exact source and its previously
+    // decoded projection. Retain the immutable triangle order at every origin.
+    if (projection?.length === vertices.length + 10) {
+        const [west, south, east, north] = projection.subarray(6, 10);
+        return { vertices, indices, local: projection.subarray(10), anchorLat, anchorLon,
+            bounds: [[west, south], [east, north]] };
+    }
     const local = new Float64Array(vertices.length);
     const scaleLat = DEG_TO_RAD * EARTH_RADIUS_M;
     const scaleLon = scaleLat * Math.cos(anchorLat * DEG_TO_RAD);
@@ -65,7 +72,7 @@ function readMesh(buffer, anchorLat, anchorLon) {
 
 // A faulty response never publishes a partial batch. Slice so a small
 // surviving model cannot pin the rest of a multi-megabyte response.
-export async function decodeMeshBatch(buffer, refs, anchorLat, anchorLon) {
+export async function decodeMeshBatch(buffer, refs, anchorLat, anchorLon, projection = null) {
     if (buffer.byteLength !== refs.reduce((n, ref) => n + ref.bytes, 0)) {
         throw new Error('Invalid building batch length');
     }
@@ -77,7 +84,7 @@ export async function decodeMeshBatch(buffer, refs, anchorLat, anchorLon) {
         if (hash.some((byte, i) => byte !== parseInt(id.slice(i * 2, i * 2 + 2), 16))) {
             throw new Error('Building part digest mismatch');
         }
-        return readMesh(packet, anchorLat, anchorLon);
+        return readMesh(packet, anchorLat, anchorLon, refs.length === 1 ? projection : null);
     }));
 }
 
