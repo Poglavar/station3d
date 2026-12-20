@@ -33,6 +33,15 @@ function casterSignature(object) {
     return hash;
 }
 
+function stillCasting(object, scene) {
+    if (!object?.castShadow) return false;
+    for (let node = object; node; node = node.parent) {
+        if (node.visible === false) return false;
+        if (node === scene) return true;
+    }
+    return false;
+}
+
 function lightSignature(light) {
     const camera = light.shadow.camera;
     let hash = matrixHash(light.matrixWorld.elements, 7);
@@ -53,18 +62,41 @@ export function createCachedShadowMap({ renderer, scene, light } = {}) {
     let lastSignature = null, lastMap = null, disposed = false, enabled = true;
     const stats = { renderedFrames: 0, skippedFrames: 0 };
     const signatures = [];
+    let movingCaster = null, lastCasterHash = 0;
 
     shadowMap.render = function cachedShadowRender(lights, targetScene, camera) {
         const map = light.shadow.map;
         if (!enabled || disposed || targetScene !== scene || lights.length !== 1 || lights[0] !== light
             || !(shadowMap.autoUpdate || shadowMap.needsUpdate) || !map) {
             lastSignature = null;
+            movingCaster = null;
             return originalRender.call(this, lights, targetScene, camera);
         }
-        signatures.length = 0;
+        // A caster that changed on the last pass can prove the map is
+        // dirty by itself. It can never prove the map is reusable. After
+        // skipping a scan, redraw once with a complete signature when
+        // motion stops, since other casters may also have changed.
+        if (stillCasting(movingCaster, scene)) {
+            const hash = casterSignature(movingCaster);
+            if (hash !== lastCasterHash) {
+                lastCasterHash = hash;
+                lastSignature = null;
+                stats.renderedFrames += 1;
+                return originalRender.call(this, lights, targetScene, camera);
+            }
+        }
+        movingCaster = null;
+        let count = 0;
         scene.traverseVisible(object => {
-            if (object.castShadow && (object.isMesh || object.isLine || object.isPoints)) signatures.push(casterSignature(object));
+            if (!object.castShadow || !(object.isMesh || object.isLine || object.isPoints)) return;
+            const hash = casterSignature(object);
+            if (!movingCaster && lastSignature !== null && signatures[count] !== hash) {
+                movingCaster = object;
+                lastCasterHash = hash;
+            }
+            signatures[count++] = hash;
         });
+        signatures.length = count;
         const signature = combineShadowSignatures(signatures, lightSignature(light), shadowMap.type);
         if (signature === lastSignature && map === lastMap && !shadowMap.needsUpdate && !light.shadow.needsUpdate) {
             stats.skippedFrames += 1;
@@ -80,10 +112,11 @@ export function createCachedShadowMap({ renderer, scene, light } = {}) {
     return Object.freeze({
         snapshot: () => ({ enabled, ...stats }),
         // Diagnostic A/B switch: off renders the map every frame, as three does.
-        setEnabled(value) { enabled = value !== false; lastSignature = null; },
+        setEnabled(value) { enabled = value !== false; lastSignature = null; movingCaster = null; },
         dispose() {
             if (disposed) return;
             disposed = true;
+            movingCaster = null;
             if (shadowMap.render.name === 'cachedShadowRender') shadowMap.render = originalRender;
         },
     });

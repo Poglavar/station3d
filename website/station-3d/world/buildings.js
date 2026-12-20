@@ -882,7 +882,17 @@ function ensurePassageDiscardMaterial(mat) {
             )
             .replace(
                 '#include <worldpos_vertex>',
-                '#include <worldpos_vertex>\nvPassageWorldPosition = worldPosition.xyz;'
+                // Unlit passage surfaces need this even with shadows off.
+                // Three omits worldPosition when no built-in feature uses it.
+                `#include <worldpos_vertex>
+vec4 passagePosition = vec4(transformed, 1.0);
+#ifdef USE_BATCHING
+    passagePosition = batchingMatrix * passagePosition;
+#endif
+#ifdef USE_INSTANCING
+    passagePosition = instanceMatrix * passagePosition;
+#endif
+vPassageWorldPosition = (modelMatrix * passagePosition).xyz;`
             );
         shader.fragmentShader = shader.fragmentShader
             .replace(
@@ -934,7 +944,7 @@ bool insideAnyPassageVolume(vec3 worldPos) {
     };
     mat.customProgramCacheKey = () => {
         const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-        return `${base}|passages-v3-${MAX_PASSAGE_VOLUMES}`;
+        return `${base}|passages-v4-${MAX_PASSAGE_VOLUMES}`;
     };
     passageMaterials.add(mat);
     mat.needsUpdate = true;

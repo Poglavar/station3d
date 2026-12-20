@@ -6,6 +6,29 @@ import { Box3, Frustum, Matrix4 } from 'three';
 const clip = new Matrix4();
 const localClip = new Matrix4();
 const frustum = new Frustum();
+const projection = new Matrix4();
+const view = new Matrix4();
+const model = new Matrix4();
+let clipSystem, reversed, valid = false;
+
+// Many batches are siblings with identical world transforms. Compare values,
+// not object identities or frame numbers. The same camera can move in place,
+// the shadow pass can switch cameras, and rebasing can change the model.
+function prepareFrustum(mesh, camera) {
+    if (valid && clipSystem === camera.coordinateSystem && reversed === camera.reversedDepth
+        && projection.equals(camera.projectionMatrix) && view.equals(camera.matrixWorldInverse)
+        && model.equals(mesh.matrixWorld)) return;
+    projection.copy(camera.projectionMatrix);
+    view.copy(camera.matrixWorldInverse);
+    model.copy(mesh.matrixWorld);
+    clipSystem = camera.coordinateSystem;
+    reversed = camera.reversedDepth;
+    clip.multiplyMatrices(projection, view);
+    localClip.multiplyMatrices(clip, model);
+    frustum.setFromProjectionMatrix(localClip, clipSystem, reversed);
+    valid = true;
+}
+
 const box = new Box3();
 const MAX_END_CHECKS = 64;
 
@@ -19,9 +42,7 @@ function outside(bounds) {
 
 function narrow(mesh, camera) {
     const { geometry, userData: { ownerRanges: ranges } } = mesh;
-    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    localClip.multiplyMatrices(clip, mesh.matrixWorld);
-    frustum.setFromProjectionMatrix(localClip, camera.coordinateSystem, camera.reversedDepth);
+    prepareFrustum(mesh, camera);
 
     let first = 0, last = ranges.length - 1;
     let checks = MAX_END_CHECKS;

@@ -175,6 +175,18 @@ aggregates. The comparison measures these together. Isolate their costs next.
 
 ### 4. Control resident facade cost
 
+Use the [local light comparison](audit.md#local-lights-on-dense-streets)
+to separate fragment work from CPU submission. Repeat with no lamps,
+several distant groups and an unlimited light. Measure walking against
+33.3 ms and 16.7 ms budgets, including the fraction of frames that meet
+each one. Check which batches can share opaque draws without reordering
+ground ownership or losing per-building selection. Count material and
+program changes as well as triangles. Profile pedestrian road queries
+and ground support during the worst walking frames. Repeat the CPU profile
+while turning into a lit entrance, on older integrated graphics and with
+an empty shader cache. Attribute program link waits separately from the
+time spent submitting already compiled materials.
+
 Repeat the [populated street check](audit.md#drawing-the-populated-street)
 with cold shader caches and time the first presented frame alongside
 curtain removal. Measure program checks, terrain delivery and GPU work

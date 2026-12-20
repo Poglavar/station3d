@@ -69,3 +69,27 @@ test('empty view can skip all complete owners, but a large batch stops after bou
     assert.equal(large.geometry.drawRange.count, 37 * 3);
     large.onAfterRender();
 });
+
+test('sibling draws share one frustum until any projection, view or model value changes', t => {
+    const spy = t.mock.method(THREE.Frustum.prototype, 'setFromProjectionMatrix');
+    const camera = new THREE.PerspectiveCamera(57, 1, 0.1, 123);
+    const a = batch([-100, 0, 100]), b = batch([-100, 0, 100]);
+    function draw(mesh, start, count) {
+        mesh.onBeforeRender(null, null, camera);
+        assert.deepEqual(mesh.geometry.drawRange, { start, count });
+        mesh.onAfterRender();
+    }
+    draw(a, 3, 3);
+    draw(b, 3, 3);
+    assert.equal(spy.mock.callCount(), 1);
+    camera.position.x = 100;
+    camera.updateMatrixWorld();
+    draw(b, 6, 3);
+    b.position.x = 100;
+    b.updateMatrixWorld();
+    draw(b, 3, 3);
+    camera.far = 5;
+    camera.updateProjectionMatrix();
+    draw(b, 0, 0);
+    assert.equal(spy.mock.callCount(), 4);
+});

@@ -332,6 +332,7 @@
     "__tests__/loading-render-policy.test.mjs",
     "__tests__/loading-telemetry-wiring.test.mjs",
     "__tests__/loading-ui-responsive.test.mjs",
+    "__tests__/local-light-bounds.test.mjs",
     "__tests__/location-terrain-source.test.mjs",
     "__tests__/lod1-geometry.test.mjs",
     "__tests__/lod1-prism.test.mjs",

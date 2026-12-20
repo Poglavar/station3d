@@ -118,6 +118,45 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Local lights on dense streets
+
+The [point light comparison](../../performance/station3d/local-light-bounds-2026-12-20.summary.json)
+found that even a small group of short-range lamps behind the eye could
+dominate GPU time. The building pass shades many overlapping fragments.
+Three evaluates every point light for each of those fragments, including
+the material response to zero light. Reducing the drawing buffer alone
+left the costs of submitting geometry and evaluating the simulation.
+
+Standard and physical materials now bound groups of point lights in view
+space using the same positions and cutoffs as Three. A fragment outside
+the padded box can skip the whole group. Inside the box, or when any
+range is unlimited, all the old point light calculations still run.
+Spotlights still evaluate cookies and shadows but skip material response
+where Three reports no light. Camera motion changes uniforms without
+changing the number of lights or selecting a new shader variant.
+
+The diagnostic pass with shadows disabled exposed a separate vertex
+error. Unlit opening materials now supply their world position even when
+the built-in shader omits it. The comparison covers working lamps, a
+dark view, an unlimited cutoff and a shadow toggle. Pixel differences
+were within a single channel step in these views.
+
+CPU profiles also showed repeated frustum construction and shadow cache
+scans. Static building draws reuse the last frustum only when all three
+matrices, coordinate system and depth convention still match. When a
+previously moving caster changes again, the renderer can redraw shadows
+without checking every other object. Only a full scan can authorize
+reuse. Reestablishing that baseline can cost an extra redraw after motion
+stops.
+
+On this laptop the packed high-quality walk without the diagnostic panel
+averaged just over 30 FPS. Many frames still missed that budget. Other
+sites can differ. A sparse scene with no point lights has no group to
+skip. An unlimited light or a group spread across the city defeats this
+bound. One opening stalled after the readiness milestone. On the first
+lower-profile visit the browser spent most of one long startup task
+waiting in WebGL program checks.
+
 ### Drawing the populated street
 
 The [rendering comparison](../../performance/station3d/render-visibility-2026-12-20.summary.json)
