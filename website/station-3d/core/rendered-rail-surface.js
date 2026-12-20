@@ -234,6 +234,41 @@ function segmentSurfaceRegions(segment, surfaceOffsetM, coverageState) {
     return regions;
 }
 
+// A fan needs at least three eligible endpoints. Collect their original
+// segment ordinals once per solved window, before filtering roofs or invalid
+// widths. A chord can touch two selected junctions, or even be a loop.
+// Include it just once and keep source order for fan centres and sums.
+export function* indexRailJunctionSegmentsSteps(segments, {
+    isCurrent = () => true, now = () => performance.now(),
+} = {}) {
+    const byKey = new Map();
+    function add(key, index) {
+        if (key == null) return;
+        const prior = byKey.get(key);
+        if (prior) prior.push(index);
+        else byKey.set(key, [index]);
+    }
+    let started = now();
+    for (let i = 0; i < segments.length; i++) {
+        if (!(i & 31) && now() - started >= .5) {
+            yield { phase: 'rail-junction-index' };
+            if (!isCurrent()) return null;
+            started = now();
+        }
+        add(segments[i]?.startKey, i);
+        add(segments[i]?.endKey, i);
+    }
+    if (!isCurrent()) return null;
+    return function junctionSegmentsFor(nodeKeys) {
+        const selected = new Set();
+        for (const key of nodeKeys) {
+            const indices = byKey.get(key);
+            if (indices?.length >= 3) for (const index of indices) selected.add(index);
+        }
+        return [...selected].sort((a, b) => a - b).map(index => segments[index]);
+    };
+}
+
 function junctionSurfaceRegions(
     segments,
     surfaceOffsetM,
@@ -246,6 +281,7 @@ function junctionSurfaceRegions(
         if (renderedRailSegmentKeepsTerrainRoof(segment)) continue;
         for (const endpoint of ['start', 'end']) {
             const key = segment?.[`${endpoint}Key`];
+            if (selectedNodes && !selectedNodes.has(key)) continue;
             const halfWidthM = finite(segment?.[`${endpoint}TrackbedHalfWidthM`]);
             const x = finite(endpoint === 'start' ? segment?.x1 : segment?.x2);
             const z = finite(endpoint === 'start' ? segment?.z1 : segment?.z2);
@@ -266,7 +302,6 @@ function junctionSurfaceRegions(
     }
     const regions = [];
     for (const [nodeKey, incidents] of incidentsByNode) {
-        if (selectedNodes && !selectedNodes.has(nodeKey)) continue;
         if (incidents.length <= 2) continue;
         const center = incidents[0];
         const radius = Math.max(...incidents.map(incident => incident.halfWidthM));

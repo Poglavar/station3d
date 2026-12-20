@@ -595,6 +595,7 @@ import {
     activateRenderedRailTerrainCutoutRegions,
     activateViaductTerrainCutoutRegions,
     buildRenderedRailSurfaceRegions,
+    indexRailJunctionSegmentsSteps,
     buildViaductTerrainCutoutRegionsSteps,
     createRenderedRailSurfaceMaskModelFromRegionsSteps,
     renderedRailSegmentOwnsCivilGround,
@@ -7114,6 +7115,7 @@ function* prepareRailCandidatePublicationSteps(candidate, {
             return Math.hypot(ca.x - candidate.centerX, ca.z - candidate.centerZ)
                 - Math.hypot(cb.x - candidate.centerX, cb.z - candidate.centerZ);
         });
+        let junctionSegmentsFor = null;
         const slice = { now: railStreamNowMs, nextCheck: railStreamNowMs() + .5, isCurrent: current };
         for (const key of keys) {
             if (!current()) return false;
@@ -7127,7 +7129,11 @@ function* prepareRailCandidatePublicationSteps(candidate, {
             if (!compiled) return false;
             const root = compiled.root;
             if (root) preparedRoots.push(root);
-            const regions = root ? renderedRailCellSurfaceRegions(cell, candidate.cellRenderedSegments) : null;
+            if (root && !junctionSegmentsFor) {
+                junctionSegmentsFor = yield* indexRailJunctionSegmentsSteps(candidate.cellRenderedSegments, { isCurrent: current });
+                if (!junctionSegmentsFor) return false;
+            }
+            const regions = root ? renderedRailCellSurfaceRegions(cell, junctionSegmentsFor(cell.junctionIncidents.keys())) : null;
             if (regions) nextRegions.set(key, regions); else nextRegions.delete(key);
             const old = railCellStateSnapshot(key);
             const ticket = surfacePublications.begin({ key: railCellPublicationKey(key), generation,

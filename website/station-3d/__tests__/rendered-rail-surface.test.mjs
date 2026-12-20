@@ -5,6 +5,7 @@ import {
     activateRenderedRailTerrainCutoutRegions,
     activateViaductTerrainCutoutRegions,
     buildRenderedRailSurfaceRegions,
+    indexRailJunctionSegmentsSteps,
     buildViaductTerrainCutoutRegions,
     createRenderedRailSurfaceMaskModel,
     createRenderedRailSurfaceMaskModelFromRegions,
@@ -47,6 +48,40 @@ test('rendered tram cutouts match the two visible strips and preserve an island 
     assert.ok(regions.every(region => !(
         region.bounds.minZ < 0 && region.bounds.maxZ > 0
     )), 'neither strip spans the unrendered centre gap');
+});
+
+test('junction selection preserves neighbouring arms, source order, repeated endpoints and roofs', () => {
+    const source = [
+        segment({ startKey: 'b', endKey: 'b', x1: 10, yStart: 2.4 }),
+        segment({ startKey: 'c', endKey: 'd' }),
+        segment({ structureEnd: 'tunnel' }),
+        segment({ yStart: 2.1, yEnd: 2.3 }),
+        segment({ startKey: 'd', endKey: 'a', properties: { bridge: 'yes' } }),
+        segment({ startKey: 'a', endKey: 'c', startTrackbedHalfWidthM: 0 }),
+        segment({ startKey: 'a', endKey: 'e' }),
+    ];
+    const next = indexRailJunctionSegmentsSteps(source, { now: () => 0 }).next();
+    assert.ok(next.done);
+    const select = next.value;
+    assert.deepEqual(select(['c', 'd', 'e', 'none']), []);
+    assert.deepEqual(select(['a', 'b', 'a']), source.filter((_, i) => i !== 1));
+    for (const keys of [['a'], ['b'], ['a', 'b'], ['b', 'a'], ['a', 'd'], []]) {
+        const build = junctionSegments => buildRenderedRailSurfaceRegions(source.slice(0, 1), {
+            junctionNodeKeys: keys, junctionSegments, coverageState: SURFACE_COVERAGE_STATE.PUBLISHED,
+        });
+        assert.deepEqual(build(select(keys)), build(source));
+    }
+    assert.equal(buildRenderedRailSurfaceRegions([], { junctionSegments: select(['a', 'b']) }).length, 2);
+});
+
+test('junction indexing yields in bounded slices and abandons a stale generation', () => {
+    let time = 0, current = true;
+    const steps = indexRailJunctionSegmentsSteps(Array(400).fill(segment()), {
+        isCurrent: () => current, now: () => (time += .3),
+    });
+    assert.equal(steps.next().value.phase, 'rail-junction-index');
+    current = false;
+    assert.deepEqual(steps.next(), { done: true, value: null });
 });
 
 test('terrain is removed only when it physically intrudes above the rendered bed', () => {
