@@ -1,14 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 import {
     assessWebGlCompatibility,
     createAutoDprGovernor,
     createRenderQualityWindow,
+    initialAutoDpr,
     probeQualityProfile,
     resolveQualityProfile,
     STATION3D_QUALITY_PROFILES,
 } from '../core/quality-profile.js';
+
+test('automatic supersampling starts from CSS size only on measurable large displays', () => {
+    const setup = { width: 1440, height: 842, cap: 1.5, deviceDpr: 2, canMeasure: true };
+    assert.equal(initialAutoDpr(setup), 1);
+    assert.equal(initialAutoDpr({ ...setup, canMeasure: false }), 1.5);
+    assert.equal(initialAutoDpr({ ...setup, width: 800, height: 600 }), 1.5);
+    assert.equal(initialAutoDpr({ ...setup, width: 800, deviceDpr: 1.25 }), 1.25);
+    assert.equal(initialAutoDpr({ ...setup, cap: 1 }), 1);
+    assert.equal(initialAutoDpr({ ...setup, deviceDpr: .8 }), .8);
+});
+
+test('one resize for a resolution change, none for a duplicate notification', () => {
+    const source = readFileSync(new URL('../scene/setup.js', import.meta.url), 'utf8');
+    const size = runInNewContext(source.slice(source.indexOf('function sizeSceneRenderer('),
+        source.indexOf('export function resizeScene()')) + 'sizeSceneRenderer');
+    const canvas = { width: 300, height: 150, style: {} };
+    const calls = [];
+    let ratio = 1;
+    const target = { domElement: canvas, getPixelRatio: () => ratio, setDrawingBufferSize(w, h, r) {
+        calls.push([w, h, r]);
+        ratio = r;
+        canvas.width = Math.floor(w * r);
+        canvas.height = Math.floor(h * r);
+    } };
+    size(target, 1440, 842, 1.5);
+    size(target, 1440, 842, 1.5);
+    size(target, 1440, 842, 1.4);
+    size(target, 1440, 842, 1.4);
+    assert.deepEqual(calls, [[1440, 842, 1.5], [1440, 842, 1.4]]);
+    assert.deepEqual(canvas.style, { width: '1440px', height: '842px' });
+    size(target, 900, 600, 1.4);
+    assert.equal(calls.length, 3);
+    assert.equal(canvas.style.width, '900px');
+});
 
 test('quality sampling pairs completed periods with their work without requiring an overlay', () => {
     const window = createRenderQualityWindow(1000);
@@ -144,6 +181,16 @@ test('auto DPR can recover late supersampled frames even below the GPU-only thre
     for (let i = 0; i < 60; i++) governor.observe(dense);
     assert.equal(governor.snapshot().dpr, 1);
     assert.equal(governor.snapshot().probing, false);
+});
+
+test('auto preserves headroom for motion and still allows a cautious probe under vsync', () => {
+    const governor = createAutoDprGovernor({ initialDpr: 1, minDpr: 1, maxDpr: 1.5, upWindows: 2, probeWindows: 5 });
+    const still = { gpuMs: 8.5, frameAvgMs: 16.65, renderMs: 8, hooksMs: 2, stallMs: 6.65 };
+    for (let i = 0; i < 4; i++) assert.equal(governor.observe(still).changed, false);
+    assert.equal(governor.observe(still).reason, 'probe-up');
+    assert.equal(governor.observe({ ...still, frameAvgMs: 17.5, gpuMs: 9.5 }).reason, 'probe-rejected');
+    for (let i = 0; i < 2; i++) governor.observe({ ...still, frameAvgMs: 14.5 });
+    assert.equal(governor.snapshot().dpr, 1.1);
 });
 
 test('an isolated long frame, saturated CPU or missing GPU timing cannot remove supersampling', () => {

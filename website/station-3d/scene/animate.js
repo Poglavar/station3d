@@ -873,13 +873,13 @@ export function startLoop() {
     lastLoopStartMs = 0;
     pendingFrame = null;
     qualityWindow.reset(performance.now());
+    const prepareShaders = createLoadingShaderPrep(() => sun?.shadow.map);
+    disposePreparedShaders = prepareShaders.dispose;
     maybeInitStats();
     // Mount diagnostics before the first world frame. A slow/throwing startup
     // hook must not leave the PERF window absent precisely while loading is
     // stalled; its initial DOM carries an explicit warming state.
     maybeInitPerfOverlay();
-    const prepareShaders = createLoadingShaderPrep(() => sun?.shadow.map);
-    disposePreparedShaders = prepareShaders.dispose;
     const loop = frameTimestampMs => {
         animationHandle = requestAnimationFrame(loop);
         const tLoop0 = performance.now();

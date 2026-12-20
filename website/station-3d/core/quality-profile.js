@@ -100,6 +100,14 @@ function finite(value) {
     return Number.isFinite(number) ? number : 0;
 }
 
+// On a large HiDPI canvas, start auto at one render pixel per CSS pixel
+// and increase only from measured headroom. Keep the requested resolution
+// where no timer can guide recovery or the full buffer already fits in HD.
+export function initialAutoDpr({ width, height, cap, deviceDpr, canMeasure }) {
+    const dpr = Math.min(cap, deviceDpr);
+    return canMeasure && dpr > 1 && width * height * dpr * dpr > 1920 * 1080 ? 1 : dpr;
+}
+
 // Consume completed frame periods, paired with the work of that same frame.
 // This sampler is independent of the debug overlay and retains no frame list.
 export function createRenderQualityWindow(windowMs = 1000) {
@@ -205,8 +213,8 @@ export function createAutoDprGovernor({
         // present at 48 Hz. Require measured GPU work, repeated late frames
         // and time waiting outside the hooks and submission. This extra
         // signal can remove supersampling only, never go below CSS size.
-        const late = steadyMs > targetFrameMs * 1.025;
-        const supersampled = dpr > 1 && late && gpuMs > targetFrameMs * 0.62
+        const late = steadyMs > targetFrameMs * 1.015;
+        const supersampled = dpr > 1 && late && gpuMs > targetFrameMs * 0.55
             && finite(sample.stallMs) > targetFrameMs * 0.18
             && finite(sample.hooksMs) + finite(sample.renderMs) < targetFrameMs * 0.85;
         const pressure = supersampled || (gpuMs > targetFrameMs * 0.85 && steadyMs > targetFrameMs * 1.05);
@@ -250,7 +258,11 @@ export function createAutoDprGovernor({
         }
         const next = Math.min(maximum, dpr + step);
         const predictedGpuMs = gpuMs * (next / dpr) ** 2;
-        fastGpuWindows = predictedGpuMs < targetFrameMs * 0.7 ? fastGpuWindows + 1 : 0;
+        // A 60 Hz desktop can have just enough time to present the current
+        // buffer. Require room for motion before buying extra samples on the
+        // fast path. The slower, reversible probe still works under vsync.
+        const margin = next <= 1 || steadyMs < targetFrameMs * .92 || predictedGpuMs < targetFrameMs * .45;
+        fastGpuWindows = margin && predictedGpuMs < targetFrameMs * .7 ? fastGpuWindows + 1 : 0;
         quietWindows += 1;
         if (fastGpuWindows >= Math.max(1, upWindows)) return setDpr(next, 'gpu-headroom');
         if (quietWindows >= probeWait) {

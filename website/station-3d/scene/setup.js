@@ -22,6 +22,7 @@ import { GROUND_STENCIL_READER_RENDER_ORDER } from '../world/ground-surface-leve
 import { applySurfaceStencil } from '../world/surface-material-authority.js';
 import {
     createAutoDprGovernor,
+    initialAutoDpr,
     normalizeQualityMode,
     probeQualityProfile,
     resolveQualityProfile,
@@ -268,10 +269,13 @@ export function probeWebGlQualityCapabilities() {
     }
 }
 
-function createQualityGovernor(selection) {
+function createQualityGovernor(selection, width, height) {
     if (!selection.auto) return null;
     return createAutoDprGovernor({
-        initialDpr: Math.min(browserDevicePixelRatio(), selection.profile.dprCap),
+        initialDpr: initialAutoDpr({
+            width, height, cap: selection.profile.dprCap, deviceDpr: browserDevicePixelRatio(),
+            canMeasure: !!renderer?.getContext?.()?.getExtension?.('EXT_disjoint_timer_query_webgl2'),
+        }),
         minDpr: selection.profile.minAutoDpr,
         maxDpr: selection.profile.dprCap,
     });
@@ -292,6 +296,24 @@ function applyShadowQuality() {
     sun.shadow.needsUpdate = true;
 }
 
+// setPixelRatio() already resizes the old buffer. A subsequent setSize()
+// would clear/allocate it again even for a DPR-only adjustment. Keep the
+// CSS size independent and skip same-size notifications altogether.
+function sizeSceneRenderer(target, width, height, dpr) {
+    const canvas = target.domElement;
+    if (canvas.width === Math.floor(width * dpr) && canvas.height === Math.floor(height * dpr)
+        && target.getPixelRatio() === dpr && canvas.style.width === width + 'px'
+        && canvas.style.height === height + 'px') return;
+    if (target.setDrawingBufferSize) {
+        target.setDrawingBufferSize(width, height, dpr);
+        canvas.style.width = width + 'px';
+        canvas.style.height = height + 'px';
+    } else {
+        target.setPixelRatio(dpr);
+        target.setSize(width, height);
+    }
+}
+
 export function resizeScene() {
     if (!renderer || !camera || !containerEl) return false;
     const width = containerEl.clientWidth;
@@ -299,8 +321,7 @@ export function resizeScene() {
     if (width <= 0 || height <= 0) return false;
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(qualityTargetDpr());
-    renderer.setSize(width, height);
+    sizeSceneRenderer(renderer, width, height, qualityTargetDpr());
     return true;
 }
 
@@ -317,7 +338,7 @@ export function configureRenderQuality(modeValue, capabilities = null) {
         mode,
         capabilities || probeWebGlQualityCapabilities(),
     );
-    qualityGovernor = createQualityGovernor(qualitySelection);
+    qualityGovernor = createQualityGovernor(qualitySelection, containerEl?.clientWidth, containerEl?.clientHeight);
     applyQualityToLiveRenderer();
     return getRenderQualityContext();
 }
@@ -437,10 +458,6 @@ function createRenderer(options) {
     return new THREE.WebGLRenderer({
         ...options, canvas, reversedDepthBuffer: reverse, logarithmicDepthBuffer: !reverse,
     });
-}
-
-function getRendererPixelRatio() {
-    return qualityTargetDpr();
 }
 
 export function getContainer() {
@@ -685,8 +702,8 @@ export function initScene(container) {
     prepareDepthCamera(camera, renderer);
     rendererAntialias = renderer.getContextAttributes?.().antialias
         ?? qualitySelection.profile.antialias;
-    renderer.setPixelRatio(getRendererPixelRatio());
-    renderer.setSize(w, h);
+    qualityGovernor = createQualityGovernor(qualitySelection, w, h);
+    sizeSceneRenderer(renderer, w, h, qualityTargetDpr());
     // Adjacent draws of one compiled program skip program re-binding.
     renderer.setOpaqueSort(createProgramGroupedOpaqueSort(rendererProgramLookup(renderer), camera.reversedDepth));
     if (camera.reversedDepth) renderer.setTransparentSort(reversedTransparentSort);
