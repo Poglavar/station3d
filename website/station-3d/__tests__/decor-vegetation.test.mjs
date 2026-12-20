@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { createPalmTreeParts } from '../models/objects/palm-tree.js';
 import { treeShapeDimensions, TREE_TYPE_PALM } from '../core/tree-shape.js';
+import { instanceCell } from '../core/static-instance-cells.js';
 import { createVegetationRefresh, copyVegetationMatrix, vegetationStats } from '../core/decor-vegetation.js';
 
 const source = readFileSync(new URL('../world/decor.js', import.meta.url), 'utf8');
@@ -12,7 +13,7 @@ function fixture() {
     const calls = [], identities = new Map(), heights = new Map(), masked = new Set(), overhead = new Set();
     const initial = {};
     const context = {
-        THREE, treeShapeDimensions, TREE_TYPE_PALM, createPalmTreeParts, createVegetationRefresh, copyVegetationMatrix,
+        THREE, instanceCell, treeShapeDimensions, TREE_TYPE_PALM, createPalmTreeParts, createVegetationRefresh, copyVegetationMatrix,
         treesGroup: null, hedgesGroup: null, getGrassTexture: () => null, getHedgeTexture: () => null,
         createBuildYieldState: () => ({}), decorFrameWait: () => null,
         radiusBounds: () => ({}), querySpatialIndex: entries => entries, geoToLocal: (x, z) => ({ x, z }),
@@ -77,6 +78,33 @@ test('changed height, cut, mask and overhead preserve exact cold tree transforms
     assert.deepEqual(Array.from(back.userData.immutableProps, p => p.x), [1, 3, 4]);
     f.overhead.clear(); f.context.treesGroup = back;
     assert.deepEqual(transforms(await f.buildTrees()), old);
+});
+
+test('spatial tree batches retain collision order and reuse transforms in the correct cell', async () => {
+    const f = fixture();
+    const trees = [20, -900, 12, 680, -750, 11].map(lng => ({ id: 'same', lng, lat: -20, osmH: 10 }));
+    const first = f.context.treesGroup = await f.buildTrees(trees);
+    const original = transforms(first);
+    assert.deepEqual(Array.from(first.userData.immutableProps, p => p.x), trees.map(t => t.lng));
+    assert.deepEqual(Array.from(first.children, mesh => mesh.count), [3, 3, 2, 2, 1, 1]);
+    const [trunk, crown, distant] = first.children;
+    assert.equal(trunk.geometry, distant.geometry);
+    assert.equal(trunk.material, distant.material);
+    assert.notEqual(trunk.instanceMatrix, distant.instanceMatrix);
+    assert.equal(crown.castShadow, true);
+    const camera = new THREE.PerspectiveCamera(60, 1, .1, 1500);
+    camera.position.set(12, 5, 0);
+    camera.updateMatrixWorld();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    assert.equal(frustum.intersectsObject(trunk), true);
+    assert.equal(frustum.intersectsObject(distant), false);
+    f.masked.add(20);
+    const next = await f.buildTrees(trees);
+    assert.equal(vegetationStats(next).reused, 5);
+    f.context.treesGroup = null;
+    assert.deepEqual(transforms(next), transforms(await f.buildTrees(trees)));
+    assert.deepEqual(transforms(first), original);
 });
 
 test('removing a hedge segment compacts both meshes and restoring it recovers identical slots', async () => {

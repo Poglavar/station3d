@@ -214,6 +214,8 @@ import {
     getFacadeOpeningLayout,
     getGroundFloorBayTypes,
 } from '../core/facade-opening-layout.js';
+import { createPassageSlabs, updatePassageSlabs, PASSAGE_SLICES } from '../core/passage-slabs.js';
+import { installOwnerRangeDraw } from '../core/owner-range-draw.js';
 import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
 import { createAggregateGate } from '../core/aggregate-gate.js';
 import { prewarmDetachedObject } from '../core/detached-gpu-prewarm.js';
@@ -791,6 +793,7 @@ const passageRightsHalfHeight = Array.from({ length: MAX_PASSAGE_VOLUMES }, () =
 const passageAlongsHalfDepth = Array.from({ length: MAX_PASSAGE_VOLUMES }, () => new THREE.Vector4());
 const activePassageVolumes = [];
 const passageShaderState = { count: 0 };
+const passageSlabs = createPassageSlabs();
 const passageMaterials = new Set();
 const passageMaterialVariants = new Map();
 const passageBaseMaterialByMesh = new WeakMap();
@@ -866,6 +869,9 @@ function ensurePassageDiscardMaterial(mat) {
         if (typeof prevCompile === 'function') prevCompile(shader, renderer);
         bindRenderOriginShader(shader);
         shader.uniforms.uPassageCount = { value: passageShaderState.count };
+        shader.uniforms.uPassageSlabs = { value: passageSlabs.masks };
+        shader.uniforms.uPassageOrigin = { value: passageSlabs.origin };
+        shader.uniforms.uPassageScale = { value: passageSlabs.scale };
         shader.uniforms.uPassageCenterHalfWidth = { value: passageCentersHalfWidth };
         shader.uniforms.uPassageRightHalfHeight = { value: passageRightsHalfHeight };
         shader.uniforms.uPassageAlongHalfDepth = { value: passageAlongsHalfDepth };
@@ -887,9 +893,18 @@ uniform int uPassageCount;
 uniform vec4 uPassageCenterHalfWidth[${MAX_PASSAGE_VOLUMES}];
 uniform vec4 uPassageRightHalfHeight[${MAX_PASSAGE_VOLUMES}];
 uniform vec4 uPassageAlongHalfDepth[${MAX_PASSAGE_VOLUMES}];
+uniform highp ivec3 uPassageSlabs[${PASSAGE_SLICES}];
+uniform vec3 uPassageOrigin;
+uniform vec3 uPassageScale;
 bool insideAnyPassageVolume(vec3 worldPos) {
+    ivec3 cell = ivec3(clamp((worldPos - uPassageOrigin) * uPassageScale + 2.0,
+                            0.0, ${PASSAGE_SLICES - 1}.0));
+    highp int candidates = uPassageSlabs[cell.x].x & uPassageSlabs[cell.y].y & uPassageSlabs[cell.z].z;
+    if (candidates == 0) return false;
     for (int i = 0; i < ${MAX_PASSAGE_VOLUMES}; i++) {
-        if (i >= uPassageCount) break;
+        if (i >= uPassageCount || candidates == 0) break;
+        if ((candidates & (1 << i)) == 0) continue;
+        candidates &= candidates - 1;
         vec4 centerHalfWidth = uPassageCenterHalfWidth[i];
         vec4 rightHalfHeight = uPassageRightHalfHeight[i];
         vec4 alongHalfDepth = uPassageAlongHalfDepth[i];
@@ -919,7 +934,7 @@ bool insideAnyPassageVolume(vec3 worldPos) {
     };
     mat.customProgramCacheKey = () => {
         const base = typeof prevCacheKey === 'function' ? prevCacheKey.call(mat) : '';
-        return `${base}|passages-v2-${MAX_PASSAGE_VOLUMES}`;
+        return `${base}|passages-v3-${MAX_PASSAGE_VOLUMES}`;
     };
     passageMaterials.add(mat);
     mat.needsUpdate = true;
@@ -1070,6 +1085,7 @@ function applyBuildingPassageVolumes(volumes) {
             v ? v.halfDepth : 0,
         );
     }
+    updatePassageSlabs(passageSlabs, activePassageVolumes, PASSAGE_BOUNDS_MARGIN_M);
     syncPassageShaderUniforms();
     refreshBuildingPassageMaterials();
 }
@@ -7992,6 +8008,7 @@ function buildOvertureAggregateMesh({
         // Which triangles belong to which building: hiding an entered
         // building's outside collapses exactly its own (setBuildingExteriorHidden).
         mesh.userData.ownerRanges = assembled.ranges;
+        installOwnerRangeDraw(mesh);
         mesh.name = descriptor.material?.name
             ? `OvertureAggregate:${descriptor.material.name}`
             : 'OvertureAggregate';

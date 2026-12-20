@@ -11,6 +11,7 @@
 // design, while only the nearby render geometry is rebuilt during the ride.
 
 import * as THREE from 'three';
+import { instanceCell } from '../core/static-instance-cells.js';
 import { getApiBase } from '../core/api.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull } from '../core/math.js';
 import { ensurePersistentRenderRootAttached } from '../core/persistent-render-root.js';
@@ -3714,6 +3715,23 @@ function viaductGeometryFromSlab(slab) {
     return geometry;
 }
 
+// A viaduct can span the whole window. Group its repeated fittings as
+// they are emitted so neither pass has to draw every bolt on the line.
+function recordBridgeFitting(cells, dummy) {
+    instanceCell(cells, dummy.position.x, dummy.position.z, 240).entries.push(dummy.matrix.clone());
+}
+
+function addBridgeFittings(target, cells, name, geometry, material, shadows) {
+    for (const { key, entries } of cells.values()) {
+        const mesh = new THREE.InstancedMesh(geometry, material, entries.length);
+        mesh.name = name + ':' + key;
+        for (let i = 0; i < entries.length; i++) mesh.setMatrixAt(i, entries[i]);
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = mesh.receiveShadow = shadows;
+        target.add(mesh);
+    }
+}
+
 function pushBridgeBoxMatrix(matrices, dummy, {
     x,
     y,
@@ -3727,7 +3745,7 @@ function pushBridgeBoxMatrix(matrices, dummy, {
     dummy.rotation.set(0, angle, 0);
     dummy.scale.set(width, height, depth);
     dummy.updateMatrix();
-    matrices.push(dummy.matrix.clone());
+    recordBridgeFitting(matrices, dummy);
 }
 
 function appendSteelBridgeDetailMatrices(
@@ -3800,7 +3818,7 @@ function appendSteelBridgeDetailMatrices(
                 dummy.quaternion.setFromUnitVectors(up, outward);
                 dummy.scale.set(1, 1, 1);
                 dummy.updateMatrix();
-                boltMatrices.push(dummy.matrix.clone());
+                recordBridgeFitting(boltMatrices, dummy);
             }
         }
     }
@@ -3879,22 +3897,13 @@ function addViaductPierInstances(target, shaftMatrices, capMatrices, material) {
 
 function addSteelBridgeDetailInstances(target, boxMatrices, boltMatrices, style) {
     if (style.kind !== 'steel-girder') return;
-    const add = (name, geometry, material, matrices) => {
-        if (matrices.length === 0) {
+    const add = (name, geometry, material, cells) => {
+        if (!cells.size) {
             geometry.dispose();
             material.dispose();
             return;
         }
-        const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
-        mesh.name = name;
-        for (let index = 0; index < matrices.length; index++) {
-            mesh.setMatrixAt(index, matrices[index]);
-        }
-        mesh.instanceMatrix.needsUpdate = true;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.frustumCulled = false;
-        target.add(mesh);
+        addBridgeFittings(target, cells, name, geometry, material, true);
     };
     add(
         'ProposalRailSteelGirderDetails',
@@ -3935,9 +3944,9 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
     let deckCount = 0;
     const shaftMatrices = [];
     const capMatrices = [];
-    const steelBoxMatrices = [];
-    const steelBoltMatrices = [];
-    const picketMatrices = [];
+    const steelBoxMatrices = new Map();
+    const steelBoltMatrices = new Map();
+    const picketMatrices = new Map();
     const parapetSlabs = [];
     const dummy = new THREE.Object3D();
     const clearance = (x, z, options) => railViaductPillarClearanceAtLocal(
@@ -3994,7 +4003,7 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
                         VIADUCT_PARAPET_PICKET_SIZE_M,
                     );
                     dummy.updateMatrix();
-                    picketMatrices.push(dummy.matrix.clone());
+                    recordBridgeFitting(picketMatrices, dummy);
                 }
                 for (const band of VIADUCT_PARAPET_RAIL_BANDS_M) {
                     const slab = viaductSlabMesh(samples, {
@@ -4083,32 +4092,18 @@ function addRailViaducts(target, railFormation, terrain, centerX, centerZ, maxRa
     if (shaftMatrices.length === 0 && capMatrices.length === 0) pierMaterial.dispose();
 }
 
-// One white material, two draw calls for every parapet in the window: the
-// pickets as a single instanced box, the top/mid rails of every run merged
-// into one geometry. Thin members cast no shadows — thousands of instanced
-// bars would bill the shadow map for something no one can see.
+// The pickets share one box across cells. The merged top and middle
+// rails use the same white material. Thin members cast no shadows.
 function addViaductParapetMeshes(target, picketMatrices, parapetSlabs) {
-    if (picketMatrices.length === 0 && parapetSlabs.length === 0) return;
+    if (!picketMatrices.size && parapetSlabs.length === 0) return;
     const white = new THREE.MeshStandardMaterial({
         color: 0xf2f4f6,
         roughness: 0.5,
         metalness: 0.1,
     });
-    if (picketMatrices.length > 0) {
-        const pickets = new THREE.InstancedMesh(
-            new THREE.BoxGeometry(1, 1, 1),
-            white,
-            picketMatrices.length,
-        );
-        pickets.name = 'ProposalRailViaductParapetPickets';
-        for (let index = 0; index < picketMatrices.length; index++) {
-            pickets.setMatrixAt(index, picketMatrices[index]);
-        }
-        pickets.instanceMatrix.needsUpdate = true;
-        pickets.castShadow = false;
-        pickets.receiveShadow = false;
-        pickets.frustumCulled = false;
-        target.add(pickets);
+    if (picketMatrices.size) {
+        addBridgeFittings(target, picketMatrices, 'ProposalRailViaductParapetPickets',
+            new THREE.BoxGeometry(1, 1, 1), white, false);
     }
     if (parapetSlabs.length > 0) {
         const positions = [];

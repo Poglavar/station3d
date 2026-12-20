@@ -2,7 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { disposeGroup, disposeGroupCooperatively } from '../core/dispose.js';
+import { disposeGroup, disposeGroupCooperatively, registerShared, unregisterShared } from '../core/dispose.js';
 
 function disposable() {
     return {
@@ -38,6 +38,27 @@ test('group resources repeated in disposables are released exactly once', () => 
     assert.equal(extra.calls, 1);
     assert.equal(parent.calls, 1);
     assert.equal(root.userData.disposables, null);
+});
+
+test('spatial instances release each private instance buffer and the shared base geometry only once', () => {
+    for (const cooperative of [false, true]) {
+        const geometry = disposable(), material = disposable();
+        const children = Array.from({ length: 3 }, () => ({
+            ...disposable(), isInstancedMesh: true, geometry, material,
+        }));
+        const group = {
+            children, traverse(visit) { children.forEach(visit); },
+            userData: { disposables: [...children, geometry, material] },
+        };
+        registerShared(children[2]);
+        try {
+            if (cooperative) Array.from(disposeGroupCooperatively(group));
+            else disposeGroup(group);
+            assert.deepEqual(children.map(child => child.calls), [1, 1, 0]);
+            assert.equal(geometry.calls, 1);
+            assert.equal(material.calls, 1);
+        } finally { unregisterShared(children[2]); }
+    }
 });
 
 test('cooperative group disposal detaches first and releases aliases exactly once', () => {

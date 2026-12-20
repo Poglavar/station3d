@@ -175,6 +175,15 @@ aggregates. The comparison measures these together. Isolate their costs next.
 
 ### 4. Control resident facade cost
 
+Repeat the [populated street check](audit.md#drawing-the-populated-street)
+with cold shader caches and time the first presented frame alongside
+curtain removal. Measure program checks, terrain delivery and GPU work
+separately. Investigate overlapping double-sided surfaces with a pass
+that counts shaded fragments. Inspect the back of thin walls and the
+interiors of archways before changing face selection. Repeat the frozen
+pixel comparison at an active cut, across an origin shift and from a rail
+camera. Check uniform limits on mobile devices.
+
 The [close window check](audit.md#close-window-detail) now includes two
 different wall layouts on the same building and atlas page. Keep them
 independently selectable during eviction and late passage repair. Repeat at

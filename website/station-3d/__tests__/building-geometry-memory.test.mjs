@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { createGeometryBatcher } from '../core/geometry-batch.js';
 import { promoteReadyBuildingBucket } from '../core/building-aggregate-drain-policy.js';
 import { createGeometryMemoryBudget, bindGeometryMemory, publishGeometryMemory } from '../core/geometry-memory-budget.js';
+import { installOwnerRangeDraw } from '../core/owner-range-draw.js';
 import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
 
 const source = readFileSync(new URL('../world/buildings.js', import.meta.url), 'utf8');
@@ -23,7 +24,7 @@ function world() {
     const descriptor = { material, renderOrder: 0, castShadow: false, receiveShadow: false };
     const c = vm.createContext({
         THREE, performance: { now }, buildingGeometryMemory: memory,
-        createOwnerRangeRaycast, promoteReadyBuildingBucket,
+        installOwnerRangeDraw, createOwnerRangeRaycast, promoteReadyBuildingBucket,
         bindGeometryMemory, publishGeometryMemory, overtureBatcher: batcher,
         buildingsGroup: new THREE.Group(), overtureBucketDescriptors: new Map([['a', descriptor]]),
         overtureAggregates: new Map(), overtureAggregateEntityUnregister: new WeakMap(),

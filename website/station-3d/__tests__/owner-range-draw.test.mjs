@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { installOwnerRangeDraw } from '../core/owner-range-draw.js';
+import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
+
+function batch(xs, indexed = false) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(xs.flatMap(x =>
+        [x - 1, -1, -10, x + 1, -1, -10, x, 1, -10]), 3));
+    if (indexed) geometry.setIndex(Array.from({ length: xs.length * 3 }, (_, i) => i));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.userData.ownerRanges = xs.map((x, i) => ({
+        start: 3 * i, count: 3,
+        bounds: { minX: x - 1, maxX: x + 1, minY: -1, maxY: 1, minZ: -10, maxZ: -10 },
+    }));
+    mesh.raycast = createOwnerRangeRaycast(mesh.userData.ownerRanges);
+    installOwnerRangeDraw(mesh);
+    return mesh;
+}
+
+const eye = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+
+for (const indexed of [true, false]) test('colour and shadow draw different owners and leave complete pick geometry, indexed=' + indexed, () => {
+    const mesh = batch([-100, 0, 100], indexed);
+    const shadow = new THREE.OrthographicCamera(-4, 4, 4, -4, 1, 50);
+    shadow.position.x = 100;
+    shadow.updateMatrixWorld();
+    mesh.onBeforeShadow(null, mesh, eye, shadow);
+    assert.deepEqual(mesh.geometry.drawRange, { start: 6, count: 3 });
+    mesh.onAfterShadow();
+    assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
+    mesh.onBeforeRender(null, null, eye);
+    assert.deepEqual(mesh.geometry.drawRange, { start: 3, count: 3 });
+    mesh.onAfterRender();
+    const ray = new THREE.Raycaster(new THREE.Vector3(-100, 0, 0), new THREE.Vector3(0, 0, -1));
+    assert.deepEqual(ray.intersectObject(mesh).map(h => h.faceIndex), [0]);
+    mesh.position.x = 100;
+    mesh.updateMatrixWorld();
+    mesh.onBeforeRender(null, null, eye);
+    assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: 3 });
+    mesh.onAfterRender();
+    assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
+});
+
+test('draw keeps missing bounds, marginal boxes, interior gaps and the existing subrange', () => {
+    const mesh = batch([500, 300, 100, 6.9, 400]);
+    delete mesh.userData.ownerRanges[1].bounds;
+    mesh.geometry.setDrawRange(3, 12);
+    mesh.onBeforeRender(null, null, eye);
+    assert.deepEqual(mesh.geometry.drawRange, { start: 3, count: 9 });
+    mesh.onAfterRender();
+    assert.deepEqual(mesh.geometry.drawRange, { start: 3, count: 12 });
+    mesh.geometry.setDrawRange(12, 3);
+    mesh.onBeforeRender(null, null, eye);
+    assert.equal(mesh.geometry.drawRange.count, 0);
+    mesh.onAfterRender();
+    assert.deepEqual(mesh.geometry.drawRange, { start: 12, count: 3 });
+});
+
+test('empty view can skip all complete owners, but a large batch stops after bounded work', () => {
+    const mesh = batch([90, -100]);
+    mesh.onBeforeRender(null, null, eye);
+    assert.equal(mesh.geometry.drawRange.count, 0);
+    mesh.onAfterRender();
+    const large = batch([...Array(100).fill(100), 0]);
+    large.onBeforeRender(null, null, eye);
+    assert.equal(large.geometry.drawRange.start, 64 * 3);
+    assert.equal(large.geometry.drawRange.count, 37 * 3);
+    large.onAfterRender();
+});

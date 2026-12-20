@@ -26,6 +26,15 @@ export function isShared(resource) {
     return sharedResources.has(resource);
 }
 
+// Instanced meshes share their base geometry, but each owns its own
+// matrix and colour buffers. Three releases those on the mesh's dispose
+// event. Register it in the same set as any explicit group disposables.
+function disposeInstances(child, seen) {
+    if (!child?.isInstancedMesh || sharedResources.has(child) || seen.has(child)) return;
+    seen.add(child);
+    child.dispose?.();
+}
+
 export function disposeGroup(group) {
     if (!group) return;
     const seenGeoms = new Set();
@@ -34,6 +43,7 @@ export function disposeGroup(group) {
     const seenExtras = new Set();
 
     group.traverse((child) => {
+        disposeInstances(child, seenExtras);
         const g = child.geometry;
         if (g && !sharedResources.has(g) && !seenGeoms.has(g)) {
             seenGeoms.add(g);
@@ -90,6 +100,7 @@ export function* disposeGroupCooperatively(group) {
             stack.push(children[index]);
         }
 
+        disposeInstances(child, seenExtras);
         const geometry = child?.geometry;
         if (geometry && !sharedResources.has(geometry) && !seenGeoms.has(geometry)) {
             seenGeoms.add(geometry);

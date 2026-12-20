@@ -118,6 +118,37 @@ loaded 47 detail and 12 distant tiles and settled with no failed or pending
 work. Optional photographs and a voice manifest were unavailable. This check
 establishes that the package works on that short route.
 
+### Drawing the populated street
+
+The [rendering comparison](../../performance/station3d/render-visibility-2026-12-20.summary.json)
+separates triangle submission from the cost of shading a pixel. Reducing
+geometry alone left the dense walk GPU limited. In a separate diagnostic
+view, hiding buildings saved most of the GPU time. Switching off just the
+passage tests also saved time, but would seal the openings.
+
+Each active passage now has one bit in a set of slices along each world
+axis. The fragment shader intersects three masks and checks only the
+remaining oriented boxes. This uses the same absolute positions and
+cutouts as before. The masks include a margin and spare slices. A singular
+basis falls back to the full loop. The index costs 24 integer vector
+uniforms and two vectors for coordinates on patched materials.
+
+Trees, hedges and repeated bridge fittings share geometry within smaller
+spatial batches. There are more draws and more instance buffers to retire.
+Each static building batch can skip whole owners at either end of its
+draw range. The camera and shadow passes use independent frusta. Restoring
+the original range after each draw keeps picking and support independent
+of the last rendered view.
+
+The packed comparison retained the same completed building ring and
+sampled support heights. In frozen views at both ends of the walk, forcing
+the complete ranges, all instance cells and all passage candidates back
+on gave identical pixels. This check covers the same resident scene. It
+does not establish full visual equivalence across rebuilds or other modes.
+Live tile timing, lighting and the walk endpoint vary. One opening had
+an additional long pause after reveal. A repeat captured synchronous
+program checks at startup but did not reproduce that pause.
+
 ### Stationary streaming after reveal
 
 The [rainy street comparison](../../performance/station3d/stationary-streaming-2026-12-20.summary.json)
@@ -145,8 +176,8 @@ rides retain their own budgets. One slow frame cannot enable extra work.
 The packed runs completed the same building ring and matched the sampled
 ground heights. More CPU work can now occur on a stationary frame, and
 more local payloads can be parked temporarily. Opening latency varied
-between runs. The populated street still submits over four million triangles
-per frame. Faster background completion leaves this rendering cost in place.
+between runs. Before the [rendering changes](#drawing-the-populated-street),
+the populated street still submitted over four million triangles per frame.
 
 ### Predicting turns and reusing building parts
 

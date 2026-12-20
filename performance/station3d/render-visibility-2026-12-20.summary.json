@@ -1,0 +1,1671 @@
+{
+  "date": "2026-12-20",
+  "baseline": "47c0a8bee0c9a3962a81bb6e015220227b12b83e",
+  "packedCandidateSha256": "58268fb61233e526f52c455ed92700a34d4e4eac03b4e9c6fb0ed765e471a30c",
+  "sourceSha256": {
+    "core/owner-range-draw.js": "7b19a56eaae502b060595bfd77ae0643498491f8ae564dcd95877ff70ceb71bf",
+    "core/static-instance-cells.js": "16a4b7510005382ad7024803bfdca23a9fea95b026911efec75c0399bb05ed84",
+    "core/dispose.js": "24c7b9974fc789737c90d93ea79eab5234d42982db93dc599ac1f5a2f899321d",
+    "core/passage-slabs.js": "429aae4d4c76310d0d052cef47782cbd5a40e2170903294deb71bb0d6a9cae9e",
+    "world/rails.js": "5e7dcdbc4f1ea99ceedd761c3e5aa2e1feac9e7b9c06ca8874449f0033de7ca6",
+    "world/decor.js": "bf0baed0b2d3edddbeb00c5f1e9e7b9c677931d7c76b50bca0a1585fb5059e53",
+    "world/buildings.js": "8ec82cc3e258bc57913becd1688e760e1a0b6131d148084de5f0143317824b2e"
+  },
+  "method": {
+    "route": "45.81292,15.97425 heading 87 elevation 1 pitch 0 rain 17:00. High quality, powered laptop, isolated headed Chrome, 1152x720, canvas 1152x662. Fresh browser per run, same read-only live provider and host. Telemetry POST rejected by preview.",
+    "steps": "Load entire packed engine with consumer overlays, wait for first green sample (about 1.9 s polling), check 11 by 11 ground heights at 5 m intervals, sample about 12 s still and 12 s forward on foot. Four draw inventories during loading including green. No scripted quality changes.",
+    "clocks": "Open and ground times relative to world build. Green and initial samples relative to navigation. Host ratios compare CPU probe duration with its baseline. Host fields count clean windows. Stutter entries are sampled engine records, independent of animation callback gaps.",
+    "pixelCheck": "After green and after walking, hold scene and camera fixed. Restore full owner ranges, disable cell frustum culling, enable all 24 passage bits in every slice, redraw twice, restore optimizations, redraw. Compare RGBA including shadows. Checks cover culling and mask effects in these views, not independent scene reconstruction or every passage.",
+    "gpu": "Separate timer query diagnostics on the geometry-only trial, stationary after green. Each named intervention temporarily hides a layer or overrides materials, and full2 restores normal rendering. noPassage sets the passage count to zero. Plain materials remove custom patches and change side handling. Diagnostic interventions would change appearance and are excluded from route comparisons.",
+    "limits": "Live tile arrival, shader caches and simulated lights vary between visits. No battery, other browser, static overview, driving, flight or rail performance claim. Check independent selection, support, appearance, route controls and cold shader compilation before broad acceptance."
+  },
+  "order": [
+    "original",
+    "trial",
+    "profile",
+    "isolate",
+    "control",
+    "final",
+    "final2"
+  ],
+  "roles": {
+    "original": "First packed baseline",
+    "trial": "Local overlay, geometry culling only. Lower triangle count without a frame time win.",
+    "profile": "Layer isolation on trial",
+    "isolate": "Material isolation on trial with 24 active passage volumes",
+    "control": "Repeat packed baseline",
+    "final": "Packed candidate, first visit. Large pause at reveal, cause unconfirmed.",
+    "final2": "Repeat packed candidate. Timed WebGL calls and long tasks at startup."
+  },
+  "steering": {
+    "profile": {
+      "full": {
+        "medianGpuMs": 62,
+        "queries": 40,
+        "medianFrameMs": 75.2,
+        "hostRatio": 1.03,
+        "triangles": 3396888
+      },
+      "freeze": {
+        "medianGpuMs": 69.56,
+        "queries": 36,
+        "medianFrameMs": 83.6,
+        "hostRatio": 1.06,
+        "triangles": 3401876
+      },
+      "buildings": {
+        "medianGpuMs": 12.29,
+        "queries": 152,
+        "medianFrameMs": 17.5,
+        "hostRatio": 1.1,
+        "triangles": 1385957
+      },
+      "ground": {
+        "medianGpuMs": 51.78,
+        "queries": 50,
+        "medianFrameMs": 58.8,
+        "hostRatio": 1.06,
+        "triangles": 2335592
+      },
+      "rail": {
+        "medianGpuMs": 60.43,
+        "queries": 43,
+        "medianFrameMs": 71.3,
+        "hostRatio": 1.06,
+        "triangles": 2923633
+      },
+      "greenery": {
+        "medianGpuMs": 66.67,
+        "queries": 40,
+        "medianFrameMs": 75.9,
+        "hostRatio": 1.1,
+        "triangles": 3092416
+      },
+      "full2": {
+        "medianGpuMs": 68.06,
+        "queries": 35,
+        "medianFrameMs": 78.9,
+        "hostRatio": 1.1,
+        "triangles": 3394372
+      }
+    },
+    "isolate": {
+      "full": {
+        "medianGpuMs": 52.33,
+        "queries": 49,
+        "medianFrameMs": 58.75,
+        "hostRatio": 1.1,
+        "triangles": 3394926
+      },
+      "noPassage": {
+        "medianGpuMs": 42.34,
+        "queries": 56,
+        "medianFrameMs": 51.6,
+        "hostRatio": 1.06,
+        "triangles": 3394926
+      },
+      "hidePassage": {
+        "medianGpuMs": 25.29,
+        "queries": 87,
+        "medianFrameMs": 33.4,
+        "hostRatio": 1.06,
+        "triangles": 3035554
+      },
+      "hideOuter": {
+        "medianGpuMs": 38.85,
+        "queries": 64,
+        "medianFrameMs": 48.3,
+        "hostRatio": 1.03,
+        "triangles": 1881569
+      },
+      "hideFar": {
+        "medianGpuMs": 43.72,
+        "queries": 58,
+        "medianFrameMs": 53,
+        "hostRatio": 1.06,
+        "triangles": 1928518
+      },
+      "hideAO": {
+        "medianGpuMs": 54.08,
+        "queries": 47,
+        "medianFrameMs": 66.2,
+        "hostRatio": 1.1,
+        "triangles": 3239894
+      },
+      "frontPlain": {
+        "medianGpuMs": 24.58,
+        "queries": 79,
+        "medianFrameMs": 33.4,
+        "hostRatio": 1,
+        "triangles": 3399914
+      },
+      "doublePlain": {
+        "medianGpuMs": 38.51,
+        "queries": 62,
+        "medianFrameMs": 49.3,
+        "hostRatio": 1.06,
+        "triangles": 3400026
+      },
+      "full2": {
+        "medianGpuMs": 54.31,
+        "queries": 43,
+        "medianFrameMs": 65.75,
+        "hostRatio": 1.03,
+        "triangles": 3400026
+      }
+    }
+  },
+  "original": {
+    "engineSha256": "08c506c593b3ae1417f195454f8f8c3136ad0215d60b65af7db9e18d29c57bd7",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 1344.5,
+    "groundReadyMs": 13966.6,
+    "openMs": 16403.4,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 167517,
+    "afterOpenSampleMs": 149631,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313982019311,
+      "lon": 15.975287947896746,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2216.62,
+    "loadHost": {
+      "samples": 76,
+      "clean": 76,
+      "ratio": 1.04
+    },
+    "load1m": [
+      33.79,
+      35.77
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 6432,
+    "firstStreamCompletionMs": {
+      "10": 29714,
+      "20": 52947,
+      "30": 92310,
+      "40": 134075,
+      "50": 165611,
+      "52": 165611
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 28315.6,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 8089.9,
+        "peakMs": 32,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 7291.8,
+        "peakMs": 89.5,
+        "over50": 1,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 256.9,
+        "peakMs": 25.8,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [
+      [
+        "buildings",
+        1,
+        89.5
+      ]
+    ],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 17912,
+        "throughMs": 62793,
+        "completedBuildings": 25,
+        "fps": 18.91,
+        "meanSceneMs": 16.37,
+        "meanNearBudgetMs": 11.9
+      },
+      {
+        "published": 2,
+        "sampleMs": 65225,
+        "throughMs": 138563,
+        "completedBuildings": 41,
+        "fps": 14.01,
+        "meanSceneMs": 19.77,
+        "meanNearBudgetMs": 11.19
+      },
+      {
+        "published": 3,
+        "sampleMs": 140513,
+        "throughMs": 167526,
+        "completedBuildings": 52,
+        "fps": 13.7,
+        "meanSceneMs": 25.05,
+        "meanNearBudgetMs": 7.74
+      }
+    ],
+    "mesh": {
+      "requests": 98,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 2294.5,
+      "maxMs": 19977.6
+    },
+    "still": {
+      "frames": 190,
+      "meanMs": 66.58,
+      "p95": 75.2,
+      "p99": 91.8,
+      "max": 141.4,
+      "over50": 184,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.05,
+      "calls": 1482.55,
+      "triangles": 4244357.45,
+      "render": 16.11,
+      "hooks": 4.78,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.63,
+        "pedestrians:walkers": 2.27,
+        "gtaSpecialVehicles": 0.79,
+        "pedestrians:roadTargets": 0.33
+      },
+      "fps": 15.02,
+      "worstRecordedStutterMs": {
+        "frameMs": 85.9,
+        "renderMs": 16.6,
+        "hooksMs": 2.5,
+        "stallMs": 66.7,
+        "longTaskMs": 0
+      }
+    },
+    "walk": {
+      "frames": 197,
+      "meanMs": 61.15,
+      "p95": 74.5,
+      "p99": 142.4,
+      "max": 192.1,
+      "over50": 186,
+      "clean": 10,
+      "total": 10,
+      "hostRatio": 1.05,
+      "calls": 1355.3,
+      "triangles": 4023537,
+      "render": 15.63,
+      "hooks": 7.51,
+      "dpr": 1,
+      "topLayersMs": {
+        "rails:terrainRefresh:structures": 2.81,
+        "rails:terrainRefresh:structures:viaducts": 2.8,
+        "pedestrians": 2.5,
+        "pedestrians:walkers": 2.08
+      },
+      "fps": 16.35,
+      "worstRecordedStutterMs": {
+        "frameMs": 141.4,
+        "renderMs": 128,
+        "hooksMs": 11.1,
+        "stallMs": 2.2,
+        "longTaskMs": 0
+      }
+    },
+    "panes": {
+      "count": 207,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 90,
+      "atNight": 90,
+      "models": 834,
+      "details": 51
+    },
+    "atGreen": {
+      "triangles": 4245217,
+      "calls": 1500,
+      "largeGroups": {
+        "Buildings": 2357730,
+        "TramRails": 627743,
+        "DecorTrees": 415888,
+        "Roads": 160285,
+        "LaneMarkings": 151228,
+        "DecorGreenery": 121569,
+        "DecorHedges": 115320,
+        "DguTerrain": 109416,
+        "TrafficLights": 67328,
+        "Curbs": 50528,
+        "DecorBenches": 22608
+      },
+      "shadow": 2588519
+    },
+    "observedGreenStatus": "ready",
+    "initialSampleNavigationMs": 17912,
+    "maxTileEventGapAtOrAfterOpenMs": 530.3,
+    "maxSampledPending": {
+      "ground-generation": 1,
+      "tile-delivery": 147,
+      "buildings": 411
+    }
+  },
+  "trial": {
+    "engineSha256": "e73f409dc1c37028f293f1e3c06381834dbfc5bad0711cd92b06978d8cb2c365",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 1038.2,
+    "groundReadyMs": 11871.5,
+    "openMs": 14378.9,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 145657,
+    "afterOpenSampleMs": 130106,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313981987269,
+      "lon": 15.97528794678016,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2266.53,
+    "loadHost": {
+      "samples": 68,
+      "clean": 68,
+      "ratio": 1.07
+    },
+    "load1m": [
+      7.6,
+      26.44
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 5814.2,
+    "firstStreamCompletionMs": {
+      "10": 27459,
+      "20": 42801,
+      "30": 66149,
+      "40": 112461,
+      "50": 141819,
+      "52": 141819
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 12113.5,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 7309.3,
+        "peakMs": 24.8,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 6184,
+        "peakMs": 15.1,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 216.4,
+        "peakMs": 16.9,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 15565,
+        "throughMs": 48580,
+        "completedBuildings": 25,
+        "fps": 22.94,
+        "meanSceneMs": 15.97,
+        "meanNearBudgetMs": 9.84
+      },
+      {
+        "published": 2,
+        "sampleMs": 50501,
+        "throughMs": 118230,
+        "completedBuildings": 43,
+        "fps": 13.87,
+        "meanSceneMs": 19.23,
+        "meanNearBudgetMs": 11.43
+      },
+      {
+        "published": 3,
+        "sampleMs": 120143,
+        "throughMs": 145666,
+        "completedBuildings": 52,
+        "fps": 13.91,
+        "meanSceneMs": 25.69,
+        "meanNearBudgetMs": 7
+      }
+    ],
+    "mesh": {
+      "requests": 98,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 1869.8,
+      "maxMs": 20943.1
+    },
+    "still": {
+      "frames": 181,
+      "meanMs": 70.04,
+      "p95": 83.3,
+      "p99": 92.2,
+      "max": 141.3,
+      "over50": 176,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.08,
+      "calls": 1541.18,
+      "triangles": 3380773.55,
+      "render": 17.55,
+      "hooks": 5.09,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.94,
+        "pedestrians:walkers": 2.37,
+        "gtaSpecialVehicles": 0.82,
+        "pedestrians:roadTargets": 0.53
+      },
+      "fps": 14.28,
+      "worstRecordedStutterMs": {
+        "frameMs": 88.2,
+        "renderMs": 18.1,
+        "hooksMs": 1.4,
+        "stallMs": 68.5,
+        "longTaskMs": 0
+      }
+    },
+    "walk": {
+      "frames": 182,
+      "meanMs": 66.03,
+      "p95": 87.3,
+      "p99": 162.5,
+      "max": 215.7,
+      "over50": 166,
+      "clean": 10,
+      "total": 10,
+      "hostRatio": 1.05,
+      "calls": 1419.6,
+      "triangles": 3101238.3,
+      "render": 18.59,
+      "hooks": 8.1,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.42,
+        "controller:foot": 2.14,
+        "pedestrians:walkers": 1.98,
+        "foot:ground": 1.48
+      },
+      "fps": 15.14,
+      "worstRecordedStutterMs": {
+        "frameMs": 219.4,
+        "renderMs": 207.2,
+        "hooksMs": 9.7,
+        "stallMs": 2.4,
+        "longTaskMs": 0
+      }
+    },
+    "panes": {
+      "count": 209,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 90,
+      "atNight": 90,
+      "models": 836,
+      "details": 51
+    },
+    "atGreen": {
+      "triangles": 3374809,
+      "calls": 1527,
+      "largeGroups": {
+        "Buildings": 1992639,
+        "TramRails": 475839,
+        "Roads": 160285,
+        "DecorTrees": 158712,
+        "LaneMarkings": 151232,
+        "DecorGreenery": 121568,
+        "DguTerrain": 109416,
+        "TrafficLights": 67328,
+        "Curbs": 50528,
+        "DecorHedges": 26664,
+        "DecorBenches": 22608
+      },
+      "shadow": 1309450
+    },
+    "observedGreenStatus": "ready",
+    "initialSampleNavigationMs": 15565,
+    "maxTileEventGapAtOrAfterOpenMs": 501.3,
+    "maxSampledPending": {
+      "ground-generation": 1,
+      "tile-delivery": 132,
+      "buildings": 217
+    }
+  },
+  "control": {
+    "engineSha256": "08c506c593b3ae1417f195454f8f8c3136ad0215d60b65af7db9e18d29c57bd7",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 1005.8,
+    "groundReadyMs": 12407.8,
+    "openMs": 15322.8,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 141144,
+    "afterOpenSampleMs": 124518,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313981982308,
+      "lon": 15.975287946607352,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2288.77,
+    "loadHost": {
+      "samples": 65,
+      "clean": 65,
+      "ratio": 1.05
+    },
+    "load1m": [
+      5.33,
+      10.62
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 4694.7,
+    "firstStreamCompletionMs": {
+      "10": 18615,
+      "20": 38092,
+      "30": 51638,
+      "40": 94653,
+      "50": 118103,
+      "52": 118103
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 6195.2,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 7155.8,
+        "peakMs": 25.3,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 6331.4,
+        "peakMs": 21.1,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 264.8,
+        "peakMs": 24,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 16666,
+        "throughMs": 51638,
+        "completedBuildings": 30,
+        "fps": 18.87,
+        "meanSceneMs": 14.05,
+        "meanNearBudgetMs": 12.52
+      },
+      {
+        "published": 2,
+        "sampleMs": 53762,
+        "throughMs": 118103,
+        "completedBuildings": 52,
+        "fps": 13.65,
+        "meanSceneMs": 26.51,
+        "meanNearBudgetMs": 11.77
+      },
+      {
+        "published": 3,
+        "sampleMs": 120014,
+        "throughMs": 141148,
+        "completedBuildings": 52,
+        "fps": 14.31,
+        "meanSceneMs": 20.42,
+        "meanNearBudgetMs": 9.99
+      }
+    ],
+    "mesh": {
+      "requests": 97,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 1868.9,
+      "maxMs": 22550.4
+    },
+    "still": {
+      "frames": 183,
+      "meanMs": 70.08,
+      "p95": 81.6,
+      "p99": 92,
+      "max": 114.3,
+      "over50": 182,
+      "clean": 12,
+      "total": 12,
+      "hostRatio": 1.08,
+      "calls": 1496,
+      "triangles": 4240145.67,
+      "render": 15.81,
+      "hooks": 4.28,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.95,
+        "pedestrians:walkers": 1.93,
+        "gtaSpecialVehicles": 0.81,
+        "cars": 0.37
+      },
+      "fps": 14.27,
+      "worstRecordedStutterMs": {
+        "frameMs": 114.6,
+        "renderMs": 23.4,
+        "hooksMs": 10,
+        "stallMs": 81,
+        "longTaskMs": 0
+      }
+    },
+    "walk": {
+      "frames": 168,
+      "meanMs": 72.41,
+      "p95": 84,
+      "p99": 161.5,
+      "max": 337,
+      "over50": 163,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.07,
+      "calls": 1390,
+      "triangles": 4030776.27,
+      "render": 19.43,
+      "hooks": 8.63,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 2.46,
+        "pedestrians:walkers": 2.43,
+        "controller:foot": 2.33,
+        "foot:ground": 1.92
+      },
+      "fps": 13.81,
+      "worstRecordedStutterMs": {
+        "frameMs": 166.3,
+        "renderMs": 149.2,
+        "hooksMs": 14.4,
+        "stallMs": 2.7,
+        "longTaskMs": 0
+      }
+    },
+    "panes": {
+      "count": 207,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 115,
+      "atNight": 115,
+      "models": 834,
+      "details": 51
+    },
+    "atGreen": {
+      "triangles": 4238483,
+      "calls": 1494,
+      "largeGroups": {
+        "Buildings": 2357749,
+        "TramRails": 627743,
+        "DecorTrees": 415888,
+        "Roads": 160285,
+        "LaneMarkings": 151220,
+        "DecorGreenery": 121568,
+        "DecorHedges": 115320,
+        "DguTerrain": 109416,
+        "TrafficLights": 67328,
+        "Curbs": 50528,
+        "DecorBenches": 22608
+      },
+      "shadow": 2573248
+    },
+    "observedGreenStatus": "ready",
+    "initialSampleNavigationMs": 16666,
+    "maxTileEventGapAtOrAfterOpenMs": 526.5,
+    "maxSampledPending": {
+      "ground-generation": 1,
+      "tile-delivery": 154,
+      "buildings": 371
+    }
+  },
+  "final": {
+    "engineSha256": "482c05448546494d357fe629248270eb154dce22b3105b8cf3c9e7ad68a2e1cd",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 3844.5,
+    "groundReadyMs": 14986.4,
+    "openMs": 17404.6,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 127668,
+    "afterOpenSampleMs": 105149,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313981928909,
+      "lon": 15.975287944748619,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2284.59,
+    "loadHost": {
+      "samples": 55,
+      "clean": 55,
+      "ratio": 1.08
+    },
+    "load1m": [
+      8.84,
+      15.38
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 7672.7,
+    "firstStreamCompletionMs": {
+      "10": 32309,
+      "20": 47618,
+      "30": 81141,
+      "40": 110026,
+      "50": 125762,
+      "52": 125762
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 13939,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 7300.6,
+        "peakMs": 29.3,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 5942.3,
+        "peakMs": 15.5,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 191.6,
+        "peakMs": 10.9,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 22534,
+        "throughMs": 49558,
+        "completedBuildings": 22,
+        "fps": 21.84,
+        "meanSceneMs": 13.13,
+        "meanNearBudgetMs": 9.09
+      },
+      {
+        "published": 2,
+        "sampleMs": 51545,
+        "throughMs": 110026,
+        "completedBuildings": 41,
+        "fps": 17.59,
+        "meanSceneMs": 19.47,
+        "meanNearBudgetMs": 10.29
+      },
+      {
+        "published": 3,
+        "sampleMs": 112278,
+        "throughMs": 127673,
+        "completedBuildings": 52,
+        "fps": 18.42,
+        "meanSceneMs": 21.23,
+        "meanNearBudgetMs": 9.04
+      }
+    ],
+    "mesh": {
+      "requests": 98,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 1605.9,
+      "maxMs": 14563.6
+    },
+    "still": {
+      "frames": 235,
+      "meanMs": 53.48,
+      "p95": 66.6,
+      "p99": 72.7,
+      "max": 117,
+      "over50": 150,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.06,
+      "calls": 1536.73,
+      "triangles": 3396258.45,
+      "render": 15.45,
+      "hooks": 3.87,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.89,
+        "pedestrians:walkers": 1.5,
+        "gtaSpecialVehicles": 0.65,
+        "cars": 0.37
+      },
+      "fps": 18.7,
+      "worstRecordedStutterMs": {
+        "frameMs": 72.3,
+        "renderMs": 16.3,
+        "hooksMs": 3.4,
+        "stallMs": 52.4,
+        "longTaskMs": 0
+      }
+    },
+    "walk": {
+      "frames": 234,
+      "meanMs": 51.34,
+      "p95": 59.1,
+      "p99": 107.5,
+      "max": 165.8,
+      "over50": 114,
+      "clean": 11,
+      "total": 11,
+      "hostRatio": 1.07,
+      "calls": 1422.18,
+      "triangles": 3120013.82,
+      "render": 17.15,
+      "hooks": 6.88,
+      "dpr": 1,
+      "topLayersMs": {
+        "rails:terrainRefresh:structures:viaducts": 2.73,
+        "rails:terrainRefresh:structures": 2.73,
+        "pedestrians": 2.08,
+        "controller:foot": 1.97
+      },
+      "fps": 19.48,
+      "worstRecordedStutterMs": {
+        "frameMs": 135.3,
+        "renderMs": 119.4,
+        "hooksMs": 13.7,
+        "stallMs": 2.2,
+        "longTaskMs": 134
+      }
+    },
+    "panes": {
+      "count": 207,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 89,
+      "atNight": 89,
+      "models": 834,
+      "details": 51
+    },
+    "atGreen": {
+      "triangles": 3397649,
+      "calls": 1555,
+      "largeGroups": {
+        "Buildings": 2013316,
+        "TramRails": 475839,
+        "Roads": 160285,
+        "DecorTrees": 158712,
+        "LaneMarkings": 151228,
+        "DecorGreenery": 121568,
+        "DguTerrain": 109416,
+        "TrafficLights": 67328,
+        "Curbs": 50528,
+        "DecorHedges": 26664,
+        "DecorBenches": 22608
+      },
+      "shadow": 1349338
+    },
+    "observedGreenStatus": "ready",
+    "initialSampleNavigationMs": 22534,
+    "maxTileEventGapAtOrAfterOpenMs": 3841.8,
+    "maxSampledPending": {
+      "ground-generation": 1,
+      "tile-delivery": 136,
+      "buildings": 283
+    },
+    "pixelCheck": {
+      "start": {
+        "draws": [
+          [
+            4239818,
+            1688
+          ],
+          [
+            4239818,
+            1688
+          ],
+          [
+            3397649,
+            1555
+          ]
+        ],
+        "masks": 1,
+        "objects": 1315,
+        "repeated": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        },
+        "culled": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        }
+      },
+      "end": {
+        "draws": [
+          [
+            3998204,
+            1560
+          ],
+          [
+            3998204,
+            1560
+          ],
+          [
+            3097357,
+            1424
+          ]
+        ],
+        "masks": 1,
+        "objects": 1315,
+        "repeated": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        },
+        "culled": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        }
+      }
+    }
+  },
+  "final2": {
+    "engineSha256": "482c05448546494d357fe629248270eb154dce22b3105b8cf3c9e7ad68a2e1cd",
+    "errors": 0,
+    "httpIssues": [
+      [
+        405,
+        "telemetry"
+      ]
+    ],
+    "reason": "ready",
+    "terrainReadyMs": 964.8,
+    "groundReadyMs": 11965,
+    "openMs": 14728.5,
+    "observerDetailsAtOpen": 4,
+    "firstGreenSampleMs": 124805,
+    "afterOpenSampleMs": 108825,
+    "start": {
+      "lat": 45.81308121626269,
+      "lon": 15.974139675989962,
+      "headingDeg": 87
+    },
+    "end": {
+      "lat": 45.81313982013744,
+      "lon": 15.975287947702677,
+      "headingDeg": 87
+    },
+    "peakSampledHeapMB": 2309.94,
+    "loadHost": {
+      "samples": 57,
+      "clean": 57,
+      "ratio": 1.07
+    },
+    "load1m": [
+      10.76,
+      13.14
+    ],
+    "curbPayloadsBeforeOpen": 21,
+    "lastOfFirst21CurbPayloadsMs": 4291.5,
+    "firstStreamCompletionMs": {
+      "10": 17925,
+      "20": 41195,
+      "30": 70637,
+      "40": 97549,
+      "50": 120960,
+      "52": 120960
+    },
+    "finalStream": {
+      "loaded": 52,
+      "pending": 0,
+      "failed": 0,
+      "retrying": 0
+    },
+    "mostRetries": 0,
+    "mostFailed": 0,
+    "maxSampledVisibleWaitMs": 12624.7,
+    "queueThroughGreen": {
+      "ground-generation": {
+        "cpuMs": 7173.1,
+        "peakMs": 24.2,
+        "over50": 0,
+        "pending": 0
+      },
+      "buildings": {
+        "cpuMs": 6138.9,
+        "peakMs": 15,
+        "over50": 0,
+        "pending": 0
+      },
+      "tile-delivery": {
+        "cpuMs": 222.9,
+        "peakMs": 22.9,
+        "over50": 0,
+        "pending": 0
+      }
+    },
+    "queuesOver50ThroughWalk": [],
+    "groups": [
+      {
+        "published": 1,
+        "sampleMs": 16003,
+        "throughMs": 49119,
+        "completedBuildings": 24,
+        "fps": 21.8,
+        "meanSceneMs": 14.92,
+        "meanNearBudgetMs": 8.51
+      },
+      {
+        "published": 2,
+        "sampleMs": 51089,
+        "throughMs": 103351,
+        "completedBuildings": 42,
+        "fps": 17.07,
+        "meanSceneMs": 18.7,
+        "meanNearBudgetMs": 11.88
+      },
+      {
+        "published": 3,
+        "sampleMs": 105595,
+        "throughMs": 124812,
+        "completedBuildings": 52,
+        "fps": 16.55,
+        "meanSceneMs": 25.33,
+        "meanNearBudgetMs": 8.23
+      }
+    ],
+    "mesh": {
+      "requests": 98,
+      "bytes": 155071300
+    },
+    "shellDelay": {
+      "count": 51,
+      "medianMs": 1949.3,
+      "maxMs": 18025.3
+    },
+    "still": {
+      "frames": 218,
+      "meanMs": 57.59,
+      "p95": 66.7,
+      "p99": 67.3,
+      "max": 108.3,
+      "over50": 196,
+      "clean": 12,
+      "total": 12,
+      "hostRatio": 1.08,
+      "calls": 1553,
+      "triangles": 3398624,
+      "render": 16.52,
+      "hooks": 4.1,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.91,
+        "pedestrians:walkers": 1.7,
+        "gtaSpecialVehicles": 0.71,
+        "cars": 0.4
+      },
+      "fps": 17.36,
+      "worstRecordedStutterMs": {
+        "frameMs": 109.9,
+        "renderMs": 26.2,
+        "hooksMs": 0.9,
+        "stallMs": 82.7,
+        "longTaskMs": 0
+      }
+    },
+    "walk": {
+      "frames": 214,
+      "meanMs": 56.12,
+      "p95": 66.8,
+      "p99": 123.4,
+      "max": 171.4,
+      "over50": 157,
+      "clean": 10,
+      "total": 10,
+      "hostRatio": 1.08,
+      "calls": 1418.3,
+      "triangles": 3118176.9,
+      "render": 18.79,
+      "hooks": 7.26,
+      "dpr": 1,
+      "topLayersMs": {
+        "pedestrians": 1.95,
+        "controller:foot": 1.86,
+        "pedestrians:walkers": 1.62,
+        "foot:ground": 1.5
+      },
+      "fps": 17.82,
+      "worstRecordedStutterMs": {
+        "frameMs": 127.9,
+        "renderMs": 115.4,
+        "hooksMs": 3.5,
+        "stallMs": 8.9,
+        "longTaskMs": 0
+      }
+    },
+    "panes": {
+      "count": 209,
+      "eligible": 15806,
+      "casements": 142042,
+      "mask": 90,
+      "atNight": 90,
+      "models": 837,
+      "details": 51
+    },
+    "atGreen": {
+      "triangles": 3398624,
+      "calls": 1553,
+      "largeGroups": {
+        "Buildings": 2013178,
+        "TramRails": 475839,
+        "Roads": 160285,
+        "DecorTrees": 158712,
+        "LaneMarkings": 151230,
+        "DecorGreenery": 121568,
+        "DguTerrain": 109416,
+        "TrafficLights": 67328,
+        "Curbs": 50528,
+        "DecorHedges": 26664,
+        "DecorBenches": 22608
+      },
+      "shadow": 1330280
+    },
+    "observedGreenStatus": "ready",
+    "initialSampleNavigationMs": 16003,
+    "maxTileEventGapAtOrAfterOpenMs": 589.6,
+    "maxSampledPending": {
+      "ground-generation": 1,
+      "tile-delivery": 146,
+      "buildings": 264
+    },
+    "pixelCheck": {
+      "start": {
+        "draws": [
+          [
+            4210738,
+            1686
+          ],
+          [
+            4210738,
+            1686
+          ],
+          [
+            3398624,
+            1553
+          ]
+        ],
+        "masks": 1,
+        "objects": 1317,
+        "repeated": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        },
+        "culled": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        }
+      },
+      "end": {
+        "draws": [
+          [
+            3995866,
+            1551
+          ],
+          [
+            3995866,
+            1551
+          ],
+          [
+            3093642,
+            1415
+          ]
+        ],
+        "masks": 1,
+        "objects": 1317,
+        "repeated": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        },
+        "culled": {
+          "count": 762624,
+          "different": 0,
+          "large": 0,
+          "max": 0,
+          "nonzero": 762624
+        }
+      }
+    }
+  },
+  "startupEventsRepeat": [
+    {
+      "t": 412,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 13
+    },
+    {
+      "t": 446,
+      "k": "readPixels",
+      "passage": false,
+      "ms": 11
+    },
+    {
+      "t": 484,
+      "k": "longtask",
+      "ms": 120
+    },
+    {
+      "t": 5546,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15392,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 30
+    },
+    {
+      "t": 15426,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 19
+    },
+    {
+      "t": 15452,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 25
+    },
+    {
+      "t": 15480,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 13
+    },
+    {
+      "t": 15495,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 13
+    },
+    {
+      "t": 15510,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 12
+    },
+    {
+      "t": 15525,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 12
+    },
+    {
+      "t": 15540,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15540,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 14
+    },
+    {
+      "t": 15558,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15558,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 13
+    },
+    {
+      "t": 15576,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15576,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 12
+    },
+    {
+      "t": 15592,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 14
+    },
+    {
+      "t": 15609,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15609,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 13
+    },
+    {
+      "t": 15625,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 23
+    },
+    {
+      "t": 15651,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15651,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 15
+    },
+    {
+      "t": 15671,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15671,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 16
+    },
+    {
+      "t": 15689,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15689,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 18
+    },
+    {
+      "t": 15709,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15709,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 14
+    },
+    {
+      "t": 15727,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15727,
+      "k": "getProgramInfoLog",
+      "passage": true,
+      "ms": 14
+    },
+    {
+      "t": 15746,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 12
+    },
+    {
+      "t": 15764,
+      "k": "getProgramInfoLog",
+      "passage": false,
+      "ms": 24
+    },
+    {
+      "t": 15812,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15817,
+      "k": "linkProgram",
+      "passage": true,
+      "ms": 0
+    },
+    {
+      "t": 15286,
+      "k": "longtask",
+      "ms": 552
+    },
+    {
+      "t": 31958,
+      "k": "longtask",
+      "ms": 108
+    }
+  ],
+  "passageComparison": {
+    "method": "Headed Chrome WebGL2. Compare the earlier and current insideAnyPassageVolume fragment sources directly on eight horizontal slices of a 512 by 512 grid. Rotate the 24 boxes independently and repeat far from the origin. Reuse the same arrays for one box then no boxes.",
+    "cases": [
+      {
+        "passages": 24,
+        "offset": [
+          0,
+          0
+        ],
+        "n": 2097152,
+        "holes": 41420,
+        "different": 0
+      },
+      {
+        "passages": 24,
+        "offset": [
+          36780,
+          -88103
+        ],
+        "n": 2097152,
+        "holes": 41420,
+        "different": 0
+      },
+      {
+        "passages": 1,
+        "offset": [
+          -10,
+          789
+        ],
+        "n": 2097152,
+        "holes": 1064,
+        "different": 0
+      },
+      {
+        "passages": 0,
+        "offset": [
+          0,
+          0
+        ],
+        "n": 2097152,
+        "holes": 0,
+        "different": 0
+      }
+    ]
+  },
+  "checks": {
+    "headlessUnitTests": [
+      {
+        "files": 14,
+        "passed": 163
+      },
+      {
+        "files": 18,
+        "passed": 179
+      },
+      {
+        "files": 23,
+        "passed": 211
+      }
+    ],
+    "headedPlaywright": {
+      "routeProbes": 7,
+      "standalone": 1,
+      "fragmentComparison": 1,
+      "stopped": 0
+    },
+    "standalone": "Synthetic provider ready with vendored loader. Optional speech clips unavailable. Generated audio fallback active.",
+    "package": "Manifest check, build, release asset audit and packed install and vendor fixture passed. No full suite."
+  },
+  "support": {
+    "firstTrial": {
+      "support": {
+        "samples": 121,
+        "finite": 121,
+        "different": 0,
+        "maxDifferenceM": 0
+      },
+      "sameStartingPose": true,
+      "sameEndingPose": false,
+      "endSeparationMToNearestCm": 0
+    },
+    "packed": {
+      "support": {
+        "samples": 121,
+        "finite": 121,
+        "different": 0,
+        "maxDifferenceM": 0
+      },
+      "sameStartingPose": true,
+      "sameEndingPose": false,
+      "endSeparationMToNearestCm": 0
+    },
+    "repeat": {
+      "support": {
+        "samples": 121,
+        "finite": 121,
+        "different": 0,
+        "maxDifferenceM": 0
+      },
+      "sameStartingPose": true,
+      "sameEndingPose": false,
+      "endSeparationMToNearestCm": 0
+    }
+  }
+}

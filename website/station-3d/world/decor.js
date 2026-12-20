@@ -56,6 +56,7 @@ import { roadGroundPaintStyle, getRenderedRoadSurfaceRevision, renderedRoadTrian
 import { groundPaintReceiverAcceptsClaim } from '../core/ground-paint-receiver-claim.js';
 import { projectReceiverDetailSteps } from '../core/receiver-detail-projection.js';
 import { createDecorAssetReadiness } from '../core/decor-asset-readiness.js';
+import { instanceCell } from '../core/static-instance-cells.js';
 import { createVegetationRefresh, copyVegetationMatrix, vegetationStats } from '../core/decor-vegetation.js';
 import {
     SESSION_CAPABILITY,
@@ -2034,6 +2035,7 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
     const centerLocal = geoToLocal(centerLon, centerLat, anchorLon, anchorLat);
     const candidates = querySpatialIndex(treesIndex, radiusBounds(centerLat, centerLon, RADIUS_M));
     const previous = treesGroup;
+    const broadleafCells = new Map(), palmCells = new Map();
     const refresh = createVegetationRefresh(previous, treesIndex, anchorLat, anchorLon,
         centerLat, centerLon, terrainReference, terrainBaseY);
     const nearby = [];
@@ -2060,135 +2062,79 @@ async function buildTreesGroup(treesIndex, anchorLat, anchorLon, centerLat, cent
         const { groundY } = probe;
         const treeTopY = groundY + trunkH + (treeType === TREE_TYPE_PALM ? crownR * 0.58 : crownR * 1.8);
         if (treeIntersectsElevatedTrack(local.x, local.z, treeTopY, crownR)) continue;
-        const oldSlot = refresh.accept(ordinal, probe, treeType);
-        nearby.push({ id: entry.id, local, totalH, groundY, treeType, oldSlot });
+        // A cached slot is local to both the tree kind and its spatial cell.
+        // Keep collision records in the original source order.
+        const palm = treeType === TREE_TYPE_PALM;
+        const cell = instanceCell(palm ? palmCells : broadleafCells, local.x, local.z, 480);
+        const oldSlot = refresh.accept(ordinal, probe, (palm ? 'p:' : 'b:') + cell.key);
+        const tree = { id: entry.id, local, totalH, groundY, treeType, oldSlot };
+        cell.entries.push(tree);
+        nearby.push(tree);
     }
     if (nearby.length === 0) return null;
     const retained = refresh.retained();
     if (retained) return retained;
 
-    const broadleafTrunkGeo = new THREE.CylinderGeometry(0.12, 0.18, 1, 5);
-    const crownGeo = new THREE.SphereGeometry(1, 6, 5);
-    const palmParts = createPalmTreeParts();
-    const broadleafTrunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d1e, roughness: 0.9 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0x3a6b35, roughness: 0.85 });
-    const disposeLocal = () => {
-        broadleafTrunkGeo.dispose();
-        crownGeo.dispose();
-        palmParts.trunkGeo.dispose();
-        palmParts.crownGeo.dispose();
-        broadleafTrunkMat.dispose();
-        crownMat.dispose();
-        palmParts.trunkMat.dispose();
-        palmParts.crownMat.dispose();
-    };
-
-    const broadleafTrees = nearby.filter(tree => tree.treeType !== TREE_TYPE_PALM);
-    const palmTrees = nearby.filter(tree => tree.treeType === TREE_TYPE_PALM);
-    const broadleafTrunkMesh = broadleafTrees.length > 0
-        ? createInstancedMesh(broadleafTrunkGeo, broadleafTrunkMat, broadleafTrees.length)
-        : null;
-    const crownMesh = broadleafTrees.length > 0
-        ? createInstancedMesh(crownGeo, crownMat, broadleafTrees.length)
-        : null;
-    const palmTrunkMesh = palmTrees.length > 0
-        ? createInstancedMesh(palmParts.trunkGeo, palmParts.trunkMat, palmTrees.length)
-        : null;
-    const palmCrownMesh = palmTrees.length > 0
-        ? createInstancedMesh(palmParts.crownGeo, palmParts.crownMat, palmTrees.length)
-        : null;
-    if (!broadleafTrunkMesh) {
-        broadleafTrunkGeo.dispose();
-        broadleafTrunkMat.dispose();
-        crownGeo.dispose();
-        crownMat.dispose();
-    }
-    if (!palmTrunkMesh) {
-        palmParts.trunkGeo.dispose();
-        palmParts.crownGeo.dispose();
-        palmParts.trunkMat.dispose();
-        palmParts.crownMat.dispose();
-    }
-    if (broadleafTrunkMesh) {
-        broadleafTrunkMesh.name = 'BroadleafTreeTrunks';
-        broadleafTrunkMesh.castShadow = true;
-    }
-    if (crownMesh) {
-        crownMesh.name = 'BroadleafTreeCrowns';
-        crownMesh.castShadow = true;
-    }
-    if (palmTrunkMesh) {
-        palmTrunkMesh.name = 'PalmTreeTrunks';
-        palmTrunkMesh.castShadow = true;
-        palmCrownMesh.name = 'PalmTreeCrowns';
-        palmCrownMesh.castShadow = true;
-    }
-
-    const dummy = new THREE.Object3D();
-    const oldTrunks = previous?.getObjectByName('BroadleafTreeTrunks');
-    const oldCrowns = previous?.getObjectByName('BroadleafTreeCrowns');
-    for (let index = 0; index < broadleafTrees.length; index++) {
-        const { local, totalH, groundY, oldSlot } = broadleafTrees[index];
-        if (oldSlot >= 0) {
-            copyVegetationMatrix(oldTrunks, oldSlot, broadleafTrunkMesh, index);
-            copyVegetationMatrix(oldCrowns, oldSlot, crownMesh, index);
-        } else {
-            const { trunkHeightM: trunkH, crownRadiusM: crownR } = treeShapeDimensions(totalH);
-            dummy.position.set(local.x, groundY + trunkH / 2, local.z);
-            dummy.rotation.set(0, 0, 0);
-            dummy.scale.set(1, trunkH, 1);
-            dummy.updateMatrix();
-            broadleafTrunkMesh.setMatrixAt(index, dummy.matrix);
-            dummy.position.set(local.x, groundY + trunkH + crownR * 0.65, local.z);
-            dummy.scale.set(crownR, crownR * 1.15, crownR);
-            dummy.updateMatrix();
-            crownMesh.setMatrixAt(index, dummy.matrix);
-        }
-        const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
-        if (wait && !(await wait)) {
-            disposeLocal();
-            return null;
-        }
-    }
-    if (broadleafTrunkMesh) broadleafTrunkMesh.instanceMatrix.needsUpdate = true;
-    if (crownMesh) crownMesh.instanceMatrix.needsUpdate = true;
-
-    const oldPalmTrunks = previous?.getObjectByName('PalmTreeTrunks');
-    const oldPalmCrowns = previous?.getObjectByName('PalmTreeCrowns');
-    for (let index = 0; index < palmTrees.length; index++) {
-        const { local, totalH, groundY, oldSlot } = palmTrees[index];
-        if (oldSlot >= 0) {
-            copyVegetationMatrix(oldPalmTrunks, oldSlot, palmTrunkMesh, index);
-            copyVegetationMatrix(oldPalmCrowns, oldSlot, palmCrownMesh, index);
-        } else {
-            const { trunkHeightM: trunkH, crownRadiusM: crownR, trunkRadiusM } = treeShapeDimensions(totalH, TREE_TYPE_PALM);
-            const yaw = rng(local.x, local.z) * Math.PI * 2;
-            dummy.position.set(local.x, groundY, local.z);
-            dummy.rotation.set(0, yaw, 0);
-            dummy.scale.set(trunkRadiusM, trunkH, trunkRadiusM);
-            dummy.updateMatrix();
-            palmTrunkMesh.setMatrixAt(index, dummy.matrix);
-            dummy.position.set(local.x, groundY + trunkH, local.z);
-            dummy.rotation.set(0, yaw, 0);
-            const crownVariation = 0.92 + rng(local.z, local.x) * 0.14;
-            dummy.scale.set(crownR * crownVariation, crownR, crownR / crownVariation);
-            dummy.updateMatrix();
-            palmCrownMesh.setMatrixAt(index, dummy.matrix);
-        }
-        const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
-        if (wait && !(await wait)) {
-            disposeLocal();
-            return null;
-        }
-    }
-    if (palmTrunkMesh) palmTrunkMesh.instanceMatrix.needsUpdate = true;
-    if (palmCrownMesh) palmCrownMesh.instanceMatrix.needsUpdate = true;
-
     const group = new THREE.Group();
     group.name = 'DecorTrees';
-    if (broadleafTrunkMesh) group.add(broadleafTrunkMesh);
-    if (crownMesh) group.add(crownMesh);
-    if (palmTrunkMesh) group.add(palmTrunkMesh, palmCrownMesh);
+    const oldMeshes = new Map(previous?.children.map(mesh => [mesh.name, mesh]));
+    const dummy = new THREE.Object3D();
+    for (const [cells, palm] of [[broadleafCells, false], [palmCells, true]]) {
+        if (!cells.size) continue;
+        const { trunkGeo, trunkMat, crownGeo, crownMat } = palm ? createPalmTreeParts() : {
+            trunkGeo: new THREE.CylinderGeometry(0.12, 0.18, 1, 5),
+            crownGeo: new THREE.SphereGeometry(1, 6, 5),
+            trunkMat: new THREE.MeshStandardMaterial({ color: 0x5c3d1e, roughness: 0.9 }),
+            crownMat: new THREE.MeshStandardMaterial({ color: 0x3a6b35, roughness: 0.85 }),
+        };
+        for (const { key, entries } of cells.values()) {
+            const trunk = createInstancedMesh(trunkGeo, trunkMat, entries.length);
+            const crown = createInstancedMesh(crownGeo, crownMat, entries.length);
+            trunk.name = (palm ? 'PalmTreeTrunks:' : 'BroadleafTreeTrunks:') + key;
+            crown.name = (palm ? 'PalmTreeCrowns:' : 'BroadleafTreeCrowns:') + key;
+            trunk.castShadow = crown.castShadow = true;
+            group.add(trunk, crown);
+            const oldTrunks = oldMeshes.get(trunk.name), oldCrowns = oldMeshes.get(crown.name);
+            for (let index = 0; index < entries.length; index++) {
+                const { local, totalH, groundY, oldSlot } = entries[index];
+                if (oldSlot >= 0) {
+                    copyVegetationMatrix(oldTrunks, oldSlot, trunk, index);
+                    copyVegetationMatrix(oldCrowns, oldSlot, crown, index);
+                } else if (palm) {
+                    const { trunkHeightM: trunkH, crownRadiusM: crownR, trunkRadiusM } = treeShapeDimensions(totalH, TREE_TYPE_PALM);
+                    const yaw = rng(local.x, local.z) * Math.PI * 2;
+                    dummy.position.set(local.x, groundY, local.z);
+                    dummy.rotation.set(0, yaw, 0);
+                    dummy.scale.set(trunkRadiusM, trunkH, trunkRadiusM);
+                    dummy.updateMatrix();
+                    trunk.setMatrixAt(index, dummy.matrix);
+                    dummy.position.set(local.x, groundY + trunkH, local.z);
+                    dummy.rotation.set(0, yaw, 0);
+                    const crownVariation = 0.92 + rng(local.z, local.x) * 0.14;
+                    dummy.scale.set(crownR * crownVariation, crownR, crownR / crownVariation);
+                    dummy.updateMatrix();
+                    crown.setMatrixAt(index, dummy.matrix);
+                } else {
+                    const { trunkHeightM: trunkH, crownRadiusM: crownR } = treeShapeDimensions(totalH);
+                    dummy.position.set(local.x, groundY + trunkH / 2, local.z);
+                    dummy.rotation.set(0, 0, 0);
+                    dummy.scale.set(1, trunkH, 1);
+                    dummy.updateMatrix();
+                    trunk.setMatrixAt(index, dummy.matrix);
+                    dummy.position.set(local.x, groundY + trunkH + crownR * 0.65, local.z);
+                    dummy.scale.set(crownR, crownR * 1.15, crownR);
+                    dummy.updateMatrix();
+                    crown.setMatrixAt(index, dummy.matrix);
+                }
+                const wait = decorFrameWait(yieldState, shouldCancel, 'trees');
+                if (wait && !(await wait)) {
+                    disposeGroup(group);
+                    return null;
+                }
+            }
+            trunk.instanceMatrix.needsUpdate = crown.instanceMatrix.needsUpdate = true;
+        }
+    }
     group.userData.immutableProps = nearby.map(tree => ({
         id: tree.id,
         kind: 'tree',
@@ -2480,7 +2426,7 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
     const refresh = createVegetationRefresh(previousGroup, hedgesIndex, anchorLat, anchorLon,
         centerLat, centerLon, terrainReference, terrainBaseY);
     let ordinal = 0;
-    const hedgeModules = [];
+    const hedgeCells = new Map();
     const yieldState = createBuildYieldState();
 
     for (const entry of candidates) {
@@ -2523,7 +2469,9 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
                 const moduleZ = midZ + dirZ * offsetAlong;
                 const probe = refresh.probe(start + moduleIndex, moduleX, moduleZ);
                 if (!probe) continue;
-                const oldSlot = refresh.accept(start + moduleIndex, probe);
+                const cell = instanceCell(hedgeCells, moduleX, moduleZ, 480);
+                const hedgeModules = cell.entries;
+                const oldSlot = refresh.accept(start + moduleIndex, probe, cell.key);
                 if (oldSlot >= 0) {
                     hedgeModules.push({ oldSlot });
                     continue;
@@ -2543,7 +2491,7 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         }
     }
 
-    if (hedgeModules.length === 0) return null;
+    if (!hedgeCells.size) return null;
     const retained = refresh.retained();
     if (retained) return retained;
 
@@ -2554,10 +2502,6 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         color: 0x4e6a3e,
         roughness: 0.95,
     });
-    const stripMesh = createInstancedMesh(stripGeo, stripMat, hedgeModules.length);
-    stripMesh.name = 'DecorHedgeStrips';
-    stripMesh.receiveShadow = true;
-
     const hedgeGeo = new THREE.BoxGeometry(1, 1, 1);
     hedgeGeo.translate(0, 0.5, 0);
     const hedgeMat = new THREE.MeshStandardMaterial({
@@ -2565,47 +2509,43 @@ async function buildHedgesGroup(hedgesIndex, anchorLat, anchorLon, centerLat, ce
         color: 0x4e6a3e,
         roughness: 0.98,
     });
-    const hedgeMesh = createInstancedMesh(hedgeGeo, hedgeMat, hedgeModules.length);
-    hedgeMesh.name = 'DecorHedgeBodies';
-    hedgeMesh.castShadow = true;
-    hedgeMesh.receiveShadow = true;
-
-    const dummy = new THREE.Object3D();
-    const oldStrips = previousGroup?.getObjectByName('DecorHedgeStrips');
-    const oldBodies = previousGroup?.getObjectByName('DecorHedgeBodies');
-    for (let i = 0; i < hedgeModules.length; i++) {
-        const { oldSlot, x, z, yaw, width, height, length, stripLength, groundY } = hedgeModules[i];
-        if (oldSlot >= 0) {
-            copyVegetationMatrix(oldStrips, oldSlot, stripMesh, i);
-            copyVegetationMatrix(oldBodies, oldSlot, hedgeMesh, i);
-        } else {
-            dummy.position.set(x, groundY + HEDGE_STRIP_Y, z);
-            dummy.rotation.set(0, yaw, 0);
-            dummy.scale.set(HEDGE_STRIP_WIDTH_M, HEDGE_STRIP_HEIGHT_M, stripLength);
-            dummy.updateMatrix();
-            stripMesh.setMatrixAt(i, dummy.matrix);
-            dummy.position.set(x, groundY + 0.012, z);
-            dummy.scale.set(width, height, length);
-            dummy.updateMatrix();
-            hedgeMesh.setMatrixAt(i, dummy.matrix);
-        }
-        const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
-        if (wait && !(await wait)) {
-            stripGeo.dispose();
-            stripMat.dispose();
-            hedgeGeo.dispose();
-            hedgeMat.dispose();
-            return null;
-        }
-    }
-    stripMesh.instanceMatrix.needsUpdate = true;
-    hedgeMesh.instanceMatrix.needsUpdate = true;
-
     const group = new THREE.Group();
     group.name = 'DecorHedges';
     group.userData.decorKind = 'hedge';
-    group.add(stripMesh);
-    group.add(hedgeMesh);
+    const dummy = new THREE.Object3D();
+    const oldMeshes = new Map(previousGroup?.children.map(mesh => [mesh.name, mesh]));
+    for (const { key, entries: hedgeModules } of hedgeCells.values()) {
+        const stripMesh = createInstancedMesh(stripGeo, stripMat, hedgeModules.length);
+        const hedgeMesh = createInstancedMesh(hedgeGeo, hedgeMat, hedgeModules.length);
+        stripMesh.name = 'DecorHedgeStrips:' + key;
+        hedgeMesh.name = 'DecorHedgeBodies:' + key;
+        stripMesh.receiveShadow = hedgeMesh.receiveShadow = hedgeMesh.castShadow = true;
+        group.add(stripMesh, hedgeMesh);
+        const oldStrips = oldMeshes.get(stripMesh.name), oldBodies = oldMeshes.get(hedgeMesh.name);
+        for (let i = 0; i < hedgeModules.length; i++) {
+            const { oldSlot, x, z, yaw, width, height, length, stripLength, groundY } = hedgeModules[i];
+            if (oldSlot >= 0) {
+                copyVegetationMatrix(oldStrips, oldSlot, stripMesh, i);
+                copyVegetationMatrix(oldBodies, oldSlot, hedgeMesh, i);
+            } else {
+                dummy.position.set(x, groundY + HEDGE_STRIP_Y, z);
+                dummy.rotation.set(0, yaw, 0);
+                dummy.scale.set(HEDGE_STRIP_WIDTH_M, HEDGE_STRIP_HEIGHT_M, stripLength);
+                dummy.updateMatrix();
+                stripMesh.setMatrixAt(i, dummy.matrix);
+                dummy.position.set(x, groundY + 0.012, z);
+                dummy.scale.set(width, height, length);
+                dummy.updateMatrix();
+                hedgeMesh.setMatrixAt(i, dummy.matrix);
+            }
+            const wait = decorFrameWait(yieldState, shouldCancel, 'hedges');
+            if (wait && !(await wait)) {
+                disposeGroup(group);
+                return null;
+            }
+        }
+        stripMesh.instanceMatrix.needsUpdate = hedgeMesh.instanceMatrix.needsUpdate = true;
+    }
     return refresh.attach(group);
 }
 

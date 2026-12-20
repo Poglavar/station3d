@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from 'three';
 import { collectVisibleRayHits } from '../core/visible-raycast.js';
+import { installOwnerRangeDraw } from '../core/owner-range-draw.js';
 import { createOwnerRangeRaycast } from '../core/owner-range-raycast.js';
 
 const ray = (x = 0, z = 0) => new THREE.Raycaster(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
@@ -54,7 +55,7 @@ test('actual aggregate factory uses prepared bounds to reject street rays before
     const start = source.indexOf('function buildOvertureAggregateMesh(');
     const end = source.indexOf('\nfunction queueOvertureBucket(', start);
     assert.ok(start >= 0 && end > start);
-    const context = vm.createContext({ THREE, createOwnerRangeRaycast, bindGeometryMemory() {}, setPassageAwareMaterial() {},
+    const context = vm.createContext({ THREE, installOwnerRangeDraw, createOwnerRangeRaycast, bindGeometryMemory() {}, setPassageAwareMaterial() {},
         markSurfaceClaim() {}, isProposalBuildingBucketKey: () => false,
         SURFACE_CLASS: { BUILDING: 'building' }, SURFACE_COVERAGE_STATE: { PUBLISHED: 'published' },
         SURFACE_VERTICAL_RELATION: { UNKNOWN: 'unknown' } });
