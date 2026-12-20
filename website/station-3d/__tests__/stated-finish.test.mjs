@@ -77,6 +77,29 @@ test('packed glass keeps pane schedules, depth runs and glint filtering in the c
     }
 });
 
+test('compact model normals change only the shading direction and at most half a quantization step per component', () => {
+    const a = [0, 0, 4], b = [0.00001, 0.000002, 2], c = [0.000008, 0.000015, 6];
+    const geometry = { type: 'MultiPolygon', coordinates: [[[a, b, c, a]], [[a, c, b, a]]] };
+    const family = load()({ kind: 'glass', color: 'abcdef', roughness: 0.55 });
+    const build = compactNormals => {
+        const steps = statedBuildingSteps(geometry, {
+            ...family, compactNormals, zMin: 0, anchorLat: 0, anchorLon: 0, liftY: 2, walkable: true,
+        });
+        let next;
+        do { next = steps.next(); } while (!next.done);
+        return next.value;
+    };
+    const full = build(false), compact = build(true);
+    assert.deepEqual({ ...compact, normal: null }, { ...full, normal: null });
+    assert.ok(compact.normal instanceof Int16Array);
+    assert.equal(compact.normal.byteLength * 2, full.normal.byteLength);
+    const attr = new THREE.BufferAttribute(compact.normal, 3, true);
+    for (let i = 0; i < attr.count; i++) {
+        const actual = new THREE.Vector3().fromBufferAttribute(attr, i).toArray();
+        actual.forEach((v, j) => assert.ok(Math.abs(v - full.normal[3 * i + j]) <= 0.5 / 32767 + 1e-7));
+    }
+});
+
 test('a material batch keeps identical triangles, normals, windows, support and per-object ranges', () => {
     const family = load(), batcher = createGeometryBatcher();
     const a = [0,0,2], b = [0,.00001,2], c = [0,.00001,4];

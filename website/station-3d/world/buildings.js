@@ -8014,7 +8014,8 @@ function buildOvertureAggregateMesh({
             geometry.setAttribute('uv', new THREE.BufferAttribute(assembled.attributes.uv, 2));
         }
         if (assembled.attributes.normal) {
-            geometry.setAttribute('normal', new THREE.BufferAttribute(assembled.attributes.normal, 3));
+            const normals = assembled.attributes.normal;
+            geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3, normals instanceof Int16Array));
         }
         if (assembled.attributes.color) {
             geometry.setAttribute('color', new THREE.BufferAttribute(assembled.attributes.color, 3));
@@ -9094,6 +9095,7 @@ function createStatedBuildingTask(feature, tileKey) {
             ? terrainReference.absoluteToSceneY(zMin) : 0;
         const part = yield* statedBuildingSteps(geometry, {
             anchorLat, anchorLon, zMin, liftY, color, finish,
+            compactNormals: true,
             texture: statedTextureConfig(properties.material),
             windowProfile,
             depthLiftMm: properties.material.depth_lift_mm,
@@ -9110,7 +9112,7 @@ function createStatedBuildingTask(feature, tileKey) {
         geo.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
         if (part.colors) geo.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
         if (part.statedFinish) geo.setAttribute('statedFinish', new THREE.BufferAttribute(part.statedFinish, 2));
-        geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3, part.normal instanceof Int16Array));
         if (part.uv) geo.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
         if (part.depthLift) geo.setAttribute('depthLift', new THREE.BufferAttribute(part.depthLift, 1));
         const mesh = new THREE.Mesh(geo, part.material);

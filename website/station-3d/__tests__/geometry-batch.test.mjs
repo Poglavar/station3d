@@ -327,6 +327,41 @@ test('a staged indexed cut retains implicit neighbours, budgets their indices, a
     assert.deepEqual(a,triangle(0));assert.deepEqual(b,triangle(3));
 });
 
+test('signed short normals keep their width through admission, reuse and staged replacements', () => {
+    const batcher = createGeometryBatcher();
+    const part = f => ({ attributes: {
+        position: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 0, 1),
+        normal: Int16Array.of(0, f, 0, 0, f, 0, 0, f, 0),
+    } });
+    const a = part(-32767), b = part(32767);
+    batcher.addPart('metal', 'first', a);
+    assert.throws(() => batcher.addPart('metal', 'second', { attributes: {
+        position: a.attributes.position, normal: new Float32Array(9),
+    } }), /schema mismatch/);
+    batcher.addPart('metal', 'second', b);
+    const bytes = 2 * (9 * 4 + 9 * 2);
+    const requests = [];
+    const first = batcher.beginAssembly('metal', {
+        shareSourceStorage: true, valuesPerStage: 3, admitBytes(n) { requests.push(n); return true; },
+    });
+    first.step(Infinity);
+    assert.deepEqual(requests, [bytes]);
+    const assembled = first.result(), normals = assembled.attributes.normal;
+    assert.deepEqual(normals, Int16Array.of(...a.attributes.normal, ...b.attributes.normal));
+    assert.equal(assembled.adoptSourceViews(), true);
+    assert.equal(a.attributes.normal.buffer, normals.buffer);
+    const change = [{ bucketKey: 'metal', ownerKey: 'second', parts: [part(-1)] }];
+    const tx = drainReplacement(batcher.prepareReplacementSteps(change, { ...replacementLimits, maxOutputBytes: bytes }));
+    assert.equal(tx.outputBytes, bytes);
+    const job = tx.beginAssembly('metal');
+    job.step(Infinity);
+    assert.deepEqual(job.result().attributes.normal, Int16Array.of(...a.attributes.normal, ...part(-1).attributes.normal));
+    assert.equal(tx.commit(), true);
+    assert.equal(tx.rollback(), true);
+    tx.discard();
+    assert.deepEqual(batcher.assemble('metal').attributes.normal, normals);
+});
+
 test('non-indexed buckets merge and range in vertex units', () => {
     const tri = (x) => ({
         attributes: {

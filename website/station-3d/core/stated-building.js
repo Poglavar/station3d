@@ -32,6 +32,7 @@ function* statedPositions(geometry, zMin, aLat, aLon) {
 
 export function* statedBuildingSteps(geometry, {
     zMin, anchorLat, anchorLon, liftY, color, texture, walkable, depthLiftMm, windowProfile, finish,
+    compactNormals = false,
 }) {
     const raw = yield* statedPositions(geometry, zMin, anchorLat, anchorLon);
     if (!raw.length) return null;
@@ -40,7 +41,7 @@ export function* statedBuildingSteps(geometry, {
     const colors = finish ? null : new Float32Array(raw.length);
     const statedFinish = finish ? new Float32Array(raw.length / 3 * 2) : null;
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-    const normal = new Float32Array(raw.length);
+    const normal = compactNormals ? new Int16Array(raw.length) : new Float32Array(raw.length);
     const uv = texture || windowProfile ? new Float32Array(raw.length / 3 * 2) : null;
     const metres = DEG_TO_RAD * EARTH_RADIUS_M;
     const originZ = -anchorLat * metres;
@@ -67,6 +68,10 @@ export function* statedBuildingSteps(geometry, {
                 writePane(uv, raw, i, c.y, windowProfile, originX, originZ);
                 if (uv[i / 3 * 2 + 1]) highestPane = Math.max(highestPane, raw[i + 1], raw[i + 4], raw[i + 7]);
             }
+            // Only the unit direction sent to the shader can use signed
+            // normalized shorts. Keep pane classification, UVs and physical
+            // queries on the original positions and full-precision normal.
+            if (compactNormals) c.multiplyScalar(32767).round();
             for (let j = i; j < i + 9; j += 3) {
                 c.toArray(normal, j);
                 if (finish) {

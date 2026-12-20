@@ -47,12 +47,22 @@ function schemaOf(part) {
     if (!names.includes('position')) {
         throw new Error('geometry-batch: a part must at least carry positions');
     }
-    return { names };
+    return { names, shortNormals: part.attributes.normal instanceof Int16Array };
 }
 
 function schemasMatch(a, b) {
-    return a.names.length === b.names.length
+    return a.shortNormals === b.shortNormals && a.names.length === b.names.length
         && a.names.every((name, i) => name === b.names[i]);
+}
+
+function attributeStorage(schema, name) {
+    return name === 'normal' && schema.shortNormals ? Int16Array : Float32Array;
+}
+
+function attributeBytes(schema, vertices) {
+    let stride = 0;
+    for (const name of schema.names) stride += ATTRIBUTE_ITEM_SIZES[name] * attributeStorage(schema, name).BYTES_PER_ELEMENT;
+    return stride * vertices;
 }
 
 function vertexCountOf(part) {
@@ -153,8 +163,7 @@ export function createGeometryBatcher() {
             if (owners.length === 0 || vertexTotal === 0) return null;
             if (!indexed) indexTotal = 0;
 
-            const bytes = (schema.names.reduce((sum, name) =>
-                sum + vertexTotal * ATTRIBUTE_ITEM_SIZES[name], 0) + indexTotal) * 4;
+            const bytes = attributeBytes(schema, vertexTotal) + indexTotal * Uint32Array.BYTES_PER_ELEMENT;
             // Admission precedes the FIRST output allocation, not merely the
             // later Three.js wrapper. A denied reservation yields a new turn,
             // even for callers otherwise draining with an infinite CPU budget.
@@ -162,9 +171,8 @@ export function createGeometryBatcher() {
 
             const attributes = {};
             for (const name of schema.names) {
-                attributes[name] = new Float32Array(
-                    vertexTotal * ATTRIBUTE_ITEM_SIZES[name],
-                );
+                const Storage = attributeStorage(schema, name);
+                attributes[name] = new Storage(vertexTotal * ATTRIBUTE_ITEM_SIZES[name]);
                 yield { phase: 'allocate' };
             }
             const index = indexed ? new Uint32Array(indexTotal) : null;
@@ -461,7 +469,7 @@ export function createGeometryBatcher() {
                 for (const owner of next.owners.values()) for (const part of owner.parts) {
                     indexed ||= part.index != null;
                     indexElements += indexCountOf(part);
-                    outputBytes += Object.values(part.attributes).reduce((sum, values) => sum + values.length, 0) * 4;
+                    outputBytes += attributeBytes(next.schema, vertexCountOf(part));
                     if (!Number.isSafeInteger(outputBytes) || outputBytes > maxOutputBytes) {
                         throw Object.assign(new RangeError(`Geometry replacement output capacity exceeded (${outputBytes} > ${maxOutputBytes} bytes): ${key}`),
                             { code: 'geometry-replacement-capacity', details: { outputBytes, maxOutputBytes, bucketKey: key } });
@@ -601,7 +609,8 @@ export function createGeometryBatcher() {
         },
 
         // One merged geometry for the bucket, or null when it is empty.
-        //   attributes: name -> Float32Array   (concatenated in owner order)
+        //   attributes: name -> Float32Array, or Int16Array for signed
+        //               normalized normals (concatenated in owner order)
         //   index: Uint32Array | null          (rebased)
         //   ranges: [{ownerKey, entity, start, count}] — units are INDEX entries
         //           for indexed buckets, VERTICES otherwise; contiguous, sorted
