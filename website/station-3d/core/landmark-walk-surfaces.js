@@ -151,6 +151,7 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
     const kinds = new Uint8Array(count);
     const FLOOR = 1, WALL = 2;
     let floorCount = 0, wallCount = 0;
+    let wallBottom = Infinity, wallTop = -Infinity;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let t = 0; t < count; t++) {
         if (t && t % 128 === 0) yield 'landmark-walk-classify';
@@ -177,6 +178,8 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
         } else if (hi - lo >= MIN_FACE_RISE_M) {
             kinds[t] = WALL;
             wallCount++;
+            wallBottom = Math.min(wallBottom, lo);
+            wallTop = Math.max(wallTop, hi);
         } else continue;
         minX = Math.min(minX, ax, bx, cx); maxX = Math.max(maxX, ax, bx, cx);
         minZ = Math.min(minZ, az, bz, cz); maxZ = Math.max(maxZ, az, bz, cz);
@@ -196,6 +199,8 @@ export function* landmarkWalkIndexSteps(positions, { cellM = LANDMARK_WALK_CELL_
         cellM,
         walls: yield* finishBucket(walls),
         floors: yield* finishBucket(floors),
+        // Match the rounded values in yRange, including lifted meshes.
+        wallBottom: Math.fround(wallBottom), wallTop: Math.fround(wallTop),
         minX, maxX, minZ, maxZ,
     };
 }
@@ -208,11 +213,18 @@ export function buildLandmarkWalkIndex(positions, options) {
 }
 
 // Distinct triangle ids of a bucket whose cells meet the square around (x, z).
-function* candidates(bucket, cellM, x, z, radius) {
+function* candidates(bucket, index, x, z, radius) {
+    // A listener can hear across several blocks. The occupied part of
+    // that square is usually just a few cells of one model component.
+    const { cellM } = index;
+    const i0 = Math.floor(Math.max(x - radius, index.minX) / cellM);
+    const i1 = Math.floor(Math.min(x + radius, index.maxX) / cellM);
+    const j0 = Math.floor(Math.max(z - radius, index.minZ) / cellM);
+    const j1 = Math.floor(Math.min(z + radius, index.maxZ) / cellM);
     bucket.query = (bucket.query + 1) >>> 0 || 1;
     const query = bucket.query;
-    for (let i = Math.floor((x - radius) / cellM); i <= Math.floor((x + radius) / cellM); i++) {
-        for (let j = Math.floor((z - radius) / cellM); j <= Math.floor((z + radius) / cellM); j++) {
+    for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
             const cell = bucket.cells.get(cellKey(i, j));
             if (cell === undefined) continue;
             for (let e = cell ? bucket.ends[cell - 1] : 0; e < bucket.ends[cell]; e++) {
@@ -253,10 +265,11 @@ function sliceTriangle(tris, o, y) {
 // cross that plane, each carrying its face's own vertical extent so the
 // walker's step-up and body-height rules apply unchanged.
 export function landmarkWallSegments(index, x, z, radius, y) {
-    if (![x, z, radius, y].every(Number.isFinite) || outside(index, x, z, radius)) return [];
+    if (![x, z, radius, y].every(Number.isFinite) || outside(index, x, z, radius)
+        || y <= index.wallBottom || y >= index.wallTop) return [];
     const { tris, yRange } = index.walls;
     const segments = [];
-    for (const t of candidates(index.walls, index.cellM, x, z, radius)) {
+    for (const t of candidates(index.walls, index, x, z, radius)) {
         const lo = yRange[t * 2];
         const hi = yRange[t * 2 + 1];
         if (y <= lo || y >= hi) continue;
@@ -271,7 +284,7 @@ export function landmarkSupportY(index, x, z, maxY) {
     if (![x, z, maxY].every(Number.isFinite) || outside(index, x, z, 0)) return null;
     const { tris, yRange } = index.floors;
     let best = null;
-    for (const t of candidates(index.floors, index.cellM, x, z, 0)) {
+    for (const t of candidates(index.floors, index, x, z, 0)) {
         if (yRange[t * 2] > maxY + 0.01 || (best !== null && yRange[t * 2 + 1] <= best)) continue;
         const o = t * 9;
         const ax = tris[o], ay = tris[o + 1], az = tris[o + 2];
@@ -297,6 +310,17 @@ export function landmarkWallFootprint(footprint, x, z, radius, verticalRange) {
     const minY = verticalRange?.minY;
     const maxY = verticalRange?.maxY;
     if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return null;
-    const segments = landmarkWallSegments(footprint.landmarkWalk, x, z, radius, (minY + maxY) / 2);
+    const index = footprint.landmarkWalk;
+    const y = (minY + maxY) / 2;
+    if (outside(index, x, z, radius) || y <= index.wallBottom || y >= index.wallTop) return null;
+    // Traffic sound rejects most footprints by their bounds before tracing
+    // a source. Slice only on first access, still at the captured position
+    // and height. Collision callers require a nonempty result immediately.
+    if (verticalRange.deferSegments) {
+        let cached;
+        return { ...footprint, closed: false,
+            get segments() { return cached ??= landmarkWallSegments(index, x, z, radius, y); } };
+    }
+    const segments = landmarkWallSegments(index, x, z, radius, y);
     return segments.length ? { ...footprint, closed: false, segments } : null;
 }

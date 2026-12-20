@@ -79,6 +79,16 @@ export function behindWall(ear, source, footprints) {
     for (const f of footprints) {
         if (f.minX > Math.max(ear.x, source.x) || f.maxX < Math.min(ear.x, source.x)
             || f.minZ > Math.max(ear.z, source.z) || f.maxZ < Math.min(ear.z, source.z)) continue;
+        if (f.landmarkWalk) {
+            // A diagonal's bounding box can cover a whole block. Reject a
+            // model entirely to one side of the line before slicing it.
+            const lo = dx * ((dx >= 0 ? f.minZ : f.maxZ) - ear.z)
+                - dz * ((dz >= 0 ? f.maxX : f.minX) - ear.x);
+            const hi = dx * ((dx >= 0 ? f.maxZ : f.minZ) - ear.z)
+                - dz * ((dz >= 0 ? f.minX : f.maxX) - ear.x);
+            const margin = 0.01 * (Math.abs(dx) + Math.abs(dz));
+            if (lo > margin || hi < -margin) continue;
+        }
         for (const w of f.segments) {
             const ex = w.bx - w.ax, ez = w.bz - w.az;
             const det = dx * ez - dz * ex;
@@ -162,7 +172,7 @@ export function createStreetMixer() {
         const voices = cars.sort(strongest).slice(0, CAR_VOICES)
             .concat(trams.sort(strongest).slice(0, TRAM_VOICES));
         if (voices.length && now >= nextWalls) {
-            walls = buildings(ear.x, ear.z, SOUND_RADIUS_M, { minY: ear.y - 1, maxY: ear.y });
+            walls = buildings(ear.x, ear.z, SOUND_RADIUS_M, { minY: ear.y - 1, maxY: ear.y, deferSegments: true });
             nextWalls = now + 0.35;
         }
         for (const voice of voices) {

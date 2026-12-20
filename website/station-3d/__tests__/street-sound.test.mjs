@@ -6,6 +6,7 @@ import {
 } from '../core/street-sound.js';
 import { createStructuralTramTrackbedSupportIndex } from '../core/structural-tram-corridor.js';
 import { createRenderedRoadSurfaceRegistry } from '../core/rendered-road-surface.js';
+import { buildLandmarkWalkIndex, landmarkWallFootprint } from '../core/landmark-walk-surfaces.js';
 
 const ear = { x: 0, y: 1.6, z: 0, rightX: 1, rightZ: 0, groundY: 0 };
 const car = { id: 'one', state: 'moving', speedMps: 15, heading: 0, x: -20, z: 2, y: 0 };
@@ -65,6 +66,31 @@ test('timetable trams with positions only start rolling on movement', () => {
     assert.equal(ride(0, -31).voices.length, 0);
     assert.ok(Math.abs(ride(0.1, -30).voices[0].speed - 10) < 1e-6);
     assert.equal(ride(0.2, -30).voices.length, 0);
+});
+
+test('a moving voice reaches a previously uncut wall within the same sound window', () => {
+    const index = buildLandmarkWalkIndex([
+        -5, 0, 1, -5, 0, 3, -5, 4, 3,
+        -5, 0, 1, -5, 4, 3, -5, 4, 1,
+    ]);
+    const model = { landmarkWalk: index, minX: -5, maxX: -5, minZ: 1, maxZ: 3 };
+    let reads = 0;
+    const buildings = (...args) => { reads++; return [landmarkWallFootprint(model, ...args)]; };
+    const mix = createStreetMixer();
+    const at = (now, z) => mix({ ...scene, now, traffic: [{ ...car, z }], buildings }).voices[0].cutoff;
+    assert.equal(at(0, 20), 11000);
+    assert.equal(index.walls.query, 0, 'wall sits inside the bounds but away from the ray');
+    assert.equal(at(.1, 8), 480);
+    assert.equal(at(.2, 9), 480);
+    assert.equal(index.walls.query, 1);
+    assert.equal(reads, 1);
+    const sliced = landmarkWallFootprint(model, 0, 0, 110, { minY: .6, maxY: 1.6 });
+    const plain = { segments: sliced.segments };
+    for (let x = -10; x <= 10; x++) for (let z = -10; z <= 10; z++) {
+        const source = { x, z, y: 1 };
+        assert.equal(behindWall(ear, source, [sliced]), behindWall(ear, source, [plain]));
+        assert.equal(behindWall(source, ear, [sliced]), behindWall(source, ear, [plain]));
+    }
 });
 
 test('the loudest sources fit a bounded pool and the player only adds rolling tyres', () => {

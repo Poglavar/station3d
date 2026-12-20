@@ -67,6 +67,31 @@ test('a landmark far outline is not a walker wall; an ordinary building outline 
     assert.equal(farOutlineIsWalkerWall({}), true);
 });
 
+test('a wide sound query visits only occupied bounds and slices each relevant part once', () => {
+    const index = buildLandmarkWalkIndex(wall(-8, -4, -4, -4, 0, 3), { liftY: 7 });
+    const part = footprintOf(index);
+    const cells = index.walls.cells;
+    let lookups = 0;
+    cells.get = function (key) { lookups++; return Map.prototype.get.call(this, key); };
+    const range = { minY: 7.5, maxY: 8.5, deferSegments: true };
+    const lazy = landmarkWallFootprint(part, 45, -1, 110, range);
+    assert.equal(lookups, 0);
+    range.minY = 50;
+    assert.equal(lazy.segments.length, 2);
+    assert.equal(lazy.segments, lazy.segments);
+    assert.equal(lookups, 2, 'negative endpoints on grid boundaries are inclusive');
+    assert.deepEqual(lazy.segments, landmarkWallSegments(index, -6, -4, 8, 8));
+    const before = lookups;
+    assert.deepEqual(landmarkWallSegments(index, -6, -4, 110, 7), []);
+    assert.deepEqual(landmarkWallSegments(index, -6, -4, 110, 10), []);
+    assert.equal(landmarkWallFootprint(part, 45, -1, 110, range), null);
+    assert.equal(lookups, before);
+    const gap = footprintOf(buildLandmarkWalkIndex([
+        ...wall(0, 0, 3, 0, 0, 1), ...wall(0, 0, 3, 0, 4, 7),
+    ]));
+    assert.equal(landmarkWallFootprint(gap, 1, 0, 4, { minY: 1, maxY: 3 }), null);
+});
+
 test('classification and packing both yield and retain only accepted faces in source order', () => {
     const floor = plate(-4, 4, -4, 0, 1, 'down');
     const edge = wall(-4, 0, 4, 0, 0, 3);
