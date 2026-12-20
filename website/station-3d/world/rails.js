@@ -23,6 +23,7 @@ import {
 import { recordLayerFrameMs } from '../scene/animate.js';
 import { decodeRoadTile } from '../core/road-tile-binary.js';
 import { smoothRailTrackFeatures } from './rail-track-smoothing.js';
+import { combineRailCellDraws } from '../core/rail-cell-draws.js';
 import {
     mergeStreamedRailFeatureTiles,
     railFeaturesFromRoadSurfaces,
@@ -6910,6 +6911,15 @@ function* prepareRailCellGeometrySteps(cellKey, cell, generation, isCurrent) {
             yield { phase: 'rail-cell-normals' };
         }
         if (!isCurrent()) return null;
+        if (batches.length > 1 && root.children.length > 1) {
+            const draws = combineRailCellDraws(root);
+            while (isCurrent()) {
+                const next = measure('draws', () => draws.next());
+                if (next.done) break;
+                yield next.value;
+            }
+            if (!isCurrent()) return null;
+        }
         const empty = cell.segments.length === 0;
         const stages = empty ? [{}, { stencilPrepass: true }]
             : [{ heavyRail: false }, { heavyRail: true }, { stencilPrepass: true }];
