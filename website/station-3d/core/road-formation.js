@@ -1178,27 +1178,27 @@ export function visibleFormationBoundaryPieces(profile, index, a, b) {
     return drainFormationGenerator(visibleFormationBoundaryPiecesSteps(profile, index, a, b));
 }
 
-function triangleSurfaceYAtLocal(x, z, a, b, c) {
-    const denominator = (b.z - c.z) * (a.x - c.x)
-        + (c.x - b.x) * (a.z - c.z);
+function triangleSurfaceYAtLocal(x, z, ax, az, ay, bx, bz, by, cx, cz, cy) {
+    const denominator = (bz - cz) * (ax - cx)
+        + (cx - bx) * (az - cz);
     if (Math.abs(denominator) <= 1e-10) return null;
-    const wa = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z))
+    const wa = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz))
         / denominator;
-    const wb = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z))
+    const wb = ((cz - az) * (x - cx) + (ax - cx) * (z - cz))
         / denominator;
     const wc = 1 - wa - wb;
     const tolerance = 1e-7;
     if (wa < -tolerance || wb < -tolerance || wc < -tolerance) return null;
-    return wa * a.y + wb * b.y + wc * c.y;
+    return wa * ay + wb * by + wc * cy;
 }
 
-function formationBandSurfaceYAtLocal(x, z, a, b, near, far) {
-    const nearA = { x: a[near.x], z: a[near.z], y: a[near.y] };
-    const nearB = { x: b[near.x], z: b[near.z], y: b[near.y] };
-    const farA = { x: a[far.x], z: a[far.z], y: a[far.y] };
-    const farB = { x: b[far.x], z: b[far.z], y: b[far.y] };
-    return triangleSurfaceYAtLocal(x, z, nearA, nearB, farA)
-        ?? triangleSurfaceYAtLocal(x, z, nearB, farB, farA);
+// Use the original coordinates and heights directly. These three bands are
+// sampled repeatedly by downstream ground builders. Copying whole boundary
+// points just to offset the paved edge allocates on every candidate miss.
+function formationBandSurfaceYAtLocal(x, z,
+    ax, az, ay, bx, bz, by, farAX, farAZ, farAY, farBX, farBZ, farBY) {
+    return triangleSurfaceYAtLocal(x, z, ax, az, ay, bx, bz, by, farAX, farAZ, farAY)
+        ?? triangleSurfaceYAtLocal(x, z, bx, bz, by, farBX, farBZ, farBY, farAX, farAZ, farAY);
 }
 
 const formationDressingIndexes = new WeakMap();
@@ -1271,58 +1271,27 @@ export function formationDressingSurfaceYAtLocal(
         if (profile.internalSegments?.[index]) continue;
         const a = points[index];
         const b = points[(index + 1) % points.length];
-        for (const [visibleA, visibleB] of visibleFormationBoundaryPieces(
-            profile,
-            index,
-            a,
-            b,
-        )) {
-            // The wall/batter begins at the paved formation top. Offset only
-            // that row; terrain/collar rows already carry absolute scene Y.
-            const topA = { ...visibleA, topY: visibleA.roadY + offsetY };
-            const topB = { ...visibleB, topY: visibleB.roadY + offsetY };
-            if (profile.verticalRetainedWalls) {
-                // The plan-area between track/road edge and wall is a level
-                // engineered bench. The terrain jump happens on the wall's
-                // zero-area plane at outerX/Z, not across a fake earth slope.
-                const benchA = { ...topA, benchY: topA.topY };
-                const benchB = { ...topB, benchY: topB.topY };
-                keepHighest(formationBandSurfaceYAtLocal(
-                    localX,
-                    localZ,
-                    benchA,
-                    benchB,
-                    { x: 'innerX', z: 'innerZ', y: 'topY' },
-                    { x: 'outerX', z: 'outerZ', y: 'benchY' },
-                ));
-            } else {
-                keepHighest(formationBandSurfaceYAtLocal(
-                    localX,
-                    localZ,
-                    topA,
-                    topB,
-                    { x: 'innerX', z: 'innerZ', y: 'topY' },
-                    { x: 'outerX', z: 'outerZ', y: 'terrainY' },
-                ));
-            }
+        const ranges = profile.roadOpeningSegmentRanges?.[index];
+        const pieces = Array.isArray(ranges) && ranges.length
+            ? visibleFormationBoundaryPieces(profile, index, a, b) : null;
+        for (let i = 0; i < (pieces?.length ?? 1); i++) {
+            const start = pieces ? pieces[i][0] : a;
+            const end = pieces ? pieces[i][1] : b;
+            const topA = start.roadY + offsetY, topB = end.roadY + offsetY;
+            // A vertical wall has a level bench up to the outer edge. The
+            // collar starts at absolute terrain height on either section.
+            keepHighest(formationBandSurfaceYAtLocal(localX, localZ,
+                start.innerX, start.innerZ, topA, end.innerX, end.innerZ, topB,
+                start.outerX, start.outerZ, profile.verticalRetainedWalls ? topA : start.terrainY,
+                end.outerX, end.outerZ, profile.verticalRetainedWalls ? topB : end.terrainY));
             if (profile.collarInternalSegments?.[index]
                 || profile.sharedRetainingWallSegments?.[index]) continue;
-            keepHighest(formationBandSurfaceYAtLocal(
-                localX,
-                localZ,
-                visibleA,
-                visibleB,
-                { x: 'outerX', z: 'outerZ', y: 'terrainY' },
-                { x: 'cutoutX', z: 'cutoutZ', y: 'cutoutTerrainY' },
-            ));
-            keepHighest(formationBandSurfaceYAtLocal(
-                localX,
-                localZ,
-                visibleA,
-                visibleB,
-                { x: 'cutoutX', z: 'cutoutZ', y: 'cutoutTerrainY' },
-                { x: 'overlapX', z: 'overlapZ', y: 'overlapTerrainY' },
-            ));
+            keepHighest(formationBandSurfaceYAtLocal(localX, localZ,
+                start.outerX, start.outerZ, start.terrainY, end.outerX, end.outerZ, end.terrainY,
+                start.cutoutX, start.cutoutZ, start.cutoutTerrainY, end.cutoutX, end.cutoutZ, end.cutoutTerrainY));
+            keepHighest(formationBandSurfaceYAtLocal(localX, localZ,
+                start.cutoutX, start.cutoutZ, start.cutoutTerrainY, end.cutoutX, end.cutoutZ, end.cutoutTerrainY,
+                start.overlapX, start.overlapZ, start.overlapTerrainY, end.overlapX, end.overlapZ, end.overlapTerrainY));
         }
     }
     return bestY;

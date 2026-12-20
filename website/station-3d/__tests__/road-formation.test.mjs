@@ -201,6 +201,28 @@ test('a later civil work can sample the visible surface of an earlier formation'
         'a surface suppressed by an explicit ownership opening is not consumable');
 });
 
+test('formation height honours bench offsets, both collar bands and clipped segment ends', () => {
+    const point = z => ({ innerX: 0, outerX: 2, cutoutX: 4, overlapX: 6,
+        innerZ: z, outerZ: z, cutoutZ: z, overlapZ: z,
+        roadY: 3 + z, terrainY: z, cutoutTerrainY: z + 2, overlapTerrainY: z + 6 });
+    const profile = { points: [point(0), point(10), point(-4)], internalSegments: [false, true, true] };
+    const at = (x, z) => formationDressingSurfaceYAtLocal(profile, x, z, { surfaceOffsetY: 1 });
+    assert.equal(at(1, 5), 7);
+    profile.verticalRetainedWalls = true;
+    assert.equal(at(1, 5), 9);
+    assert.equal(at(3, 5), 6);
+    assert.equal(at(5, 5), 9);
+    profile.roadOpeningSegmentRanges = [[[.25, .75]]];
+    for (const x of [1, 3, 5]) {
+        assert.equal(at(x, 5), null);
+        assert.ok(Number.isFinite(at(x, 2)));
+        assert.ok(Number.isFinite(at(x, 8)));
+    }
+    profile.sharedRetainingWallSegments = [true];
+    assert.equal(at(5, 2), null);
+    assert.ok(Number.isFinite(at(1, 2)));
+});
+
 test('refines long road triangles with shared vertices and preserves their area', () => {
     const sourcePoints = [
         { x: 0, z: 0 },
