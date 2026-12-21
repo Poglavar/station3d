@@ -934,6 +934,9 @@ test('first far coverage advances in motion, honours GPU barriers and retains a 
     tileRoots.set('0_0', first.candidateRoot);
     assert.equal(advance(replacement), FRAME_CHUNK_DEFER_ITEM);
     assert.equal(replacement.candidateRoot, undefined);
+    const infill = { ...job('0_0'), replaceExisting: true, addsCoverage: true };
+    assert.equal(advance(infill), FRAME_CHUNK_REPEAT_ITEM, 'newly supported neighbours advance during travel');
+    infill.prewarm.return();
     const missing = { ...job('2_0'), replaceExisting: true };
     assert.equal(advance(missing), FRAME_CHUNK_REPEAT_ITEM, 'terrain retry has no predecessor');
     moving = false;

@@ -2,9 +2,29 @@
 // its surroundings keep up; car driving, stops, loading and bakes keep their own budgets.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { adaptiveFrameWorkBudget } from '../core/frame-work-policy.js';
 
 const budget = (options) => adaptiveFrameWorkBudget({ sceneWorkMs: 5, ...options }).classBudgets;
+
+test('the cab selects the ride budget on tram tracks and trains, and releases it on foot', () => {
+    const source = readFileSync(new URL('../modes/cab.js', import.meta.url), 'utf8');
+    const start = source.indexOf('noteFrameChunkObserver(local.x, local.z, {');
+    const closing = '\n    });';
+    const end = source.indexOf(closing, start);
+    assert.ok(start >= 0 && end > start);
+    const observe = runInNewContext(`cabState => ${source.slice(start, end + closing.length)}`, {
+        local: { x: 0, z: 0 }, status: {}, pose: {},
+        sessionCapabilityEnabled: () => false, SESSION_CAPABILITY: {},
+        noteFrameChunkObserver: (_x, _z, options) => options.routeRide,
+    });
+    assert.equal(observe({ driverGraph: {}, isTrainSession: false }), true, 'tram');
+    assert.equal(observe({ isTrainSession: true }), true, 'train');
+    assert.equal(observe({ driverGraph: {}, walkMode: {} }), false, 'walking near tracks');
+    assert.equal(observe({ isTrainSession: true, walkMode: {} }), false, 'left a train');
+    assert.equal(observe({}), false, 'ordinary road travel');
+});
 
 test('a moving train ride builds near and far more than a car at the same speed', () => {
     for (const motionState of ['transit', 'fast']) {

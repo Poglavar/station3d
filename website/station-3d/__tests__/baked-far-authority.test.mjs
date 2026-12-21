@@ -190,7 +190,9 @@ test('closing or evicting a pending transfer rejects late data without a fallbac
 test('visible-mode wiring uses the shared terrain gate, upload queue and publication path', () => {
     const source = readFileSync(new URL('../world/buildings-far.js', import.meta.url), 'utf8');
     assert.match(source, /loadPayload: bakeShadow\?\.loadPayload/);
-    assert.ok(source.indexOf('farFeatures.some(feature => feature.baseY === null)') < source.indexOf('bakeShadow?.packetFor?.'));
+    const gate = source.indexOf('selectFarFoundations(farFeatures, farBaseY,');
+    assert.ok(gate >= 0 && gate < source.indexOf('bakeShadow?.packetFor?.'));
+    assert.match(source, /compileFarTile\(features, tileKey, rows, \{/);
     assert.match(source, /job\.compileHandle = bakedPacket \? \{ promise: Promise\.resolve\(bakedPacket\.packet\) \}/);
     assert.match(source, /matrix\.makeScale\(placement\.scaleX, placement\.scaleY, 1\)/);
     assert.match(source, /matrix\.setPosition\(placement\.x, placement\.y, placement\.z\)/);

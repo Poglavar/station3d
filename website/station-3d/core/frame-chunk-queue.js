@@ -365,8 +365,8 @@ export function getFrameChunkWorkMotionState() {
 
 // Called once per rendered frame. Legacy mode retains the old walker gate;
 // adaptive mode converts the same samples into time-normalized speed classes.
-// routeRide: the observer is riding a train along its route this frame, which
-// selects the ride budgets in core/frame-work-policy.js.
+// routeRide: the observer is riding a train or tram along its route this
+// frame, which selects the ride budgets in core/frame-work-policy.js.
 export function noteFrameChunkObserver(x, z, {
     pauseWhileMoving = true,
     viewHeadingDeg = Number.NaN,
@@ -501,6 +501,14 @@ export function frameChunkWorkShouldPauseForMovement() {
     return observerMovementGateEnabled && frameChunkObserverIsMoving();
 }
 
+// A rail ride can keep ground runnable throughout the approach to a stop.
+// Use the ordinary 75/25 split only when the whole near slice fits. Tight
+// frames keep the existing, much smaller turn for overdue visible work.
+function shareRailBudget() {
+    return observerRouteRide && adaptiveBudget.phase === 'interactive'
+        && adaptiveBudget.totalBudgetMs >= adaptiveBudget.classBudgets.near;
+}
+
 function interactiveQueueBudget(queue, classRemainingMs) {
     const restrictToCriticalPath = queue.workClass === 'near' && hasRunnableNearCriticalPath();
     if (restrictToCriticalPath && !queue.admittedWithCriticalPath()) return 0;
@@ -536,7 +544,7 @@ function interactiveQueueBudget(queue, classRemainingMs) {
     let classBudgetMs = fullClassBudgetMs;
     if (splitNearBudget) {
         const ordinaryMs = fullClassBudgetMs * (1 - SURFACE_NEAR_RESERVATION_SHARE);
-        const shareMs = restrictToCriticalPath && !shareFlightBudget && !catchingUpAtRest()
+        const shareMs = restrictToCriticalPath && !shareFlightBudget && !shareRailBudget() && !catchingUpAtRest()
             ? Math.min(ordinaryMs, NEAR_PROGRESS_SLICE_MS) : ordinaryMs;
         classBudgetMs = nearSurfaceTier ? fullClassBudgetMs - shareMs : shareMs;
     }
@@ -847,6 +855,7 @@ export function createFrameChunkQueue({
     workWeight = 1,
     criticalPath = false,
     buildDuringFlight = false,
+    buildDuringRailRide = false,
     hasAgedVisibleWork = null,
     activityDetails = null,
     stationaryReservationMs = null,
@@ -901,6 +910,7 @@ export function createFrameChunkQueue({
         // becoming a critical producer that blocks other queues on its own.
         needsNearProgress,
         admittedWithCriticalPath: () => criticalPath === true || (buildDuringFlight && shareFlightBudget)
+            || (buildDuringRailRide && shareRailBudget())
             || (settledBudgetMs > 0 && catchingUpAtRest()) || needsNearProgress(),
         lastProgressMs: -Infinity,
         interactiveWeight: resolveWorkWeight,

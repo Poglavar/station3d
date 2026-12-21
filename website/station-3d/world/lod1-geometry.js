@@ -52,6 +52,28 @@ export function pickFarHeightForFeature(properties, geometry, anchorLat) {
     return pickFarHeight(null);
 }
 
+// Terrain windows can lose one side of a tile as the other becomes usable.
+// Retain the last published placement only for that same source feature.
+// A new footprint must earn its own height, even if it reuses an object ID.
+export function selectFarFoundations(candidates, sample, previous) {
+    const rows = [], foundations = new Map();
+    let addsCoverage = false, changed = false;
+    for (const [slot, { feature, farHeight }] of candidates.entries()) {
+        const prior = previous?.get(feature);
+        const measured = sample(feature.geometry);
+        const baseY = Number.isFinite(measured) ? measured : prior;
+        if (!Number.isFinite(baseY)) continue;
+        if (prior === undefined) addsCoverage = true;
+        if (baseY !== prior) changed = true;
+        foundations.set(feature, baseY);
+        rows.push({ feature, farHeight, baseY, slot });
+    }
+    // An unchanged tile needs neither a worker job nor another GPU upload.
+    // A genuinely empty source still clears its predecessor.
+    if (!changed && (previous ? previous.size === foundations.size : candidates.length > 0)) return null;
+    return { rows, foundations, addsCoverage };
+}
+
 // Frame budget for the far-building build queue.
 //
 // The horizon ring exists to give context EARLY — it is the cheapest geometry in

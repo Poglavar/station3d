@@ -49,7 +49,7 @@ import {
     isBlockedBuildingObjectId,
 } from './buildings.js';
 import {
-    pickFarHeightForFeature, outerRings, farFrameBudgetMs,
+    pickFarHeightForFeature, outerRings, farFrameBudgetMs, selectFarFoundations,
 } from './lod1-geometry.js';
 import { attachBuildingPreview, dropBuildingPreview, isDetailed, isDetailedTile,
     onDetailedChange, onDetailedTileChange } from './building-lod-registry.js';
@@ -110,6 +110,7 @@ function isExpectedFarBuildCancellation(error) {
 
 const tileBatches = new Map();          // tileKey → BatchedMesh[]  (sub-batches)
 const tileRoots = new Map();            // tileKey → atomically published Group
+const publishedFoundations = new WeakMap(); // published root → source feature heights
 const streamedFarTiles = new Map();     // tileKey → latest Feature[] payload
 // Index every border copy, by object ID and by the detailed 100 m tile of its
 // centroid. A single-ref map silently lost all but the last published copy.
@@ -267,10 +268,9 @@ function onFarTileFetch(features, tileKey, options = {}) {
 
 function advanceFarPrewarm(job, bakedPacket) {
     const { tileKey } = job;
-    // A replacement can keep a complete predecessor through motion. A missing
-    // tile cannot: two waiting candidates occupy both source slots. Terrain
-    // retries can also be the first generation to obtain base heights.
-    if (job.replaceExisting && tileRoots.has(tileKey) && frameChunkObserverIsMoving()) {
+    // Height-only repairs can wait. First coverage, including newly supported
+    // neighbours of a published building, must be able to arrive in motion.
+    if (job.replaceExisting && !job.addsCoverage && tileRoots.has(tileKey) && frameChunkObserverIsMoving()) {
         return FRAME_CHUNK_DEFER_ITEM;
     }
     if (job.shaderReady) return FRAME_CHUNK_WAIT_ITEM;
@@ -337,20 +337,18 @@ function buildFarTile(features, tileKey, { replaceExisting = false } = {}) {
     let farFeatures = visibleFeatures
         .filter((feature) => !isFeatureDemolishedByProposalTrack(feature))
         .map((feature) => ({
-        feature,
-        farHeight: pickFarHeightForFeature(feature.properties || {}, feature.geometry, anchorLat),
-        baseY: farBaseY(feature.geometry),
-    }));
+            feature,
+            farHeight: pickFarHeightForFeature(feature.properties || {}, feature.geometry, anchorLat),
+        }));
     if (farFeatures.length > FAR_MAX_PER_TILE) {
         farFeatures.sort((a, b) => b.farHeight - a.farHeight);
         farFeatures = farFeatures.slice(0, FAR_MAX_PER_TILE);
     }
-    // All-or-nothing per streamed tile. A partially evidenced horizon would
-    // replace a complete prior tile with holes and then pop again on the next
-    // terrain revision. Keep the old generation until every retained prism is
-    // seatable from source evidence.
-    if (farFeatures.some(feature => feature.baseY === null)) return undefined;
-    return compileFarTile(features, tileKey, farFeatures, replaceExisting);
+    const prior = tileRoots.get(tileKey);
+    const selection = selectFarFoundations(farFeatures, farBaseY, publishedFoundations.get(prior));
+    if (!selection) return;
+    const { rows, foundations, addsCoverage } = selection;
+    return compileFarTile(features, tileKey, rows, { replaceExisting: !!prior, foundations, addsCoverage });
 }
 
 function previewFlightTile(nearKey, features) {
@@ -372,7 +370,7 @@ function previewFlightTile(nearKey, features) {
     });
     if (!rows.length) return;
     const key = `preview:${nearKey}`;
-    const result = compileFarTile(null, key, rows, false, nearKey);
+    const result = compileFarTile(null, key, rows, { previewKey: nearKey });
     result.catch(() => {
         // Compilation reports errors itself. A cancelled old job must
         // never release a newer preview, even for the same key.
@@ -384,7 +382,9 @@ function previewFlightTile(nearKey, features) {
     };
 }
 
-function compileFarTile(features, tileKey, farFeatures, replaceExisting, previewKey = null) {
+function compileFarTile(features, tileKey, farFeatures, {
+    replaceExisting = false, previewKey = null, foundations = null, addsCoverage = false,
+}) {
     cancelTileJob(tileKey);
     const [tileTx, tileTz] = String(previewKey ?? tileKey).split('_').map(Number);
     const tileM = previewKey ? DETAILED_BUILDING_TILE_M : FAR_TILE_M;
@@ -409,10 +409,10 @@ function compileFarTile(features, tileKey, farFeatures, replaceExisting, preview
     const tileOriginX = tileTx * tileM;
     const tileOriginZ = tileTz * tileM;
     const tileOrigin = localToGeo(tileOriginX, tileOriginZ, anchorLon, anchorLat);
-    const requestFeatures = farFeatures.map(({ feature, farHeight, baseY }, index) => {
+    const requestFeatures = farFeatures.map(({ feature, farHeight, baseY, slot }, index) => {
         const props = feature.properties || {};
         return {
-            entityId: props.object_id ?? `far:${tileKey}:${index}`,
+            entityId: props.object_id ?? `far:${tileKey}:${slot ?? index}`,
             objectId: props.object_id ?? null,
             nearKey: previewKey ?? nearTileKeyOf(feature.geometry),
             color: colorForUseClass(props.use_class),
@@ -461,6 +461,7 @@ function compileFarTile(features, tileKey, farFeatures, replaceExisting, preview
         tileKey,
         features,
         replaceExisting,
+        addsCoverage,
         terrainGeneration,
         publicationTicket,
         compileHandle: null,
@@ -573,7 +574,10 @@ function compileFarTile(features, tileKey, farFeatures, replaceExisting, preview
                     }
                     const root = job.candidateRoot;
                     const result = publicationTicket.publish(root, {
-                        commit: () => registerFarRoot(tileKey, root),
+                        commit: () => {
+                            registerFarRoot(tileKey, root);
+                            if (foundations) publishedFoundations.set(root, foundations);
+                        },
                     });
                     if (result.status === 'published'
                         || result.status === 'published-with-retirement-error') {

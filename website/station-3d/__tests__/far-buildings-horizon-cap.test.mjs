@@ -12,6 +12,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import * as geometry from '../world/lod1-geometry.js';
 
 const FAR = readFileSync(
     fileURLToPath(new URL('../world/buildings-far.js', import.meta.url)),
@@ -21,6 +23,72 @@ const CAB = readFileSync(
     fileURLToPath(new URL('../modes/cab.js', import.meta.url)),
     'utf8',
 );
+
+test('a missing foundation only delays its own building and later terrain fills the gap', () => {
+    const tileRoots = new Map(), publishedFoundations = new WeakMap();
+    const heights = new Map(), requests = [];
+    let registered;
+    const build = runInNewContext(FAR.slice(FAR.indexOf('function buildFarTile('),
+        FAR.indexOf('function previewFlightTile(')) + '\nbuildFarTile', {
+        ...geometry, enabled: true, farGroup: {}, tileRoots, publishedFoundations,
+        anchorLat: 0, anchorLon: 0, onDetailed() {}, FAR_MAX_PER_TILE: 600,
+        belongsInBuildingLayer: () => true, isBlockedBuildingObjectId: () => false,
+        registerAuthoritativeBuildingFootprints: features => { registered = features; },
+        isFeatureDemolishedByProposalTrack: feature => feature.demolished,
+        farBaseY: shape => heights.get(shape) ?? null,
+        compileFarTile: (features, key, rows, options) => requests.push({ features, key, rows, options }),
+    });
+    const features = Array.from({ length: 599 }, (_, i) => ({
+        properties: { eave_height_m: 12 }, geometry: { id: i },
+    }));
+    const retry = () => build(features, '0_0', { replaceExisting: true });
+    const publish = () => {
+        const root = {};
+        tileRoots.set('0_0', root);
+        publishedFoundations.set(root, requests.at(-1).options.foundations);
+    };
+    build(features, '0_0');
+    assert.equal(requests.length, 0, 'no guessed heights or empty replacement');
+    for (const [i, feature] of features.entries()) if (i >= 7) heights.set(feature.geometry, i - 8);
+    retry();
+    assert.equal(registered.length, 599);
+    assert.equal(requests.length, 1, 'seven absent heights cannot block the other 592');
+    const first = requests[0];
+    assert.equal(first.features, features, 'retain the original source for eviction and baked selection');
+    assert.equal(first.rows.length, 592);
+    assert.equal(first.rows[0].baseY, -1);
+    assert.equal(first.rows[1].baseY, 0);
+    assert.equal(first.rows[1].slot, 8, 'missing neighbours cannot renumber anonymous buildings');
+    publish();
+    heights.delete(features[8].geometry);
+    retry();
+    assert.equal(requests.length, 1, 'a moving terrain window cannot punch holes in the published tile');
+    heights.set(features[0].geometry, 2);
+    retry();
+    assert.equal(requests[1].options.addsCoverage, true);
+    assert.equal(requests[1].rows.length, 593);
+    assert.equal(requests[1].rows.find(row => row.slot === 8).baseY, 0);
+    heights.delete(features[0].geometry);
+    retry();
+    assert.equal(requests.length, 2, 'cancelled candidates never lend heights to a later generation');
+    for (const [i, feature] of features.entries()) heights.set(feature.geometry, i);
+    retry();
+    assert.equal(requests.at(-1).rows.length, 599);
+    publish();
+    heights.set(features[8].geometry, 14);
+    retry();
+    assert.equal(requests.at(-1).rows[8].baseY, 14);
+    assert.equal(requests.at(-1).options.addsCoverage, false, 'height-only repairs can wait for a stop');
+    publish();
+    features[0].demolished = true;
+    retry();
+    assert.equal(requests.at(-1).rows.length, 598, 'retention never restores a removed footprint');
+    tileRoots.clear();
+    heights.clear();
+    const count = requests.length;
+    retry();
+    assert.equal(requests.length, count, 'evicted roots supply no heights');
+});
 
 test('a dense far tile enqueues only the tallest N prisms, not every footprint', () => {
     assert.match(FAR, /const FAR_MAX_PER_TILE = \d+/,

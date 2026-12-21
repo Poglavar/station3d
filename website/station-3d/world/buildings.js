@@ -555,6 +555,9 @@ const buildQueue = createFrameChunkQueue({
     preferAnimationFrame: true,
     workClass: 'near',
     buildDuringFlight: true,
+    // Completing a tile releases a request slot for the street ahead, even
+    // when the last features of this tile are now behind the tram or train.
+    buildDuringRailRide: true,
     settledBudgetMs: 10,
     hasAgedVisibleWork: hasAgedVisibleBuildingWork,
     activityDetails: buildingActivityDetails,

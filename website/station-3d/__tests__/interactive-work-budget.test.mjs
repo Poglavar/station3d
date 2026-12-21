@@ -37,9 +37,9 @@ function frames(run) {
         spend(ms) { clock += ms; },
         queue(label, workClass = 'near', costMs = 1, count = 30, frameBudgetMs = 4,
             workTier = 'default', workWeight = 1, criticalPath = false, buildDuringFlight = false,
-            slowFlightBudgetMs, hasAgedVisibleWork = null, settledBudgetMs = null) {
+            slowFlightBudgetMs, hasAgedVisibleWork = null, settledBudgetMs = null, buildDuringRailRide = false) {
             const queue = createFrameChunkQueue({
-                label, workClass, workTier, workWeight, criticalPath, buildDuringFlight,
+                label, workClass, workTier, workWeight, criticalPath, buildDuringFlight, buildDuringRailRide,
                 preferAnimationFrame: true, frameBudgetMs, slowFlightBudgetMs, hasAgedVisibleWork, settledBudgetMs,
             });
             queues.push(queue);
@@ -128,6 +128,47 @@ test('aged visible work borrows at most 0.75 ms every 160 ms from continuously r
         turn(160, 114, 6);
     });
 });
+
+test('rail rides finish building tiles even when the remaining features have left the view', () => {
+    for (const reverse of [false, true]) frames(env => {
+        env.queue('ground', 'near', 0.25, 1000, 6, 'surface', 12, true);
+        env.queue('buildings', 'near', 0.25, 100, 6, 'default', 1, false, true, undefined,
+            () => false, null, true);
+        env.queue('ordinary', 'near', 0.25, 100);
+        const step = (ride = { routeRide: true }) => {
+            noteFrameChunkSceneWork(5);
+            const snapshot = env.next(10, reverse, ride);
+            assert.equal(snapshot.spentByClass.near, 6);
+            return snapshot.queues.map(q => q.processedItems);
+        };
+        assert.deepEqual(step(), [18, 6, 0]);
+        assert.deepEqual(step(), [36, 12, 0]);
+        assert.deepEqual(step({ walkMode: true }), [60, 12, 0], 'no extra turn after alighting');
+        assert.deepEqual(step(), [78, 18, 0]);
+        assert.deepEqual(step({}), [102, 18, 0], 'ordinary driving keeps the usual cadence');
+    });
+});
+
+test('moving rail rides yield the extra building turn on a busy frame', () => frames(env => {
+    env.queue('ground', 'near', 0.25, 1000, 6, 'surface', 12, true);
+    env.queue('buildings', 'near', 0.25, 200, 6, 'default', 1, false, true, undefined, () => true, null, true);
+    let stamp = 0;
+    const step = sceneMs => {
+        env.spend(16 - getFrameChunkSchedulerSnapshot().spentTotalMs);
+        stamp += 16;
+        noteFrameChunkObserver(stamp * 0.012, 0, { routeRide: true });
+        noteFrameChunkSceneWork(sceneMs, stamp);
+        const before = getFrameChunkSchedulerSnapshot().queues;
+        const snapshot = env.repeat();
+        return snapshot.queues.map((q, i) => q.processedItems - before[i].processedItems);
+    };
+    // Let the speed filter reach the transit band at 12 m/s.
+    for (let frame = 0; frame < 20; frame++) step(5);
+    assert.equal(getFrameChunkSchedulerSnapshot().motionState, 'transit');
+    assert.deepEqual(step(5), [24, 8], '6 ms of ground and 2 ms of buildings');
+    assert.deepEqual(step(23), [8, 0], 'all 2 ms of available time go to ground');
+    assert.deepEqual(step(5), [24, 8]);
+}));
 
 test('limited headroom still rotates a denied visible turn without overspending', () => {
     for (const reverse of [false, true]) frames(env => {

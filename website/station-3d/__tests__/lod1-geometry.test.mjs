@@ -4,11 +4,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    pickFarHeight, pickFarHeightForFeature, projectRing, outerRings,
+    pickFarHeight, pickFarHeightForFeature, projectRing, outerRings, selectFarFoundations,
     FAR_MIN_HEIGHT_M, FAR_FALLBACK_HEIGHT_M,
 } from '../world/lod1-geometry.js';
 import { geoToLocal } from '../core/math.js';
 import { estimateOvertureBuildingHeight } from '../core/overture-building-shape.js';
+
+test('only the original footprint can reuse a published foundation', () => {
+    const make = (id, y) => ({ feature: { properties: { object_id: id }, geometry: { y } }, farHeight: 8 });
+    const sample = geometry => geometry.y;
+    const original = make(1, 0), neighbour = make(2, 3);
+    const { foundations } = selectFarFoundations([original, neighbour], sample);
+    neighbour.feature.geometry.y = NaN;
+    const replacement = make(1, Infinity);
+    const next = selectFarFoundations([replacement, neighbour], sample, foundations);
+    assert.deepEqual(next.rows, [{ ...neighbour, baseY: 3, slot: 1 }]);
+    assert.equal(next.addsCoverage, false);
+    assert.equal(selectFarFoundations([replacement], sample), null);
+    assert.deepEqual(selectFarFoundations([], sample, foundations).rows, []);
+});
 
 test('pickFarHeight uses eave, clamps to a floor, falls back when unknown', () => {
     assert.equal(pickFarHeight(10), 10);

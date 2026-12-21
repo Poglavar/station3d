@@ -5373,7 +5373,8 @@ function cabStep() {
     // overlay isn't shown, so this stays free in prod.
     resetEnemyMusicFrame();
     noteFrameChunkObserver(local.x, local.z, {
-        routeRide: !!cabState.isTrainSession && !cabState.walkMode,
+        // A tram follows its track graph without opting into heavy-rail rendering.
+        routeRide: !!(cabState.isTrainSession || cabState.driverGraph) && !cabState.walkMode,
         airborneWalk: !!status.walkMode && !!pose.airborne,
         walkMode: !!status.walkMode,
         flightApproach: !!pose.airborneFocus,
