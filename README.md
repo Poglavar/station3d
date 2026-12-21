@@ -302,9 +302,9 @@ an empty synthetic world rather than downloading OSM on its own.
 ## Try the repository demo
 
 ```sh
-npm ci
-npm run build:station3d
-npm run demo:serve
+pnpm install --frozen-lockfile
+pnpm run build:station3d
+pnpm run demo:serve
 ```
 
 Open <http://localhost:4173/demo/>. The local demo serves flat terrain
@@ -335,26 +335,27 @@ until they are moved into the backlog.
 ```sh
 nvm install
 nvm use
-npm ci
-npm run ci
-npm run assets:audit:release
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm run ci
+pnpm run assets:audit:release
 git config core.hooksPath .githooks
 ```
 
-Development and CI use Node.js `22.23.2` (pinned in `.nvmrc`) and npm `10.9.8`
-(pinned in `packageManager`). `npm run ci` checks both versions before starting
+Development and CI use Node.js `22.23.2` (pinned in `.nvmrc`) and pnpm `10.32.1`
+(pinned in `packageManager`). `pnpm run ci` checks both versions before starting
 validation. Run `nvm use` in each new shell.
-The pre-push hook runs `npm run ci`; enable it once per clone with the command
-above. GitHub Actions runs `npm ci && npm run ci` on Ubuntu 24.04.
+The pre-push hook runs `pnpm run ci`; enable it once per clone with the command
+above. GitHub Actions runs `pnpm install --frozen-lockfile && pnpm run ci` on Ubuntu 24.04.
 
-- `npm run ci` runs the tests, production build, asset audit and package check.
-- `npm test` runs the engine-owned Node test manifest.
-- `npm run test:manifest` checks for missing, duplicate or unlisted engine test
+- `pnpm run ci` runs the tests, production build, asset audit and package check.
+- `pnpm test` runs the engine-owned Node test manifest.
+- `pnpm run test:manifest` checks for missing, duplicate or unlisted engine test
   files without running them. Add each new test to `tests/engine-owned.json`.
-- `npm run build:station3d` generates the ignored browser distribution.
-- `npm run assets:audit:release` rejects unlicensed media and regional/authored
+- `pnpm run build:station3d` generates the ignored browser distribution.
+- `pnpm run assets:audit:release` rejects unlicensed media and regional/authored
   inputs in the public bundle.
-- `npm run test:package` packs, installs and vendors the actual npm tarball in
+- `pnpm run test:package` packs, installs and vendors the actual npm tarball in
   an isolated consumer fixture.
 
 Do not edit `website/station-3d/dist/` or `node_modules/`; both are generated.

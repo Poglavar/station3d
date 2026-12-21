@@ -8,7 +8,7 @@ import { demoApiPayload } from './lib/demo-provider.mjs';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const portIndex = process.argv.indexOf('--port');
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    console.log('Usage: npm run demo:serve -- [--port 4173]');
+    console.log('Usage: pnpm run demo:serve [--port 4173]');
     process.exit(0);
 }
 const port = Number(portIndex >= 0 ? process.argv[portIndex + 1] : 4173);

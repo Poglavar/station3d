@@ -6,9 +6,10 @@ test('consumer install examples pin the release tag and packed version', async (
     const root = new URL('../../../', import.meta.url);
     const read = path => readFile(new URL(path, root), 'utf8');
     const pkg = JSON.parse(await read('package.json'));
-    const lock = JSON.parse(await read('package-lock.json'));
-    assert.equal(lock.version, pkg.version);
-    assert.equal(lock.packages[''].version, pkg.version);
+    const lock = await read('pnpm-lock.yaml');
+    assert.match(lock, /^lockfileVersion:\s*['"]?9\.0['"]?/m);
+    assert.match(lock, /^importers:\s*\n\n  \.:/m);
+    assert.match(lock, /^packages:/m);
     const tag = `${pkg.repository.url}#v${pkg.version}`;
     for (const file of ['README.md', 'docs/consumer-integration.md']) {
         assert.ok((await read(file)).includes(tag), `${file} must pin ${tag}`);

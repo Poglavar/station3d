@@ -8,7 +8,7 @@ import { parseNpmPackReport } from './lib/npm-pack-report.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
-if (packageJson.scripts?.prepare !== 'npm run build:station3d') {
+if (packageJson.scripts?.prepare !== 'pnpm run build:station3d') {
     throw new Error('Git installs must build the browser distribution through prepare');
 }
 const npmCache = mkdtempSync(resolve(tmpdir(), 'station3d-npm-cache-'));
@@ -65,6 +65,7 @@ try {
     }
     const tarball = resolve(npmCache, report.filename);
     writeFileSync(resolve(fixtureRoot, 'package.json'), '{"private":true}\n');
+    // npm pack/install are intentional here: this verifies downstream npm consumer interoperability.
     execFileSync('npm', [
         'install', '--save-exact', '--ignore-scripts', '--no-audit', '--no-fund', tarball,
     ], {

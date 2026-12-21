@@ -13,9 +13,9 @@
   },
   "engines": {
     "node": ">=22",
-    "npm": ">=10.9.8"
+    "pnpm": ">=10.32.1 <11"
   },
-  "packageManager": "npm@10.9.8",
+  "packageManager": "pnpm@10.32.1",
   "exports": {
     ".": "./website/station-3d/dist/index.js",
     "./debug": "./website/station-3d/dist/debug.js",
@@ -58,7 +58,7 @@
   },
   "scripts": {
     "preci": "node tools/verify-ci-toolchain.mjs",
-    "ci": "npm test && npm run build:station3d && npm run assets:audit && npm run test:package",
+    "ci": "pnpm test && pnpm run build:station3d && pnpm run assets:audit && pnpm run test:package",
     "build:station3d": "node tools/build-station3d.mjs",
     "test": "node tools/run-engine-tests.mjs",
     "test:manifest": "node tools/run-engine-tests.mjs --check-manifest",
@@ -67,8 +67,8 @@
     "assets:audit": "node tools/audit-assets.mjs",
     "assets:audit:release": "node tools/audit-assets.mjs --release",
     "demo:serve": "node tools/serve-demo.mjs",
-    "prepare": "npm run build:station3d",
-    "prepack": "npm run build:station3d && npm run assets:audit",
+    "prepare": "pnpm run build:station3d",
+    "prepack": "pnpm run build:station3d && pnpm run assets:audit",
     "models:viewer": "python3 website/serve.py",
     "models:codes": "node tools/update-model-codes.mjs --write",
     "models:codes:check": "node tools/update-model-codes.mjs"
