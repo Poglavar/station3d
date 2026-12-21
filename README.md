@@ -50,10 +50,9 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.5.0** streams buildings progressively, reuses verified geometry
-> on return visits and reduces drawing work for hidden surfaces and shadows.
-> Free roam adds spatial street audio, live loading details and an optional
-> menu for changing the time and showing planned buildings in place.
+> **Station3D v1.5.1** draws distant buildings as their terrain heights arrive.
+> Trams use the rail streaming budget, and detailed buildings keep loading
+> alongside terrain during rail rides. Shared building geometry remains opt-in.
 > Install the exact Git tag below or build a tarball from that tag.
 > The package is unavailable on the npm registry.
 
@@ -83,23 +82,24 @@ campaign or an application shell. A real application supplies those pieces.
 ## Install in an application
 
 Pin the release tag. npm runs Station3D's `prepare` script to build the
-browser distribution before packing the Git dependency.
+browser distribution before packing the Git dependency. Make pnpm 10.32.1
+available on the build machine for this step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.5.0
+  git+https://github.com/Poglavar/station3d.git#v1.5.1
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.5.0
-npm ci
+# In Station3D at v1.5.1
+pnpm install --frozen-lockfile
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.5.0.tgz
+npm install --save-exact /absolute/path/to/station3d-1.5.1.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and

@@ -5,11 +5,12 @@ game or standalone map. The root README contains the full first-use example.
 
 ## 1. Install one exact version
 
-Install the exact release from Git with npm.
+Install the exact release from Git with npm. Make pnpm 10.32.1 available
+on the build machine for the Git dependency's preparation step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.5.0
+  git+https://github.com/Poglavar/station3d.git#v1.5.1
 ```
 
 The Git package runs `prepare` to generate its ignored `dist/` before npm packs
