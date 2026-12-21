@@ -43,6 +43,18 @@ test('every catalog entry constructs visible finite geometry and synchronously a
     }
 });
 
+test('passenger trams share dark blue paint while the armed variant keeps its own livery', async () => {
+    for (const id of ['tmk-2400-fleet', 'tmk-2400-old', 'tmk-2400-new', 'enemy-tram']) {
+        const preview = await modelCatalogEntry(id).create();
+        const colours = new Set();
+        preview.object.traverse(child => {
+            if (child.material?.color) colours.add(child.material.color.getHex());
+        });
+        assert.ok(colours.has(id === 'enemy-tram' ? 0x4b5138 : 0x06458f), id);
+        disposePreview(preview);
+    }
+});
+
 test('tram controls move doors, restore their transforms, and change visible LOD', async () => {
     const tram = await modelCatalogEntry('tmk-2400-old').create();
     const meshes = [];

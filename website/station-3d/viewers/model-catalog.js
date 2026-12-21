@@ -12,10 +12,12 @@ function preview(object, controls = [], apply = () => {}, extra = {}) {
     return { object, controls, cameraViews: {}, update: (time, dt, state = {}) => apply(time, state, dt), seek: (time, state = {}) => apply(time, state, 0), ...extra };
 }
 
+const TRAM_PREVIEW_COLOR = '#06458f';
+
 async function tramPreview(enemy = false, legacy = false) {
     const { createTramMesh, createLegacyTramMesh, setTramDoorsOpen, updateTramRenderLod } = await import('../models/vehicles/tram.js');
     const create = legacy ? createLegacyTramMesh : createTramMesh;
-    const object = create(enemy ? '#4b5138' : '#1688cc', enemy ? 'X' : '12', { enemy });
+    const object = create(enemy ? '#4b5138' : TRAM_PREVIEW_COLOR, enemy ? 'X' : '12', { enemy });
     return preview(object, [range('doors', 'Doors'), ...(object.userData.farMesh ? [select('lod', 'Detail', ['near', 'far'])] : [])], (_time, state) => {
         setTramDoorsOpen(object, state.doors || 0);
         updateTramRenderLod(object, state.lod === 'far' ? 1e8 : 0);
@@ -86,7 +88,7 @@ const ROAD_NAMES = { suv: 'SUV car', compact: 'Compact car', sedan: 'Sedan car',
 export const MODEL_CATALOG = [
     entry('tmk-2400-fleet', 'TMK 2400 tram', 'vehicles', source('vehicles/tram'), 'Detailed gameplay tram with working doors and distance detail, shared by the player and street traffic.', () => tramPreview(), { provenance: 'Creator-authored Blender model' }),
     entry('tmk-2400-old', 'TMK 2400 tram', 'vehicles', source('vehicles/tmk-2400-old'), 'Original tram, with working doors and both levels of detail.', () => tramPreview(false, true)),
-    entry('tmk-2400-new', 'TMK 2400 tram', 'vehicles', source('vehicles/tmk-2400-new'), 'The streamlined three-section tram study.', async () => preview((await import('../models/vehicles/tmk-2400-new.js')).createTmk2400Mesh())),
+    entry('tmk-2400-new', 'TMK 2400 tram', 'vehicles', source('vehicles/tmk-2400-new'), 'The streamlined three-section tram study.', async () => preview((await import('../models/vehicles/tmk-2400-new.js')).createTmk2400Mesh({ color: TRAM_PREVIEW_COLOR }))),
     entry('enemy-tram', 'Armed tram', 'vehicles', source('vehicles/tram'), 'Tram with the authored gun carriage and enemy livery.', () => tramPreview(true)),
     entry('hz-7022', 'HŽ 7022 train', 'vehicles', source('vehicles/hz-7022'), 'Three-car train; inspect sliding doors and articulated carriages.', trainPreview),
     ...ROAD_TRAFFIC_VEHICLE_TYPES.map(type => entry('road-' + type.name, ROAD_NAMES[type.name] || type.name, 'vehicles', source(type.kind === 'bicycle' ? 'vehicles/bicycle' : 'vehicles/road-vehicles'), 'The same model used by street traffic.', () => roadPreview(type))),
