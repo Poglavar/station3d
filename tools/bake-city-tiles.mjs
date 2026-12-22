@@ -17,6 +17,7 @@ import {
     MODEL_LEVELS,
 } from '../website/station-3d/core/baked-landmark-model.js';
 import { compileBakedCityTile } from '../website/station-3d/core/baked-city-builder.js';
+import { buildBakedTrafficNetwork } from '../website/station-3d/core/baked-traffic-network.js';
 import { terrainGridApiUrl } from '../website/station-3d/core/terrain-api-grid.js';
 
 const args = process.argv.slice(2);
@@ -53,6 +54,7 @@ const buildingsMode = arg('--buildings', 'auto');
 const routesUrl = arg('--routes-url', null);
 const force = args.includes('--force');
 const forceTiles = force || args.includes('--force-tiles');
+const forceNetwork = force || forceTiles || args.includes('--force-network');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -293,6 +295,7 @@ let totalRawBytes = 0;
 let totalBrBytes = 0;
 let totalTris = 0;
 const manifestTiles = [];
+const collectedRoadFeatures = [];
 const startedAt = Date.now();
 
 async function bakeOneTile(tile) {
@@ -397,10 +400,12 @@ async function bakeOneTile(tile) {
     ));
 
     const elevationGrid = decodeTerrainResponse(terrainRes);
+    const tileRoads = roadsRes?.features || [];
+    if (tileRoads.length > 0) collectedRoadFeatures.push(...tileRoads);
     const compiled = compileBakedCityTile({
         tile,
         elevationGrid,
-        roads: roadsRes?.features || [],
+        roads: tileRoads,
         decor: decorRes?.features || [],
         water: waterRes?.features || [],
         footpaths: Array.isArray(footpathsRes) ? footpathsRes : [],
@@ -560,6 +565,45 @@ if (modelsToBake.length > 0) {
     console.error(`[bake] packed ${manifestModels.length}/${modelsToBake.length} models (${modelFilesBuilt} built, ${modelFilesSkipped} skipped) · ${(modelRawBytes / 1048576).toFixed(2)} MB raw · ${(modelBrBytes / 1048576).toFixed(2)} MB Brotli`);
 }
 
+// Build stitched traffic & pedestrian movement network (network.json + .br)
+const networkPath = join(outDir, 'network.json');
+const networkBrPath = `${networkPath}.br`;
+let networkUrl = null;
+let networkBrBytes = 0;
+if (forceNetwork || !existsSync(networkPath) || !existsSync(networkBrPath)) {
+    if (collectedRoadFeatures.length === 0) {
+        // Tiles were all cached — fetch road network per tile quickly so full bbox isn't truncated.
+        let rCursor = 0;
+        const roadWorker = async () => {
+            while (rCursor < tileList.length) {
+                const tile = tileList[rCursor++];
+                const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+                const bboxStr = [bounds.west, bounds.south, bounds.east, bounds.north].map(v => v.toFixed(6)).join(',');
+                const res = await fetchJson(`${apiBase}/roads/cab?bbox=${bboxStr}`, { optional: true });
+                if (Array.isArray(res?.features)) collectedRoadFeatures.push(...res.features);
+            }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => roadWorker()));
+    }
+    if (collectedRoadFeatures.length > 0) {
+        const network = buildBakedTrafficNetwork(collectedRoadFeatures);
+        const rawBuf = Buffer.from(JSON.stringify(network));
+        const brBuf = brotliCompressSync(rawBuf, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+        });
+        writeFileSync(`${networkPath}.tmp`, rawBuf);
+        renameSync(`${networkPath}.tmp`, networkPath);
+        writeFileSync(`${networkBrPath}.tmp`, brBuf);
+        renameSync(`${networkBrPath}.tmp`, networkBrPath);
+        networkUrl = 'network.json';
+        networkBrBytes = brBuf.byteLength;
+        console.error(`[bake] built traffic network: ${network.trams.length} tram lines, ${network.roads.length} road lanes, ${network.walks.length} walkways · ${(rawBuf.byteLength / 1024).toFixed(0)} KB raw (${(brBuf.byteLength / 1024).toFixed(0)} KB br)`);
+    }
+} else {
+    networkUrl = 'network.json';
+    networkBrBytes = readFileSync(networkBrPath).byteLength;
+}
+
 manifestTiles.sort((a, b) => a.key.localeCompare(b.key));
 const manifest = {
     contract: 'station3d-baked-city-manifest-v1',
@@ -569,15 +613,17 @@ const manifest = {
     bounds: { west, south, east, north },
     tileUrlTemplate: 'tiles/{z}/{x}/{y}.s3t1',
     modelUrlTemplate: manifestModels.length > 0 ? 'models/{id}/{level}.lmd1' : null,
+    networkUrl,
     tileCount: manifestTiles.length,
     modelCount: manifestModels.length,
     totals: {
         rawBytes: totalRawBytes + modelRawBytes,
-        brBytes: totalBrBytes + modelBrBytes,
+        brBytes: totalBrBytes + modelBrBytes + networkBrBytes,
         tileRawBytes: totalRawBytes,
         tileBrBytes: totalBrBytes,
         modelRawBytes,
         modelBrBytes,
+        networkBrBytes,
         triangles: totalTris,
     },
     tiles: manifestTiles.map(t => t.key),

@@ -19,6 +19,10 @@ import {
     LMD1_MAGIC,
     planBakedModels,
 } from '../core/baked-landmark-model.js';
+import {
+    buildBakedTrafficNetwork,
+    sampleLocalPolyline,
+} from '../core/baked-traffic-network.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -330,4 +334,56 @@ test('planBakedModels upgrades nearby models within triangle budget and keeps fa
     assert.equal(byId['mid-b'], 'coarse');
     assert.equal(byId['far-c'], 'far');
     assert.equal(byId['out-d'], undefined);
+});
+
+test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {
+    const features = [
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 101,
+                railway_type: 'tram',
+                centerline_geometry: { type: 'LineString', coordinates: [[15.970, 45.813], [15.971, 45.813]] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 102,
+                railway_type: 'tram',
+                centerline_geometry: { type: 'LineString', coordinates: [[15.971, 45.813], [15.972, 45.813]] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 201,
+                highway_type: 'secondary',
+                tags: { lanes: '2' },
+                centerline_geometry: { type: 'LineString', coordinates: [[15.970, 45.810], [15.972, 45.810]] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 301,
+                highway_type: 'pedestrian',
+                centerline_geometry: { type: 'LineString', coordinates: [[15.975, 45.812], [15.976, 45.812]] },
+            },
+        },
+    ];
+    const net = buildBakedTrafficNetwork(features);
+    assert.equal(net.trams.length, 1, 'two touching tram segments should stitch into 1 chain');
+    assert.ok(net.trams[0].lengthM > 140);
+    assert.equal(net.roads.length, 2, 'two-way secondary road should emit both right-hand lanes');
+    assert.ok(net.walks.length >= 2, 'pedestrian way plus generated street sidewalk');
+
+    const sample = { x: 0, z: 0, tx: 0, tz: 0 };
+    const ok = sampleLocalPolyline({
+        pts: Float32Array.from([0, 0, 100, 0]),
+        cum: Float32Array.from([0, 100]),
+    }, 40, sample);
+    assert.equal(ok, true);
+    assert.ok(Math.abs(sample.x - 40) < 0.01);
+    assert.ok(Math.abs(sample.tx - 1) < 0.01);
 });

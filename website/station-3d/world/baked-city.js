@@ -18,6 +18,7 @@ import {
     planBakedModels,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
+import { createBakedCityLife } from './baked-city-life.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, scene } from '../scene/setup.js';
@@ -707,6 +708,7 @@ export function bakedCityStats() {
         modelsInFlight: active.modelInFlight?.size || 0,
         totalBytesDownloaded: active.totalBytesDownloaded,
         initialRevealMs: active.initialRevealMs,
+        life: active.cityLife?.stats() || null,
     };
 }
 
@@ -1263,6 +1265,8 @@ export const bakedCityLayer = {
             materials,
             propGeos,
             streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
+            cityLife: null,
+            lifeAbort: new AbortController(),
             halosVisible: null,
             decoder: createWorkerDecoder(),
             resident: new Map(),
@@ -1319,11 +1323,29 @@ export const bakedCityLayer = {
         syncAtmosphere(state);
         state.streetSigns?.update(0, 0, true);
 
-        // Kick off surrounding tiles and detailed model LODs asynchronously.
+        // Kick off surrounding tiles, detailed model LODs, and dynamic city life asynchronously.
         pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
         pumpModels(state, 0, 0);
         state.lastModelPlanX = 0;
         state.lastModelPlanZ = 0;
+
+        if (manifest.networkUrl && cfg.life !== false) {
+            const netUrl = new URL(manifest.networkUrl, state.manifestBaseUrl).href;
+            fetch(netUrl, { signal: state.lifeAbort.signal })
+                .then(r => (r.ok ? r.json() : null))
+                .then((network) => {
+                    if (!network || active !== state) return;
+                    state.cityLife = createBakedCityLife({
+                        network,
+                        anchorLon: state.anchorLon,
+                        anchorLat: state.anchorLat,
+                        root: state.root,
+                        facadeUniforms: state.materials.facadeUniforms,
+                        sampleGroundY: bakedCityTerrainHeightAtLocal,
+                    });
+                })
+                .catch(() => {});
+        }
     },
 
     onFrame(ctx, pose) {
@@ -1369,12 +1391,15 @@ export const bakedCityLayer = {
             pumpModels(state, playerPos.x, playerPos.z);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
+        state.cityLife?.update(playerPos.x, playerPos.z);
     },
 
     endSession() {
         const state = active;
         if (!state) return;
         active = null;
+        state.lifeAbort?.abort();
+        state.cityLife?.dispose();
         for (const ctrl of state.inFlight.values()) ctrl.abort();
         state.inFlight.clear();
         state.uploadQueue.length = 0;
