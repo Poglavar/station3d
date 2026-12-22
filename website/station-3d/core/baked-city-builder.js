@@ -11,6 +11,7 @@ import {
     lonToMercatorX,
     mercatorXToLon,
     mercatorYToLat,
+    PROP_KINDS,
     seedOfId,
     tileLocalFrame,
 } from './baked-city-tile.js';
@@ -20,11 +21,14 @@ const SURFACE_LIFT_M = Object.freeze({
     water: 0.04,
     greenery: 0.05,
     sidewalk: 0.09,
+    footpath: 0.105,
     asphalt: 0.13,
     cycleway: 0.15,
     rail: 0.16,
+    platform: 0.16,
     roadMarking: 0.165,
     railSteel: 0.195,
+    tactileStrip: 0.388,
 });
 const CURB_HEIGHT_M = 0.14;
 const CURB_WIDTH_M = 0.18;
@@ -1047,6 +1051,247 @@ function placeStreetLampsForRoad(line, halfW, heightAt, frame, lampGrid, outLamp
     }
 }
 
+function addTramCatenaryWires(collector, line, heightAt, frame) {
+    const contactH = 5.45;
+    const messengerH = 6.15;
+    const maxStep = 14.0;
+    const contactHalfW = 0.028;
+    const messengerHalfW = 0.02;
+    let dropperAccum = 6.0;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.2) continue;
+        const steps = Math.max(1, Math.ceil(segLen / maxStep));
+        for (let s = 0; s < steps; s += 1) {
+            const t0 = s / steps;
+            const t1 = (s + 1) / steps;
+            const x0 = a[0] + dx * t0;
+            const z0 = a[1] + dz * t0;
+            const x1 = a[0] + dx * t1;
+            const z1 = a[1] + dz * t1;
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 2.0)) continue;
+            emitRibbonQuad(collector, x0, z0, x1, z1, contactHalfW, heightAt, contactH, 0.035);
+            emitRibbonQuad(collector, x0, z0, x1, z1, messengerHalfW, heightAt, messengerH, 0.025);
+        }
+        // Subtle vertical dropper struts connecting messenger to contact wire every ~14 m
+        let pos = 0;
+        while (pos < segLen) {
+            const need = 14.0 - dropperAccum;
+            if (pos + need > segLen) {
+                dropperAccum += segLen - pos;
+                break;
+            }
+            pos += need;
+            dropperAccum = 0;
+            const px = a[0] + (dx / segLen) * pos;
+            const pz = a[1] + (dz / segLen) * pos;
+            if (!insideTile(px, pz, frame, 0.5)) continue;
+            const gy = heightAt(px, pz);
+            const hw = 0.018;
+            collector.pushFlatTri(px - hw, gy + contactH, pz, px + hw, gy + contactH, pz, px + hw, gy + messengerH, pz);
+            collector.pushFlatTri(px - hw, gy + contactH, pz, px + hw, gy + messengerH, pz, px - hw, gy + messengerH, pz);
+        }
+    }
+}
+
+function placeCatenaryMastsForTrack(line, heightAt, frame, mastGrid, outProps, maxMasts) {
+    const spacingM = 34;
+    const minDistM = 20;
+    const cellM = 20;
+    const offsetM = 2.45;
+    let accum = spacingM * 0.5;
+    let placed = 0;
+    for (let i = 0; i < line.length - 1 && placed < maxMasts; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.5) continue;
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        const rx = -uz;
+        const rz = ux;
+        let pos = 0;
+        while (pos < segLen && placed < maxMasts) {
+            const rem = spacingM - accum;
+            if (pos + rem > segLen) {
+                accum += segLen - pos;
+                break;
+            }
+            pos += rem;
+            accum = 0;
+            const mx = a[0] + ux * pos + rx * offsetM;
+            const mz = a[1] + uz * pos + rz * offsetM;
+            if (mx < 1.5 || mx >= frame.spanX - 1.5 || mz < 1.5 || mz >= frame.spanZ - 1.5) continue;
+            const cx = Math.floor(mx / cellM);
+            const cz = Math.floor(mz / cellM);
+            let tooClose = false;
+            for (let gx = cx - 1; gx <= cx + 1 && !tooClose; gx += 1) {
+                for (let gz = cz - 1; gz <= cz + 1 && !tooClose; gz += 1) {
+                    const bucket = mastGrid.get(`${gx}:${gz}`);
+                    if (!bucket) continue;
+                    for (let k = 0; k < bucket.length; k += 2) {
+                        if (Math.hypot(bucket[k] - mx, bucket[k + 1] - mz) < minDistM) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (tooClose) continue;
+            const key = `${cx}:${cz}`;
+            let bucket = mastGrid.get(key);
+            if (!bucket) mastGrid.set(key, bucket = []);
+            bucket.push(mx, mz);
+            // Cantilever arm along local +X reaches back over the track (-rx, -rz).
+            const yaw = Math.atan2(rz, -rx);
+            const my = heightAt(mx, mz) + SURFACE_LIFT_M.sidewalk;
+            outProps.push(PROP_KINDS.CATENARY_MAST, mx, my, mz, yaw, 1);
+            placed += 1;
+        }
+    }
+}
+
+function addHedgePolyline(collector, rawCoords, heightAt, frame) {
+    if (!Array.isArray(rawCoords) || rawCoords.length < 2) return;
+    const pts = [];
+    for (const pt of rawCoords) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const p = geoToTileLocal(pt[0], pt[1], frame);
+        pts.push([p.x, p.z]);
+    }
+    const halfW = 0.36;
+    const hedgeH = 1.05;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (segLen < 0.25) continue;
+        const steps = Math.max(1, Math.ceil(segLen / 10));
+        for (let s = 0; s < steps; s += 1) {
+            const t0 = s / steps;
+            const t1 = (s + 1) / steps;
+            const x0 = a[0] + (b[0] - a[0]) * t0;
+            const z0 = a[1] + (b[1] - a[1]) * t0;
+            const x1 = a[0] + (b[0] - a[0]) * t1;
+            const z1 = a[1] + (b[1] - a[1]) * t1;
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.0)) continue;
+            emitRibbonQuad(collector, x0, z0, x1, z1, halfW, heightAt, SURFACE_LIFT_M.greenery, hedgeH);
+        }
+    }
+}
+
+function addFootpathSegment(collector, seg, heightAt, frame) {
+    if (!Array.isArray(seg) || seg.length < 4) return;
+    const p0 = geoToTileLocal(seg[0], seg[1], frame);
+    const p1 = geoToTileLocal(seg[2], seg[3], frame);
+    const widthM = finite(seg[4]) ? Math.max(0.8, Math.min(4.0, seg[4])) : 1.4;
+    const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    if (segLen < 0.25) return;
+    const steps = Math.max(1, Math.ceil(segLen / 10));
+    for (let s = 0; s < steps; s += 1) {
+        const t0 = s / steps;
+        const t1 = (s + 1) / steps;
+        const x0 = p0.x + (p1.x - p0.x) * t0;
+        const z0 = p0.z + (p1.z - p0.z) * t0;
+        const x1 = p0.x + (p1.x - p0.x) * t1;
+        const z1 = p0.z + (p1.z - p0.z) * t1;
+        if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.5)) continue;
+        emitRibbonQuad(collector, x0, z0, x1, z1, widthM * 0.5, heightAt, SURFACE_LIFT_M.footpath, 0);
+    }
+}
+
+function nearestPointOnLines(x, z, lines, maxDistM = 18) {
+    let bestDistSq = maxDistM * maxDistM;
+    let best = null;
+    for (const line of lines) {
+        for (let i = 0; i < line.length - 1; i += 1) {
+            const a = line[i];
+            const b = line[i + 1];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const lenSq = dx * dx + dz * dz;
+            if (lenSq < 0.04) continue;
+            const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / lenSq));
+            const px = a[0] + dx * t;
+            const pz = a[1] + dz * t;
+            const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+            if (dSq < bestDistSq) {
+                const len = Math.sqrt(lenSq);
+                bestDistSq = dSq;
+                best = { px, pz, tx: dx / len, tz: dz / len, dist: Math.sqrt(dSq) };
+            }
+        }
+    }
+    return best;
+}
+
+function addTransitStop(platformCollector, tactileCollector, stop, tramLines, roadLines, heightAt, frame, outProps) {
+    if (!stop || !finite(stop.lon) || !finite(stop.lat)) return;
+    const p = geoToTileLocal(stop.lon, stop.lat, frame);
+    if (p.x < 1 || p.x >= frame.spanX - 1 || p.z < 1 || p.z >= frame.spanZ - 1) return;
+    const isTram = stop.mode === 'tram' || stop.routeType === 0;
+    const hit = (isTram ? nearestPointOnLines(p.x, p.z, tramLines, 20) : null)
+        || nearestPointOnLines(p.x, p.z, roadLines, 18)
+        || nearestPointOnLines(p.x, p.z, tramLines, 20);
+    let tx = 1, tz = 0;
+    let cx = p.x, cz = p.z;
+    let lx = 0, lz = 1;
+    if (hit) {
+        tx = hit.tx;
+        tz = hit.tz;
+        if (hit.dist > 0.3) {
+            lx = (p.x - hit.px) / hit.dist;
+            lz = (p.z - hit.pz) / hit.dist;
+        } else {
+            lx = -tz;
+            lz = tx;
+        }
+        // Ensure lateral vector is strictly orthogonal to tangent
+        const dot = lx * tx + lz * tz;
+        lx -= tx * dot;
+        lz -= tz * dot;
+        const lLen = Math.hypot(lx, lz);
+        if (lLen > 0.01) { lx /= lLen; lz /= lLen; } else { lx = -tz; lz = tx; }
+        const clearance = isTram ? 2.25 : 4.2;
+        cx = hit.px + lx * clearance;
+        cz = hit.pz + lz * clearance;
+    }
+    const platHalfLen = isTram ? 8.5 : 5.5;
+    const platHalfW = isTram ? 1.15 : 1.0;
+    const platH = isTram ? 0.22 : 0.18;
+    const ax = cx - tx * platHalfLen;
+    const az = cz - tz * platHalfLen;
+    const bx = cx + tx * platHalfLen;
+    const bz = cz + tz * platHalfLen;
+    emitRibbonQuad(platformCollector, ax, az, bx, bz, platHalfW, heightAt, SURFACE_LIFT_M.platform, platH);
+    // Yellow tactile safety strip along the boarding edge facing the track/road (-lx, -lz).
+    const edgeOff = platHalfW - 0.24;
+    emitRibbonQuad(
+        tactileCollector,
+        ax - lx * edgeOff, az - lz * edgeOff,
+        bx - lx * edgeOff, bz - lz * edgeOff,
+        0.16, heightAt, SURFACE_LIFT_M.platform + platH + 0.012, 0,
+    );
+    // Place waiting shelter toward the back of the platform facing the track/road (-lx, -lz).
+    const sx = cx + lx * 0.35;
+    const sz = cz + lz * 0.35;
+    const sy = heightAt(sx, sz) + SURFACE_LIFT_M.platform + platH;
+    const yaw = Math.atan2(lz, -lx);
+    outProps.push(PROP_KINDS.SHELTER, sx, sy, sz, yaw, 1);
+}
+
+function compassDegToYaw(deg) {
+    const rad = (Number(deg) || 0) * Math.PI / 180;
+    // Compass bearing: 0° = north (0, -1), 90° = east (+1, 0) → local +X yaw = atan2(-fz, fx)
+    return Math.atan2(Math.cos(rad), Math.sin(rad));
+}
+
 // Compiles one complete S3T1 binary tile from provider data.
 export function compileBakedCityTile({
     tile,
@@ -1054,6 +1299,13 @@ export function compileBakedCityTile({
     roads = [],
     decor = [],
     water = [],
+    footpaths = [],
+    hedges = [],
+    crossings = [],
+    benches = [],
+    trafficLights = [],
+    fountains = [],
+    stops = [],
     mst1Buildings = [],
     geojsonBuildings = [],
     hiddenFeatureIds = null,
@@ -1066,13 +1318,18 @@ export function compileBakedCityTile({
     const collectors = {
         asphalt: createMeshCollector(),
         sidewalk: createMeshCollector(),
+        footpath: createMeshCollector(),
         cycleway: createMeshCollector(),
         greenery: createMeshCollector(),
+        hedge: createMeshCollector(),
         water: createMeshCollector(),
         rail: createMeshCollector(),
         curb: createMeshCollector(),
+        platform: createMeshCollector(),
+        tactileStrip: createMeshCollector(),
         roadMarking: createMeshCollector(),
         railSteel: createMeshCollector(),
+        catenaryWire: createMeshCollector(),
     };
 
     const minX = -CLIP_MARGIN_M;
@@ -1108,9 +1365,13 @@ export function compileBakedCityTile({
     }
 
     const lampGrid = new Map();
+    const mastGrid = new Map();
     const packedLampCoords = [];
+    const packedProps = [];
     const junctionNodes = new Map();
     const drivableRoads = [];
+    const tramLines = [];
+    const roadCenterlines = [];
     const seenCenterlineIds = new Set();
 
     for (const f of roads) {
@@ -1130,13 +1391,21 @@ export function compileBakedCityTile({
 
         if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
             const gaugeM = railType === 'tram' ? 1.0 : 1.435;
-            for (const line of lines) addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
+            for (const line of lines) {
+                addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
+                if (railType === 'tram' || railType === 'light_rail') {
+                    tramLines.push(line);
+                    addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
+                    placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80);
+                }
+            }
         }
 
         if (DRIVABLE_HIGHWAYS.has(hwType) && !railType) {
             const offsets = laneOffsetsForRoad(props);
             const halfW = roadHalfWidthM(props);
             for (const line of lines) {
+                roadCenterlines.push(line);
                 if (offsets.length) drivableRoads.push({ line, offsets });
                 // Track road vertices to find 3+ way intersections for zebra crosswalks.
                 for (let i = 0; i < line.length; i += 1) {
@@ -1214,8 +1483,60 @@ export function compileBakedCityTile({
         addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, sampleLocal, frame, clearZones);
     }
 
+    // Add real OSM pedestrian crossings (deduped against junction zebras).
+    for (const item of crossings) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const p = geoToTileLocal(item[1], item[0], frame);
+        if (!insideTile(p.x, p.z, frame, 0)) continue;
+        let dup = false;
+        for (const prev of placedZebras) {
+            if (Math.hypot(prev[0] - p.x, prev[1] - p.z) < 5.0) { dup = true; break; }
+        }
+        if (dup) continue;
+        placedZebras.push([p.x, p.z]);
+        const rad = (Number(item[2]) || 0) * Math.PI / 180;
+        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, sampleLocal, frame);
+    }
+
+    // Bake park footpaths & 3D hedges.
+    for (const seg of footpaths) addFootpathSegment(collectors.footpath, seg, sampleLocal, frame);
+    for (const hedge of hedges) addHedgePolyline(collectors.hedge, hedge, sampleLocal, frame);
+
+    // Bake transit stop platforms, tactile strips, and shelters.
+    for (const stop of stops) {
+        addTransitStop(collectors.platform, collectors.tactileStrip, stop, tramLines, roadCenterlines, sampleLocal, frame, packedProps);
+    }
+
+    // Bake instanced street furniture props (benches, traffic lights, fountains).
+    for (const item of benches) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const p = geoToTileLocal(item[1], item[0], frame);
+        if (p.x < 0.5 || p.x >= frame.spanX - 0.5 || p.z < 0.5 || p.z >= frame.spanZ - 0.5) continue;
+        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        packedProps.push(PROP_KINDS.BENCH, p.x, y, p.z, compassDegToYaw(item[2]), 1);
+    }
+    for (const item of trafficLights) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const p = geoToTileLocal(item[1], item[0], frame);
+        if (p.x < 0.5 || p.x >= frame.spanX - 0.5 || p.z < 0.5 || p.z >= frame.spanZ - 0.5) continue;
+        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        packedProps.push(PROP_KINDS.TRAFFIC_LIGHT, p.x, y, p.z, compassDegToYaw(item[2]), 1);
+    }
+    for (const item of fountains) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const p = geoToTileLocal(item[1], item[0], frame);
+        if (p.x < 1 || p.x >= frame.spanX - 1 || p.z < 1 || p.z >= frame.spanZ - 1) continue;
+        const radius = finite(item[2]) ? Math.max(1.1, Math.min(5.5, item[2])) : 1.8;
+        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        packedProps.push(PROP_KINDS.FOUNTAIN, p.x, y, p.z, 0, radius);
+    }
+
     const surfaces = [terrainSurface];
-    for (const kind of ['water', 'greenery', 'sidewalk', 'asphalt', 'cycleway', 'rail', 'curb', 'roadMarking', 'railSteel']) {
+    for (const kind of [
+        'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
+        'rail', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
+        'hedge', 'catenaryWire',
+    ]) {
         const mesh = collectors[kind].finish(kind);
         if (mesh) surfaces.push(mesh);
     }
@@ -1226,6 +1547,7 @@ export function compileBakedCityTile({
 
     const packedTrees = packTrees(trees, frame, sampleLocal);
     const packedLamps = Float32Array.from(packedLampCoords);
+    const packedPropsArr = Float32Array.from(packedProps);
     const packedWalls = Float32Array.from(builtBuildings.walls || []);
 
     const bytes = encodeBakedCityTile({
@@ -1238,6 +1560,7 @@ export function compileBakedCityTile({
         buildings: builtBuildings.buildings,
         trees: packedTrees,
         lamps: packedLamps,
+        props: packedPropsArr,
         walls: packedWalls,
     });
 
@@ -1253,6 +1576,7 @@ export function compileBakedCityTile({
             buildingTriangles: builtBuildings.buildings ? Math.round(builtBuildings.buildings.indices.length / 3) : 0,
             trees: Math.floor(packedTrees.length / 6),
             lamps: Math.floor(packedLamps.length / 4),
+            props: Math.floor(packedPropsArr.length / 6),
             walls: Math.floor(packedWalls.length / 8),
         },
     };

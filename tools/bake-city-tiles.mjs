@@ -32,6 +32,7 @@ if (args.includes('--help') || args.includes('-h') || !args.includes('--run')) {
   --terrain-source KEY   Optional terrain source key (e.g. best-available or dgu-dtm-20m)
   --massing-release ID   Optional MST1 release ID for surveyed roofs (falls back to Overture/LOD1)
   --buildings SOURCE     overture | lod1 | massing (default: auto)
+  --routes-url URL       Optional GTFS-style routes endpoint (e.g. API/transit/routes) for stop platforms/shelters
   --force-tiles          Rebuild existing S3T1 tiles while reusing cached 3D models
   --force                Rebuild both tiles and 3D models instead of resuming`);
     process.exit(args.includes('--help') || args.includes('-h') ? 0 : 1);
@@ -49,21 +50,29 @@ const concurrency = Math.max(1, Math.min(16, Number(arg('--concurrency', 4))));
 const terrainSource = arg('--terrain-source', 'best-available');
 let massingRelease = arg('--massing-release', null);
 const buildingsMode = arg('--buildings', 'auto');
+const routesUrl = arg('--routes-url', null);
 const force = args.includes('--force');
 const forceTiles = force || args.includes('--force-tiles');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-async function fetchJson(url, { optional = false, timeoutMs = 15000 } = {}) {
-    try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-        if (res.status === 404 && optional) return null;
-        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-        return await res.json();
-    } catch (error) {
-        if (optional) return null;
-        throw error;
+async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 2 } = {}) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404 && optional) return null;
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return await res.json();
+        } catch (error) {
+            if (attempt < retries) {
+                await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
+                continue;
+            }
+            if (optional) return null;
+            throw error;
+        }
     }
+    return null;
 }
 
 async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 2 } = {}) {
@@ -174,8 +183,11 @@ let modelsToBake = [];
 if (!skipModels && massingRelease) {
     const modelCatalog = await fetchJson(
         `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
-        { optional: true, timeoutMs: 10000 },
+        { optional: true, timeoutMs: 25000, retries: 3 },
     );
+    if (!modelCatalog) {
+        console.error('[bake] WARN: landmark-models catalog returned null (continuing without custom 3D models)');
+    }
     if (Array.isArray(modelCatalog?.models)) {
         const margin = 0.004;
         modelsToBake = modelCatalog.models.filter((m) => (
@@ -187,6 +199,69 @@ if (!skipModels && massingRelease) {
             for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
         }
         console.error(`[bake] ${modelsToBake.length} custom 3D models in bbox (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+    }
+}
+
+// Discover transit stops in bbox (either via --routes-url GTFS routes/stops or optional /transit/stops).
+const allStops = [];
+{
+    const stopCandidates = [];
+    if (routesUrl) {
+        const routesRes = await fetchJson(routesUrl, { optional: true, timeoutMs: 10000 });
+        const routes = Array.isArray(routesRes) ? routesRes : (routesRes?.routes || []);
+        const tramRoutes = routes.filter(r => r.route_type === 0 || String(r.type || '').toLowerCase() === 'tram');
+        const targetRoutes = tramRoutes.length > 0 ? tramRoutes : routes.slice(0, 30);
+        const base = routesUrl.replace(/\/+$/, '');
+        const stopLists = await Promise.all(
+            targetRoutes.map(r => fetchJson(`${base}/${encodeURIComponent(r.route_id || r.id)}/stops`, { optional: true, timeoutMs: 10000 })),
+        );
+        for (let i = 0; i < targetRoutes.length; i += 1) {
+            const list = Array.isArray(stopLists[i]) ? stopLists[i] : (stopLists[i]?.stops || []);
+            const mode = (targetRoutes[i].route_type === 0 || String(targetRoutes[i].type || '').toLowerCase() === 'tram') ? 'tram' : 'bus';
+            for (const s of list) {
+                const lon = Number(s.stop_lon ?? s.lon ?? s.lng);
+                const lat = Number(s.stop_lat ?? s.lat);
+                if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+                stopCandidates.push({ lon, lat, name: s.stop_name || s.name || '', mode });
+            }
+        }
+    }
+    const margin = 0.002;
+    for (const s of stopCandidates) {
+        if (s.lon < west - margin || s.lon > east + margin || s.lat < south - margin || s.lat > north + margin) continue;
+        // Deduplicate stops within ~14 m (separate routes share the same stop platform).
+        let dup = false;
+        for (const prev of allStops) {
+            const dLat = (prev.lat - s.lat) * 111320;
+            const dLon = (prev.lon - s.lon) * 111320 * Math.cos(s.lat * Math.PI / 180);
+            if (Math.hypot(dLon, dLat) < 14) { dup = true; break; }
+        }
+        if (!dup) allStops.push(s);
+    }
+    if (allStops.length > 0) {
+        console.error(`[bake] discovered ${allStops.length} unique transit stops in bbox`);
+    }
+}
+
+// Fetch street-name labels once for the overall bake bbox.
+const streetLabels = [];
+{
+    const overallBbox = [west, south, east, north].map(v => v.toFixed(6)).join(',');
+    const labelsRes = await fetchJson(`${apiBase}/roads/labels?bbox=${overallBbox}`, { optional: true, timeoutMs: 10000 });
+    const raw = Array.isArray(labelsRes?.labels) ? labelsRes.labels : (Array.isArray(labelsRes) ? labelsRes : []);
+    for (const l of raw) {
+        const lon = Number(l.lng ?? l.lon);
+        const lat = Number(l.lat);
+        const name = typeof l.name === 'string' ? l.name.trim() : '';
+        if (!name || !Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        streetLabels.push({
+            name,
+            lon: Math.round(lon * 1e6) / 1e6,
+            lat: Math.round(lat * 1e6) / 1e6,
+        });
+    }
+    if (streetLabels.length > 0) {
+        console.error(`[bake] discovered ${streetLabels.length} street-name label anchors`);
     }
 }
 
@@ -264,12 +339,22 @@ async function bakeOneTile(tile) {
         }
     }
 
-    const [terrainRes, roadsRes, decorRes, waterRes, treesRes, ...mst1Parts] = await Promise.all([
+    const [
+        terrainRes, roadsRes, decorRes, waterRes, treesRes,
+        footpathsRes, hedgesRes, crossingsRes, benchesRes, trafficLightsRes, fountainsRes,
+        ...mst1Parts
+    ] = await Promise.all([
         fetchJson(terrainUrl, { optional: true }),
         fetchJson(`${apiBase}/roads/cab?bbox=${bboxStr}`, { optional: true }),
         fetchJson(`${apiBase}/decor?kind=greenery&bbox=${bboxStr}`, { optional: true }),
         fetchJson(`${apiBase}/water?bbox=${bboxStr}`, { optional: true }),
         tile.z === 16 ? fetchJson(`${apiBase}/trees/tiles/16/${tile.x}/${tile.y}`, { optional: true }) : Promise.resolve(null),
+        fetchJson(`${apiBase}/decor?kind=footpaths&bbox=${bboxStr}`, { optional: true }),
+        fetchJson(`${apiBase}/decor?kind=hedges&bbox=${bboxStr}`, { optional: true }),
+        fetchJson(`${apiBase}/decor?kind=crossings&bbox=${bboxStr}`, { optional: true }),
+        fetchJson(`${apiBase}/decor?kind=benches&bbox=${bboxStr}`, { optional: true }),
+        fetchJson(`${apiBase}/decor?kind=traffic_lights&bbox=${bboxStr}`, { optional: true }),
+        fetchJson(`${apiBase}/decor?kind=fountains&bbox=${bboxStr}`, { optional: true }),
         ...mst1Promises,
     ]);
 
@@ -281,6 +366,11 @@ async function bakeOneTile(tile) {
         geojsonBuildings = bRes?.features || [];
     }
 
+    const tileStops = allStops.filter(s => (
+        s.lon >= queryBbox[0] && s.lon <= queryBbox[2]
+        && s.lat >= queryBbox[1] && s.lat <= queryBbox[3]
+    ));
+
     const elevationGrid = decodeTerrainResponse(terrainRes);
     const compiled = compileBakedCityTile({
         tile,
@@ -288,6 +378,13 @@ async function bakeOneTile(tile) {
         roads: roadsRes?.features || [],
         decor: decorRes?.features || [],
         water: waterRes?.features || [],
+        footpaths: Array.isArray(footpathsRes) ? footpathsRes : [],
+        hedges: Array.isArray(hedgesRes) ? hedgesRes : [],
+        crossings: Array.isArray(crossingsRes) ? crossingsRes : [],
+        benches: Array.isArray(benchesRes) ? benchesRes : [],
+        trafficLights: Array.isArray(trafficLightsRes) ? trafficLightsRes : [],
+        fountains: Array.isArray(fountainsRes) ? fountainsRes : [],
+        stops: tileStops,
         mst1Buildings,
         geojsonBuildings,
         hiddenFeatureIds,
@@ -313,6 +410,7 @@ async function bakeOneTile(tile) {
         buildingTriangles: compiled.stats.buildingTriangles,
         trees: compiled.stats.trees,
         lamps: compiled.stats.lamps,
+        props: compiled.stats.props,
         walls: compiled.stats.walls,
     };
 
@@ -455,6 +553,7 @@ const manifest = {
     },
     tiles: manifestTiles.map(t => t.key),
     models: manifestModels,
+    streetLabels,
 };
 writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 const totalS = ((Date.now() - startedAt) / 1000).toFixed(2);

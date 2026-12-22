@@ -7,6 +7,7 @@ import { getWorldProvider } from '../core/api.js';
 import {
     createBakedTileCollision,
     lonLatToTile,
+    PROP_KINDS,
     sampleTileHeightGrid,
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
@@ -19,7 +20,7 @@ import {
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
-import { scene } from '../scene/setup.js';
+import { camera, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
@@ -100,6 +101,62 @@ function createWorkerDecoder() {
     return { decode, stop };
 }
 
+function createColoredBox(w, h, d, tx, ty, tz, hexColor) {
+    const g = new THREE.BoxGeometry(w, h, d);
+    g.translate(tx, ty, tz);
+    return [g, hexColor];
+}
+
+function createColoredCyl(rt, rb, h, segs, tx, ty, tz, hexColor) {
+    const g = new THREE.CylinderGeometry(rt, rb, h, segs);
+    g.translate(tx, ty, tz);
+    return [g, hexColor];
+}
+
+function mergeColoredGeometries(parts) {
+    let totalVerts = 0;
+    let totalIdx = 0;
+    for (const [g] of parts) {
+        totalVerts += g.attributes.position.count;
+        totalIdx += g.index ? g.index.count : g.attributes.position.count;
+    }
+    const pos = new Float32Array(totalVerts * 3);
+    const norm = new Float32Array(totalVerts * 3);
+    const col = new Float32Array(totalVerts * 3);
+    const idx = new Uint16Array(totalIdx);
+    const tmpColor = new THREE.Color();
+    let vOff = 0;
+    let iOff = 0;
+    for (const [g, hex] of parts) {
+        const count = g.attributes.position.count;
+        pos.set(g.attributes.position.array, vOff * 3);
+        norm.set(g.attributes.normal.array, vOff * 3);
+        tmpColor.setHex(hex);
+        for (let i = 0; i < count; i += 1) {
+            const c = (vOff + i) * 3;
+            col[c] = tmpColor.r;
+            col[c + 1] = tmpColor.g;
+            col[c + 2] = tmpColor.b;
+        }
+        if (g.index) {
+            const gi = g.index.array;
+            for (let i = 0; i < gi.length; i += 1) idx[iOff + i] = gi[i] + vOff;
+            iOff += gi.length;
+        } else {
+            for (let i = 0; i < count; i += 1) idx[iOff + i] = i + vOff;
+            iOff += count;
+        }
+        vOff += count;
+        g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    merged.setIndex(new THREE.BufferAttribute(idx, 1));
+    return merged;
+}
+
 function createSharedPropGeometries() {
     const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1, 6);
     trunkGeo.translate(0, 0.5, 0);
@@ -123,6 +180,74 @@ function createSharedPropGeometries() {
     haloGeo.rotateX(-Math.PI / 2);
     haloGeo.translate(1.25, 0.18, 0);
 
+    // Park/street bench facing +X (seat slats + backrest + cast-iron legs).
+    const benchGeo = mergeColoredGeometries([
+        createColoredBox(0.46, 0.06, 1.75, 0.04, 0.45, 0, 0x9b6b3e),
+        createColoredBox(0.07, 0.36, 1.75, -0.20, 0.72, 0, 0x8e6036),
+        createColoredBox(0.44, 0.44, 0.07, 0.0, 0.22, -0.74, 0x2d3238),
+        createColoredBox(0.44, 0.44, 0.07, 0.0, 0.22, 0.74, 0x2d3238),
+        createColoredBox(0.46, 0.06, 0.07, 0.0, 0.62, -0.74, 0x2d3238),
+        createColoredBox(0.46, 0.06, 0.07, 0.0, 0.62, 0.74, 0x2d3238),
+    ]);
+
+    // Traffic signal pole with signal head facing +X (red / amber / green lenses).
+    const trafficLightGeo = mergeColoredGeometries([
+        createColoredCyl(0.065, 0.085, 4.4, 6, 0, 2.2, 0, 0x454c54),
+        createColoredBox(0.28, 0.92, 0.32, 0.14, 3.65, 0, 0x1e2226),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.92, 0, 0xe03c31),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.65, 0, 0xf0b323),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.38, 0, 0x2eb85c),
+        createColoredBox(0.22, 0.56, 0.24, -0.11, 2.55, 0, 0x1e2226),
+    ]);
+
+    // Carved stone fountain (unit radius 1.0, scaled per instance by radiusM).
+    const fountainGeo = mergeColoredGeometries([
+        createColoredCyl(1.0, 1.06, 0.58, 10, 0, 0.29, 0, 0xc7c0b4),
+        createColoredCyl(1.08, 1.08, 0.10, 10, 0, 0.62, 0, 0xd8d2c7),
+        createColoredCyl(0.86, 0.86, 0.06, 10, 0, 0.55, 0, 0x4a92b8),
+        createColoredCyl(0.18, 0.28, 1.25, 8, 0, 0.72, 0, 0xbab3a6),
+        createColoredCyl(0.42, 0.20, 0.16, 8, 0, 1.32, 0, 0xd4cec2),
+    ]);
+
+    // Tram overhead catenary mast (galvanized steel pole + 2.6 m cantilever arm along +X).
+    const brace = new THREE.BoxGeometry(2.5, 0.05, 0.05);
+    brace.rotateZ(-0.26);
+    brace.translate(1.22, 5.82, 0);
+    const catenaryMastGeo = mergeColoredGeometries([
+        createColoredCyl(0.07, 0.11, 6.75, 6, 0, 3.375, 0, 0x6e767e),
+        createColoredBox(2.65, 0.07, 0.07, 1.30, 5.48, 0, 0x5c646c),
+        [brace, 0x5c646c],
+        createColoredBox(0.18, 0.16, 0.14, 2.45, 5.52, 0, 0x353b42),
+    ]);
+
+    // Modern transit stop shelter facing +X (dark-steel canopy, integrated bench, transit sign totem).
+    const shelterOpaqueGeo = mergeColoredGeometries([
+        // Roof canopy
+        createColoredBox(1.85, 0.12, 4.6, 0.05, 2.55, 0, 0x2f363e),
+        // Back & side support columns
+        createColoredBox(0.10, 2.55, 0.10, -0.78, 1.275, -2.15, 0x2b3138),
+        createColoredBox(0.10, 2.55, 0.10, -0.78, 1.275, 0, 0x2b3138),
+        createColoredBox(0.10, 2.55, 0.10, -0.78, 1.275, 2.15, 0x2b3138),
+        createColoredBox(0.10, 2.55, 0.10, 0.72, 1.275, -2.15, 0x2b3138),
+        // Integrated waiting bench inside shelter
+        createColoredBox(0.42, 0.06, 2.8, -0.46, 0.48, 0.25, 0x9b6b3e),
+        createColoredBox(0.08, 0.46, 0.08, -0.46, 0.23, -0.95, 0x2b3138),
+        createColoredBox(0.08, 0.46, 0.08, -0.46, 0.23, 1.45, 0x2b3138),
+        // Transit stop totem sign pole at one end
+        createColoredCyl(0.045, 0.055, 2.9, 6, 0.55, 1.45, 2.75, 0x434a52),
+        createColoredBox(0.10, 0.62, 0.46, 0.55, 2.55, 2.75, 0x1e5ca8),
+        createColoredBox(0.12, 0.14, 0.36, 0.55, 2.68, 2.75, 0xf2f4f7),
+    ]);
+
+    // Translucent glass windscreens for transit shelter (back wall + left side panel).
+    const backGlass = new THREE.BoxGeometry(0.04, 2.22, 4.2);
+    backGlass.translate(-0.78, 1.25, 0);
+    const sideGlass = new THREE.BoxGeometry(1.42, 2.22, 0.04);
+    sideGlass.translate(-0.04, 1.25, -2.15);
+    const shelterGlassGeo = mergeSimpleGeometries([backGlass, sideGlass]);
+    backGlass.dispose();
+    sideGlass.dispose();
+
     return {
         trunkGeo,
         crownGeo,
@@ -130,6 +255,12 @@ function createSharedPropGeometries() {
         poleGeo,
         bulbGeo,
         haloGeo,
+        benchGeo,
+        trafficLightGeo,
+        fountainGeo,
+        catenaryMastGeo,
+        shelterOpaqueGeo,
+        shelterGlassGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeo.dispose();
@@ -137,6 +268,12 @@ function createSharedPropGeometries() {
             poleGeo.dispose();
             bulbGeo.dispose();
             haloGeo.dispose();
+            benchGeo.dispose();
+            trafficLightGeo.dispose();
+            fountainGeo.dispose();
+            catenaryMastGeo.dispose();
+            shelterOpaqueGeo.dispose();
+            shelterGlassGeo.dispose();
         },
     };
 }
@@ -355,6 +492,71 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         halos.updateMatrix();
         group.add(poles, bulbs, halos);
         lampHaloMesh = halos;
+    }
+
+    // Instanced street furniture & transit props (benches, traffic lights, fountains, catenary masts, shelters).
+    const props = decoded.props;
+    const propCount = props ? Math.floor(props.length / 6) : 0;
+    if (propCount > 0) {
+        const buckets = new Map();
+        for (let i = 0; i < propCount; i += 1) {
+            const kind = Math.round(props[i * 6]);
+            let list = buckets.get(kind);
+            if (!list) buckets.set(kind, list = []);
+            list.push(i);
+        }
+        const geoForKind = {
+            [PROP_KINDS.BENCH]: [propGeos.benchGeo, 'BakedBenches', false],
+            [PROP_KINDS.TRAFFIC_LIGHT]: [propGeos.trafficLightGeo, 'BakedTrafficLights', false],
+            [PROP_KINDS.FOUNTAIN]: [propGeos.fountainGeo, 'BakedFountains', true],
+            [PROP_KINDS.CATENARY_MAST]: [propGeos.catenaryMastGeo, 'BakedCatenaryMasts', false],
+            [PROP_KINDS.SHELTER]: [propGeos.shelterOpaqueGeo, 'BakedTransitShelters', false],
+        };
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const scale = new THREE.Vector3();
+
+        for (const [kind, indices] of buckets.entries()) {
+            const spec = geoForKind[kind];
+            if (!spec || !indices.length) continue;
+            const [geo, name, scaleXZOnly] = spec;
+            const mesh = new THREE.InstancedMesh(geo, materials.propOpaque, indices.length);
+            mesh.name = name;
+            mesh.castShadow = false;
+            mesh.receiveShadow = true;
+            mesh.matrixAutoUpdate = false;
+            let glassMesh = null;
+            if (kind === PROP_KINDS.SHELTER) {
+                glassMesh = new THREE.InstancedMesh(propGeos.shelterGlassGeo, materials.propGlass, indices.length);
+                glassMesh.name = 'BakedTransitShelterGlass';
+                glassMesh.castShadow = false;
+                glassMesh.receiveShadow = false;
+                glassMesh.matrixAutoUpdate = false;
+            }
+            for (let k = 0; k < indices.length; k += 1) {
+                const off = indices[k] * 6;
+                const sc = props[off + 5] || 1;
+                pos.set(props[off + 1], props[off + 2], props[off + 3]);
+                quat.setFromAxisAngle(upAxis, props[off + 4]);
+                if (scaleXZOnly) scale.set(sc, Math.max(0.85, Math.min(1.6, sc * 0.65)), sc);
+                else scale.set(sc, sc, sc);
+                dummy.compose(pos, quat, scale);
+                mesh.setMatrixAt(k, dummy);
+                if (glassMesh) glassMesh.setMatrixAt(k, dummy);
+            }
+            mesh.instanceMatrix.needsUpdate = true;
+            mesh.computeBoundingSphere();
+            mesh.updateMatrix();
+            group.add(mesh);
+            if (glassMesh) {
+                glassMesh.instanceMatrix.needsUpdate = true;
+                glassMesh.computeBoundingSphere();
+                glassMesh.updateMatrix();
+                group.add(glassMesh);
+            }
+        }
     }
 
     return { group, ownedGeometries, lampHaloMesh };
@@ -768,6 +970,212 @@ function pumpStreaming(state, lon, lat) {
     }
 }
 
+const STREET_SIGN_MAX_VISIBLE = 24;
+const STREET_SIGN_RANGE_M = 240;
+const STREET_SIGN_REPICK_M = 22;
+const STREET_SIGN_FLOAT_M = 34;
+
+function createBakedStreetSigns(rawLabels, anchorLon, anchorLat, root) {
+    if (!Array.isArray(rawLabels) || rawLabels.length === 0 || typeof document === 'undefined') return null;
+    const anchors = [];
+    for (const item of rawLabels) {
+        if (!item?.name || !Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
+        const pos = geoToLocal(item.lon, item.lat, anchorLon, anchorLat);
+        anchors.push({
+            name: String(item.name).trim(),
+            x: pos.x,
+            z: pos.z,
+            y: Number.isFinite(item.y) ? item.y : null,
+        });
+    }
+    if (!anchors.length) return null;
+
+    const cols = 2;
+    const rows = 12; // 24 slots
+    const cellW = 512;
+    const cellH = 84;
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * cellW;
+    canvas.height = rows * cellH;
+    const ctx2d = canvas.getContext('2d');
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = true;
+
+    const material = new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+    });
+    material.name = 'BakedStreetSigns';
+
+    const maxQuads = STREET_SIGN_MAX_VISIBLE;
+    const positions = new Float32Array(maxQuads * 4 * 3);
+    const uvs = new Float32Array(maxQuads * 4 * 2);
+    const indices = new Uint16Array(maxQuads * 6);
+    for (let i = 0; i < maxQuads; i += 1) {
+        indices[i * 6] = i * 4;
+        indices[i * 6 + 1] = i * 4 + 1;
+        indices[i * 6 + 2] = i * 4 + 2;
+        indices[i * 6 + 3] = i * 4;
+        indices[i * 6 + 4] = i * 4 + 2;
+        indices[i * 6 + 5] = i * 4 + 3;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.setDrawRange(0, 0);
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'BakedStreetSigns';
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2;
+    root.add(mesh);
+
+    let visible = true;
+    let activeSigns = [];
+    let lastSig = '';
+    let lastPickX = Infinity;
+    let lastPickZ = Infinity;
+    let lastAimX = Infinity;
+    let lastAimZ = Infinity;
+
+    const onKeyDown = (e) => {
+        if (e.code !== 'KeyU' || e.metaKey || e.ctrlKey || e.altKey) return;
+        const tag = e.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+        visible = !visible;
+        mesh.visible = visible;
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    function drawAtlas(signs) {
+        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+        ctx2d.textAlign = 'center';
+        ctx2d.textBaseline = 'middle';
+        for (let i = 0; i < signs.length; i += 1) {
+            const col = i % cols;
+            const row = Math.floor(i / cols);
+            const ox = col * cellW;
+            const oy = row * cellH;
+            const pad = 6;
+            const pw = cellW - pad * 2;
+            const ph = cellH - pad * 2;
+            // Classic European enamel-blue street nameplate with crisp white border
+            ctx2d.fillStyle = 'rgba(20, 58, 118, 0.92)';
+            ctx2d.beginPath();
+            ctx2d.roundRect(ox + pad, oy + pad, pw, ph, 10);
+            ctx2d.fill();
+            ctx2d.strokeStyle = 'rgba(244, 246, 250, 0.94)';
+            ctx2d.lineWidth = 3.5;
+            ctx2d.stroke();
+
+            const text = signs[i].name;
+            let fontPx = 36;
+            ctx2d.font = `700 ${fontPx}px system-ui, -apple-system, sans-serif`;
+            while (fontPx > 20 && ctx2d.measureText(text).width > pw - 28) {
+                fontPx -= 2;
+                ctx2d.font = `700 ${fontPx}px system-ui, -apple-system, sans-serif`;
+            }
+            ctx2d.fillStyle = '#ffffff';
+            ctx2d.fillText(text, ox + cellW * 0.5, oy + cellH * 0.5 + 1);
+
+            const u0 = (ox + pad) / canvas.width;
+            const u1 = (ox + cellW - pad) / canvas.width;
+            const vTop = 1 - (oy + pad) / canvas.height;
+            const vBot = 1 - (oy + cellH - pad) / canvas.height;
+            const uOff = i * 8;
+            uvs[uOff] = u0; uvs[uOff + 1] = vBot;
+            uvs[uOff + 2] = u1; uvs[uOff + 3] = vBot;
+            uvs[uOff + 4] = u1; uvs[uOff + 5] = vTop;
+            uvs[uOff + 6] = u0; uvs[uOff + 7] = vTop;
+        }
+        geometry.attributes.uv.needsUpdate = true;
+        texture.needsUpdate = true;
+    }
+
+    function updateQuadPositions(viewX, viewZ) {
+        const count = activeSigns.length;
+        for (let i = 0; i < count; i += 1) {
+            const s = activeSigns[i];
+            const groundY = s.y ?? bakedCityTerrainHeightAtLocal(s.x, s.z) ?? 0;
+            const cy = groundY + STREET_SIGN_FLOAT_M;
+            const dx = viewX - s.x;
+            const dz = viewZ - s.z;
+            const dist = Math.hypot(dx, dz) || 1;
+            // Viewer's right vector: cross(viewerForward, up) = (dz, 0, -dx)
+            const rx = dz / dist;
+            const rz = -dx / dist;
+            const halfW = Math.max(4.8, Math.min(11.0, 2.4 + s.name.length * 0.36));
+            const halfH = 1.15;
+            const pOff = i * 12;
+            positions[pOff] = s.x - rx * halfW;
+            positions[pOff + 1] = cy - halfH;
+            positions[pOff + 2] = s.z - rz * halfW;
+            positions[pOff + 3] = s.x + rx * halfW;
+            positions[pOff + 4] = cy - halfH;
+            positions[pOff + 5] = s.z + rz * halfW;
+            positions[pOff + 6] = s.x + rx * halfW;
+            positions[pOff + 7] = cy + halfH;
+            positions[pOff + 8] = s.z + rz * halfW;
+            positions[pOff + 9] = s.x - rx * halfW;
+            positions[pOff + 10] = cy + halfH;
+            positions[pOff + 11] = s.z - rz * halfW;
+        }
+        geometry.attributes.position.needsUpdate = true;
+        geometry.setDrawRange(0, count * 6);
+    }
+
+    return {
+        update(playerX, playerZ, force = false) {
+            if (!visible) return;
+            const pickMoved = Math.hypot(playerX - lastPickX, playerZ - lastPickZ);
+            let rebuilt = false;
+            if (force || pickMoved >= STREET_SIGN_REPICK_M) {
+                lastPickX = playerX;
+                lastPickZ = playerZ;
+                const nearestByName = new Map();
+                const rangeSq = STREET_SIGN_RANGE_M * STREET_SIGN_RANGE_M;
+                for (const a of anchors) {
+                    const dSq = (a.x - playerX) ** 2 + (a.z - playerZ) ** 2;
+                    if (dSq > rangeSq) continue;
+                    const prev = nearestByName.get(a.name);
+                    if (!prev || dSq < prev.dSq) nearestByName.set(a.name, { anchor: a, dSq });
+                }
+                const picked = [...nearestByName.values()]
+                    .sort((a, b) => a.dSq - b.dSq)
+                    .slice(0, maxQuads)
+                    .map(entry => entry.anchor);
+                const sig = picked.map(s => s.name).join('|');
+                activeSigns = picked;
+                if (sig !== lastSig) {
+                    lastSig = sig;
+                    drawAtlas(activeSigns);
+                }
+                rebuilt = true;
+            }
+            const viewX = Number.isFinite(camera?.position?.x) ? camera.position.x : playerX;
+            const viewZ = Number.isFinite(camera?.position?.z) ? camera.position.z : playerZ;
+            if (rebuilt || Math.hypot(viewX - lastAimX, viewZ - lastAimZ) >= 6) {
+                lastAimX = viewX;
+                lastAimZ = viewZ;
+                updateQuadPositions(viewX, viewZ);
+            }
+        },
+        dispose() {
+            window.removeEventListener('keydown', onKeyDown);
+            mesh.parent?.remove(mesh);
+            geometry.dispose();
+            material.dispose();
+            texture.dispose();
+        },
+    };
+}
+
 function syncAtmosphere(state) {
     const u = state.materials.facadeUniforms;
     const sunDir = getSunDirection?.();
@@ -850,6 +1258,7 @@ export const bakedCityLayer = {
             modelGroup,
             materials,
             propGeos,
+            streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
             halosVisible: null,
             decoder: createWorkerDecoder(),
             resident: new Map(),
@@ -904,6 +1313,7 @@ export const bakedCityLayer = {
         if (active !== state) return;
         state.initialRevealMs = Math.round(performance.now() - startedAt);
         syncAtmosphere(state);
+        state.streetSigns?.update(0, 0, true);
 
         // Kick off surrounding tiles and detailed model LODs asynchronously.
         pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
@@ -954,6 +1364,7 @@ export const bakedCityLayer = {
             state.lastModelPlanZ = playerPos.z;
             pumpModels(state, playerPos.x, playerPos.z);
         }
+        state.streetSigns?.update(playerPos.x, playerPos.z, false);
     },
 
     endSession() {
@@ -979,6 +1390,7 @@ export const bakedCityLayer = {
             }
             m.collision = null;
         }
+        state.streetSigns?.dispose();
         state.root.parent?.remove(state.root);
         state.materials.dispose();
         state.propGeos.dispose();

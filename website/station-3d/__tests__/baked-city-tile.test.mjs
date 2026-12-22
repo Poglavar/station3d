@@ -127,6 +127,13 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
         elevationGrid: { width, height, bounds, heights },
         roads,
         decor,
+        footpaths: [[midLon - dLon * 2.5, midLat + dLat * 1.2, midLon - dLon * 1.2, midLat + dLat * 1.2, 1.5]],
+        hedges: [[[midLon - dLon * 2.5, midLat + dLat * 1.6], [midLon - dLon * 1.2, midLat + dLat * 1.6]]],
+        crossings: [[midLat, midLon, 0]],
+        benches: [[midLat + dLat * 1.1, midLon - dLon * 1.8, 90]],
+        trafficLights: [[midLat + dLat * 0.2, midLon + dLon * 0.2, 180]],
+        fountains: [[midLat + dLat * 1.5, midLon - dLon * 2.2, 2.0]],
+        stops: [{ lon: midLon, lat: midLat - dLat * 0.5, mode: 'tram', name: 'Test Stop' }],
         geojsonBuildings,
         trees,
         gridSize: 17,
@@ -135,6 +142,7 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     assert.ok(compiled.bytes.byteLength > 100);
     assert.ok(compiled.stats.triangles > 500);
     assert.equal(compiled.stats.trees, 2);
+    assert.ok(compiled.stats.props >= 4, 'expected benches, traffic lights, fountains, catenary masts, and shelter');
     assert.ok(compiled.stats.walls >= 4);
 
     const decoded = decodeBakedCityTile(compiled.bytes);
@@ -143,10 +151,16 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     assert.ok(decoded.surfaces.some(s => s.kind === 'terrain'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'asphalt'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'curb'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'footpath'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'hedge'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'platform'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'tactileStrip'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'roadMarking'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'railSteel'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'catenaryWire'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'greenery'));
     assert.ok(decoded.lamps.length >= 4, 'expected streetlamps along residential road');
+    assert.ok(decoded.props.length >= 24, 'expected instanced streetscape props');
     assert.ok(decoded.buildings);
     assert.equal(decoded.trees.length, 12);
 

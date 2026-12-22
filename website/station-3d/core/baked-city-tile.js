@@ -11,14 +11,27 @@ export const SURFACE_KINDS = Object.freeze([
     'terrain',
     'asphalt',
     'sidewalk',
+    'footpath',
     'cycleway',
     'greenery',
+    'hedge',
     'water',
     'rail',
     'curb',
+    'platform',
+    'tactileStrip',
     'roadMarking',
     'railSteel',
+    'catenaryWire',
 ]);
+
+export const PROP_KINDS = Object.freeze({
+    BENCH: 0,
+    TRAFFIC_LIGHT: 1,
+    FOUNTAIN: 2,
+    CATENARY_MAST: 3,
+    SHELTER: 4,
+});
 
 const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
 const HALF_WORLD_M = EARTH_CIRCUMFERENCE_M / 2;
@@ -364,6 +377,7 @@ export function encodeBakedCityTile({
     buildings = null,
     trees = null,
     lamps = null,
+    props = null,
     walls = null,
 }) {
     if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
@@ -444,6 +458,9 @@ export function encodeBakedCityTile({
     const lampCount = lamps ? Math.floor(lamps.length / 4) : 0;
     const lampsRef = lampCount > 0 ? pushBytes(lamps instanceof Float32Array ? lamps : Float32Array.from(lamps)) : null;
 
+    const propCount = props ? Math.floor(props.length / 6) : 0;
+    const propsRef = propCount > 0 ? pushBytes(props instanceof Float32Array ? props : Float32Array.from(props)) : null;
+
     const wallCount = walls ? Math.floor(walls.length / 8) : 0;
     const wallsRef = wallCount > 0 ? pushBytes(walls instanceof Float32Array ? walls : Float32Array.from(walls)) : null;
 
@@ -461,6 +478,7 @@ export function encodeBakedCityTile({
         buildings: buildingHeader,
         trees: treeCount > 0 ? { count: treeCount, ...treesRef } : null,
         lamps: lampCount > 0 ? { count: lampCount, ...lampsRef } : null,
+        props: propCount > 0 ? { count: propCount, ...propsRef } : null,
         walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
     };
     const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -549,6 +567,7 @@ export function decodeBakedCityTile(input) {
 
     const trees = header.trees ? copyTyped(Float32Array, header.trees) : new Float32Array(0);
     const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
+    const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
 
     return {
@@ -564,6 +583,7 @@ export function decodeBakedCityTile(input) {
         buildings,
         trees,
         lamps,
+        props,
         walls,
     };
 }

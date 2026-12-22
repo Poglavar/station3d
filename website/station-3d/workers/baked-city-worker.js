@@ -21,6 +21,7 @@ function collectTileTransferables(decoded) {
     }
     if (decoded.trees?.byteLength) buffers.add(decoded.trees.buffer);
     if (decoded.lamps?.byteLength) buffers.add(decoded.lamps.buffer);
+    if (decoded.props?.byteLength) buffers.add(decoded.props.buffer);
     if (decoded.walls?.byteLength) buffers.add(decoded.walls.buffer);
     return [...buffers];
 }

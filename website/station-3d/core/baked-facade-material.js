@@ -195,7 +195,7 @@ float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
 float surfG = (surfNoise(vSurfXZ * uGrainScale) - 0.5) * 0.6 + (surfNoise(vSurfXZ * (uGrainScale * 4.5)) - 0.5) * 0.4;
 diffuseColor.rgb *= (1.0 + surfG * uGrainStrength * surfFade);`);
     };
-    material.customProgramCacheKey = () => `baked-city-surface-v1:${name}`;
+    material.customProgramCacheKey = () => 'baked-city-surface-v1';
     return material;
 }
 
@@ -264,11 +264,20 @@ export function createBakedCityMaterials() {
         terrain: createProceduralSurfaceMaterial(0xb4aa99, { grainScale: 0.25, grainStrength: 0.12, polygonOffset: 2, name: 'terrain' }),
         asphalt: createProceduralSurfaceMaterial(0x44474d, { grainScale: 0.9, grainStrength: 0.16, polygonOffset: -2, name: 'asphalt' }),
         sidewalk: createProceduralSurfaceMaterial(0xcbc4b8, { grainScale: 1.2, grainStrength: 0.12, polygonOffset: -1, name: 'sidewalk' }),
+        footpath: createProceduralSurfaceMaterial(0xc8bda9, { grainScale: 1.5, grainStrength: 0.18, polygonOffset: -2, name: 'footpath' }),
         cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: -2, name: 'cycleway' }),
         greenery: createProceduralSurfaceMaterial(0x6b8f55, { grainScale: 0.35, grainStrength: 0.18, polygonOffset: -1, name: 'greenery' }),
+        hedge: createProceduralSurfaceMaterial(0x3f6b36, { grainScale: 2.2, grainStrength: 0.22, polygonOffset: 0, name: 'hedge' }),
         water: createProceduralSurfaceMaterial(0x4b7fa3, { grainScale: 0.3, grainStrength: 0.10, polygonOffset: -2, name: 'water' }),
         rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.6, grainStrength: 0.18, polygonOffset: -3, name: 'rail' }),
         curb: createProceduralSurfaceMaterial(0xdad5cc, { grainScale: 1.4, grainStrength: 0.10, polygonOffset: -3, name: 'curb' }),
+        platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: -3, name: 'platform' }),
+        tactileStrip: new THREE.MeshLambertMaterial({
+            color: 0xe6c235,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -4,
+        }),
         roadMarking: new THREE.MeshLambertMaterial({
             color: 0xeeece4,
             polygonOffset: true,
@@ -281,9 +290,15 @@ export function createBakedCityMaterials() {
             polygonOffsetFactor: -4,
             polygonOffsetUnits: -4,
         }),
+        catenaryWire: new THREE.MeshLambertMaterial({
+            color: 0x2b3036,
+            side: THREE.DoubleSide,
+        }),
     };
+    surfaces.tactileStrip.name = 'BakedSurface:tactileStrip';
     surfaces.roadMarking.name = 'BakedSurface:roadMarking';
     surfaces.railSteel.name = 'BakedSurface:railSteel';
+    surfaces.catenaryWire.name = 'BakedSurface:catenaryWire';
 
     const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x6b4f3a });
     treeTrunk.name = 'BakedCityTreeTrunk';
@@ -337,6 +352,18 @@ export function createBakedCityMaterials() {
     });
     lampHalo.name = 'BakedLampHalo';
 
+    const propOpaque = new THREE.MeshLambertMaterial({ vertexColors: true });
+    propOpaque.name = 'BakedPropOpaque';
+
+    const propGlass = new THREE.MeshLambertMaterial({
+        color: 0x9ab8cc,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+    });
+    propGlass.name = 'BakedPropGlass';
+
     const landmarkOpaque = new THREE.MeshLambertMaterial({
         vertexColors: true,
         flatShading: true,
@@ -370,6 +397,8 @@ export function createBakedCityMaterials() {
         lampPole,
         lampBulb,
         lampHalo,
+        propOpaque,
+        propGlass,
         landmarkOpaque,
         landmarkGlazed,
         facadeUniforms,
@@ -380,6 +409,8 @@ export function createBakedCityMaterials() {
             lampPole.dispose();
             lampBulb.dispose();
             lampHalo.dispose();
+            propOpaque.dispose();
+            propGlass.dispose();
             landmarkOpaque.dispose();
             landmarkGlazed.dispose();
             for (const mat of Object.values(surfaces)) mat.dispose();
