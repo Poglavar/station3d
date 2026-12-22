@@ -1,0 +1,578 @@
+// Streaming runtime layer for pre-baked S3T1 city tiles. Decodes quantized binary
+// tiles in a Web Worker, renders all buildings with one shared GPU facade shader,
+// and serves O(1) terrain support plus building roof/wall collision to Station3D.
+
+import * as THREE from 'three';
+import { getWorldProvider } from '../core/api.js';
+import {
+    createBakedTileCollision,
+    lonLatToTile,
+    sampleTileHeightGrid,
+    tileBoundsGeo,
+} from '../core/baked-city-tile.js';
+import { createBakedCityMaterials } from '../core/baked-facade-material.js';
+import { geoToLocal, localToGeo } from '../core/math.js';
+import { markInspectionLayer } from '../core/scene-inspection.js';
+import { scene } from '../scene/setup.js';
+import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
+
+const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
+const DEFAULT_KEEP_RADIUS = 3;
+const MAX_CONCURRENT_FETCHES = 6;
+const MAX_UPLOADS_PER_FRAME = 2;
+const TREE_TONE_COLORS = [
+    new THREE.Color(0x4b7740),
+    new THREE.Color(0x5a8849),
+    new THREE.Color(0x3f6938),
+    new THREE.Color(0x699453),
+];
+const CONIFER_TONE_COLORS = [
+    new THREE.Color(0x2f5436),
+    new THREE.Color(0x386140),
+    new THREE.Color(0x27472d),
+    new THREE.Color(0x406c47),
+];
+
+let active = null;
+
+function tileKey(z, x, y) {
+    return `${z}/${x}/${y}`;
+}
+
+export function getBakedTilesConfig() {
+    const cfg = getWorldProvider()?.worldProfile?.bakedTiles || null;
+    if (!cfg || typeof cfg !== 'object' || !cfg.manifestUrl) return null;
+    return cfg;
+}
+
+export function isBakedCityActive() {
+    return active !== null;
+}
+
+function createWorkerDecoder() {
+    let worker = null;
+    let sequence = 0;
+    const jobs = new Map();
+    const stop = (error) => {
+        worker?.terminate();
+        worker = null;
+        for (const pending of jobs.values()) pending.reject(error);
+        jobs.clear();
+    };
+    const decode = (buffer, signal) => {
+        if (!worker) {
+            const url = globalThis.__station3DAssetConfig?.bakedCityWorkerUrl
+                || new URL('../workers/baked-city-worker.js', import.meta.url);
+            worker = new Worker(url, { type: 'module' });
+            worker.onmessage = ({ data: { job, decoded, error } }) => {
+                const pending = jobs.get(job);
+                if (!pending) return;
+                jobs.delete(job);
+                if (error) pending.reject(new Error(error));
+                else pending.resolve(decoded);
+            };
+            worker.onerror = worker.onmessageerror = () => stop(new Error('Baked city worker failed'));
+        }
+        const job = ++sequence;
+        return new Promise((resolve, reject) => {
+            const onAbort = () => {
+                jobs.delete(job);
+                reject(signal?.reason || new Error('Aborted'));
+            };
+            if (signal?.aborted) { onAbort(); return; }
+            signal?.addEventListener('abort', onAbort, { once: true });
+            jobs.set(job, {
+                resolve: (value) => { signal?.removeEventListener('abort', onAbort); resolve(value); },
+                reject: (err) => { signal?.removeEventListener('abort', onAbort); reject(err); },
+            });
+            worker.postMessage({ job, buffer }, [buffer]);
+        });
+    };
+    return { decode, stop };
+}
+
+function createSharedTreeGeometries() {
+    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1, 6);
+    trunkGeo.translate(0, 0.5, 0);
+    const crownGeo = new THREE.IcosahedronGeometry(1, 1);
+    const coniferGeo = new THREE.ConeGeometry(1, 1, 7);
+    coniferGeo.translate(0, 0.5, 0);
+    return {
+        trunkGeo,
+        crownGeo,
+        coniferGeo,
+        dispose() {
+            trunkGeo.dispose();
+            crownGeo.dispose();
+            coniferGeo.dispose();
+        },
+    };
+}
+
+function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
+    const group = new THREE.Group();
+    group.name = `BakedTile:${tileKey(decoded.tile.z, decoded.tile.x, decoded.tile.y)}`;
+    group.position.set(offsetX, 0, offsetZ);
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+    const ownedGeometries = [];
+
+    for (const surface of decoded.surfaces || []) {
+        const mat = materials.surfaces[surface.kind] || materials.surfaces.terrain;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(surface.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(surface.normals, 3));
+        geo.setIndex(new THREE.BufferAttribute(surface.indices, 1));
+        geo.computeBoundingSphere();
+        ownedGeometries.push(geo);
+
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.name = `BakedSurface:${surface.kind}`;
+        mesh.receiveShadow = true;
+        mesh.castShadow = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        group.add(mesh);
+    }
+
+    if (decoded.buildings) {
+        const b = decoded.buildings;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
+        geo.setAttribute('aBakedWall', new THREE.BufferAttribute(b.wall, 4));
+        geo.setAttribute('aBakedStyle', new THREE.BufferAttribute(b.style, 4));
+        geo.setIndex(new THREE.BufferAttribute(b.indices, 1));
+        geo.computeBoundingSphere();
+        ownedGeometries.push(geo);
+
+        const mesh = new THREE.Mesh(geo, materials.building);
+        mesh.name = 'BakedBuildings';
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        group.add(mesh);
+    }
+
+    const trees = decoded.trees;
+    const treeCount = trees ? Math.floor(trees.length / 6) : 0;
+    if (treeCount > 0) {
+        const broadleaf = [];
+        const conifers = [];
+        for (let i = 0; i < treeCount; i += 1) {
+            const kindAndTone = Math.round(trees[i * 6 + 5]);
+            if (kindAndTone >= 4) conifers.push(i);
+            else broadleaf.push(i);
+        }
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const scale = new THREE.Vector3();
+
+        const trunks = new THREE.InstancedMesh(treeGeos.trunkGeo, materials.treeTrunk, treeCount);
+        trunks.name = 'BakedTreeTrunks';
+        trunks.castShadow = false;
+        trunks.receiveShadow = true;
+        trunks.matrixAutoUpdate = false;
+        for (let i = 0; i < treeCount; i += 1) {
+            const off = i * 6;
+            const h = trees[off + 3];
+            const trunkH = h * 0.42;
+            const trunkR = Math.max(0.45, Math.min(2.2, h * 0.08));
+            pos.set(trees[off], trees[off + 1], trees[off + 2]);
+            scale.set(trunkR, trunkH, trunkR);
+            dummy.compose(pos, quat, scale);
+            trunks.setMatrixAt(i, dummy);
+        }
+        trunks.instanceMatrix.needsUpdate = true;
+        trunks.computeBoundingSphere();
+        trunks.updateMatrix();
+        group.add(trunks);
+
+        if (broadleaf.length > 0) {
+            const crowns = new THREE.InstancedMesh(treeGeos.crownGeo, materials.treeCrown, broadleaf.length);
+            crowns.name = 'BakedTreeCrowns';
+            crowns.castShadow = true;
+            crowns.receiveShadow = true;
+            crowns.matrixAutoUpdate = false;
+            for (let k = 0; k < broadleaf.length; k += 1) {
+                const off = broadleaf[k] * 6;
+                const h = trees[off + 3];
+                const r = trees[off + 4];
+                const tone = Math.round(trees[off + 5]) % TREE_TONE_COLORS.length;
+                pos.set(trees[off], trees[off + 1] + h * 0.64, trees[off + 2]);
+                scale.set(r, h * 0.38, r);
+                dummy.compose(pos, quat, scale);
+                crowns.setMatrixAt(k, dummy);
+                crowns.setColorAt(k, TREE_TONE_COLORS[tone]);
+            }
+            crowns.instanceMatrix.needsUpdate = true;
+            if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+            crowns.computeBoundingSphere();
+            crowns.updateMatrix();
+            group.add(crowns);
+        }
+
+        if (conifers.length > 0) {
+            const cones = new THREE.InstancedMesh(treeGeos.coniferGeo, materials.treeCrown, conifers.length);
+            cones.name = 'BakedConiferCrowns';
+            cones.castShadow = true;
+            cones.receiveShadow = true;
+            cones.matrixAutoUpdate = false;
+            for (let k = 0; k < conifers.length; k += 1) {
+                const off = conifers[k] * 6;
+                const h = trees[off + 3];
+                const r = trees[off + 4] * 0.85;
+                const tone = (Math.round(trees[off + 5]) - 4) % CONIFER_TONE_COLORS.length;
+                pos.set(trees[off], trees[off + 1] + h * 0.22, trees[off + 2]);
+                scale.set(r, h * 0.78, r);
+                dummy.compose(pos, quat, scale);
+                cones.setMatrixAt(k, dummy);
+                cones.setColorAt(k, CONIFER_TONE_COLORS[Math.max(0, tone)]);
+            }
+            cones.instanceMatrix.needsUpdate = true;
+            if (cones.instanceColor) cones.instanceColor.needsUpdate = true;
+            cones.computeBoundingSphere();
+            cones.updateMatrix();
+            group.add(cones);
+        }
+    }
+
+    return { group, ownedGeometries };
+}
+
+function disposeTileEntry(entry) {
+    entry.group.parent?.remove(entry.group);
+    for (const geo of entry.ownedGeometries) geo.dispose();
+}
+
+function resolveTileUrl(state, z, x, y) {
+    const template = state.tileUrlTemplate
+        .replace('{z}', String(z))
+        .replace('{x}', String(x))
+        .replace('{y}', String(y));
+    return new URL(template, state.manifestBaseUrl).href;
+}
+
+function findEntryAtLocal(state, x, z) {
+    if (!state) return null;
+    for (const entry of state.resident.values()) {
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
+            && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
+            return { entry, lx, lz };
+        }
+    }
+    return null;
+}
+
+export function bakedCityTerrainHeightAtLocal(x, z) {
+    const hit = findEntryAtLocal(active, x, z);
+    if (!hit) return null;
+    return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
+}
+
+export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly = false } = {}) {
+    const hit = findEntryAtLocal(active, x, z);
+    if (!hit) return null;
+    const groundY = sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
+    // Surface roads sit slightly above the terrain grid (0.13 m lift).
+    let best = Number.isFinite(groundY) ? groundY + 0.13 : -Infinity;
+    if (!drivableOnly) {
+        const roofY = hit.entry.collision.roofYAt(x, z, maxY);
+        if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
+    }
+    return best > -Infinity ? best : null;
+}
+
+export function bakedCitySpawnYAtLocal(x, z) {
+    const y = bakedCityTerrainHeightAtLocal(x, z);
+    return Number.isFinite(y) ? y + 0.14 : null;
+}
+
+export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null) {
+    if (!active) return [];
+    const out = [];
+    for (const entry of active.resident.values()) {
+        if (x + radiusM < entry.offsetX - 30 || x - radiusM > entry.offsetX + entry.decoded.spanX + 30) continue;
+        if (z + radiusM < entry.offsetZ - 30 || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 30) continue;
+        const res = entry.collision.wallsNear(x, z, radiusM, verticalRange, entry.key);
+        if (res.length) out.push(...res);
+    }
+    return out;
+}
+
+export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders = 64, options = {}) {
+    const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM, {
+        minY: options.minY ?? -Infinity,
+        maxY: options.maxY ?? Infinity,
+    });
+    const specs = [];
+    const halfThick = Math.max(0.05, Number(options.wallThicknessM) || 0.45) * 0.5;
+    for (const fp of footprints) {
+        for (const s of fp.segments) {
+            const mx = (s.ax + s.bx) * 0.5;
+            const mz = (s.az + s.bz) * 0.5;
+            const distSq = (mx - x) ** 2 + (mz - z) ** 2;
+            const len = Math.hypot(s.bx - s.ax, s.bz - s.az);
+            const h = Math.max(0.5, s.topY - s.baseY);
+            specs.push({
+                id: `baked:${fp.objectId}:${specs.length}`,
+                kind: 'building',
+                x: mx,
+                y: s.baseY + h * 0.5,
+                z: mz,
+                halfX: len * 0.5,
+                halfY: h * 0.5,
+                halfZ: halfThick,
+                yaw: -Math.atan2(s.bz - s.az, s.bx - s.ax),
+                distanceSq: distSq,
+                destructive: false,
+            });
+        }
+    }
+    specs.sort((a, b) => a.distanceSq - b.distanceSq);
+    return specs.slice(0, maxColliders);
+}
+
+export function bakedCityStats() {
+    if (!active) return null;
+    return {
+        residentTiles: active.resident.size,
+        inFlight: active.inFlight.size,
+        queuedUploads: active.uploadQueue.length,
+        manifestTiles: active.availableKeys ? active.availableKeys.size : null,
+        totalBytesDownloaded: active.totalBytesDownloaded,
+        initialRevealMs: active.initialRevealMs,
+    };
+}
+
+function createTerrainReferenceAdapter() {
+    return Object.freeze({
+        sceneYAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
+        evidenceSceneYAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
+        heightAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
+    });
+}
+
+function publishDecodedTile(state, key, decoded) {
+    if (active !== state) return;
+    const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
+    const { group, ownedGeometries } = buildTileGroup(
+        decoded, offset.x, offset.z, state.materials, state.treeGeos,
+    );
+    state.root.add(group);
+    const collision = createBakedTileCollision(decoded, offset.x, offset.z);
+    state.resident.set(key, {
+        key,
+        tile: decoded.tile,
+        offsetX: offset.x,
+        offsetZ: offset.z,
+        decoded,
+        group,
+        ownedGeometries,
+        collision,
+    });
+}
+
+async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
+    const key = tileKey(tile.z, tile.x, tile.y);
+    if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) return;
+    if (state.availableKeys && !state.availableKeys.has(key)) {
+        state.missing.add(key);
+        return;
+    }
+    const controller = new AbortController();
+    state.inFlight.set(key, controller);
+    try {
+        const url = resolveTileUrl(state, tile.z, tile.x, tile.y);
+        const res = await fetch(url, { signal: controller.signal });
+        if (res.status === 404) {
+            state.missing.add(key);
+            return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+        const buffer = await res.arrayBuffer();
+        state.totalBytesDownloaded += buffer.byteLength;
+        const decoded = await state.decoder.decode(buffer, controller.signal);
+        if (active !== state || controller.signal.aborted) return;
+        if (immediate) {
+            publishDecodedTile(state, key, decoded);
+        } else {
+            state.uploadQueue.push({ key, decoded });
+        }
+    } catch (error) {
+        if (error?.name !== 'AbortError') {
+            console.warn(`[baked-city] failed tile ${key}:`, error?.message || error);
+        }
+    } finally {
+        state.inFlight.delete(key);
+    }
+}
+
+function pumpStreaming(state, lon, lat) {
+    const center = lonLatToTile(lon, lat, state.zoom);
+    const radius = state.streamRadius;
+    const keepRadius = state.keepRadius;
+
+    // Evict tiles outside keepRadius
+    for (const [key, entry] of state.resident.entries()) {
+        const dx = Math.abs(entry.tile.x - center.x);
+        const dy = Math.abs(entry.tile.y - center.y);
+        if (dx > keepRadius || dy > keepRadius) {
+            disposeTileEntry(entry);
+            state.resident.delete(key);
+        }
+    }
+
+    // Build sorted wanted list (nearest first)
+    const wanted = [];
+    for (let dy = -radius; dy <= radius; dy += 1) {
+        for (let dx = -radius; dx <= radius; dx += 1) {
+            const x = center.x + dx;
+            const y = center.y + dy;
+            const key = tileKey(state.zoom, x, y);
+            if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) continue;
+            if (state.availableKeys && !state.availableKeys.has(key)) continue;
+            wanted.push({ z: state.zoom, x, y, distSq: dx * dx + dy * dy });
+        }
+    }
+    wanted.sort((a, b) => a.distSq - b.distSq);
+
+    const slots = Math.max(0, MAX_CONCURRENT_FETCHES - state.inFlight.size);
+    for (let i = 0; i < Math.min(slots, wanted.length); i += 1) {
+        fetchAndDecodeTile(state, wanted[i], { immediate: false });
+    }
+}
+
+function syncAtmosphere(materials) {
+    const u = materials.facadeUniforms;
+    const sunDir = getSunDirection?.();
+    if (sunDir) u.uBakedSunDir.value.copy(sunDir).normalize();
+    const hour = typeof getCurrentHour === 'function' ? getCurrentHour() : 12;
+    const night = isSceneNight?.() === true
+        ? 1
+        : (hour < 6.5 ? Math.max(0, (6.5 - hour) / 1.5)
+            : hour > 19.5 ? Math.min(1, (hour - 19.5) / 1.5) : 0);
+    u.uBakedNight.value = night;
+    u.uBakedPhase.value = (Math.floor(hour * 60) % 60) * Math.PI / 30;
+}
+
+export const bakedCityLayer = {
+    async beginSession(ctx) {
+        const cfg = getBakedTilesConfig();
+        if (!cfg) return;
+        this.endSession();
+        const startedAt = performance.now();
+
+        const manifestUrl = new URL(cfg.manifestUrl, document.baseURI).href;
+        const manifestRes = await fetch(manifestUrl, { signal: ctx.fetchController?.signal });
+        if (!manifestRes.ok) throw new Error(`Baked city manifest HTTP ${manifestRes.status}: ${manifestUrl}`);
+        const manifest = await manifestRes.json();
+
+        const materials = createBakedCityMaterials();
+        const treeGeos = createSharedTreeGeometries();
+        const root = new THREE.Group();
+        root.name = 'BakedCityWorld';
+        markInspectionLayer(root, {
+            id: 'baked-city',
+            label: 'Baked city tiles',
+            category: 'Baked world',
+            source: manifestUrl,
+        });
+        scene.add(root);
+
+        const state = {
+            anchorLat: ctx.anchorLat,
+            anchorLon: ctx.anchorLon,
+            zoom: Number(cfg.zoom || manifest.zoom || 16),
+            streamRadius: Number(cfg.radius ?? DEFAULT_STREAM_RADIUS),
+            keepRadius: Number(cfg.keepRadius ?? DEFAULT_KEEP_RADIUS),
+            manifestBaseUrl: new URL('./', manifestUrl).href,
+            tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
+            availableKeys: Array.isArray(manifest.tiles) ? new Set(manifest.tiles) : null,
+            root,
+            materials,
+            treeGeos,
+            decoder: createWorkerDecoder(),
+            resident: new Map(),
+            inFlight: new Map(),
+            missing: new Set(),
+            uploadQueue: [],
+            totalBytesDownloaded: 0,
+            initialRevealMs: null,
+            lastCenterKey: '',
+        };
+        active = state;
+        ctx.terrain = createTerrainReferenceAdapter();
+        if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
+
+        // Blocking startup fetches ONLY the player's own tile (plus up to 3 touching
+        // neighbours if standing near a tile edge) so reveal happens in ~0.3-1.0 s.
+        const startTile = lonLatToTile(ctx.anchorLon, ctx.anchorLat, state.zoom);
+        const startBounds = tileBoundsGeo(state.zoom, startTile.x, startTile.y);
+        const midLon = (startBounds.west + startBounds.east) * 0.5;
+        const midLat = (startBounds.south + startBounds.north) * 0.5;
+        const dx = ctx.anchorLon >= midLon ? 1 : -1;
+        const dy = ctx.anchorLat <= midLat ? 1 : -1;
+        const initialTiles = [
+            startTile,
+            { z: state.zoom, x: startTile.x + dx, y: startTile.y },
+            { z: state.zoom, x: startTile.x, y: startTile.y + dy },
+            { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
+        ];
+        await Promise.all(initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true })));
+        if (active !== state) return;
+        state.initialRevealMs = Math.round(performance.now() - startedAt);
+        syncAtmosphere(state.materials);
+
+        // Kick off surrounding ring asynchronously (non-blocking)
+        pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
+    },
+
+    onFrame(ctx, pose) {
+        const state = active;
+        if (!state) return;
+        syncAtmosphere(state.materials);
+
+        // Upload at most MAX_UPLOADS_PER_FRAME decoded tiles per frame to keep pacing flat.
+        let uploaded = 0;
+        while (state.uploadQueue.length > 0 && uploaded < MAX_UPLOADS_PER_FRAME) {
+            const next = state.uploadQueue.shift();
+            if (!state.resident.has(next.key)) {
+                publishDecodedTile(state, next.key, next.decoded);
+                uploaded += 1;
+            }
+        }
+
+        const lon = Number.isFinite(pose?.lon)
+            ? pose.lon
+            : (Number.isFinite(pose?.x) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lon : state.anchorLon);
+        const lat = Number.isFinite(pose?.lat)
+            ? pose.lat
+            : (Number.isFinite(pose?.z) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lat : state.anchorLat);
+        const center = lonLatToTile(lon, lat, state.zoom);
+        const centerKey = tileKey(center.z, center.x, center.y);
+        if (centerKey !== state.lastCenterKey || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0)) {
+            state.lastCenterKey = centerKey;
+            pumpStreaming(state, lon, lat);
+        }
+    },
+
+    endSession() {
+        const state = active;
+        if (!state) return;
+        active = null;
+        for (const ctrl of state.inFlight.values()) ctrl.abort();
+        state.inFlight.clear();
+        state.uploadQueue.length = 0;
+        state.decoder.stop(new Error('Session ended'));
+        for (const entry of state.resident.values()) disposeTileEntry(entry);
+        state.resident.clear();
+        state.root.parent?.remove(state.root);
+        state.materials.dispose();
+        state.treeGeos.dispose();
+    },
+};

@@ -72,6 +72,15 @@ import {
     campaignWorldPackSupportYAtLocal,
     campaignWorldPackRailSurfaceAtLocal,
 } from '../world/campaign-world-pack.js';
+import {
+    bakedCityBuildingColliderSpecsNear,
+    bakedCityBuildingFootprintsNear,
+    bakedCityLayer,
+    bakedCitySpawnYAtLocal,
+    bakedCitySupportYAtLocal,
+    getBakedTilesConfig,
+    isBakedCityActive,
+} from '../world/baked-city.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 import {
     horizontalFovDeg,
@@ -664,6 +673,7 @@ const surfaceLayerEntries = [
     // one immutable blocking publication. For ordinary sessions this is a
     // no-op and the existing streaming stack remains unchanged.
     { name: 'campaignWorldPack', layer: campaignWorldPackLayer, blocking: true, worlds: 'model' },
+    { name: 'bakedCity', layer: bakedCityLayer, blocking: true, worlds: 'model' },
     // Terrain is the session's vertical datum. It blocks the other world
     // layers only when requested, ensuring every consumer receives the same
     // ready TerrainReference before it constructs geometry.
@@ -792,14 +802,28 @@ function cabAfterRender() {
 let keysBound = false;
 
 export function campaignWorldPackLayerEntries(entries = surfaceLayerEntries) {
-    return entries.filter(entry => !campaignPackReplacesLayer(entry?.name));
+    return entries.filter(entry => !campaignPackReplacesLayer(entry?.name) && entry?.name !== 'bakedCity');
 }
 
-function getSessionLayerEntries(isUndergroundSession, useCampaignWorldPack = false) {
+const BAKED_CITY_SKIPPED_LAYERS = new Set([
+    'campaignWorldPack', 'cars', 'pedestrians', 'boarding', 'otherTrams', 'ambientTrains',
+    'campaignRailVehicles', 'mgNests', 'fishJumps', 'gtaSpecialVehicles', 'aerialView',
+    'campaignEnvironment', 'campaignActors', 'campaignCrowd', 'campaignMarkers',
+    'campaignTower', 'campaignFireworks', 'campaignMusic', 'gricTunnelLandmark', 'jetpackShop',
+]);
+
+export function bakedCityLayerEntries(entries = surfaceLayerEntries) {
+    return entries.filter(entry => !campaignPackReplacesLayer(entry?.name)
+        && !BAKED_CITY_SKIPPED_LAYERS.has(entry?.name));
+}
+
+function getSessionLayerEntries(isUndergroundSession, useCampaignWorldPack = false, useBakedCity = false) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
         ? campaignWorldPackLayerEntries()
-        : surfaceLayerEntries;
+        : useBakedCity
+            ? bakedCityLayerEntries()
+            : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode()) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
 }
@@ -843,13 +867,14 @@ function settleCampaignPackWalkSpawn(cabState, ctx) {
     const upperSupportY = ctx?.campaignScene?.authored?.spawnOnUpperSupport === true
         ? getWalkGroundY(0, 0, Infinity) : null;
     if (!Number.isFinite(environmentGroundY) && !Number.isFinite(upperSupportY)
-        && (!ctx?.campaignWorldPack || Number.isFinite(walk.initialGroundY))) return false;
+        && (!ctx?.campaignWorldPack && !ctx?.useBakedCity || Number.isFinite(walk.initialGroundY))) return false;
     // A closed authored room is built after openWalk has created its initial
     // state. Its floor is an absolute scene height (terrain + room offset),
     // whereas the declarative offset alone is not. Seat direct checkpoints on
     // the built surface before revealing the world.
     const groundY = Number.isFinite(upperSupportY) ? upperSupportY
         : Number.isFinite(environmentGroundY) ? environmentGroundY
+        : ctx?.useBakedCity ? bakedCitySpawnYAtLocal(0, 0)
         : campaignWorldPackSpawnYAtLocal(0, 0);
     if (!Number.isFinite(groundY)) return false;
     Object.assign(walk, {
@@ -891,16 +916,18 @@ async function startSessionLayers(cabState, ctx, entries) {
     const terrainOwnsGroundMask = isTerrainRequested(ctx.terrainPolicy)
         && !!getLocation().urbanGround;
     beginGroundCover({
-        enabled: !ctx.campaignWorldPack && !isPhotoWorld() && !terrainOwnsGroundMask,
+        enabled: !ctx.campaignWorldPack && !ctx.useBakedCity && !isPhotoWorld() && !terrainOwnsGroundMask,
     });
     startupTrace.begin();
     // Hold an opaque loading overlay (with the sim frozen, see cabStep) until the
     // near-field has settled — but only for the surface MODEL world. Underground
     // has no streaming queues to wait on, and the photo world reveals via its own gate.
     const useCampaignWorldPack = !!ctx.campaignWorldPack;
+    const useBakedCity = !!ctx.useBakedCity;
     const useLoadingHold = !cabState.isUndergroundSession
         && !isPhotoWorld()
-        && !useCampaignWorldPack;
+        && !useCampaignWorldPack
+        && !useBakedCity;
     cabState.initialSourceLoadPending = useLoadingHold;
     cabState.driveSurfacePreload = useLoadingHold
         ? resolveCampaignDrivePreload({
@@ -1172,6 +1199,7 @@ function applyTunnelSurfaceSuspension(cabState, suspend) {
 function applySessionSceneMode(cabState, {
     isUndergroundSession = false,
     campaignWorldPack = null,
+    bakedCity = false,
     openSea = false,
 } = {}) {
     cabState.prevGroundVisible = groundMesh ? groundMesh.visible : true;
@@ -1187,6 +1215,7 @@ function applySessionSceneMode(cabState, {
     if (groundMesh && shouldHideCatchAllGround({
         isUndergroundSession,
         campaignWorldPack,
+        bakedCity,
         openSea,
     })) {
         groundMesh.visible = false;
@@ -3189,6 +3218,13 @@ const _WALK_MAX_STEP_UP_M = WALK_MAX_STEP_UP_M;
 // present and the DGU terrain everywhere else; isolated exit/entry probes keep
 // using the full walking authority.
 function getGtaPhysicsGroundY(localX, localZ, hintY = null) {
+    if (isBakedCityActive()) {
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, {
+            maxY: Number.isFinite(hintY) ? hintY + 1.25 : Infinity,
+            drivableOnly: true,
+        });
+        if (Number.isFinite(bakedY)) return bakedY;
+    }
     const campaignPackY = campaignWorldPackSupportYAtLocal(localX, localZ, {
         maxY: Number.isFinite(hintY) ? hintY + 1.25 : Infinity,
         drivableOnly: true,
@@ -3270,6 +3306,13 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // payload. Resolve them before the live-world ownership graph: none of the
     // streaming formations below exist in this session, and consulting them
     // would reintroduce the invisible/stale-floor disagreement the pack removes.
+    if (isBakedCityActive()) {
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY });
+        if (Number.isFinite(bakedY)) {
+            _walkGroundPositionCache.set(positionKey, bakedY);
+            return bakedY;
+        }
+    }
     const campaignPackY = campaignWorldPackSupportYAtLocal(localX, localZ, {
         maxY: rayTopY,
     });
@@ -3831,6 +3874,9 @@ function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
     const band = { minY: walkerY - 1, maxY: walkerY + 3 };
     if (cabState.campaignWorldPack) {
         return campaignWorldPackBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
+    }
+    if (isBakedCityActive()) {
+        return bakedCityBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
     }
     return getBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
 }
@@ -6122,6 +6168,7 @@ export function openCab(train, line, poseFn, options) {
         campaignDefinition: (options && options.campaignDefinition) || null,
         campaignWorldEffects: (options && options.campaignWorldEffects) || {},
         campaignWorldPack: (options && options.campaignWorldPack) || null,
+        useBakedCity: !options?.campaignWorldPack && !!getBakedTilesConfig(),
         onCampaignRailVehicleReady: (vehicleId) => {
             const effect = options?.campaignRailResumeEffect;
             if (!effect || effect.vehicleId !== vehicleId) return;
@@ -6140,6 +6187,7 @@ export function openCab(train, line, poseFn, options) {
             x, z, hintY,
             terrainY: cabState.terrain?.evidenceSceneYAtLocal?.(x, z)
                 ?? getCampaignEnvironmentGroundYAt(x, z)
+                ?? (isBakedCityActive() ? bakedCitySpawnYAtLocal(x, z) : null)
                 ?? campaignWorldPackSpawnYAtLocal(x, z),
             supportYAt: getWalkGroundY,
             highest: placement.support === 'highest',
@@ -6171,10 +6219,12 @@ export function openCab(train, line, poseFn, options) {
     cabState.sessionLayerEntries = getSessionLayerEntries(
         isUndergroundSession,
         !!ctx.campaignWorldPack,
+        !!ctx.useBakedCity,
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,
         campaignWorldPack: ctx.campaignWorldPack,
+        bakedCity: !!ctx.useBakedCity,
         openSea: ctx.campaignScene?.authored?.environment?.openSea === true,
         aerialView: !!ctx.campaignScene?.authored?.aerialView,
     });
@@ -6384,6 +6434,7 @@ function openFreeRoam(lat, lon, options, presetId) {
         campaignDefinition: (options && options.campaignDefinition) || null,
         campaignWorldEffects: (options && options.campaignWorldEffects) || {},
         campaignWorldPack: (options && options.campaignWorldPack) || null,
+        useBakedCity: !options?.campaignWorldPack && !!getBakedTilesConfig(),
         campaignRailResumeEffect: options?.campaignRailResumeEffect || null,
         navigationTarget: options?.navigationTarget || null,
         onCampaignInteract: (options && options.onCampaignInteract) || null,
@@ -6663,10 +6714,14 @@ function installVehicleControllers(cabState, ctx) {
             groundPublications: cabState.groundPublications,
             buildingFootprintsNear: ctx.campaignWorldPack
                 ? campaignWorldPackBuildingFootprintsNear
-                : null,
+                : ctx.useBakedCity
+                    ? bakedCityBuildingFootprintsNear
+                    : null,
             buildingColliderSpecsNear: ctx.campaignWorldPack
                 ? campaignWorldPackBuildingColliderSpecsNear
-                : null,
+                : ctx.useBakedCity
+                    ? bakedCityBuildingColliderSpecsNear
+                    : null,
             groundYAt: (x, z, hintY) => getWalkGroundY(x, z, hintY),
             physicsGroundYAt: (x, z, hintY) => getGtaPhysicsGroundY(x, z, hintY),
             specialVehicles: gtaSpecialVehicleProvider,

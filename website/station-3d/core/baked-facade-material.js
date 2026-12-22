@@ -1,0 +1,261 @@
+// Shared GPU procedural materials for baked city tiles: zero CPU canvas atlases,
+// one procedural facade shader for all buildings, and lightweight surface shaders.
+
+import * as THREE from 'three';
+
+const DEFAULT_PALETTE = Object.freeze({
+    walls: [0xe6dfd3, 0xddd1be, 0xd8c7b2, 0xcfd4d8],
+    roofTile: 0xa64e36,
+    roofTileDark: 0x7e3724,
+    roofFlat: 0xa8a7a3,
+    glass: 0x35485c,
+    glassBright: 0x6c89a3,
+    frame: 0xc8c4bc,
+    underside: 0x6a6762,
+});
+
+const FACADE_VERTEX_DECL = `
+attribute vec4 aBakedWall;
+attribute vec4 aBakedStyle;
+varying vec3 vBakedNormal;
+varying vec4 vBakedWall;
+varying vec4 vBakedStyle;
+varying vec2 vBakedPos;
+`;
+
+const FACADE_VERTEX_ASSIGN = `
+vBakedNormal = normal;
+vBakedWall = aBakedWall * 0.01;
+vBakedStyle = vec4(aBakedStyle.x / 255.0, aBakedStyle.y * 0.5, aBakedStyle.z, aBakedStyle.w);
+vBakedPos = position.xz;
+`;
+
+const FACADE_FRAGMENT_DECL = `
+uniform vec3 uBakedWalls[4];
+uniform vec3 uBakedRoofTile;
+uniform vec3 uBakedRoofTileDark;
+uniform vec3 uBakedRoofFlat;
+uniform vec3 uBakedGlass;
+uniform vec3 uBakedGlassBright;
+uniform vec3 uBakedFrame;
+uniform vec3 uBakedUnderside;
+uniform float uBakedNight;
+uniform float uBakedPhase;
+uniform vec3 uBakedSunDir;
+varying vec3 vBakedNormal;
+varying vec4 vBakedWall;
+varying vec4 vBakedStyle;
+varying vec2 vBakedPos;
+float gBakedWindowGlow;
+
+float bakedHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float bakedNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = bakedHash(i);
+    float b = bakedHash(i + vec2(1.0, 0.0));
+    float c = bakedHash(i + vec2(0.0, 1.0));
+    float d = bakedHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float bakedBand(float value, float low, float high, float pixel) {
+    return smoothstep(low - pixel, low + pixel, value) * (1.0 - smoothstep(high - pixel, high + pixel, value));
+}
+
+float bakedOccupied(float seed) {
+    return step(0.58 + 0.055 * sin(uBakedPhase + seed * 937.0), seed);
+}
+
+vec3 bakedCityFacade() {
+    gBakedWindowGlow = 0.0;
+    vec3 n = normalize(vBakedNormal);
+    float seed = vBakedStyle.x;
+    float buildingHeight = vBakedStyle.y;
+    float height = vBakedWall.x;
+
+    if (n.y > 0.35) {
+        if (n.y > 0.985) {
+            float block = 1.0 - step(0.5, vBakedStyle.w);
+            float tiled = block * step(5.0, buildingHeight) * step(buildingHeight, 24.0) * step(fract(seed * 11.13), 0.72);
+            float roofTone = fract(seed * 9.7);
+            vec3 bitumen = uBakedRoofFlat * vec3(0.62, 0.63, 0.66);
+            vec3 gravel = uBakedRoofFlat * vec3(0.94, 0.91, 0.86);
+            vec3 concrete = uBakedRoofFlat * vec3(0.80, 0.79, 0.77);
+            vec3 flatBase = roofTone < 0.35
+                ? mix(bitumen, concrete, roofTone / 0.35)
+                : mix(concrete, gravel, (roofTone - 0.35) / 0.65);
+            vec2 rp = vBakedPos + vec2(seed * 37.0, seed * 73.0);
+            float px = max(length(fwidth(vBakedPos)), 0.05);
+            float stain = (bakedNoise(rp * 0.16) - 0.5) * 0.18;
+            float ballast = (bakedNoise(rp * 0.85) - 0.5) * 0.14 * (1.0 - smoothstep(0.6, 2.2, px));
+            vec3 weatheredFlat = flatBase * (1.0 + stain + ballast);
+            vec3 tileTone = mix(uBakedRoofTile, uBakedRoofTileDark, fract(seed * 5.37)) * (0.92 + 0.12 * roofTone);
+            return mix(weatheredFlat, tileTone, tiled * 0.78);
+        }
+        float course = height / max(sqrt(max(0.0, 1.0 - n.y * n.y)), 0.2) / 0.36;
+        float pixel = fwidth(course);
+        float joint = smoothstep(0.36, 0.5, abs(fract(course) - 0.5));
+        vec3 tile = mix(uBakedRoofTile, uBakedRoofTileDark, fract(seed * 5.37));
+        return tile * (1.0 - 0.2 * joint * (1.0 - smoothstep(0.3, 1.0, pixel)));
+    }
+    if (n.y < -0.35) return uBakedUnderside;
+
+    float pick = fract(seed * 7.31);
+    vec3 wall = pick < 0.4 ? uBakedWalls[0]
+        : pick < 0.65 ? uBakedWalls[1]
+        : pick < 0.85 ? uBakedWalls[2]
+        : uBakedWalls[3];
+    wall *= 0.94 + 0.10 * fract(seed * 3.17);
+
+    // Subtle plaster grain up close, pre-filtered by pixel footprint so far walls stay clean.
+    float grainPx = max(fwidth(vBakedWall.y), fwidth(height));
+    float plaster = (bakedNoise(vec2(vBakedWall.y, height) * 1.4 + seed * 31.0) - 0.5) * 0.07 * (1.0 - smoothstep(0.08, 0.45, grainPx));
+    wall *= (1.0 + plaster);
+
+    float urban = step(7.5, buildingHeight);
+    float plinth = urban * (1.0 - smoothstep(3.0, 3.35, height));
+    vec3 color = wall * mix(0.76, 1.0, smoothstep(0.0, 3.2, height));
+    color = mix(color, color * vec3(0.86, 0.85, 0.83), plinth * 0.55);
+    color *= mix(0.84, 1.0, smoothstep(0.1, 0.55, abs(vBakedWall.w - height)));
+
+    float along = vBakedWall.y;
+    float wallLength = vBakedWall.z;
+    float wallTop = vBakedWall.w;
+    if (buildingHeight > 4.4 && wallLength > 2.2) {
+        float storey = buildingHeight > 30.0 ? 2.9 : 3.1;
+        float level = height / storey;
+        float row = floor(level);
+        float aboveFloor = (level - row) * storey;
+        float fits = step(0.0, row) * step((row + 0.9) * storey, wallTop + 0.05);
+        float bays = max(1.0, floor(wallLength / 2.9 + 0.5));
+        float bayWidth = wallLength / bays;
+        float bay = along / bayWidth;
+        float fromCentre = (fract(bay) - 0.5) * bayWidth;
+        float pixelAlong = fwidth(along);
+        float pixelUp = fwidth(height);
+        float halfWidth = min(0.62, bayWidth * 0.3);
+        float shopfront = step(0.45, fract(seed * 13.7)) * urban * (1.0 - step(0.5, row));
+        float winLow = mix(0.92, 0.28, shopfront);
+        float winHigh = mix(2.32, 2.65, shopfront);
+        float glassMask = bakedBand(fromCentre, -halfWidth, halfWidth, pixelAlong)
+            * bakedBand(aboveFloor, winLow, winHigh, pixelUp) * fits;
+        float frameMask = bakedBand(fromCentre, -halfWidth - 0.09, halfWidth + 0.09, pixelAlong)
+            * bakedBand(aboveFloor, winLow - 0.09, winHigh + 0.09, pixelUp) * fits;
+        float sharp = 1.0 - smoothstep(0.22, 0.85, max(pixelAlong, pixelUp));
+        float chance = bakedHash(vec2(floor(bay) + seed * 91.0, row + seed * 17.0));
+        float sunGlint = max(dot(n, normalize(uBakedSunDir)), 0.0) * (1.0 - uBakedNight);
+        vec3 glass = mix(uBakedGlass, uBakedGlassBright, clamp(step(0.72, chance) * 0.5 + 0.15 * chance + sunGlint * 0.25, 0.0, 1.0));
+        float litChance = bakedHash(vec2(floor(bay) + seed * 37.0, row + seed * 53.0));
+        gBakedWindowGlow = glassMask * sharp * bakedOccupied(litChance) * (0.65 + 0.35 * litChance) * uBakedNight;
+        color = mix(color, uBakedFrame, frameMask * sharp * 0.9);
+        color = mix(color, glass, glassMask * sharp);
+        color = mix(color, color * 0.93, (1.0 - sharp) * fits);
+    }
+    return color;
+}
+`;
+
+const SURFACE_NOISE_SHADER = `
+varying vec2 vSurfXZ;
+float surfHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float surfNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(surfHash(i), surfHash(i + vec2(1.0, 0.0)), u.x),
+               mix(surfHash(i + vec2(0.0, 1.0)), surfHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+`;
+
+function createProceduralSurfaceMaterial(hexColor, { grainScale = 0.6, grainStrength = 0.08, polygonOffset = 0, name = 'baked-surface' } = {}) {
+    const material = new THREE.MeshLambertMaterial({
+        color: hexColor,
+        side: THREE.FrontSide,
+        polygonOffset: polygonOffset !== 0,
+        polygonOffsetFactor: polygonOffset,
+        polygonOffsetUnits: polygonOffset,
+    });
+    material.name = name;
+    material.onBeforeCompile = (shader) => {
+        shader.uniforms.uGrainScale = { value: grainScale };
+        shader.uniforms.uGrainStrength = { value: grainStrength };
+        shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', `#include <common>\nuniform float uGrainScale;\nuniform float uGrainStrength;\n${SURFACE_NOISE_SHADER}`)
+            .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
+float surfG = (surfNoise(vSurfXZ * uGrainScale) - 0.5) * 0.6 + (surfNoise(vSurfXZ * (uGrainScale * 4.5)) - 0.5) * 0.4;
+diffuseColor.rgb *= (1.0 + surfG * uGrainStrength * surfFade);`);
+    };
+    material.customProgramCacheKey = () => `baked-city-surface-v1:${name}`;
+    return material;
+}
+
+export function createBakedCityMaterials() {
+    const facadeUniforms = {
+        uBakedWalls: { value: DEFAULT_PALETTE.walls.map(c => new THREE.Color(c)) },
+        uBakedRoofTile: { value: new THREE.Color(DEFAULT_PALETTE.roofTile) },
+        uBakedRoofTileDark: { value: new THREE.Color(DEFAULT_PALETTE.roofTileDark) },
+        uBakedRoofFlat: { value: new THREE.Color(DEFAULT_PALETTE.roofFlat) },
+        uBakedGlass: { value: new THREE.Color(DEFAULT_PALETTE.glass) },
+        uBakedGlassBright: { value: new THREE.Color(DEFAULT_PALETTE.glassBright) },
+        uBakedFrame: { value: new THREE.Color(DEFAULT_PALETTE.frame) },
+        uBakedUnderside: { value: new THREE.Color(DEFAULT_PALETTE.underside) },
+        uBakedNight: { value: 0 },
+        uBakedPhase: { value: 0 },
+        uBakedSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52) },
+    };
+
+    const building = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    building.name = 'BakedCityBuildings';
+    building.userData.bakedUniforms = facadeUniforms;
+    building.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, facadeUniforms);
+        shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', `#include <common>\n${FACADE_VERTEX_DECL}`)
+            .replace('#include <begin_vertex>', `#include <begin_vertex>\n${FACADE_VERTEX_ASSIGN}`);
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', `#include <common>\n${FACADE_FRAGMENT_DECL}`)
+            .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedCityFacade();')
+            .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * gBakedWindowGlow * 1.15;');
+    };
+    building.customProgramCacheKey = () => 'baked-city-facade-v1';
+
+    const surfaces = {
+        terrain: createProceduralSurfaceMaterial(0xb4aa99, { grainScale: 0.25, grainStrength: 0.12, polygonOffset: 2, name: 'terrain' }),
+        asphalt: createProceduralSurfaceMaterial(0x4a4d52, { grainScale: 0.9, grainStrength: 0.16, polygonOffset: -2, name: 'asphalt' }),
+        sidewalk: createProceduralSurfaceMaterial(0xcbc4b8, { grainScale: 1.2, grainStrength: 0.12, polygonOffset: -1, name: 'sidewalk' }),
+        cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: -2, name: 'cycleway' }),
+        greenery: createProceduralSurfaceMaterial(0x6b8f55, { grainScale: 0.35, grainStrength: 0.18, polygonOffset: -1, name: 'greenery' }),
+        water: createProceduralSurfaceMaterial(0x4b7fa3, { grainScale: 0.3, grainStrength: 0.10, polygonOffset: -2, name: 'water' }),
+        rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.6, grainStrength: 0.18, polygonOffset: -3, name: 'rail' }),
+        curb: createProceduralSurfaceMaterial(0xdad5cc, { grainScale: 1.4, grainStrength: 0.10, polygonOffset: -3, name: 'curb' }),
+    };
+
+    const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x6b4f3a });
+    treeTrunk.name = 'BakedCityTreeTrunk';
+    const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    treeCrown.name = 'BakedCityTreeCrown';
+
+    return {
+        building,
+        surfaces,
+        treeTrunk,
+        treeCrown,
+        facadeUniforms,
+        dispose() {
+            building.dispose();
+            treeTrunk.dispose();
+            treeCrown.dispose();
+            for (const mat of Object.values(surfaces)) mat.dispose();
+        },
+    };
+}

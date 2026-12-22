@@ -11,8 +11,9 @@
 export function shouldHideCatchAllGround({
     isUndergroundSession = false,
     campaignWorldPack = null,
+    bakedCity = false,
     openSea = false,
     aerialView = false,
 } = {}) {
-    return !!isUndergroundSession || !!campaignWorldPack || openSea === true || aerialView === true;
+    return !!isUndergroundSession || !!campaignWorldPack || bakedCity === true || openSea === true || aerialView === true;
 }

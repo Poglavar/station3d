@@ -1,0 +1,735 @@
+// Binary S3T1 baked-city tile codec, Slippy tile math, facade attribute builder,
+// and height/wall spatial queries. Pure JS with no DOM or Three.js dependencies.
+
+import { DEG_TO_RAD, EARTH_RADIUS_M, geoToLocal } from './math.js';
+
+export const S3T1_MAGIC = 0x31543353; // 'S3T1' little-endian
+export const S3T1_VERSION = 1;
+export const S3T1_MAX_BYTES = 32 * 1024 * 1024;
+
+export const SURFACE_KINDS = Object.freeze([
+    'terrain',
+    'asphalt',
+    'sidewalk',
+    'cycleway',
+    'greenery',
+    'water',
+    'rail',
+    'curb',
+]);
+
+const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
+const HALF_WORLD_M = EARTH_CIRCUMFERENCE_M / 2;
+const WALL_MAX_UP = 0.35;
+const LEVEL_M = 0.05;
+const ANGLE_BINS = 90;
+const PLANE_STEP_M = 0.25;
+const COLUMN_M = 0.5;
+const CM_MAX = 65535;
+const INT16_MIN = -32768;
+const INT16_MAX = 32767;
+
+export function lonToMercatorX(lon) {
+    return (lon / 180) * HALF_WORLD_M;
+}
+
+export function latToMercatorY(lat) {
+    const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
+    const rad = clamped * DEG_TO_RAD;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2)) * 6378137;
+}
+
+export function mercatorXToLon(x) {
+    return (x / HALF_WORLD_M) * 180;
+}
+
+export function mercatorYToLat(y) {
+    return (2 * Math.atan(Math.exp(y / 6378137)) - Math.PI / 2) / DEG_TO_RAD;
+}
+
+export function lonLatToTile(lon, lat, zoom) {
+    const n = 2 ** zoom;
+    const x = Math.floor(((lon + 180) / 360) * n);
+    const rad = Math.max(-85.05112878, Math.min(85.05112878, lat)) * DEG_TO_RAD;
+    const y = Math.floor((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n);
+    return {
+        z: zoom,
+        x: Math.max(0, Math.min(n - 1, x)),
+        y: Math.max(0, Math.min(n - 1, y)),
+    };
+}
+
+export function tileBoundsGeo(z, x, y) {
+    const n = 2 ** z;
+    const west = (x / n) * 360 - 180;
+    const east = ((x + 1) / n) * 360 - 180;
+    const north = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) / DEG_TO_RAD;
+    const south = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / n))) / DEG_TO_RAD;
+    return { west, south, east, north };
+}
+
+export function tileLocalFrame(z, x, y) {
+    const bounds = tileBoundsGeo(z, x, y);
+    const centerLat = (bounds.north + bounds.south) * 0.5;
+    const centerLon = (bounds.west + bounds.east) * 0.5;
+    const se = geoToLocal(bounds.east, bounds.south, bounds.west, bounds.north);
+    return {
+        z,
+        x,
+        y,
+        bounds,
+        originLon: bounds.west,
+        originLat: bounds.north,
+        centerLon,
+        centerLat,
+        spanX: Math.max(1, se.x),
+        spanZ: Math.max(1, se.z),
+    };
+}
+
+// Converts lon/lat to tile-local metres (x east from west edge, z south from north edge).
+export function geoToTileLocal(lon, lat, frame) {
+    const cosLat = Math.cos(frame.originLat * DEG_TO_RAD);
+    const x = (lon - frame.originLon) * DEG_TO_RAD * EARTH_RADIUS_M * cosLat;
+    const z = (frame.originLat - lat) * DEG_TO_RAD * EARTH_RADIUS_M;
+    return { x, z };
+}
+
+export function seedOfId(id) {
+    const text = String(id ?? '0');
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+        hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    return (hash ^ (hash >>> 13) ^ (hash >>> 21)) & 255;
+}
+
+function clampUint16(value) {
+    const rounded = Math.round(value);
+    return rounded < 0 ? 0 : (rounded > 65535 ? 65535 : rounded);
+}
+
+function clampInt16(value) {
+    const rounded = Math.round(value);
+    return rounded < INT16_MIN ? INT16_MIN : (rounded > INT16_MAX ? INT16_MAX : rounded);
+}
+
+function clampInt8(value) {
+    const rounded = Math.round(value);
+    return rounded < -127 ? -127 : (rounded > 127 ? 127 : rounded);
+}
+
+function centimetres(metres) {
+    const v = Math.round(metres * 100);
+    return v < 0 ? 0 : (v > CM_MAX ? CM_MAX : v);
+}
+
+function halfMetres(metres) {
+    return Math.max(0, Math.min(255, Math.round(metres * 2)));
+}
+
+function edgeAt(sa, ya, sb, yb, s) {
+    if (s < Math.min(sa, sb) || s > Math.max(sa, sb)) return -Infinity;
+    const run = sb - sa;
+    return Math.abs(run) < 1e-9 ? Math.max(ya, yb) : ya + (yb - ya) * (s - sa) / run;
+}
+
+// Computes per-vertex facade attributes for GPU procedural window/roof rendering:
+//   wall:  Uint16x4 [heightAboveBaseCm, alongWallCm, wallLengthCm, windowTopCm]
+//   style: Uint8x4  [seed, heightHalfM, surveyedFlag, measuredRoofFlag]
+export function computeBuildingFacadeAttributes({ positions, indices, features }) {
+    const vertexCount = Math.floor(positions.length / 3);
+    const wall = new Uint16Array(vertexCount * 4);
+    const style = new Uint8Array(vertexCount * 4);
+    let columnScratch = new Float32Array(2048);
+
+    for (const feature of features) {
+        const first = feature.firstIndex;
+        const end = first + feature.indexCount;
+        let base = Infinity;
+        let top = -Infinity;
+        for (let i = first; i < end; i += 1) {
+            const y = positions[indices[i] * 3 + 1];
+            if (y < base) base = y;
+            if (y > top) top = y;
+        }
+        if (!(top >= base)) continue;
+
+        const seed = seedOfId(feature.featureId);
+        const surveyed = feature.surveyed === true ? 1 : 0;
+        const measuredRoof = (feature.surveyed === true || feature.measuredRoof === true) ? 1 : 0;
+        let lowestWallTop = Infinity;
+        const faces = new Map();
+        const triCount = Math.floor((end - first) / 3);
+        const triangleFaces = new Array(triCount);
+
+        for (let i = first, tri = 0; i < end; i += 3, tri += 1) {
+            const a = indices[i] * 3;
+            const b = indices[i + 1] * 3;
+            const c = indices[i + 2] * 3;
+            const abx = positions[b] - positions[a];
+            const aby = positions[b + 1] - positions[a + 1];
+            const abz = positions[b + 2] - positions[a + 2];
+            const acx = positions[c] - positions[a];
+            const acy = positions[c + 1] - positions[a + 1];
+            const acz = positions[c + 2] - positions[a + 2];
+            const nx = aby * acz - abz * acy;
+            const ny = abz * acx - abx * acz;
+            const nz = abx * acy - aby * acx;
+            const flat = Math.hypot(nx, nz);
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 0) || Math.abs(ny) / len >= WALL_MAX_UP || !(flat > 0)) continue;
+            const wallTop = Math.max(positions[a + 1], positions[b + 1], positions[c + 1]);
+            if (wallTop < lowestWallTop) lowestWallTop = wallTop;
+            const hx = nx / flat;
+            const hz = nz / flat;
+            const angle = Math.round(Math.atan2(hz, hx) / (2 * Math.PI) * ANGLE_BINS);
+            const offset = Math.round((hx * positions[a] + hz * positions[a + 2]) / PLANE_STEP_M);
+            const key = ((angle + ANGLE_BINS) % ANGLE_BINS) * 1048576 + (offset & 1048575);
+            let face = faces.get(key);
+            if (!face) {
+                face = { tx: -hz, tz: hx, start: Infinity, finish: -Infinity, top: -Infinity, count: 0, offset: 0 };
+                faces.set(key, face);
+            }
+            for (const v of [a, b, c]) {
+                const along = face.tx * positions[v] + face.tz * positions[v + 2];
+                if (along < face.start) face.start = along;
+                if (along > face.finish) face.finish = along;
+                if (positions[v + 1] > face.top) face.top = positions[v + 1];
+            }
+            triangleFaces[tri] = face;
+        }
+
+        const height = !surveyed && lowestWallTop < Infinity ? lowestWallTop - base : top - base;
+        const heightCode = halfMetres(height);
+        const columnsNeeded = surveyed === 1 || lowestWallTop < top - LEVEL_M;
+        if (columnsNeeded) {
+            let columns = 0;
+            for (const face of faces.values()) {
+                face.count = Math.max(1, Math.ceil((face.finish - face.start) / COLUMN_M));
+                face.offset = columns;
+                columns += face.count;
+            }
+            if (columns > columnScratch.length) columnScratch = new Float32Array(columns * 2);
+            columnScratch.fill(-Infinity, 0, columns);
+            for (let i = first, tri = 0; i < end; i += 3, tri += 1) {
+                const face = triangleFaces[tri];
+                if (!face) continue;
+                const a = indices[i] * 3;
+                const b = indices[i + 1] * 3;
+                const c = indices[i + 2] * 3;
+                const sa = face.tx * positions[a] + face.tz * positions[a + 2];
+                const sb = face.tx * positions[b] + face.tz * positions[b + 2];
+                const sc = face.tx * positions[c] + face.tz * positions[c + 2];
+                const ya = positions[a + 1];
+                const yb = positions[b + 1];
+                const yc = positions[c + 1];
+                const low = Math.min(sa, sb, sc);
+                const high = Math.max(sa, sb, sc);
+                const fromCol = Math.max(0, Math.ceil((low - face.start) / COLUMN_M - 0.5));
+                const toCol = Math.min(face.count - 1, Math.floor((high - face.start) / COLUMN_M - 0.5));
+                for (let col = fromCol; col <= toCol; col += 1) {
+                    const s = face.start + (col + 0.5) * COLUMN_M;
+                    const h = Math.max(edgeAt(sa, ya, sb, yb, s), edgeAt(sb, yb, sc, yc, s), edgeAt(sc, yc, sa, ya, s));
+                    if (h > columnScratch[face.offset + col]) columnScratch[face.offset + col] = h;
+                }
+            }
+        }
+
+        for (let i = first, tri = 0; i < end; i += 3, tri += 1) {
+            const face = triangleFaces[tri];
+            let windowTop = face ? face.top : 0;
+            if (columnsNeeded && face) {
+                const sa = face.tx * positions[indices[i] * 3] + face.tz * positions[indices[i] * 3 + 2];
+                const sb = face.tx * positions[indices[i + 1] * 3] + face.tz * positions[indices[i + 1] * 3 + 2];
+                const sc = face.tx * positions[indices[i + 2] * 3] + face.tz * positions[indices[i + 2] * 3 + 2];
+                const fromCol = Math.max(0, Math.ceil((Math.min(sa, sb, sc) - face.start) / COLUMN_M - 0.5));
+                const toCol = Math.min(face.count - 1, Math.floor((Math.max(sa, sb, sc) - face.start) / COLUMN_M - 0.5));
+                let lowest = Infinity;
+                for (let col = fromCol; col <= toCol; col += 1) {
+                    const h = columnScratch[face.offset + col];
+                    if (h < lowest && h > -Infinity) lowest = h;
+                }
+                if (lowest < Infinity) windowTop = lowest;
+            }
+            const faceLength = face ? centimetres(face.finish - face.start) : 0;
+            const windowTopCm = face ? centimetres(windowTop - base) : 0;
+            for (let corner = 0; corner < 3; corner += 1) {
+                const v = indices[i + corner];
+                const src = v * 3;
+                const dst = v * 4;
+                wall[dst] = centimetres(positions[src + 1] - base);
+                if (face) {
+                    wall[dst + 1] = centimetres(face.tx * positions[src] + face.tz * positions[src + 2] - face.start);
+                    wall[dst + 2] = faceLength;
+                    wall[dst + 3] = windowTopCm;
+                }
+                style[dst] = seed;
+                style[dst + 1] = heightCode;
+                style[dst + 2] = surveyed;
+                style[dst + 3] = measuredRoof;
+            }
+        }
+    }
+    return { wall, style };
+}
+
+function align4(n) {
+    return (n + 3) & ~3;
+}
+
+function packQuantizedPositions(positions, minX, spanX, minZ, spanZ, baseY) {
+    const count = Math.floor(positions.length / 3);
+    const out = new ArrayBuffer(count * 6);
+    const view = new DataView(out);
+    const invX = spanX > 0 ? 65535 / spanX : 0;
+    const invZ = spanZ > 0 ? 65535 / spanZ : 0;
+    for (let i = 0; i < count; i += 1) {
+        const src = i * 3;
+        const off = i * 6;
+        view.setUint16(off, clampUint16((positions[src] - minX) * invX), true);
+        view.setInt16(off + 2, clampInt16((positions[src + 1] - baseY) * 100), true);
+        view.setUint16(off + 4, clampUint16((positions[src + 2] - minZ) * invZ), true);
+    }
+    return new Uint8Array(out);
+}
+
+function unpackQuantizedPositions(bytes, vertexCount, minX, spanX, minZ, spanZ, baseY) {
+    const out = new Float32Array(vertexCount * 3);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const scaleX = spanX / 65535;
+    const scaleZ = spanZ / 65535;
+    for (let i = 0; i < vertexCount; i += 1) {
+        const off = i * 6;
+        const dst = i * 3;
+        out[dst] = minX + view.getUint16(off, true) * scaleX;
+        out[dst + 1] = baseY + view.getInt16(off + 2, true) * 0.01;
+        out[dst + 2] = minZ + view.getUint16(off + 4, true) * scaleZ;
+    }
+    return out;
+}
+
+function packNormals(normals) {
+    const out = new Int8Array(normals.length);
+    for (let i = 0; i < normals.length; i += 1) {
+        out[i] = clampInt8(normals[i] * 127);
+    }
+    return out;
+}
+
+function unpackNormals(packed) {
+    const out = new Float32Array(packed.length);
+    for (let i = 0; i < packed.length; i += 1) {
+        out[i] = packed[i] / 127;
+    }
+    return out;
+}
+
+function meshBoundsXZ(positions, fallbackSpanX, fallbackSpanZ) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < positions.length; i += 3) {
+        const x = positions[i];
+        const z = positions[i + 2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+    }
+    if (!Number.isFinite(minX)) return { minX: 0, spanX: fallbackSpanX, minZ: 0, spanZ: fallbackSpanZ };
+    return {
+        minX,
+        spanX: Math.max(1e-3, maxX - minX),
+        minZ,
+        spanZ: Math.max(1e-3, maxZ - minZ),
+    };
+}
+
+function toBytes(view) {
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+}
+
+// Encodes a baked tile into a compact, little-endian S3T1 binary buffer.
+export function encodeBakedCityTile({
+    tile,
+    frame,
+    baseY,
+    heightGridSize,
+    heightGrid,
+    surfaces = [],
+    buildings = null,
+    trees = null,
+    walls = null,
+}) {
+    if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
+    const chunks = [];
+    let offset = 0;
+    const pushBytes = (bytes) => {
+        const start = offset;
+        const u8 = bytes instanceof Uint8Array ? bytes : toBytes(bytes);
+        chunks.push(u8);
+        offset += u8.byteLength;
+        const pad = align4(offset) - offset;
+        if (pad > 0) {
+            chunks.push(new Uint8Array(pad));
+            offset += pad;
+        }
+        return { offset: start, byteLength: u8.byteLength };
+    };
+
+    const gridBytes = heightGrid?.length ? pushBytes(heightGrid) : null;
+
+    const surfaceHeaders = [];
+    for (const surface of surfaces) {
+        const vertexCount = Math.floor((surface.positions?.length || 0) / 3);
+        const indexCount = surface.indices?.length || 0;
+        if (!vertexCount || !indexCount) continue;
+        const b = meshBoundsXZ(surface.positions, frame.spanX, frame.spanZ);
+        const posRef = pushBytes(packQuantizedPositions(surface.positions, b.minX, b.spanX, b.minZ, b.spanZ, baseY));
+        const normRef = pushBytes(packNormals(surface.normals));
+        const indexBytes = vertexCount <= 65535 ? 2 : 4;
+        const packedIdx = indexBytes === 2 ? Uint16Array.from(surface.indices) : Uint32Array.from(surface.indices);
+        const idxRef = pushBytes(packedIdx);
+        surfaceHeaders.push({
+            kind: surface.kind,
+            vertexCount,
+            indexCount,
+            indexBytes,
+            minX: b.minX,
+            spanX: b.spanX,
+            minZ: b.minZ,
+            spanZ: b.spanZ,
+            pos: posRef,
+            norm: normRef,
+            idx: idxRef,
+        });
+    }
+
+    let buildingHeader = null;
+    if (buildings?.positions?.length && buildings?.indices?.length) {
+        const vertexCount = Math.floor(buildings.positions.length / 3);
+        const indexCount = buildings.indices.length;
+        const b = meshBoundsXZ(buildings.positions, frame.spanX, frame.spanZ);
+        const posRef = pushBytes(packQuantizedPositions(buildings.positions, b.minX, b.spanX, b.minZ, b.spanZ, baseY));
+        const normRef = pushBytes(packNormals(buildings.normals));
+        const indexBytes = vertexCount <= 65535 ? 2 : 4;
+        const packedIdx = indexBytes === 2 ? Uint16Array.from(buildings.indices) : Uint32Array.from(buildings.indices);
+        const idxRef = pushBytes(packedIdx);
+        const wallRef = pushBytes(buildings.wall);
+        const styleRef = pushBytes(buildings.style);
+        buildingHeader = {
+            vertexCount,
+            indexCount,
+            indexBytes,
+            minX: b.minX,
+            spanX: b.spanX,
+            minZ: b.minZ,
+            spanZ: b.spanZ,
+            pos: posRef,
+            norm: normRef,
+            idx: idxRef,
+            wall: wallRef,
+            style: styleRef,
+        };
+    }
+
+    const treeCount = trees ? Math.floor(trees.length / 6) : 0;
+    const treesRef = treeCount > 0 ? pushBytes(trees instanceof Float32Array ? trees : Float32Array.from(trees)) : null;
+
+    const wallCount = walls ? Math.floor(walls.length / 8) : 0;
+    const wallsRef = wallCount > 0 ? pushBytes(walls instanceof Float32Array ? walls : Float32Array.from(walls)) : null;
+
+    const header = {
+        v: S3T1_VERSION,
+        tile: { z: tile.z, x: tile.x, y: tile.y },
+        originLon: frame.originLon,
+        originLat: frame.originLat,
+        spanX: frame.spanX,
+        spanZ: frame.spanZ,
+        baseY,
+        heightGridSize: heightGridSize || 0,
+        heightGrid: gridBytes,
+        surfaces: surfaceHeaders,
+        buildings: buildingHeader,
+        trees: treeCount > 0 ? { count: treeCount, ...treesRef } : null,
+        walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
+    };
+    const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+    const headerPadded = align4(headerBytes.byteLength);
+    const totalLength = 12 + headerPadded + offset;
+    if (totalLength > S3T1_MAX_BYTES) throw new Error(`S3T1 tile exceeds ${S3T1_MAX_BYTES} byte limit`);
+
+    const out = new Uint8Array(totalLength);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, S3T1_MAGIC, true);
+    view.setUint32(4, S3T1_VERSION, true);
+    view.setUint32(8, headerBytes.byteLength, true);
+    out.set(headerBytes, 12);
+    let cursor = 12 + headerPadded;
+    for (const chunk of chunks) {
+        out.set(chunk, cursor);
+        cursor += chunk.byteLength;
+    }
+    return out;
+}
+
+// Decodes an S3T1 binary tile into GPU-ready typed arrays (safe to run inside a Web Worker).
+export function decodeBakedCityTile(input) {
+    const bytes = input instanceof Uint8Array
+        ? input
+        : input instanceof ArrayBuffer
+            ? new Uint8Array(input)
+            : ArrayBuffer.isView(input)
+                ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+                : null;
+    if (!bytes || bytes.byteLength < 12) throw new Error('Truncated S3T1 tile header');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(0, true) !== S3T1_MAGIC) throw new Error('Invalid S3T1 magic');
+    const version = view.getUint32(4, true);
+    if (version !== S3T1_VERSION) throw new Error(`Unsupported S3T1 version ${version}`);
+    const headerLen = view.getUint32(8, true);
+    const dataStart = 12 + align4(headerLen);
+    if (dataStart > bytes.byteLength) throw new Error('Truncated S3T1 header JSON');
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + headerLen)));
+
+    const sliceBytes = (ref) => {
+        const start = dataStart + ref.offset;
+        const end = start + ref.byteLength;
+        if (end > bytes.byteLength) throw new Error('Truncated S3T1 section');
+        return bytes.subarray(start, end);
+    };
+    const copyTyped = (Typed, ref) => {
+        const sub = sliceBytes(ref);
+        const copy = new Uint8Array(sub.byteLength);
+        copy.set(sub);
+        return new Typed(copy.buffer);
+    };
+
+    const heightGrid = header.heightGrid ? copyTyped(Int16Array, header.heightGrid) : null;
+
+    const surfaces = [];
+    for (const s of header.surfaces || []) {
+        const positions = unpackQuantizedPositions(
+            sliceBytes(s.pos), s.vertexCount, s.minX, s.spanX, s.minZ, s.spanZ, header.baseY,
+        );
+        const normals = unpackNormals(new Int8Array(
+            bytes.buffer, bytes.byteOffset + dataStart + s.norm.offset, s.norm.byteLength,
+        ));
+        const indices = s.indexBytes === 2
+            ? copyTyped(Uint16Array, s.idx)
+            : copyTyped(Uint32Array, s.idx);
+        surfaces.push({ kind: s.kind, positions, normals, indices });
+    }
+
+    let buildings = null;
+    if (header.buildings) {
+        const b = header.buildings;
+        const positions = unpackQuantizedPositions(
+            sliceBytes(b.pos), b.vertexCount, b.minX, b.spanX, b.minZ, b.spanZ, header.baseY,
+        );
+        const normals = unpackNormals(new Int8Array(
+            bytes.buffer, bytes.byteOffset + dataStart + b.norm.offset, b.norm.byteLength,
+        ));
+        const indices = b.indexBytes === 2
+            ? copyTyped(Uint16Array, b.idx)
+            : copyTyped(Uint32Array, b.idx);
+        const wall = copyTyped(Uint16Array, b.wall);
+        const style = copyTyped(Uint8Array, b.style);
+        buildings = { positions, normals, indices, wall, style };
+    }
+
+    const trees = header.trees ? copyTyped(Float32Array, header.trees) : new Float32Array(0);
+    const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
+
+    return {
+        tile: header.tile,
+        originLon: header.originLon,
+        originLat: header.originLat,
+        spanX: header.spanX,
+        spanZ: header.spanZ,
+        baseY: header.baseY,
+        heightGridSize: header.heightGridSize,
+        heightGrid,
+        surfaces,
+        buildings,
+        trees,
+        walls,
+    };
+}
+
+// Bilinear ground height lookup in O(1) from a decoded tile's embedded height grid.
+export function sampleTileHeightGrid(decoded, localX, localZ) {
+    const size = decoded?.heightGridSize || 0;
+    const grid = decoded?.heightGrid;
+    if (size < 2 || !grid) return null;
+    const u = (localX / decoded.spanX) * (size - 1);
+    const v = (localZ / decoded.spanZ) * (size - 1);
+    if (u < -0.01 || v < -0.01 || u > size - 0.99 || v > size - 0.99) return null;
+    const cu = Math.max(0, Math.min(size - 1, u));
+    const cv = Math.max(0, Math.min(size - 1, v));
+    const x0 = Math.min(size - 2, Math.floor(cu));
+    const z0 = Math.min(size - 2, Math.floor(cv));
+    const tx = cu - x0;
+    const tz = cv - z0;
+    const i00 = z0 * size + x0;
+    const i10 = i00 + 1;
+    const i01 = i00 + size;
+    const i11 = i01 + 1;
+    const h00 = grid[i00];
+    const h10 = grid[i10];
+    const h01 = grid[i01];
+    const h11 = grid[i11];
+    const h0 = h00 + (h10 - h00) * tx;
+    const h1 = h01 + (h11 - h01) * tx;
+    return decoded.baseY + (h0 + (h1 - h0) * tz) * 0.01;
+}
+
+// Fast spatial query for building roofs and walls inside one decoded baked tile.
+export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM = 32 } = {}) {
+    const wallBuckets = new Map();
+    const walls = decoded.walls || new Float32Array(0);
+    const wallCount = Math.floor(walls.length / 8);
+    for (let i = 0; i < wallCount; i += 1) {
+        const off = i * 8;
+        const ax = walls[off] + offsetX;
+        const az = walls[off + 1] + offsetZ;
+        const bx = walls[off + 2] + offsetX;
+        const bz = walls[off + 3] + offsetZ;
+        const minCx = Math.floor(Math.min(ax, bx) / cellSizeM);
+        const maxCx = Math.floor(Math.max(ax, bx) / cellSizeM);
+        const minCz = Math.floor(Math.min(az, bz) / cellSizeM);
+        const maxCz = Math.floor(Math.max(az, bz) / cellSizeM);
+        for (let cx = minCx; cx <= maxCx; cx += 1) {
+            for (let cz = minCz; cz <= maxCz; cz += 1) {
+                const key = `${cx}:${cz}`;
+                let list = wallBuckets.get(key);
+                if (!list) wallBuckets.set(key, list = []);
+                list.push(i);
+            }
+        }
+    }
+
+    const roofBuckets = new Map();
+    const bPos = decoded.buildings?.positions || null;
+    const bIdx = decoded.buildings?.indices || null;
+    if (bPos && bIdx) {
+        for (let i = 0; i < bIdx.length; i += 3) {
+            const ia = bIdx[i] * 3;
+            const ib = bIdx[i + 1] * 3;
+            const ic = bIdx[i + 2] * 3;
+            const abx = bPos[ib] - bPos[ia];
+            const aby = bPos[ib + 1] - bPos[ia + 1];
+            const abz = bPos[ib + 2] - bPos[ia + 2];
+            const acx = bPos[ic] - bPos[ia];
+            const acy = bPos[ic + 1] - bPos[ia + 1];
+            const acz = bPos[ic + 2] - bPos[ia + 2];
+            const nx = aby * acz - abz * acy;
+            const ny = abz * acx - abx * acz;
+            const nz = abx * acy - aby * acx;
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 1e-6) || ny / len < 0.35) continue;
+            const minX = Math.min(bPos[ia], bPos[ib], bPos[ic]) + offsetX;
+            const maxX = Math.max(bPos[ia], bPos[ib], bPos[ic]) + offsetX;
+            const minZ = Math.min(bPos[ia + 2], bPos[ib + 2], bPos[ic + 2]) + offsetZ;
+            const maxZ = Math.max(bPos[ia + 2], bPos[ib + 2], bPos[ic + 2]) + offsetZ;
+            const minCx = Math.floor(minX / cellSizeM);
+            const maxCx = Math.floor(maxX / cellSizeM);
+            const minCz = Math.floor(minZ / cellSizeM);
+            const maxCz = Math.floor(maxZ / cellSizeM);
+            for (let cx = minCx; cx <= maxCx; cx += 1) {
+                for (let cz = minCz; cz <= maxCz; cz += 1) {
+                    const key = `${cx}:${cz}`;
+                    let list = roofBuckets.get(key);
+                    if (!list) roofBuckets.set(key, list = []);
+                    list.push(i);
+                }
+            }
+        }
+    }
+
+    function roofYAt(x, z, maxY = Infinity) {
+        if (!bPos || !bIdx || roofBuckets.size === 0) return null;
+        const cx = Math.floor(x / cellSizeM);
+        const cz = Math.floor(z / cellSizeM);
+        const list = roofBuckets.get(`${cx}:${cz}`);
+        if (!list) return null;
+        const lx = x - offsetX;
+        const lz = z - offsetZ;
+        let best = -Infinity;
+        for (let k = 0; k < list.length; k += 1) {
+            const tri = list[k];
+            const ia = bIdx[tri] * 3;
+            const ib = bIdx[tri + 1] * 3;
+            const ic = bIdx[tri + 2] * 3;
+            const ax = bPos[ia];
+            const az = bPos[ia + 2];
+            const v0x = bPos[ib] - ax;
+            const v0z = bPos[ib + 2] - az;
+            const v1x = bPos[ic] - ax;
+            const v1z = bPos[ic + 2] - az;
+            const denom = v0x * v1z - v1x * v0z;
+            if (Math.abs(denom) < 1e-7) continue;
+            const v2x = lx - ax;
+            const v2z = lz - az;
+            const u = (v2x * v1z - v1x * v2z) / denom;
+            const v = (v0x * v2z - v2x * v0z) / denom;
+            if (u < -1e-4 || v < -1e-4 || u + v > 1.0001) continue;
+            const y = bPos[ia + 1] + u * (bPos[ib + 1] - bPos[ia + 1]) + v * (bPos[ic + 1] - bPos[ia + 1]);
+            if (y <= maxY && y > best) best = y;
+        }
+        return best > -Infinity ? best : null;
+    }
+
+    function wallsNear(x, z, radiusM, verticalRange = null, tileTag = '') {
+        if (wallBuckets.size === 0) return [];
+        const minCx = Math.floor((x - radiusM) / cellSizeM);
+        const maxCx = Math.floor((x + radiusM) / cellSizeM);
+        const minCz = Math.floor((z - radiusM) / cellSizeM);
+        const maxCz = Math.floor((z + radiusM) / cellSizeM);
+        const seen = new Set();
+        const minY = verticalRange?.minY ?? -Infinity;
+        const maxY = verticalRange?.maxY ?? Infinity;
+        const segments = [];
+        for (let cx = minCx; cx <= maxCx; cx += 1) {
+            for (let cz = minCz; cz <= maxCz; cz += 1) {
+                const list = wallBuckets.get(`${cx}:${cz}`);
+                if (!list) continue;
+                for (let k = 0; k < list.length; k += 1) {
+                    const idx = list[k];
+                    if (seen.has(idx)) continue;
+                    seen.add(idx);
+                    const off = idx * 8;
+                    const baseY = walls[off + 4];
+                    const topY = walls[off + 5];
+                    if (topY <= minY || baseY >= maxY) continue;
+                    const ax = walls[off] + offsetX;
+                    const az = walls[off + 1] + offsetZ;
+                    const bx = walls[off + 2] + offsetX;
+                    const bz = walls[off + 3] + offsetZ;
+                    if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
+                    if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
+                    segments.push({
+                        ax,
+                        az,
+                        bx,
+                        bz,
+                        baseY,
+                        topY,
+                        normalX: walls[off + 6],
+                        normalZ: walls[off + 7],
+                    });
+                }
+            }
+        }
+        if (segments.length === 0) return [];
+        return [{
+            objectId: `baked:${tileTag}`,
+            source: 'baked-tiles',
+            segments,
+        }];
+    }
+
+    return { roofYAt, wallsNear, wallCount };
+}

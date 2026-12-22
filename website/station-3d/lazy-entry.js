@@ -36,6 +36,9 @@ window.__station3DAssetConfig = Object.freeze({
     bakedWorldShadowWorkerUrl: configuredAssetConfig.bakedWorldShadowWorkerUrl || new URL(
         productionBundle ? 'baked-world-shadow-worker.js' : 'core/baked-world-shadow-worker.js', entryBaseUrl,
     ).href,
+    bakedCityWorkerUrl: configuredAssetConfig.bakedCityWorkerUrl || new URL(
+        productionBundle ? 'baked-city-worker.js' : 'workers/baked-city-worker.js', entryBaseUrl,
+    ).href,
     dracoDecoderUrl: configuredAssetConfig.dracoDecoderUrl || (productionBundle
         ? new URL('draco/', entryBaseUrl).href
         : new URL('/__station3d_vendor__/three/examples/jsm/libs/draco/gltf/', location.href).href),
