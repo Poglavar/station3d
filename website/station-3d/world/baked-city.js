@@ -159,11 +159,47 @@ function mergeColoredGeometries(parts) {
 }
 
 function createSharedPropGeometries() {
-    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1, 6);
-    trunkGeo.translate(0, 0.5, 0);
-    const crownGeo = new THREE.IcosahedronGeometry(1, 1);
-    const coniferGeo = new THREE.ConeGeometry(1, 1, 7);
-    coniferGeo.translate(0, 0.5, 0);
+    // Tapered branching trunk (root flare + main stem + 3 angled upper limbs)
+    const stem = new THREE.CylinderGeometry(0.11, 0.24, 1.05, 7);
+    stem.translate(0, 0.525, 0);
+    const limbA = new THREE.CylinderGeometry(0.05, 0.09, 0.48, 5);
+    limbA.rotateZ(0.55); limbA.translate(-0.16, 0.98, 0.05);
+    const limbB = new THREE.CylinderGeometry(0.05, 0.09, 0.45, 5);
+    limbB.rotateZ(-0.52); limbB.rotateY(1.9); limbB.translate(0.14, 0.96, -0.09);
+    const limbC = new THREE.CylinderGeometry(0.045, 0.08, 0.42, 5);
+    limbC.rotateX(0.48); limbC.translate(0.03, 0.94, 0.14);
+    const trunkGeo = mergeSimpleGeometries([stem, limbA, limbB, limbC]);
+    stem.dispose(); limbA.dispose(); limbB.dispose(); limbC.dispose();
+
+    // Sculpted 5-cluster broadleaf crown with vertical sunlit/AO vertex shading
+    const makeLobe = (r, x, y, z, shade) => {
+        const g = new THREE.IcosahedronGeometry(r, 1);
+        g.scale(1.0, 0.88, 1.0);
+        g.translate(x, y, z);
+        const c = Math.round(shade * 255);
+        return [g, (c << 16) | (c << 8) | c];
+    };
+    const crownGeo = mergeColoredGeometries([
+        makeLobe(0.68, 0.0, 0.24, 0.0, 0.98),
+        makeLobe(0.58, 0.46, -0.06, 0.22, 0.88),
+        makeLobe(0.56, -0.44, -0.04, 0.26, 0.90),
+        makeLobe(0.55, 0.14, -0.10, -0.46, 0.82),
+        makeLobe(0.52, -0.26, -0.16, -0.34, 0.76),
+    ]);
+
+    // 4-tier layered spruce/conifer boughs with vertical AO shading
+    const makeTier = (r, h, y, shade) => {
+        const g = new THREE.ConeGeometry(r, h, 8);
+        g.translate(0, y, 0);
+        const c = Math.round(shade * 255);
+        return [g, (c << 16) | (c << 8) | c];
+    };
+    const coniferGeo = mergeColoredGeometries([
+        makeTier(1.00, 0.42, 0.21, 0.76),
+        makeTier(0.84, 0.38, 0.44, 0.86),
+        makeTier(0.65, 0.34, 0.67, 0.94),
+        makeTier(0.42, 0.30, 0.87, 1.00),
+    ]);
 
     // Sleek 6.4 m streetlamp post + 1.3 m arm pointing along +X (over the carriageway).
     const post = new THREE.CylinderGeometry(0.06, 0.11, 6.4, 6);
@@ -1443,17 +1479,26 @@ export const bakedCityLayer = {
 
         if (manifest.networkUrl && cfg.life !== false) {
             const netUrl = new URL(manifest.networkUrl, state.manifestBaseUrl).href;
-            fetch(netUrl, { signal: state.lifeAbort.signal })
-                .then(r => (r.ok ? r.json() : null))
-                .then((network) => {
+            const tramModelsUrl = manifest.tramModelsUrl
+                ? new URL(manifest.tramModelsUrl, state.manifestBaseUrl).href
+                : null;
+            Promise.all([
+                fetch(netUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)),
+                tramModelsUrl
+                    ? fetch(tramModelsUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+                    : Promise.resolve(null),
+            ])
+                .then(([network, tramModels]) => {
                     if (!network || active !== state) return;
                     state.cityLife = createBakedCityLife({
                         network,
+                        tramModels,
                         anchorLon: state.anchorLon,
                         anchorLat: state.anchorLat,
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
+                        signal: state.lifeAbort.signal,
                     });
                 })
                 .catch(() => {});

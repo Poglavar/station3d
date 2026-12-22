@@ -34,6 +34,7 @@ if (args.includes('--help') || args.includes('-h') || !args.includes('--run')) {
   --massing-release ID   Optional MST1 release ID for surveyed roofs (falls back to Overture/LOD1)
   --buildings SOURCE     overture | lod1 | massing (default: auto)
   --routes-url URL       Optional GTFS-style routes endpoint (e.g. API/transit/routes) for stop platforms/shelters
+  --tram-models FILE     Optional articulated tram models JSON (sections + palette) packed into trams.json.br
   --force-tiles          Rebuild existing S3T1 tiles while reusing cached 3D models
   --force                Rebuild both tiles and 3D models instead of resuming`);
     process.exit(args.includes('--help') || args.includes('-h') ? 0 : 1);
@@ -52,6 +53,7 @@ const terrainSource = arg('--terrain-source', 'best-available');
 let massingRelease = arg('--massing-release', null);
 const buildingsMode = arg('--buildings', 'auto');
 const routesUrl = arg('--routes-url', null);
+const tramModelsFile = arg('--tram-models', null);
 const force = args.includes('--force');
 const forceTiles = force || args.includes('--force-tiles');
 const forceNetwork = force || forceTiles || args.includes('--force-network');
@@ -604,6 +606,28 @@ if (forceNetwork || !existsSync(networkPath) || !existsSync(networkBrPath)) {
     networkBrBytes = readFileSync(networkBrPath).byteLength;
 }
 
+// Pack optional articulated tram fleet models JSON (trams.json + .br)
+let tramModelsUrl = null;
+let tramModelsBrBytes = 0;
+const tramOutPath = join(outDir, 'trams.json');
+const tramOutBrPath = `${tramOutPath}.br`;
+if (tramModelsFile && existsSync(resolve(tramModelsFile))) {
+    const rawTramBuf = readFileSync(resolve(tramModelsFile));
+    const brTramBuf = brotliCompressSync(rawTramBuf, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+    });
+    writeFileSync(`${tramOutPath}.tmp`, rawTramBuf);
+    renameSync(`${tramOutPath}.tmp`, tramOutPath);
+    writeFileSync(`${tramOutBrPath}.tmp`, brTramBuf);
+    renameSync(`${tramOutBrPath}.tmp`, tramOutBrPath);
+    tramModelsUrl = 'trams.json';
+    tramModelsBrBytes = brTramBuf.byteLength;
+    console.error(`[bake] packed articulated tram models: ${(rawTramBuf.byteLength / 1024).toFixed(0)} KB raw (${(brTramBuf.byteLength / 1024).toFixed(0)} KB br)`);
+} else if (existsSync(tramOutPath) && existsSync(tramOutBrPath)) {
+    tramModelsUrl = 'trams.json';
+    tramModelsBrBytes = readFileSync(tramOutBrPath).byteLength;
+}
+
 manifestTiles.sort((a, b) => a.key.localeCompare(b.key));
 const manifest = {
     contract: 'station3d-baked-city-manifest-v1',
@@ -614,16 +638,18 @@ const manifest = {
     tileUrlTemplate: 'tiles/{z}/{x}/{y}.s3t1',
     modelUrlTemplate: manifestModels.length > 0 ? 'models/{id}/{level}.lmd1' : null,
     networkUrl,
+    tramModelsUrl,
     tileCount: manifestTiles.length,
     modelCount: manifestModels.length,
     totals: {
         rawBytes: totalRawBytes + modelRawBytes,
-        brBytes: totalBrBytes + modelBrBytes + networkBrBytes,
+        brBytes: totalBrBytes + modelBrBytes + networkBrBytes + tramModelsBrBytes,
         tileRawBytes: totalRawBytes,
         tileBrBytes: totalBrBytes,
         modelRawBytes,
         modelBrBytes,
         networkBrBytes,
+        tramModelsBrBytes,
         triangles: totalTris,
     },
     tiles: manifestTiles.map(t => t.key),

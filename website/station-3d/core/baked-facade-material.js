@@ -126,9 +126,12 @@ vec3 bakedCityFacade() {
 
     float urban = step(7.5, buildingHeight);
     float plinth = urban * (1.0 - smoothstep(3.0, 3.35, height));
-    vec3 color = wall * mix(0.76, 1.0, smoothstep(0.0, 3.2, height));
-    color = mix(color, color * vec3(0.86, 0.85, 0.83), plinth * 0.55);
-    color *= mix(0.84, 1.0, smoothstep(0.1, 0.55, abs(vBakedWall.w - height)));
+    vec3 color = wall * mix(0.72, 1.0, smoothstep(0.0, 3.4, height));
+    color = mix(color, color * vec3(0.84, 0.83, 0.80), plinth * 0.58);
+    // Roofline cornice shadow & highlight band
+    float belowEave = abs(vBakedWall.w - height);
+    color *= mix(0.80, 1.0, smoothstep(0.08, 0.65, belowEave));
+    color = mix(color, color * 1.12 + vec3(0.03), bakedBand(belowEave, 0.04, 0.24, max(fwidth(height), 0.02)) * urban * 0.55);
 
     float along = vBakedWall.y;
     float wallLength = vBakedWall.z;
@@ -145,22 +148,50 @@ vec3 bakedCityFacade() {
         float fromCentre = (fract(bay) - 0.5) * bayWidth;
         float pixelAlong = fwidth(along);
         float pixelUp = fwidth(height);
-        float halfWidth = min(0.62, bayWidth * 0.3);
-        float shopfront = step(0.45, fract(seed * 13.7)) * urban * (1.0 - step(0.5, row));
-        float winLow = mix(0.92, 0.28, shopfront);
-        float winHigh = mix(2.32, 2.65, shopfront);
+        float sharp = 1.0 - smoothstep(0.22, 0.85, max(pixelAlong, pixelUp));
+
+        // Subtle horizontal stringcourse belt between ground floor and upper floors
+        float beltMask = bakedBand(abs(height - storey), 0.0, 0.11, max(pixelUp, 0.02)) * urban * sharp;
+        color = mix(color, color * 1.10 + vec3(0.02), beltMask * 0.65);
+
+        float shopfront = step(0.42, fract(seed * 13.7)) * urban * (1.0 - step(0.5, row));
+        float halfWidth = mix(min(0.62, bayWidth * 0.30), min(1.05, bayWidth * 0.42), shopfront);
+        float winLow = mix(0.92, 0.24, shopfront);
+        float winHigh = mix(2.36, 2.66, shopfront);
         float glassMask = bakedBand(fromCentre, -halfWidth, halfWidth, pixelAlong)
             * bakedBand(aboveFloor, winLow, winHigh, pixelUp) * fits;
         float frameMask = bakedBand(fromCentre, -halfWidth - 0.09, halfWidth + 0.09, pixelAlong)
             * bakedBand(aboveFloor, winLow - 0.09, winHigh + 0.09, pixelUp) * fits;
-        float sharp = 1.0 - smoothstep(0.22, 0.85, max(pixelAlong, pixelUp));
+        // Classical stone sill below & lintel cap above residential windows
+        float sillMask = bakedBand(fromCentre, -halfWidth - 0.14, halfWidth + 0.14, pixelAlong)
+            * bakedBand(aboveFloor, winLow - 0.16, winLow - 0.05, pixelUp) * fits * (1.0 - shopfront);
+        float lintelMask = bakedBand(fromCentre, -halfWidth - 0.12, halfWidth + 0.12, pixelAlong)
+            * bakedBand(aboveFloor, winHigh + 0.06, winHigh + 0.20, pixelUp) * fits * (1.0 - shopfront) * urban;
+        // Crisp central mullion & upper transom bar inside glass
+        float detailFade = 1.0 - smoothstep(0.06, 0.24, max(pixelAlong, pixelUp));
+        float mullionV = bakedBand(fromCentre, -0.028, 0.028, max(pixelAlong, 0.01));
+        float mullionH = bakedBand(aboveFloor, mix(1.90, 2.15, shopfront), mix(1.96, 2.21, shopfront), max(pixelUp, 0.01));
+        float mullionMask = clamp(mullionV + mullionH, 0.0, 1.0) * glassMask * detailFade;
+        // Deep window reveal shadow at top & side of recessed pane
+        float revealShadow = smoothstep(winHigh - 0.28, winHigh, aboveFloor) * 0.38
+            + smoothstep(halfWidth - 0.12, halfWidth, abs(fromCentre)) * 0.22;
+
         float chance = bakedHash(vec2(floor(bay) + seed * 91.0, row + seed * 17.0));
         float sunGlint = max(dot(n, normalize(uBakedSunDir)), 0.0) * (1.0 - uBakedNight);
-        vec3 glass = mix(uBakedGlass, uBakedGlassBright, clamp(step(0.72, chance) * 0.5 + 0.15 * chance + sunGlint * 0.25, 0.0, 1.0));
+        vec3 glass = mix(uBakedGlass, uBakedGlassBright, clamp(step(0.72, chance) * 0.5 + 0.18 * chance + sunGlint * 0.32, 0.0, 1.0));
+        // Subtle sky gradient reflection inside glass panes
+        glass *= mix(0.86, 1.12, clamp((aboveFloor - winLow) / max(0.2, winHigh - winLow), 0.0, 1.0));
+        glass *= (1.0 - revealShadow * detailFade);
+
         float litChance = bakedHash(vec2(floor(bay) + seed * 37.0, row + seed * 53.0));
-        gBakedWindowGlow = glassMask * sharp * bakedOccupied(litChance) * (0.65 + 0.35 * litChance) * uBakedNight;
-        color = mix(color, uBakedFrame, frameMask * sharp * 0.9);
+        float lit = shopfront > 0.5 ? step(0.35, litChance) : bakedOccupied(litChance);
+        gBakedWindowGlow = glassMask * (1.0 - mullionMask * 0.85) * sharp * lit * (0.65 + 0.35 * litChance) * uBakedNight;
+
+        vec3 trimTone = mix(uBakedFrame, uBakedFrame * 0.38, shopfront * 0.7);
+        color = mix(color, uBakedFrame * 1.06, (sillMask + lintelMask * 0.85) * sharp);
+        color = mix(color, trimTone, frameMask * sharp * 0.92);
         color = mix(color, glass, glassMask * sharp);
+        color = mix(color, trimTone, mullionMask * 0.9);
         color = mix(color, color * 0.93, (1.0 - sharp) * fits);
     }
     return color;
@@ -311,9 +342,9 @@ export function createBakedCityMaterials() {
     surfaces.railSteel.name = 'BakedSurface:railSteel';
     surfaces.catenaryWire.name = 'BakedSurface:catenaryWire';
 
-    const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x6b4f3a });
+    const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x624835 });
     treeTrunk.name = 'BakedCityTreeTrunk';
-    const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
     treeCrown.name = 'BakedCityTreeCrown';
 
     const lampPole = new THREE.MeshLambertMaterial({ color: 0x3a3f46 });
