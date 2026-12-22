@@ -5,11 +5,11 @@
 import * as THREE from 'three';
 import { geoToLocal } from '../core/math.js';
 import { sampleLocalPolyline } from '../core/baked-traffic-network.js';
+import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
 
-const MAX_TRAMS = 32;
-const TRAM_SECTIONS = 3;
-const TRAM_SECTION_SPACING_M = 10.0;
+const MAX_TRAMS = 28;
 const TRAM_ACTIVE_RADIUS_M = 460;
+const TRAM_MIN_HEADWAY_M = 34;
 
 const MAX_CARS = 110;
 const CAR_ACTIVE_RADIUS_M = 340;
@@ -85,40 +85,104 @@ function mergeColoredParts(parts) {
     return merged;
 }
 
-function createVehicleAndPedGeometries() {
-    // Low-floor articulated city tram module (9.6 m long x 2.3 m wide x 3.25 m tall, facing +X).
-    const pantoArmA = new THREE.BoxGeometry(1.6, 0.06, 0.06);
-    pantoArmA.rotateZ(0.62);
-    pantoArmA.translate(0.4, 4.15, 0);
-    const pantoArmB = new THREE.BoxGeometry(1.6, 0.06, 0.06);
-    pantoArmB.rotateZ(-0.62);
-    pantoArmB.translate(-0.4, 4.88, 0);
-    const tramBodyGeo = mergeColoredParts([
-        // Lower chassis & blue body
-        createColoredBox(9.5, 1.05, 2.26, 0, 0.88, 0, 0x1a5ab8),
-        // Dark underframe & bogies
-        createColoredBox(9.1, 0.36, 2.02, 0, 0.24, 0, 0x262b30),
-        // Panoramic window band
-        createColoredBox(9.45, 1.18, 2.22, 0, 1.98, 0, 0x1e2c3a),
-        // Upper livery stripe & white roof cowling
-        createColoredBox(9.5, 0.42, 2.24, 0, 2.76, 0, 0x1a5ab8),
-        createColoredBox(9.2, 0.24, 2.08, 0, 3.08, 0, 0xeef2f6),
-        // Articulation bellows collar at ends
-        createColoredBox(0.32, 2.55, 2.06, -4.85, 1.65, 0, 0x353b42),
-        // Roof pantograph rising to 5.45 m contact wire
-        [pantoArmA, 0x454d56],
-        [pantoArmB, 0x454d56],
-        createColoredBox(0.14, 0.06, 1.45, 0.2, 5.40, 0, 0x353b42),
-    ]);
+function mergeLinearColoredParts(parts) {
+    let totalVerts = 0;
+    let totalIdx = 0;
+    for (const [g] of parts) {
+        totalVerts += g.attributes.position.count;
+        totalIdx += g.index ? g.index.count : g.attributes.position.count;
+    }
+    const pos = new Float32Array(totalVerts * 3);
+    const norm = new Float32Array(totalVerts * 3);
+    const col = new Float32Array(totalVerts * 3);
+    const idx = totalVerts > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+    let vOff = 0;
+    let iOff = 0;
+    for (const [g, rgb] of parts) {
+        const count = g.attributes.position.count;
+        pos.set(g.attributes.position.array, vOff * 3);
+        norm.set(g.attributes.normal.array, vOff * 3);
+        for (let i = 0; i < count; i += 1) {
+            const c = (vOff + i) * 3;
+            col[c] = rgb[0];
+            col[c + 1] = rgb[1];
+            col[c + 2] = rgb[2];
+        }
+        if (g.index) {
+            const gi = g.index.array;
+            for (let i = 0; i < gi.length; i += 1) idx[iOff + i] = gi[i] + vOff;
+            iOff += gi.length;
+        } else {
+            for (let i = 0; i < count; i += 1) idx[iOff + i] = i + vOff;
+            iOff += count;
+        }
+        vOff += count;
+        g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    merged.setIndex(new THREE.BufferAttribute(idx, 1));
+    return merged;
+}
 
-    // Emissive headlights + taillights + amber destination display for trams
-    const tramLightsGeo = mergeColoredParts([
-        createColoredBox(0.12, 0.22, 0.34, 4.78, 0.82, -0.68, 0xfff2cc),
-        createColoredBox(0.12, 0.22, 0.34, 4.78, 0.82, 0.68, 0xfff2cc),
-        createColoredBox(0.10, 0.24, 1.35, 4.77, 2.74, 0, 0xffb833),
-        createColoredBox(0.12, 0.20, 0.28, -4.78, 0.82, -0.68, 0xe8332a),
-        createColoredBox(0.12, 0.20, 0.28, -4.78, 0.82, 0.68, 0xe8332a),
-    ]);
+function buildElaboratedTramGeometries() {
+    const src = TMK_2400_FLEET_GEOMETRY;
+    const opaqueParts = [];
+    const glassParts = [];
+    const lightParts = [];
+
+    for (const grp of src.groups) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(grp.positions, 3));
+        g.setIndex(grp.indices);
+        g.computeVertexNormals();
+        const rgb = src.materials[grp.material]?.color || [0.5, 0.5, 0.5];
+        if (grp.material === 'Glass') {
+            glassParts.push([g, [0.15, 0.24, 0.31]]);
+        } else if (grp.material === 'Lamp') {
+            lightParts.push([g, [1.0, 0.96, 0.84]]);
+        } else if (grp.material === 'TailLamp') {
+            lightParts.push([g, [0.95, 0.12, 0.10]]);
+        } else {
+            opaqueParts.push([g, rgb]);
+        }
+    }
+
+    // Seal the 4 sliding-door openings on the right boarding side (+X in source frame)
+    // with closed double-door panels + inset glass windows.
+    const doorBottom = Number(src.doorBottom) || 0.45;
+    const doorTop = Number(src.doorTop) || 3.16;
+    const doorH = doorTop - doorBottom;
+    const doorMidY = doorBottom + doorH * 0.5;
+    const doorX = (Number(src.width) || 2.4) * 0.5 - 0.03;
+    const frameRgb = [0.05, 0.06, 0.07];
+    const glassRgb = [0.15, 0.24, 0.31];
+    for (const dz of src.doorCenters || []) {
+        const leaf = new THREE.BoxGeometry(0.06, doorH, 1.36);
+        leaf.translate(doorX, doorMidY, dz);
+        opaqueParts.push([leaf, frameRgb]);
+        const win = new THREE.BoxGeometry(0.08, doorH * 0.56, 1.14);
+        win.translate(doorX + 0.01, doorBottom + doorH * 0.64, dz);
+        glassParts.push([win, glassRgb]);
+    }
+
+    const tramBodyGeo = mergeLinearColoredParts(opaqueParts);
+    const tramGlassGeo = mergeLinearColoredParts(glassParts);
+    const tramLightsGeo = mergeLinearColoredParts(lightParts);
+
+    // Source geometry faces -Z (headlights at z=-10.43, right doors at x=+1.20).
+    // Rotate -90 deg around Y so front faces +X and right boarding doors face +Z.
+    tramBodyGeo.rotateY(-Math.PI / 2);
+    tramGlassGeo.rotateY(-Math.PI / 2);
+    tramLightsGeo.rotateY(-Math.PI / 2);
+
+    return { tramBodyGeo, tramGlassGeo, tramLightsGeo };
+}
+
+function createVehicleAndPedGeometries() {
+    const { tramBodyGeo, tramGlassGeo, tramLightsGeo } = buildElaboratedTramGeometries();
 
     // City car body facing +X (uses neutral white body so instanceColor tints the paint cleanly).
     const carBodyGeo = mergeColoredParts([
@@ -164,6 +228,7 @@ function createVehicleAndPedGeometries() {
 
     return {
         tramBodyGeo,
+        tramGlassGeo,
         tramLightsGeo,
         carBodyGeo,
         carLightsGeo,
@@ -172,6 +237,7 @@ function createVehicleAndPedGeometries() {
         pedLimbBGeo,
         dispose() {
             tramBodyGeo.dispose();
+            tramGlassGeo.dispose();
             tramLightsGeo.dispose();
             carBodyGeo.dispose();
             carLightsGeo.dispose();
@@ -246,6 +312,22 @@ export function createBakedCityLife({
     const opaqueMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     opaqueMat.name = 'BakedLifeOpaque';
 
+    const tramBodyMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.44,
+        metalness: 0.14,
+        side: THREE.DoubleSide,
+    });
+    tramBodyMat.name = 'BakedTramBody';
+
+    const tramGlassMat = new THREE.MeshStandardMaterial({
+        color: 0x22384a,
+        roughness: 0.18,
+        metalness: 0.38,
+        side: THREE.DoubleSide,
+    });
+    tramGlassMat.name = 'BakedTramGlass';
+
     // Emissive vehicle headlights / taillights / tram interior glow synced to uBakedNight.
     const lightsMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     lightsMat.name = 'BakedLifeLights';
@@ -261,12 +343,15 @@ export function createBakedCityLife({
     group.name = 'BakedCityLife';
     root.add(group);
 
-    // 7 InstancedMeshes TOTAL for the entire moving city
+    // 8 InstancedMeshes TOTAL for the entire moving city (3 for elaborated TMK 2400 trams)
     const tramMesh = tramPaths.length
-        ? new THREE.InstancedMesh(geos.tramBodyGeo, opaqueMat, MAX_TRAMS * TRAM_SECTIONS)
+        ? new THREE.InstancedMesh(geos.tramBodyGeo, tramBodyMat, MAX_TRAMS)
+        : null;
+    const tramGlassMesh = tramPaths.length
+        ? new THREE.InstancedMesh(geos.tramGlassGeo, tramGlassMat, MAX_TRAMS)
         : null;
     const tramLightsMesh = tramPaths.length
-        ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS * TRAM_SECTIONS)
+        ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS)
         : null;
     const carMesh = roadPaths.length
         ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS)
@@ -284,7 +369,7 @@ export function createBakedCityLife({
         ? new THREE.InstancedMesh(geos.pedLimbBGeo, opaqueMat, MAX_PEDS)
         : null;
 
-    const allMeshes = [tramMesh, tramLightsMesh, carMesh, carLightsMesh, pedBodyMesh, pedLimbAMesh, pedLimbBMesh].filter(Boolean);
+    const allMeshes = [tramMesh, tramGlassMesh, tramLightsMesh, carMesh, carLightsMesh, pedBodyMesh, pedLimbAMesh, pedLimbBMesh].filter(Boolean);
     for (const m of allMeshes) {
         m.frustumCulled = false;
         m.castShadow = false;
@@ -293,6 +378,7 @@ export function createBakedCityLife({
         group.add(m);
     }
     if (tramMesh) tramMesh.name = 'BakedTrams';
+    if (tramGlassMesh) tramGlassMesh.name = 'BakedTramGlass';
     if (tramLightsMesh) tramLightsMesh.name = 'BakedTramLights';
     if (carMesh) carMesh.name = 'BakedCars';
     if (carLightsMesh) carLightsMesh.name = 'BakedCarLights';
@@ -409,9 +495,9 @@ export function createBakedCityLife({
             }
         }
 
-        // 1. Articulated Trams
+        // 1. Elaborated TMK 2400 Trams (with headway spacing)
         if (tramMesh && tramPaths.length) {
-            let drawnSections = 0;
+            let drawnTrams = 0;
             const rSq = TRAM_ACTIVE_RADIUS_M * TRAM_ACTIVE_RADIUS_M;
             for (let i = 0; i < trams.length; i += 1) {
                 const t = trams[i];
@@ -423,9 +509,15 @@ export function createBakedCityLife({
                     path = tramPaths[t.pathIdx];
                     t.dist = pick.dist;
                 }
+                let blocked = false;
+                for (let j = 0; j < trams.length; j += 1) {
+                    if (i === j || trams[j].pathIdx !== t.pathIdx) continue;
+                    const gap = (trams[j].dist - t.dist) * t.dir;
+                    if (gap > 0 && gap < TRAM_MIN_HEADWAY_M) { blocked = true; break; }
+                }
                 if (t.dwellLeft > 0) {
                     t.dwellLeft -= dt;
-                } else {
+                } else if (!blocked) {
                     t.dist += t.dir * t.speed * dt;
                     if (t.dist > path.total) { t.dist = path.total; t.dir = -1; t.dwellLeft = 1.5; }
                     else if (t.dist < 0) { t.dist = 0; t.dir = 1; t.dwellLeft = 1.5; }
@@ -442,29 +534,26 @@ export function createBakedCityLife({
                     if (pick) { t.pathIdx = pick.pathIdx; t.dist = pick.dist; }
                     continue;
                 }
-
-                for (let s = 0; s < TRAM_SECTIONS; s += 1) {
-                    const secDist = t.dist - t.dir * (s * TRAM_SECTION_SPACING_M);
-                    if (secDist < 0 || secDist > path.total) continue;
-                    if (!sampleLocalPolyline(path, secDist, sample)) continue;
-                    const gy = sampleGroundY(sample.x, sample.z);
-                    if (!Number.isFinite(gy)) continue;
-                    const fx = sample.tx * t.dir;
-                    const fz = sample.tz * t.dir;
-                    const yaw = Math.atan2(-fz, fx);
-                    pos.set(sample.x, gy + 0.22, sample.z);
-                    quat.setFromAxisAngle(upAxis, yaw);
-                    scaleVec.set(1, 1, 1);
-                    mat4.compose(pos, quat, scaleVec);
-                    tramMesh.setMatrixAt(drawnSections, mat4);
-                    tramLightsMesh.setMatrixAt(drawnSections, mat4);
-                    drawnSections += 1;
-                }
+                const gy = sampleGroundY(sample.x, sample.z);
+                if (!Number.isFinite(gy)) continue;
+                const fx = sample.tx * t.dir;
+                const fz = sample.tz * t.dir;
+                const yaw = Math.atan2(-fz, fx);
+                pos.set(sample.x, gy + 0.19, sample.z);
+                quat.setFromAxisAngle(upAxis, yaw);
+                scaleVec.set(1, 1, 1);
+                mat4.compose(pos, quat, scaleVec);
+                tramMesh.setMatrixAt(drawnTrams, mat4);
+                tramGlassMesh.setMatrixAt(drawnTrams, mat4);
+                tramLightsMesh.setMatrixAt(drawnTrams, mat4);
+                drawnTrams += 1;
             }
-            tramMesh.count = drawnSections;
-            tramLightsMesh.count = drawnSections;
-            if (drawnSections > 0) {
+            tramMesh.count = drawnTrams;
+            tramGlassMesh.count = drawnTrams;
+            tramLightsMesh.count = drawnTrams;
+            if (drawnTrams > 0) {
                 tramMesh.instanceMatrix.needsUpdate = true;
+                tramGlassMesh.instanceMatrix.needsUpdate = true;
                 tramLightsMesh.instanceMatrix.needsUpdate = true;
             }
         }
@@ -605,7 +694,7 @@ export function createBakedCityLife({
         update,
         stats() {
             return {
-                tramSections: tramMesh?.count || 0,
+                trams: tramMesh?.count || 0,
                 cars: carMesh?.count || 0,
                 pedestrians: pedBodyMesh?.count || 0,
             };
@@ -614,6 +703,8 @@ export function createBakedCityLife({
             group.parent?.remove(group);
             geos.dispose();
             opaqueMat.dispose();
+            tramBodyMat.dispose();
+            tramGlassMat.dispose();
             lightsMat.dispose();
         },
     };
