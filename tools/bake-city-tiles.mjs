@@ -35,7 +35,9 @@ if (args.includes('--help') || args.includes('-h') || !args.includes('--run')) {
   --buildings SOURCE     overture | lod1 | massing (default: auto)
   --routes-url URL       Optional GTFS-style routes endpoint (e.g. API/transit/routes) for stop platforms/shelters
   --tram-models FILE     Optional articulated tram models JSON (sections + palette) packed into trams.json.br
+  --switch-rules FILE    Optional tram switch-rules JSON ({ switches: { "lat,lon": { "in": ["out"] } } })
   --force-tiles          Rebuild existing S3T1 tiles while reusing cached 3D models
+  --force-network        Rebuild traffic network.json while reusing cached tiles and models
   --force                Rebuild both tiles and 3D models instead of resuming`);
     process.exit(args.includes('--help') || args.includes('-h') ? 0 : 1);
 }
@@ -54,6 +56,7 @@ let massingRelease = arg('--massing-release', null);
 const buildingsMode = arg('--buildings', 'auto');
 const routesUrl = arg('--routes-url', null);
 const tramModelsFile = arg('--tram-models', null);
+const switchRulesFile = arg('--switch-rules', null);
 const force = args.includes('--force');
 const forceTiles = force || args.includes('--force-tiles');
 const forceNetwork = force || forceTiles || args.includes('--force-network');
@@ -572,7 +575,14 @@ const networkPath = join(outDir, 'network.json');
 const networkBrPath = `${networkPath}.br`;
 let networkUrl = null;
 let networkBrBytes = 0;
+let tramGaugeM = 1.0;
 if (forceNetwork || !existsSync(networkPath) || !existsSync(networkBrPath)) {
+    let switchRules = null;
+    if (switchRulesFile && existsSync(resolve(switchRulesFile))) {
+        switchRules = JSON.parse(readFileSync(resolve(switchRulesFile), 'utf8'));
+        const swCount = Object.keys(switchRules?.switches || {}).length;
+        console.error(`[bake] loaded tram switch rules (${swCount} junctions)`);
+    }
     if (collectedRoadFeatures.length === 0) {
         // Tiles were all cached — fetch road network per tile quickly so full bbox isn't truncated.
         let rCursor = 0;
@@ -588,7 +598,11 @@ if (forceNetwork || !existsSync(networkPath) || !existsSync(networkBrPath)) {
         await Promise.all(Array.from({ length: concurrency }, () => roadWorker()));
     }
     if (collectedRoadFeatures.length > 0) {
-        const network = buildBakedTrafficNetwork(collectedRoadFeatures);
+        const network = buildBakedTrafficNetwork(collectedRoadFeatures, {
+            switchRules,
+            transitStops: allStops,
+        });
+        tramGaugeM = Number(network.tramGaugeM) || 1.0;
         const rawBuf = Buffer.from(JSON.stringify(network));
         const brBuf = brotliCompressSync(rawBuf, {
             params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
@@ -599,11 +613,17 @@ if (forceNetwork || !existsSync(networkPath) || !existsSync(networkBrPath)) {
         renameSync(`${networkBrPath}.tmp`, networkBrPath);
         networkUrl = 'network.json';
         networkBrBytes = brBuf.byteLength;
-        console.error(`[bake] built traffic network: ${network.trams.length} tram lines, ${network.roads.length} road lanes, ${network.walks.length} walkways · ${(rawBuf.byteLength / 1024).toFixed(0)} KB raw (${(brBuf.byteLength / 1024).toFixed(0)} KB br)`);
+        const tgEdges = network.tramGraph?.edges?.length || 0;
+        const rgEdges = network.roadGraph?.edges?.length || 0;
+        console.error(`[bake] built traffic network: ${tgEdges} directed tram edges (gauge ${tramGaugeM}m), ${rgEdges} directed road edges, ${network.walks.length} walkways · ${(rawBuf.byteLength / 1024).toFixed(0)} KB raw (${(brBuf.byteLength / 1024).toFixed(0)} KB br)`);
     }
 } else {
     networkUrl = 'network.json';
     networkBrBytes = readFileSync(networkBrPath).byteLength;
+    try {
+        const existingNet = JSON.parse(readFileSync(networkPath, 'utf8'));
+        if (Number(existingNet?.tramGaugeM) > 0) tramGaugeM = Number(existingNet.tramGaugeM);
+    } catch {}
 }
 
 // Pack optional articulated tram fleet models JSON (trams.json + .br)
@@ -639,6 +659,7 @@ const manifest = {
     modelUrlTemplate: manifestModels.length > 0 ? 'models/{id}/{level}.lmd1' : null,
     networkUrl,
     tramModelsUrl,
+    tramGaugeM,
     tileCount: manifestTiles.length,
     modelCount: manifestModels.length,
     totals: {

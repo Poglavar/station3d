@@ -54,9 +54,371 @@ function simplifyGeoPolyline(coords, minStepM = 3.5) {
 
 function roundCoords(coords) {
     return coords.map(pt => [
-        Math.round(pt[0] * 1e5) / 1e5,
-        Math.round(pt[1] * 1e5) / 1e5,
+        Math.round(pt[0] * 1e6) / 1e6,
+        Math.round(pt[1] * 1e6) / 1e6,
     ]);
+}
+
+function nodeKey7(lon, lat) {
+    return `${lat.toFixed(7)},${lon.toFixed(7)}`;
+}
+
+// Rounds sharp interior polyline corners with smooth quadratic Bezier fillets
+// so road vehicles and buses carve sweeping arcs instead of jerking on corners.
+function smoothGeoCorners(coords, filletM = 5.5, minCos = 0.96) {
+    if (!Array.isArray(coords) || coords.length < 3) return coords;
+    const out = [coords[0]];
+    for (let i = 1; i < coords.length - 1; i += 1) {
+        const prev = out[out.length - 1];
+        const curr = coords[i];
+        const next = coords[i + 1];
+        const lenA = geoDistM(prev, curr);
+        const lenB = geoDistM(curr, next);
+        const dirA = geoDirXZ(prev, curr);
+        const dirB = geoDirXZ(curr, next);
+        if (!dirA || !dirB || lenA < 2.0 || lenB < 2.0) {
+            out.push(curr);
+            continue;
+        }
+        const cos = dirA[0] * dirB[0] + dirA[1] * dirB[1];
+        if (cos >= minCos || cos < -0.5) {
+            out.push(curr);
+            continue;
+        }
+        const pull = Math.min(filletM, lenA * 0.42, lenB * 0.42);
+        const tA = pull / lenA;
+        const tB = pull / lenB;
+        const p0 = [curr[0] + (prev[0] - curr[0]) * tA, curr[1] + (prev[1] - curr[1]) * tA];
+        const p2 = [curr[0] + (next[0] - curr[0]) * tB, curr[1] + (next[1] - curr[1]) * tB];
+        const steps = cos < 0.5 ? 5 : 3;
+        for (let s = 0; s <= steps; s += 1) {
+            const u = s / steps;
+            const mu = 1 - u;
+            out.push([
+                mu * mu * p0[0] + 2 * mu * u * curr[0] + u * u * p2[0],
+                mu * mu * p0[1] + 2 * mu * u * curr[1] + u * u * p2[1],
+            ]);
+        }
+    }
+    out.push(coords[coords.length - 1]);
+    return out;
+}
+
+// Builds a directed tram graph honoring OSM oneway tags and switch-rule junctions.
+// Degree-2 non-switch nodes are compressed into smooth directed edges while
+// exact (switchKey, incomingNeighborKey -> allowedOutgoingNeighborKeys) rules are
+// evaluated at every junction before any coordinate rounding.
+function buildDirectedTramGraph(rawTramSegs, switchRules, transitStops) {
+    const switches = switchRules?.switches || {};
+    const nodeByKey = new Map();
+    const nodes = [];
+    const getNode = (lon, lat) => {
+        const key = nodeKey7(lon, lat);
+        let idx = nodeByKey.get(key);
+        if (idx == null) {
+            idx = nodes.length;
+            nodes.push({ id: idx, key, lon, lat, out: [], in: [] });
+            nodeByKey.set(key, idx);
+        }
+        return idx;
+    };
+
+    const dirSegSet = new Set();
+    const dirSegs = [];
+    const addDirSeg = (u, v) => {
+        if (u === v) return;
+        const dk = `${u}>${v}`;
+        if (dirSegSet.has(dk)) return;
+        dirSegSet.add(dk);
+        const id = dirSegs.length;
+        const a = nodes[u];
+        const b = nodes[v];
+        const len = geoDistM([a.lon, a.lat], [b.lon, b.lat]);
+        if (len < 0.05) return;
+        dirSegs.push({ id, u, v, len, used: false });
+        a.out.push(id);
+        b.in.push(id);
+    };
+
+    for (const seg of rawTramSegs) {
+        const pts = seg.coords;
+        if (!Array.isArray(pts) || pts.length < 2) continue;
+        const oneway = seg.oneway; // 1 = forward only, -1 = reverse only, 0 = both
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const u = getNode(pts[i][0], pts[i][1]);
+            const v = getNode(pts[i + 1][0], pts[i + 1][1]);
+            if (oneway >= 0) addDirSeg(u, v);
+            if (oneway <= 0) addDirSeg(v, u);
+        }
+    }
+
+    const isJunction = (nodeIdx) => {
+        const n = nodes[nodeIdx];
+        if (switches[n.key]) return true;
+        // Pass-through node has exactly 1 incoming & 1 outgoing directed edge
+        // (or 2 symmetric pairs on a bidirectional track).
+        if (n.in.length === 1 && n.out.length === 1) {
+            const inFrom = dirSegs[n.in[0]].u;
+            const outTo = dirSegs[n.out[0]].v;
+            return inFrom === outTo;
+        }
+        if (n.in.length === 2 && n.out.length === 2) {
+            const neighbors = new Set([
+                ...n.in.map(id => dirSegs[id].u),
+                ...n.out.map(id => dirSegs[id].v),
+            ]);
+            return neighbors.size !== 2;
+        }
+        return true;
+    };
+
+    const nextUniqueSeg = (seg) => {
+        const n = nodes[seg.v];
+        if (isJunction(seg.v)) return -1;
+        for (const outId of n.out) {
+            if (dirSegs[outId].v !== seg.u) return outId;
+        }
+        return -1;
+    };
+
+    const edges = [];
+    const outEdgesAtNode = new Map();
+    const recordEdge = (segChain) => {
+        if (!segChain.length) return;
+        const fromNode = segChain[0].u;
+        const toNode = segChain[segChain.length - 1].v;
+        const inNeighborNode = segChain[segChain.length - 1].u;
+        const outNeighborNode = segChain[0].v;
+        const rawPts = [[nodes[fromNode].lon, nodes[fromNode].lat]];
+        let lengthM = 0;
+        for (const s of segChain) {
+            rawPts.push([nodes[s.v].lon, nodes[s.v].lat]);
+            lengthM += s.len;
+        }
+        if (lengthM < 0.5) return;
+        const edgeIdx = edges.length;
+        const simplified = simplifyGeoPolyline(rawPts, 2.2);
+        edges.push({
+            id: edgeIdx,
+            fromNode,
+            toNode,
+            inNeighborKey: nodes[inNeighborNode].key,
+            outNeighborKey: nodes[outNeighborNode].key,
+            endDir: geoDirXZ([nodes[inNeighborNode].lon, nodes[inNeighborNode].lat], [nodes[toNode].lon, nodes[toNode].lat]),
+            startDir: geoDirXZ([nodes[fromNode].lon, nodes[fromNode].lat], [nodes[outNeighborNode].lon, nodes[outNeighborNode].lat]),
+            coords: roundCoords(simplified),
+            lengthM: Math.round(lengthM * 10) / 10,
+            next: [],
+            stops: [],
+        });
+        let list = outEdgesAtNode.get(fromNode);
+        if (!list) outEdgesAtNode.set(fromNode, list = []);
+        list.push(edgeIdx);
+    };
+
+    // Start chains from every junction outgoing segment first.
+    for (const seg of dirSegs) {
+        if (seg.used || !isJunction(seg.u)) continue;
+        const chain = [];
+        let cur = seg;
+        while (cur && !cur.used) {
+            cur.used = true;
+            chain.push(cur);
+            const nxt = nextUniqueSeg(cur);
+            cur = nxt >= 0 ? dirSegs[nxt] : null;
+        }
+        recordEdge(chain);
+    }
+    // Catch closed loops with no junctions.
+    for (const seg of dirSegs) {
+        if (seg.used) continue;
+        const chain = [];
+        let cur = seg;
+        while (cur && !cur.used) {
+            cur.used = true;
+            chain.push(cur);
+            const nxt = nextUniqueSeg(cur);
+            cur = nxt >= 0 ? dirSegs[nxt] : null;
+        }
+        recordEdge(chain);
+    }
+
+    // Wire permitted junction transitions using switchRules (with smooth geometric
+    // fallback only at junctions that do not have explicit rules).
+    for (const e of edges) {
+        const candidates = outEdgesAtNode.get(e.toNode) || [];
+        if (!candidates.length) continue;
+        const switchKey = nodes[e.toNode].key;
+        const swMap = switches[switchKey] || null;
+        const allowedList = swMap && Object.prototype.hasOwnProperty.call(swMap, e.inNeighborKey)
+            ? swMap[e.inNeighborKey]
+            : null;
+
+        if (Array.isArray(allowedList)) {
+            const allowedSet = new Set(allowedList);
+            for (const candIdx of candidates) {
+                if (allowedSet.has(edges[candIdx].outNeighborKey)) {
+                    e.next.push(candIdx);
+                }
+            }
+        } else if (swMap) {
+            // Junction is ruled, and this incoming arm has no permitted exits in switchRules:
+            // keep e.next empty unless a clean forward continuation exists on a non-conflicting arm.
+            const usedAsOutgoing = Object.values(swMap).some(arr => Array.isArray(arr) && arr.includes(e.inNeighborKey));
+            if (!usedAsOutgoing && e.endDir) {
+                for (const candIdx of candidates) {
+                    const cand = edges[candIdx];
+                    if (cand.outNeighborKey === e.inNeighborKey) continue;
+                    if (cand.startDir && (e.endDir[0] * cand.startDir[0] + e.endDir[1] * cand.startDir[1]) >= 0.45) {
+                        e.next.push(candIdx);
+                    }
+                }
+            }
+        } else if (e.endDir) {
+            for (const candIdx of candidates) {
+                const cand = edges[candIdx];
+                if (cand.outNeighborKey === e.inNeighborKey) continue;
+                if (cand.startDir && (e.endDir[0] * cand.startDir[0] + e.endDir[1] * cand.startDir[1]) >= 0.30) {
+                    e.next.push(candIdx);
+                }
+            }
+        }
+    }
+
+    // Map real transit stop coordinates onto nearby tram edges so trams stop at real stops.
+    if (Array.isArray(transitStops) && transitStops.length > 0) {
+        for (const stop of transitStops) {
+            if (!Number.isFinite(stop?.lon) || !Number.isFinite(stop?.lat)) continue;
+            const sp = [stop.lon, stop.lat];
+            for (const e of edges) {
+                let bestDist = 18;
+                let bestAlong = -1;
+                let accum = 0;
+                for (let i = 0; i < e.coords.length - 1; i += 1) {
+                    const a = e.coords[i];
+                    const b = e.coords[i + 1];
+                    const segLen = geoDistM(a, b);
+                    if (segLen < 0.1) continue;
+                    const cosLat = Math.cos(((a[1] + b[1]) * 0.5) * DEG_TO_RAD);
+                    const ax = 0, az = 0;
+                    const bx = (b[0] - a[0]) * DEG_TO_RAD * EARTH_RADIUS_M * cosLat;
+                    const bz = (a[1] - b[1]) * DEG_TO_RAD * EARTH_RADIUS_M;
+                    const px = (sp[0] - a[0]) * DEG_TO_RAD * EARTH_RADIUS_M * cosLat;
+                    const pz = (a[1] - sp[1]) * DEG_TO_RAD * EARTH_RADIUS_M;
+                    const t = Math.max(0, Math.min(1, ((px - ax) * bx + (pz - az) * bz) / (bx * bx + bz * bz)));
+                    const d = Math.hypot(px - bx * t, pz - bz * t);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestAlong = accum + segLen * t;
+                    }
+                    accum += segLen;
+                }
+                if (bestAlong >= 12 && bestAlong <= e.lengthM - 10) {
+                    const r = Math.round(bestAlong);
+                    if (!e.stops.some(s => Math.abs(s - r) < 25)) e.stops.push(r);
+                }
+            }
+        }
+        for (const e of edges) e.stops.sort((a, b) => a - b);
+    }
+
+    return {
+        edges: edges.map(e => ({
+            coords: e.coords,
+            lengthM: e.lengthM,
+            next: e.next,
+            stops: e.stops,
+        })),
+    };
+}
+
+// Connects directed road lane polylines into a continuous turn graph so vehicles
+// drive smoothly through intersections instead of disappearing at segment ends.
+function buildDirectedRoadGraph(laneList) {
+    const edges = laneList.map((lane) => {
+        const smoothed = smoothGeoCorners(lane.coords, 6.0, 0.96);
+        const start = smoothed[0];
+        const end = smoothed[smoothed.length - 1];
+        const startDir = geoDirXZ(smoothed[0], smoothed[1]);
+        const endDir = geoDirXZ(smoothed[smoothed.length - 2], smoothed[smoothed.length - 1]);
+        return {
+            coords: roundCoords(smoothed),
+            lengthM: Math.round(polylineLengthM(smoothed) * 10) / 10,
+            hw: lane.hw || 'residential',
+            start,
+            end,
+            startDir,
+            endDir,
+            next: [],
+        };
+    }).filter(e => e.lengthM >= 18 && e.startDir && e.endDir);
+
+    const cell = (pt) => `${Math.round(pt[0] * 3000)}:${Math.round(pt[1] * 3000)}`;
+    const nodeBuckets = new Map();
+    const indexPt = (pt, edgeIdx, distM, dirXZ, isStart) => {
+        if (!dirXZ) return;
+        const k = cell(pt);
+        let list = nodeBuckets.get(k);
+        if (!list) nodeBuckets.set(k, list = []);
+        list.push({ pt, edgeIdx, distM, dirXZ, isStart });
+    };
+    edges.forEach((e, idx) => {
+        let accum = 0;
+        for (let k = 0; k < e.coords.length - 1; k += 1) {
+            const p0 = e.coords[k];
+            const p1 = e.coords[k + 1];
+            const segLen = geoDistM(p0, p1);
+            // Index start and interior merge points (leaving >= 18 m remaining on target edge).
+            if (k === 0 || (e.lengthM - accum >= 20 && (k % 2 === 0 || segLen >= 10))) {
+                indexPt(p0, idx, Math.round(accum * 10) / 10, geoDirXZ(p0, p1), k === 0);
+            }
+            accum += segLen;
+        }
+    });
+
+    for (let i = 0; i < edges.length; i += 1) {
+        const a = edges[i];
+        const bx = Math.round(a.end[0] * 3000);
+        const by = Math.round(a.end[1] * 3000);
+        const bestByTarget = new Map();
+        for (let dx = -1; dx <= 1; dx += 1) {
+            for (let dy = -1; dy <= 1; dy += 1) {
+                const list = nodeBuckets.get(`${bx + dx}:${by + dy}`);
+                if (!list) continue;
+                for (const cand of list) {
+                    if (cand.edgeIdx === i) continue;
+                    const gapM = geoDistM(a.end, cand.pt);
+                    if (gapM > 18) continue;
+                    // Reject U-turns (back into opposite lane of the same street).
+                    const headingCos = a.endDir[0] * cand.dirXZ[0] + a.endDir[1] * cand.dirXZ[1];
+                    if (headingCos < -0.22) continue;
+                    if (gapM > 2.5) {
+                        const bridgeDir = geoDirXZ(a.end, cand.pt);
+                        if (bridgeDir) {
+                            const fwd = a.endDir[0] * bridgeDir[0] + a.endDir[1] * bridgeDir[1];
+                            if (fwd < -0.15) continue;
+                        }
+                    }
+                    const score = headingCos - gapM * 0.045 + (cand.isStart ? 0.15 : 0);
+                    const prev = bestByTarget.get(cand.edgeIdx);
+                    if (!prev || score > prev.score) {
+                        bestByTarget.set(cand.edgeIdx, { e: cand.edgeIdx, d: cand.distM, score });
+                    }
+                }
+            }
+        }
+        const scored = [...bestByTarget.values()].sort((x, y) => y.score - x.score);
+        a.next = scored.slice(0, 4).map(s => (s.d > 0 ? [s.e, s.d] : s.e));
+    }
+
+    return {
+        edges: edges.map(e => ({
+            coords: e.coords,
+            lengthM: e.lengthM,
+            hw: e.hw,
+            next: e.next,
+        })),
+    };
 }
 
 function offsetGeoLineRight(coords, offsetM) {
@@ -196,16 +558,21 @@ export function stitchPolylines(segments, {
     return stitched.slice(0, maxPaths);
 }
 
-// Extracts stitched tram, car-lane, and pedestrian networks from road GeoJSON features.
+// Extracts directed tram graph, directed road graph, and stitched pedestrian
+// walkways from road GeoJSON features.
 export function buildBakedTrafficNetwork(roadFeatures, {
     maxTramPaths = 80,
-    maxRoadPaths = 220,
+    maxRoadPaths = 260,
     maxWalkPaths = 280,
+    switchRules = null,
+    transitStops = null,
 } = {}) {
     const seen = new Set();
     const tramSegs = [];
+    const rawTramDirSegs = [];
     const roadSegs = [];
     const walkSegs = [];
+    const gaugeCounts = new Map();
 
     for (const f of roadFeatures || []) {
         const props = f?.properties || {};
@@ -237,8 +604,24 @@ export function buildBakedTrafficNetwork(roadFeatures, {
         if (props.osm_id != null) seen.add(key);
 
         if (railType === 'tram' || railType === 'light_rail') {
+            const service = String(props.service ?? tags.service ?? '').toLowerCase();
+            if (service === 'yard' || service === 'siding' || service === 'spur') continue;
+            const ow = String(props.oneway ?? tags.oneway ?? '').toLowerCase();
+            const onewayDir = (ow === 'yes' || ow === 'true' || ow === '1') ? 1
+                : (ow === '-1' || ow === 'reverse') ? -1 : 0;
+            const rawGauge = Number.parseFloat(String(props.gauge ?? tags.gauge ?? ''));
+            if (Number.isFinite(rawGauge) && rawGauge > 0) {
+                const gm = rawGauge >= 100 ? rawGauge / 1000 : rawGauge;
+                if (gm >= 0.6 && gm <= 2.0) {
+                    const gk = Math.round(gm * 1000) / 1000;
+                    gaugeCounts.set(gk, (gaugeCounts.get(gk) || 0) + 1);
+                }
+            }
             for (const coords of lines) {
-                if (coords.length >= 2) tramSegs.push({ coords, meta: { oneway: false, groupKey: 'tram' } });
+                if (coords.length < 2) continue;
+                rawTramDirSegs.push({ coords, oneway: onewayDir });
+                const dirCoords = onewayDir === -1 ? coords.slice().reverse() : coords;
+                tramSegs.push({ coords: dirCoords, meta: { oneway: onewayDir !== 0, groupKey: 'tram' } });
             }
         } else if (DRIVABLE_TRAFFIC_HIGHWAYS.has(hwType) && !railType) {
             const ow = String(props.oneway ?? tags.oneway ?? '').toLowerCase();
@@ -255,6 +638,7 @@ export function buildBakedTrafficNetwork(roadFeatures, {
                         oneway: isOneway,
                         lanes,
                         halfW,
+                        hw: hwType,
                         groupKey: isOneway ? 'ow' : 'tw',
                     },
                 });
@@ -273,18 +657,26 @@ export function buildBakedTrafficNetwork(roadFeatures, {
         }
     }
 
+    let tramGaugeM = 1.0;
+    let bestGaugeCount = 0;
+    for (const [gm, cnt] of gaugeCounts.entries()) {
+        if (cnt > bestGaugeCount) { bestGaugeCount = cnt; tramGaugeM = gm; }
+    }
+
+    const tramGraph = buildDirectedTramGraph(rawTramDirSegs, switchRules, transitStops);
+
     const trams = stitchPolylines(tramSegs, {
         maxGapM: 3.5,
         minCosAngle: 0.6,
         minLengthM: 45,
-        allowReverse: true,
+        allowReverse: false,
         maxPaths: maxTramPaths,
     }).map(p => ({ coords: p.coords, lengthM: p.lengthM }));
 
     const stitchedRoads = stitchPolylines(roadSegs, {
         maxGapM: 3.0,
-        minCosAngle: 0.65,
-        minLengthM: 45,
+        minCosAngle: 0.68,
+        minLengthM: 35,
         allowReverse: true,
         maxPaths: maxRoadPaths,
     });
@@ -292,18 +684,20 @@ export function buildBakedTrafficNetwork(roadFeatures, {
     // Emit directed driving lanes: oneway avenues keep 1–2 lanes; two-way roads emit both right-hand lanes.
     const roads = [];
     for (const p of stitchedRoads) {
+        const hw = p.meta?.hw || 'residential';
         if (p.meta?.oneway) {
             if ((p.meta?.lanes || 1) >= 2) {
-                roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, -1.5)), lengthM: p.lengthM });
-                roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, 1.5)), lengthM: p.lengthM });
+                roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, -1.5)), lengthM: p.lengthM, hw });
+                roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, 1.5)), lengthM: p.lengthM, hw });
             } else {
-                roads.push({ coords: p.coords, lengthM: p.lengthM });
+                roads.push({ coords: p.coords, lengthM: p.lengthM, hw });
             }
         } else {
-            roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, 1.55)), lengthM: p.lengthM });
-            roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords.slice().reverse(), 1.55)), lengthM: p.lengthM });
+            roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords, 1.55)), lengthM: p.lengthM, hw });
+            roads.push({ coords: roundCoords(offsetGeoLineRight(p.coords.slice().reverse(), 1.55)), lengthM: p.lengthM, hw });
         }
     }
+    const roadGraph = buildDirectedRoadGraph(roads);
 
     const walks = stitchPolylines(walkSegs, {
         maxGapM: 3.5,
@@ -315,7 +709,10 @@ export function buildBakedTrafficNetwork(roadFeatures, {
 
     return {
         contract: 'station3d-baked-traffic-network-v1',
-        version: 1,
+        version: 2,
+        tramGaugeM,
+        tramGraph,
+        roadGraph,
         trams,
         roads,
         walks,

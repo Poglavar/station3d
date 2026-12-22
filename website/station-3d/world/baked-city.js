@@ -656,6 +656,34 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly =
     return best > -Infinity ? best : null;
 }
 
+export function bakedCityAudioObstaclesNear(x, z, radiusM = 110) {
+    if (!active?.cityLife?.getAudioObstaclesNear) return [];
+    return active.cityLife.getAudioObstaclesNear(x, z, radiusM);
+}
+
+export function bakedCitySoundSurfaceAt(x, z) {
+    if (!active) return { surface: 'asphalt', major: false };
+    const roadOrTram = active.cityLife?.soundSurfaceAt?.(x, z);
+    if (roadOrTram) return roadOrTram;
+    // Detect park/green areas by nearby baked trees so park breeze & soft grass footsteps trigger.
+    const hit = findEntryAtLocal(active, x, z);
+    if (hit?.entry?.decoded?.trees?.length) {
+        const trees = hit.entry.decoded.trees;
+        const ox = hit.entry.offsetX;
+        const oz = hit.entry.offsetZ;
+        let nearbyTrees = 0;
+        for (let i = 0; i < trees.length; i += 5) {
+            const dx = ox + trees[i] - x;
+            const dz = oz + trees[i + 2] - z;
+            if (dx * dx + dz * dz <= 16 * 16) {
+                nearbyTrees += 1;
+                if (nearbyTrees >= 2) return { surface: 'grass', major: false };
+            }
+        }
+    }
+    return { surface: 'stone', major: false };
+}
+
 export function bakedCityEntrancesNear(x, z, radiusM = 2.6) {
     if (!active) return [];
     const gy = bakedCityTerrainHeightAtLocal(x, z);
@@ -1493,6 +1521,7 @@ export const bakedCityLayer = {
                     state.cityLife = createBakedCityLife({
                         network,
                         tramModels,
+                        tramGaugeM: manifest.tramGaugeM,
                         anchorLon: state.anchorLon,
                         anchorLat: state.anchorLat,
                         root: state.root,

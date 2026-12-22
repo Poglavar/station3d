@@ -73,10 +73,12 @@ import {
     campaignWorldPackRailSurfaceAtLocal,
 } from '../world/campaign-world-pack.js';
 import {
+    bakedCityAudioObstaclesNear,
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
     bakedCityEntrancesNear,
     bakedCityLayer,
+    bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
     getBakedTilesConfig,
@@ -4356,6 +4358,7 @@ function createSessionControllerRouter(cabState) {
 const soundRight = new THREE.Vector3();
 
 function streetGround(cab, x, z, y) {
+    if (isBakedCityActive()) return bakedCitySoundSurfaceAt(x, z);
     return sampleStreetGround(renderedRoadSurfaceSupportYAtLocal, tramTrackbedSupportYAtLocal, cab.groundPaint, x, z, y);
 }
 
@@ -5472,8 +5475,17 @@ function cabStep() {
                 now: nowMs / 1000,
                 ear: { x, y, z, rightX: soundRight.x, rightZ: soundRight.z, groundY: vehicleGroundY },
                 exposure: cabState.buildingInterior ? 0.18 : status.walkMode ? 1 : 0.55,
-                traffic: getTrafficObstaclesNear(x, z, SOUND_RADIUS_M, cabState.ambientTramClaim?.id, { movingOnly: true }),
-                buildings: cabState.campaignWorldPack ? campaignWorldPackBuildingFootprintsNear : getBuildingFootprintsNear,
+                traffic: isBakedCityActive()
+                    ? [
+                        ...getTrafficObstaclesNear(x, z, SOUND_RADIUS_M, cabState.ambientTramClaim?.id, { movingOnly: true }),
+                        ...bakedCityAudioObstaclesNear(x, z, SOUND_RADIUS_M),
+                    ]
+                    : getTrafficObstaclesNear(x, z, SOUND_RADIUS_M, cabState.ambientTramClaim?.id, { movingOnly: true }),
+                buildings: cabState.campaignWorldPack
+                    ? campaignWorldPackBuildingFootprintsNear
+                    : isBakedCityActive()
+                        ? bakedCityBuildingFootprintsNear
+                        : getBuildingFootprintsNear,
                 sample: (sx, sz, sy) => streetGround(cabState, sx, sz, sy),
                 rain: getRainIntensity(nowMs),
                 driving: onRoad ? { x: local.x, z: local.z, y: gtaPose.y, speed: Math.abs(gtaPose.speedMps) } : null,

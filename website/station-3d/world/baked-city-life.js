@@ -1,31 +1,56 @@
-// GPU-instanced moving city life layer (articulated trams, 2-LOD road traffic
-// fleet, and sculpted walking pedestrians) running on top of pre-baked S3T1
-// city tiles. Uses shared GPU instancing and zero per-frame allocations.
+// GPU-instanced moving city life layer running on top of pre-baked S3T1 tiles:
+//   - Directed switch-respecting articulated trams with exact rail-gauge wheel fit,
+//     cross-junction multi-section bogies, real transit stops, and 3D collision yielding
+//   - Connected road traffic fleet (2-LOD Blender sedan/hatchback/SUV/citybus) with
+//     smooth Bezier intersection arcs, wheelbase tracking, spinning & steering front wheels
+//   - Diverse pedestrians (men, women with skirts/ponytails, children with backpacks)
+//     plus 3 breeds of animated dogs on dynamic leashes
+//   - Spatial audio feeds for Station3D's street mixer, recorded dog barks, and tram cues
 
 import * as THREE from 'three';
 import { station3dAssetUrl } from '../core/asset-url.js';
 import { geoToLocal } from '../core/math.js';
 import { sampleLocalPolyline } from '../core/baked-traffic-network.js';
+import {
+    DOG_BARK_MAX_DISTANCE_M,
+    dogBarkSpatial,
+    nextDogBarkDelayS,
+} from '../core/ambient-dog-sounds.js';
+import { dogClipCount, playDogBark, preloadDogSfx } from '../ui/dog-sfx.js';
+import { playDoorClose, playDoorOpen, playTramBell, startTramSounds } from '../ui/tram-sounds.js';
 import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
+import {
+    createDogCoatMaterial,
+    createPedestrianAndDogAssets,
+    createPedestrianStyleMaterial,
+    DOG_COAT_PALETTE,
+    PED_ADULT_OUTFIT_PALETTE,
+    PED_CHILD_OUTFIT_PALETTE,
+    PED_HAIR_PALETTE,
+    PED_SKIN_PALETTE,
+} from './baked-pedestrians-geometry.js';
 
-const MAX_TRAMS = 28;
-const TRAM_ACTIVE_RADIUS_M = 460;
-const TRAM_MIN_HEADWAY_M = 44;
+const MAX_TRAMS = 26;
+const TRAM_ACTIVE_RADIUS_M = 480;
+const TRAM_SPAWN_MIN_M = 210;
+const TRAM_RAIL_TOP_LIFT_M = 0.23;
 
 const MAX_CARS = 110;
-const CAR_ACTIVE_RADIUS_M = 340;
-const CAR_DETAIL_RADIUS_M = 145;
+const CAR_ACTIVE_RADIUS_M = 360;
+const CAR_DETAIL_RADIUS_M = 148;
+const CAR_SPAWN_MIN_M = 195;
 
-const MAX_PEDS = 180;
-const PED_ACTIVE_RADIUS_M = 165;
+const MAX_PEDS = 200;
+const PED_ACTIVE_RADIUS_M = 175;
+const PED_SPAWN_MIN_M = 95;
 
 const FALLBACK_TRAM_BLUE_LINEAR = [0.0018, 0.0595, 0.2747];
 
 const ROAD_FLEET_SPECS = [
-    { id: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.38, isBus: false },
-    { id: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.30, isBus: false },
-    { id: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.22, isBus: false },
-    { id: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.10, isBus: true },
+    { id: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.38, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85 },
+    { id: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.30, isBus: false, wheelBaseM: 2.55, maxYawRate: 1.95 },
+    { id: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.22, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.75 },
+    { id: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.10, isBus: true, wheelBaseM: 6.50, maxYawRate: 1.05 },
 ];
 
 const CAR_PALETTE = [
@@ -38,11 +63,8 @@ const BUS_PALETTE = [
     0x0a4994, 0x1055a6, 0x0d4f9c, 0xe8edf2,
 ].map(c => new THREE.Color(c));
 
-const PED_PALETTE = [
-    0x2c3e55, 0x7c3832, 0x3f5b44, 0x50555d, 0x8b6e4e,
-    0x33475b, 0x9b7e3c, 0x593e52, 0xc7bfb2, 0x2e2f33,
-    0x284b63, 0x6b3e3e,
-].map(c => new THREE.Color(c));
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 function createColoredBox(w, h, d, tx, ty, tz, hexColor) {
     const g = new THREE.BoxGeometry(w, h, d);
@@ -50,17 +72,9 @@ function createColoredBox(w, h, d, tx, ty, tz, hexColor) {
     return [g, hexColor];
 }
 
-function createColoredCyl(rt, rb, h, segs, tx, ty, tz, hexColor, rotX = 0, sx = 1, sy = 1, sz = 1) {
+function createColoredCyl(rt, rb, h, segs, tx, ty, tz, hexColor, rotX = 0) {
     const g = new THREE.CylinderGeometry(rt, rb, h, segs);
     if (rotX) g.rotateX(rotX);
-    if (sx !== 1 || sy !== 1 || sz !== 1) g.scale(sx, sy, sz);
-    g.translate(tx, ty, tz);
-    return [g, hexColor];
-}
-
-function createColoredSphere(r, ws, hs, tx, ty, tz, hexColor, sx = 1, sy = 1, sz = 1) {
-    const g = new THREE.SphereGeometry(r, ws, hs);
-    if (sx !== 1 || sy !== 1 || sz !== 1) g.scale(sx, sy, sz);
     g.translate(tx, ty, tz);
     return [g, hexColor];
 }
@@ -75,7 +89,7 @@ function mergeColoredParts(parts) {
     const pos = new Float32Array(totalVerts * 3);
     const norm = new Float32Array(totalVerts * 3);
     const col = new Float32Array(totalVerts * 3);
-    const idx = new Uint16Array(totalIdx);
+    const idx = totalVerts > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
     const tmpColor = new THREE.Color();
     let vOff = 0;
     let iOff = 0;
@@ -159,25 +173,56 @@ function fromBase64(text) {
 }
 
 function matchPaletteRgb(rgb, tr, tg, tb) {
-    return Math.abs(rgb[0] - tr) < 0.005 && Math.abs(rgb[1] - tg) < 0.005 && Math.abs(rgb[2] - tb) < 0.005;
+    return Math.abs(rgb[0] - tr) < 0.006 && Math.abs(rgb[1] - tg) < 0.006 && Math.abs(rgb[2] - tb) < 0.006;
 }
 
-function decodeArticulatedTramModels(body) {
+function wrapAngle(rad) {
+    let a = rad;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+}
+
+// Point-to-segment squared distance in XZ plane (zero allocations).
+function pointToSegmentDistSqXZ(px, pz, ax, az, bx, bz) {
+    const vx = bx - ax;
+    const vz = bz - az;
+    const lenSq = vx * vx + vz * vz;
+    if (lenSq < 1e-6) return (px - ax) ** 2 + (pz - az) ** 2;
+    const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / lenSq));
+    const cx = ax + vx * t;
+    const cz = az + vz * t;
+    return (px - cx) ** 2 + (pz - cz) ** 2;
+}
+
+// Decodes articulated tram models and aligns wheel/bogie treads precisely to tramGaugeM
+// so every wheel flange rides dead-center on top of the city's steel rails.
+function decodeArticulatedTramModels(body, tramGaugeM = 1.0) {
     if (!body || typeof body !== 'object' || !body.models || typeof body.models !== 'object') return [];
     const scale = body.units === 'mm' ? 0.001 : 1;
+    const targetHalfGauge = Math.max(0.35, Math.min(0.85, Number(tramGaugeM) * 0.5 || 0.5));
     const out = [];
+
     for (const [id, model] of Object.entries(body.models)) {
         if (!Array.isArray(model?.sections) || !model.sections.length || !Array.isArray(model.palette)) continue;
         const palette = model.palette;
         const emitByTone = new Float32Array(palette.length);
+        const wheelTone = new Uint8Array(palette.length);
+        const bogieTone = new Uint8Array(palette.length);
         for (let i = 0; i < palette.length; i += 1) {
             const c = palette[i];
             if (!Array.isArray(c) || c.length < 3) continue;
-            if (matchPaletteRgb(c, 0.025, 0.035, 0.045)) emitByTone[i] = 1.0; // Glass window
-            else if (matchPaletteRgb(c, 0.9, 0.9, 0.86)) emitByTone[i] = 2.0; // Headlight
-            else if (matchPaletteRgb(c, 0.46, 0.03, 0.03)) emitByTone[i] = 3.0; // Taillight
+            if (matchPaletteRgb(c, 0.025, 0.035, 0.045)) emitByTone[i] = 1.0;
+            else if (matchPaletteRgb(c, 0.9, 0.9, 0.86)) emitByTone[i] = 2.0;
+            else if (matchPaletteRgb(c, 0.46, 0.03, 0.03)) emitByTone[i] = 3.0;
+            if (matchPaletteRgb(c, 0.42, 0.43, 0.45)) wheelTone[i] = 1;
+            if (matchPaletteRgb(c, 0.075, 0.078, 0.082)) bogieTone[i] = 1;
         }
-        const sections = [];
+
+        // First decode raw section positions so we can measure the model's authored wheel gauge.
+        const decodedRaw = [];
+        let wheelZSum = 0;
+        let wheelZCount = 0;
         let valid = true;
         for (const section of model.sections) {
             if (!section?.positions || !section?.tones || !(Number(section.lengthM) > 0)) {
@@ -193,42 +238,81 @@ function decodeArticulatedTramModels(body) {
                 valid = false;
                 break;
             }
+            for (let tri = 0; tri < tones.length; tri += 1) {
+                if (!wheelTone[tones[tri]]) continue;
+                for (let k = 0; k < 3; k += 1) {
+                    const b = tri * 9 + k * 3;
+                    const y = positions[b + 1];
+                    const az = Math.abs(positions[b + 2]);
+                    if (y >= 0 && y <= 0.78 && az >= 0.35 && az <= 0.95) {
+                        wheelZSum += az;
+                        wheelZCount += 1;
+                    }
+                }
+            }
+            decodedRaw.push({ lengthM: Number(section.lengthM), positions, tones });
+        }
+        if (!valid || !decodedRaw.length) continue;
+
+        const authoredHalfGauge = wheelZCount > 0 ? (wheelZSum / wheelZCount) : targetHalfGauge;
+        const gaugeDelta = authoredHalfGauge - targetHalfGauge;
+
+        const sections = [];
+        for (const rawSec of decodedRaw) {
+            const { positions, tones, lengthM } = rawSec;
             const vertCount = positions.length / 3;
             const colors = new Float32Array(positions.length);
             const emit = new Float32Array(vertCount);
+
             for (let tri = 0; tri < tones.length; tri += 1) {
                 const tone = tones[tri];
                 const rgb = palette[tone] || [0.5, 0.5, 0.5];
                 const em = emitByTone[tone] || 0;
+                const isWheel = wheelTone[tone] === 1;
+                const isBogie = bogieTone[tone] === 1;
                 const vBase = tri * 3;
                 emit[vBase] = em;
                 emit[vBase + 1] = em;
                 emit[vBase + 2] = em;
                 const cBase = tri * 9;
                 for (let k = 0; k < 3; k += 1) {
-                    colors[cBase + k * 3] = rgb[0];
-                    colors[cBase + k * 3 + 1] = rgb[1];
-                    colors[cBase + k * 3 + 2] = rgb[2];
+                    const pBase = cBase + k * 3;
+                    colors[pBase] = rgb[0];
+                    colors[pBase + 1] = rgb[1];
+                    colors[pBase + 2] = rgb[2];
+                    // Fit wheel rims and outer bogie sideframes to exact track gauge.
+                    if (Math.abs(gaugeDelta) > 0.015) {
+                        const y = positions[pBase + 1];
+                        const z = positions[pBase + 2];
+                        const az = Math.abs(z);
+                        if ((isWheel && y <= 0.78 && az >= 0.35)
+                            || (isBogie && y <= 0.68 && az >= 0.48 && az <= 0.98)) {
+                            const sign = z >= 0 ? 1 : -1;
+                            const newAz = Math.max(0.25, az - gaugeDelta);
+                            positions[pBase + 2] = sign * newAz;
+                        }
+                    }
                 }
             }
+
             const geometry = new THREE.BufferGeometry();
             geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
             geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
             geometry.setAttribute('aTramEmit', new THREE.BufferAttribute(emit, 1));
             geometry.computeVertexNormals();
-            sections.push({ lengthM: Number(section.lengthM), geometry });
+            sections.push({ lengthM, geometry });
         }
-        if (!valid || !sections.length) {
-            for (const s of sections) s.geometry.dispose();
-            continue;
-        }
+
         const couplingGapM = sections.length === 2 && sections[0].lengthM >= 12.5 ? 1.0 : 0;
-        const totalLength = sections.reduce((sum, s) => sum + s.lengthM, 0) + couplingGapM * Math.max(0, sections.length - 1);
+        const totalLength = sections.reduce((sum, s) => sum + s.lengthM, 0)
+            + couplingGapM * Math.max(0, sections.length - 1);
         out.push({ id, sections, couplingGapM, totalLength });
     }
     return out;
 }
 
+// Builds detailed Blender road-fleet meshes with wheels cleanly extracted into a
+// centered `wheelGeo` so all 4 wheels spin and front wheels visibly steer into corners.
 function buildRoadFleetGeometries(doc, spec) {
     if (!doc || !Array.isArray(doc.groups) || !(doc.length > 0) || !doc.materials) return null;
     let bodyHalfWidth = 0;
@@ -246,56 +330,158 @@ function buildRoadFleetGeometries(doc, spec) {
     const widthScale = spec.widthM / (bodyHalfWidth * 2);
     const lengthScale = spec.lengthM / doc.length;
 
+    // Locate front/rear wheel well centers from Rubber vertices (transformed to +X fwd, +Y up, +Z right).
+    let frontXSum = 0, frontCount = 0;
+    let rearXSum = 0, rearCount = 0;
+    let trackZSum = 0, trackZCount = 0;
+    let maxWheelY = 0;
+    const rubGrp = doc.groups.find(g => g.material === 'Rubber');
+    if (rubGrp) {
+        const rp = rubGrp.positions;
+        for (let i = 0; i < rp.length; i += 3) {
+            const x = rp[i + 1] * lengthScale;
+            const y = (rp[i + 2] - bottom) * lengthScale;
+            const z = rp[i] * widthScale;
+            if (y > maxWheelY) maxWheelY = y;
+            trackZSum += Math.abs(z);
+            trackZCount += 1;
+            if (x > 0) { frontXSum += x; frontCount += 1; }
+            else { rearXSum += x; rearCount += 1; }
+        }
+    }
+    const hasWheels = frontCount > 0 && rearCount > 0 && maxWheelY > 0.25;
+    const wheelRadius = hasWheels ? maxWheelY * 0.5 : 0.34;
+    const frontAxleX = hasWheels ? frontXSum / frontCount : spec.wheelBaseM * 0.5;
+    const rearAxleX = hasWheels ? rearXSum / rearCount : -spec.wheelBaseM * 0.5;
+    const wheelHalfTrack = hasWheels ? trackZSum / trackZCount : spec.widthM * 0.43;
+
+    const inWheelWell = (cx, cy, cz) => {
+        if (!hasWheels) return false;
+        if (cy > maxWheelY + 0.05) return false;
+        if (Math.abs(cz) < wheelHalfTrack - 0.22) return false;
+        return Math.abs(cx - frontAxleX) <= wheelRadius + 0.08
+            || Math.abs(cx - rearAxleX) <= wheelRadius + 0.08;
+    };
+    const isFrontLeftWheel = (cx, cy, cz) => (
+        hasWheels
+        && cy <= maxWheelY + 0.05
+        && cz < -(wheelHalfTrack - 0.22)
+        && Math.abs(cx - frontAxleX) <= wheelRadius + 0.08
+    );
+
     const bodyParts = [];
     const detailParts = [];
     const lightParts = [];
+    const wheelParts = [];
 
     for (const grp of doc.groups) {
         const srcPos = grp.positions;
-        const positions = new Float32Array(srcPos.length);
-        // Proper rotation (det = +1, preserves outward winding):
-        // Blender +Y nose / +Z up / +X right -> BakedLife +X nose / +Y up / +Z right.
-        for (let i = 0; i < srcPos.length; i += 3) {
-            positions[i] = srcPos[i + 1] * lengthScale;
-            positions[i + 1] = (srcPos[i + 2] - bottom) * lengthScale;
-            positions[i + 2] = srcPos[i] * widthScale;
-        }
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        g.setIndex(grp.indices);
-        g.computeVertexNormals();
-
+        const srcIdx = grp.indices;
         const name = grp.material;
         const rgb = doc.materials[name]?.color || [0.5, 0.5, 0.5];
-        if (name.startsWith('Paint_')) {
-            bodyParts.push([g, [1, 1, 1]]);
-        } else if (name === 'Lamp') {
-            lightParts.push([g, [1.0, 0.96, 0.84]]);
-        } else if (name === 'TailLamp') {
-            lightParts.push([g, [0.95, 0.12, 0.10]]);
-        } else if (name === 'Glass') {
-            detailParts.push([g, [0.055, 0.085, 0.125]]);
-        } else {
-            detailParts.push([g, rgb]);
+        const canContainWheel = hasWheels && (name === 'Rubber' || name === 'Chrome' || name === 'Steel' || name === 'Trim');
+
+        // Proper rotation (det = +1, preserves outward winding):
+        // Blender +Y nose / +Z up / +X right -> BakedLife +X nose / +Y up / +Z right.
+        const transformed = new Float32Array(srcPos.length);
+        for (let i = 0; i < srcPos.length; i += 3) {
+            transformed[i] = srcPos[i + 1] * lengthScale;
+            transformed[i + 1] = (srcPos[i + 2] - bottom) * lengthScale;
+            transformed[i + 2] = srcPos[i] * widthScale;
         }
+
+        if (canContainWheel) {
+            const keepIdx = [];
+            const flWheelIdx = [];
+            for (let t = 0; t < srcIdx.length; t += 3) {
+                const i0 = srcIdx[t] * 3;
+                const i1 = srcIdx[t + 1] * 3;
+                const i2 = srcIdx[t + 2] * 3;
+                const cx = (transformed[i0] + transformed[i1] + transformed[i2]) / 3;
+                const cy = (transformed[i0 + 1] + transformed[i1 + 1] + transformed[i2 + 1]) / 3;
+                const cz = (transformed[i0 + 2] + transformed[i1 + 2] + transformed[i2 + 2]) / 3;
+                if (inWheelWell(cx, cy, cz)) {
+                    if (isFrontLeftWheel(cx, cy, cz)) {
+                        flWheelIdx.push(srcIdx[t], srcIdx[t + 1], srcIdx[t + 2]);
+                    }
+                } else {
+                    keepIdx.push(srcIdx[t], srcIdx[t + 1], srcIdx[t + 2]);
+                }
+            }
+            if (flWheelIdx.length >= 3) {
+                const wg = buildCompactSubsetGeometry(transformed, flWheelIdx, -frontAxleX, -wheelRadius, wheelHalfTrack);
+                wheelParts.push([wg, rgb]);
+            }
+            if (keepIdx.length >= 3) {
+                const kg = buildCompactSubsetGeometry(transformed, keepIdx, 0, 0, 0);
+                detailParts.push([kg, rgb]);
+            }
+            continue;
+        }
+
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(transformed, 3));
+        g.setIndex(srcIdx);
+        g.computeVertexNormals();
+        if (name.startsWith('Paint_')) bodyParts.push([g, [1, 1, 1]]);
+        else if (name === 'Lamp') lightParts.push([g, [1.0, 0.96, 0.84]]);
+        else if (name === 'TailLamp') lightParts.push([g, [0.95, 0.12, 0.10]]);
+        else if (name === 'Glass') detailParts.push([g, [0.055, 0.085, 0.125]]);
+        else detailParts.push([g, rgb]);
     }
+
     if (!bodyParts.length || !detailParts.length) {
-        for (const [g] of [...bodyParts, ...detailParts, ...lightParts]) g.dispose();
+        for (const [g] of [...bodyParts, ...detailParts, ...lightParts, ...wheelParts]) g.dispose();
         return null;
     }
     const bodyGeo = mergeLinearColoredParts(bodyParts);
     const detailsGeo = mergeLinearColoredParts(detailParts);
     const lightsGeo = lightParts.length ? mergeLinearColoredParts(lightParts) : null;
+    const wheelGeo = wheelParts.length ? mergeLinearColoredParts(wheelParts) : null;
+
     return {
         bodyGeo,
         detailsGeo,
         lightsGeo,
+        wheelGeo,
+        wheelMeta: {
+            frontAxleX,
+            rearAxleX,
+            wheelRadius,
+            wheelHalfTrack,
+        },
         dispose() {
             bodyGeo.dispose();
             detailsGeo.dispose();
             lightsGeo?.dispose();
+            wheelGeo?.dispose();
         },
     };
+}
+
+function buildCompactSubsetGeometry(posArray, triIndices, offX, offY, offZ) {
+    const remap = new Map();
+    const outPos = [];
+    const outIdx = [];
+    for (let i = 0; i < triIndices.length; i += 1) {
+        const oldV = triIndices[i];
+        let newV = remap.get(oldV);
+        if (newV == null) {
+            newV = outPos.length / 3;
+            remap.set(oldV, newV);
+            outPos.push(
+                posArray[oldV * 3] + offX,
+                posArray[oldV * 3 + 1] + offY,
+                posArray[oldV * 3 + 2] + offZ,
+            );
+        }
+        outIdx.push(newV);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+    g.setIndex(outIdx);
+    g.computeVertexNormals();
+    return g;
 }
 
 function buildFallbackTramGeometries() {
@@ -312,53 +498,37 @@ function buildFallbackTramGeometries() {
         const rgb = grp.material.startsWith('Paint_')
             ? FALLBACK_TRAM_BLUE_LINEAR
             : (src.materials[grp.material]?.color || [0.5, 0.5, 0.5]);
-        if (grp.material === 'Glass') {
-            glassParts.push([g, [0.10, 0.16, 0.22]]);
-        } else if (grp.material === 'Lamp') {
-            lightParts.push([g, [1.0, 0.96, 0.84]]);
-        } else if (grp.material === 'TailLamp') {
-            lightParts.push([g, [0.95, 0.12, 0.10]]);
-        } else {
-            opaqueParts.push([g, rgb]);
-        }
+        if (grp.material === 'Glass') glassParts.push([g, [0.10, 0.16, 0.22]]);
+        else if (grp.material === 'Lamp') lightParts.push([g, [1.0, 0.96, 0.84]]);
+        else if (grp.material === 'TailLamp') lightParts.push([g, [0.95, 0.12, 0.10]]);
+        else opaqueParts.push([g, rgb]);
     }
 
-    // Seal the 4 sliding-door openings on the right boarding side (+X in source frame)
-    // with closed double-door panels + inset glass windows.
     const doorBottom = Number(src.doorBottom) || 0.45;
     const doorTop = Number(src.doorTop) || 3.16;
     const doorH = doorTop - doorBottom;
     const doorMidY = doorBottom + doorH * 0.5;
     const doorX = (Number(src.width) || 2.4) * 0.5 - 0.03;
-    const frameRgb = [0.05, 0.06, 0.07];
-    const glassRgb = [0.10, 0.16, 0.22];
     for (const dz of src.doorCenters || []) {
         const leaf = new THREE.BoxGeometry(0.06, doorH, 1.36);
         leaf.translate(doorX, doorMidY, dz);
-        opaqueParts.push([leaf, frameRgb]);
+        opaqueParts.push([leaf, [0.05, 0.06, 0.07]]);
         const win = new THREE.BoxGeometry(0.08, doorH * 0.56, 1.14);
         win.translate(doorX + 0.01, doorBottom + doorH * 0.64, dz);
-        glassParts.push([win, glassRgb]);
+        glassParts.push([win, [0.10, 0.16, 0.22]]);
     }
 
     const tramBodyGeo = mergeLinearColoredParts(opaqueParts);
     const tramGlassGeo = mergeLinearColoredParts(glassParts);
     const tramLightsGeo = mergeLinearColoredParts(lightParts);
-
-    // Source geometry faces -Z (headlights at z=-10.43, right doors at x=+1.20).
-    // Rotate -90 deg around Y so front faces +X and right boarding doors face +Z.
     tramBodyGeo.rotateY(-Math.PI / 2);
     tramGlassGeo.rotateY(-Math.PI / 2);
     tramLightsGeo.rotateY(-Math.PI / 2);
-
     return { tramBodyGeo, tramGlassGeo, tramLightsGeo };
 }
 
-function createVehicleAndPedGeometries(includeFallbackTram) {
+function createFarCarGeometries(includeFallbackTram) {
     const fallbackTram = includeFallbackTram ? buildFallbackTramGeometries() : null;
-
-    // Lightweight far-LOD city car body facing +X (drawn beyond CAR_DETAIL_RADIUS_M
-    // or while the detailed Blender road fleet streams in asynchronously).
     const carBodyGeo = mergeColoredParts([
         createColoredBox(4.25, 0.64, 1.82, 0, 0.62, 0, 0xffffff),
         createColoredBox(2.25, 0.56, 1.56, -0.22, 1.18, 0, 0xf2f4f6),
@@ -369,87 +539,36 @@ function createVehicleAndPedGeometries(includeFallbackTram) {
         createColoredCyl(0.32, 0.32, 0.22, 8, -1.28, 0.32, -0.88, 0x1d2024, Math.PI / 2),
         createColoredCyl(0.32, 0.32, 0.22, 8, -1.28, 0.32, 0.88, 0x1d2024, Math.PI / 2),
     ]);
-
-    // Emissive far-LOD car headlights (front +X) & taillights (rear -X)
     const carLightsGeo = mergeColoredParts([
         createColoredBox(0.08, 0.16, 0.28, 2.14, 0.66, -0.60, 0xfff5d6),
         createColoredBox(0.08, 0.16, 0.28, 2.14, 0.66, 0.60, 0xfff5d6),
         createColoredBox(0.08, 0.15, 0.28, -2.14, 0.68, -0.62, 0xe82820),
         createColoredBox(0.08, 0.15, 0.28, -2.14, 0.68, 0.62, 0xe82820),
     ]);
-
-    // Sculpted articulated walking pedestrian (facing +X, grounded at y=0).
-    // pedBodyMat applies instanceColor only to the torso/jacket band (y in [0.90, 1.44])
-    // so hips/trousers, skin neck/head, and hair keep natural colors without extra draws.
-    const pedBodyGeo = mergeColoredParts([
-        // Pelvis / upper trousers
-        createColoredCyl(0.165, 0.155, 0.16, 10, 0, 0.85, 0, 0x353c48, 0, 0.76, 1.0, 1.08),
-        // Tapered jacket / torso (white -> tinted by instanceColor)
-        createColoredCyl(0.195, 0.155, 0.46, 10, 0, 1.15, 0, 0xffffff, 0, 0.74, 1.0, 1.12),
-        // Rounded shoulders cap (tinted by instanceColor)
-        createColoredSphere(0.195, 10, 6, 0, 1.36, 0, 0xf6f6f6, 0.70, 0.44, 1.18),
-        // Neck
-        createColoredCyl(0.052, 0.064, 0.10, 8, 0.005, 1.47, 0, 0xe2ba9a),
-        // Smooth rounded head
-        createColoredSphere(0.112, 10, 8, 0.012, 1.595, 0, 0xe8c3a5, 0.96, 1.10, 0.90),
-        // Sculpted hair crown & back
-        createColoredSphere(0.118, 10, 6, -0.012, 1.635, 0, 0x3b2c22, 1.00, 0.90, 0.96),
-    ]);
-
-    // Swinging leg A (pivoted at hip y=0.84): left leg + shoe
-    const pedLimbAGeo = mergeColoredParts([
-        createColoredCyl(0.074, 0.054, 0.75, 8, 0, -0.39, -0.102, 0x2f3644),
-        createColoredBox(0.22, 0.08, 0.102, 0.042, -0.795, -0.102, 0x222428),
-    ]);
-
-    // Swinging leg B (pivoted at hip y=0.84): right leg + shoe
-    const pedLimbBGeo = mergeColoredParts([
-        createColoredCyl(0.074, 0.054, 0.75, 8, 0, -0.39, 0.102, 0x2f3644),
-        createColoredBox(0.22, 0.08, 0.102, 0.042, -0.795, 0.102, 0x222428),
-    ]);
-
-    // Shoulder-pivoted arms (pivoted at y=1.34 so shoulders stay organically connected)
-    const pedArmAGeo = mergeColoredParts([
-        createColoredCyl(0.052, 0.042, 0.44, 8, 0, -0.22, -0.228, 0x4c5460),
-        createColoredSphere(0.042, 6, 5, 0.008, -0.455, -0.228, 0xe4be9e),
-    ]);
-
-    const pedArmBGeo = mergeColoredParts([
-        createColoredCyl(0.052, 0.042, 0.44, 8, 0, -0.22, 0.228, 0x4c5460),
-        createColoredSphere(0.042, 6, 5, 0.008, -0.455, 0.228, 0xe4be9e),
-    ]);
-
     return {
         tramBodyGeo: fallbackTram?.tramBodyGeo || null,
         tramGlassGeo: fallbackTram?.tramGlassGeo || null,
         tramLightsGeo: fallbackTram?.tramLightsGeo || null,
         carBodyGeo,
         carLightsGeo,
-        pedBodyGeo,
-        pedLimbAGeo,
-        pedLimbBGeo,
-        pedArmAGeo,
-        pedArmBGeo,
         dispose() {
             fallbackTram?.tramBodyGeo.dispose();
             fallbackTram?.tramGlassGeo.dispose();
             fallbackTram?.tramLightsGeo.dispose();
             carBodyGeo.dispose();
             carLightsGeo.dispose();
-            pedBodyGeo.dispose();
-            pedLimbAGeo.dispose();
-            pedLimbBGeo.dispose();
-            pedArmAGeo.dispose();
-            pedArmBGeo.dispose();
         },
     };
 }
 
-function projectNetworkPaths(rawList, anchorLon, anchorLat) {
+function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {}) {
     const out = [];
     for (const item of rawList || []) {
         const coords = item?.coords;
-        if (!Array.isArray(coords) || coords.length < 2) continue;
+        if (!Array.isArray(coords) || coords.length < 2) {
+            out.push(null);
+            continue;
+        }
         const pts = new Float32Array(coords.length * 2);
         const cum = new Float32Array(coords.length);
         let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -467,8 +586,21 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat) {
             }
             cum[i] = total;
         }
-        if (total >= 20) {
-            out.push({ pts, cum, total, minX, maxX, minZ, maxZ });
+        if (total >= minLenM) {
+            out.push({
+                pts,
+                cum,
+                total,
+                minX,
+                maxX,
+                minZ,
+                maxZ,
+                next: Array.isArray(item.next) ? item.next : [],
+                stops: Array.isArray(item.stops) ? item.stops : [],
+                hw: item.hw || 'residential',
+            });
+        } else {
+            out.push(null);
         }
     }
     return out;
@@ -486,7 +618,7 @@ function mulberry32(seed) {
 }
 
 function pathNearPoint(p, x, z, radius) {
-    return x >= p.minX - radius && x <= p.maxX + radius && z >= p.minZ - radius && z <= p.maxZ + radius;
+    return p && x >= p.minX - radius && x <= p.maxX + radius && z >= p.minZ - radius && z <= p.maxZ + radius;
 }
 
 function pickWeightedTramModelIndex(count, r) {
@@ -509,9 +641,91 @@ function pickRoadFleetSpecIndex(r) {
     return 0;
 }
 
+// Samples a position across a chain of up to 3 connected directed edges (prev -> cur -> next)
+// so articulated multi-section trams glide smoothly across junction switches without snapping.
+function sampleTramChain(edges, prevIdx, curIdx, nextIdx, distOnCur, out) {
+    const cur = edges[curIdx];
+    if (!cur) return false;
+    if (distOnCur < 0) {
+        const prev = prevIdx >= 0 ? edges[prevIdx] : null;
+        if (prev) return sampleLocalPolyline(prev, Math.max(0, prev.total + distOnCur), out);
+        return sampleLocalPolyline(cur, 0, out);
+    }
+    if (distOnCur > cur.total) {
+        const next = nextIdx >= 0 ? edges[nextIdx] : null;
+        if (next) return sampleLocalPolyline(next, Math.min(next.total, distOnCur - cur.total), out);
+        return sampleLocalPolyline(cur, cur.total, out);
+    }
+    return sampleLocalPolyline(cur, distOnCur, out);
+}
+
+// Builds a smooth 7-point quadratic Bezier turn connector bridging edgeA end into edgeB(targetDist).
+function buildTurnConnector(edgeA, edgeB, targetDist, outArc) {
+    const aSample = { x: 0, z: 0, tx: 1, tz: 0 };
+    const bSample = { x: 0, z: 0, tx: 1, tz: 0 };
+    const setbackA = Math.min(5.0, edgeA.total * 0.28);
+    const startA = Math.max(0, edgeA.total - setbackA);
+    const endB = Math.min(edgeB.total - 2.0, targetDist + Math.min(5.0, (edgeB.total - targetDist) * 0.28));
+    if (!sampleLocalPolyline(edgeA, startA, aSample) || !sampleLocalPolyline(edgeB, Math.max(targetDist, endB), bSample)) {
+        return false;
+    }
+    const p0x = aSample.x, p0z = aSample.z;
+    const p2x = bSample.x, p2z = bSample.z;
+    const chord = Math.hypot(p2x - p0x, p2z - p0z);
+    if (chord < 0.8 || chord > 34) return false;
+
+    // Intersect incoming and outgoing tangent rays for a natural smooth corner control point.
+    const det = aSample.tx * bSample.tz - aSample.tz * bSample.tx;
+    let cx = (p0x + p2x) * 0.5;
+    let cz = (p0z + p2z) * 0.5;
+    if (Math.abs(det) > 0.08) {
+        const dx = p2x - p0x;
+        const dz = p2z - p0z;
+        const s = (dx * bSample.tz - dz * bSample.tx) / det;
+        if (s > 0.5 && s < chord * 1.4) {
+            cx = p0x + aSample.tx * s;
+            cz = p0z + aSample.tz * s;
+        }
+    }
+
+    const steps = 6;
+    const pts = outArc.pts;
+    const cum = outArc.cum;
+    let total = 0;
+    for (let k = 0; k <= steps; k += 1) {
+        const u = k / steps;
+        const mu = 1 - u;
+        const x = mu * mu * p0x + 2 * mu * u * cx + u * u * p2x;
+        const z = mu * mu * p0z + 2 * mu * u * cz + u * u * p2z;
+        pts[k * 2] = x;
+        pts[k * 2 + 1] = z;
+        if (k > 0) total += Math.hypot(x - pts[(k - 1) * 2], z - pts[(k - 1) * 2 + 1]);
+        cum[k] = total;
+    }
+    outArc.total = total;
+    outArc.resumeDist = Math.max(targetDist, endB);
+    return total >= 0.8;
+}
+
+function createInstancedStyleMesh(geometry, material, maxCount, name) {
+    const geo = geometry.clone();
+    const skinAttr = new THREE.InstancedBufferAttribute(new Float32Array(maxCount * 3), 3);
+    const hairAttr = new THREE.InstancedBufferAttribute(new Float32Array(maxCount * 3), 3);
+    geo.setAttribute('aSkinRgb', skinAttr);
+    geo.setAttribute('aHairRgb', hairAttr);
+    const mesh = new THREE.InstancedMesh(geo, material, maxCount);
+    mesh.name = name;
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.count = 0;
+    return { mesh, geo, skinAttr, hairAttr };
+}
+
 export function createBakedCityLife({
     network,
     tramModels = null,
+    tramGaugeM = null,
     anchorLon,
     anchorLat,
     root,
@@ -520,38 +734,53 @@ export function createBakedCityLife({
     signal = null,
 }) {
     if (!network) return null;
-    const tramPaths = projectNetworkPaths(network.trams, anchorLon, anchorLat);
-    const roadPaths = projectNetworkPaths(network.roads, anchorLon, anchorLat);
-    const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat);
-    if (!tramPaths.length && !roadPaths.length && !walkPaths.length) return null;
 
-    const decodedTrams = tramPaths.length ? decodeArticulatedTramModels(tramModels) : [];
+    // Prefer v2 directed tramGraph / roadGraph; fall back gracefully to v1 polylines.
+    const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
+    const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
+    const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
+    const roadEdges = projectNetworkPaths(rawRoadEdges, anchorLon, anchorLat, { minLenM: 12 });
+    const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat, { minLenM: 18 }).filter(Boolean);
+
+    const validTramIndices = [];
+    const connectedTramIndices = [];
+    for (let i = 0; i < tramEdges.length; i += 1) {
+        if (!tramEdges[i]) continue;
+        validTramIndices.push(i);
+        if (tramEdges[i].next.length > 0 && tramEdges[i].total >= 12) connectedTramIndices.push(i);
+    }
+    const validRoadIndices = [];
+    const connectedRoadIndices = [];
+    for (let i = 0; i < roadEdges.length; i += 1) {
+        if (!roadEdges[i]) continue;
+        validRoadIndices.push(i);
+        if (roadEdges[i].next.length > 0 && roadEdges[i].total >= 25) connectedRoadIndices.push(i);
+    }
+
+    if (!validTramIndices.length && !validRoadIndices.length && !walkPaths.length) return null;
+
+    const resolvedTramGaugeM = Number(tramGaugeM) || Number(network.tramGaugeM) || 1.0;
+    const decodedTrams = validTramIndices.length
+        ? decodeArticulatedTramModels(tramModels, resolvedTramGaugeM)
+        : [];
     const useArticulatedTrams = decodedTrams.length > 0;
-    const geos = createVehicleAndPedGeometries(!useArticulatedTrams);
-    const rng = mulberry32(20261222);
+    const geos = createFarCarGeometries(!useArticulatedTrams);
+    const pedDogAssets = walkPaths.length ? createPedestrianAndDogAssets() : null;
+    const rng = mulberry32(20261223);
+
+    // Preload recorded CC0 dog barks & enable synthesized tram bell cues cleanly once audio unlocks.
+    preloadDogSfx();
+    startTramSounds();
 
     const opaqueMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     opaqueMat.name = 'BakedLifeOpaque';
+    const pedStyleMat = createPedestrianStyleMaterial();
+    const dogCoatMat = createDogCoatMaterial();
+    const leashMat = new THREE.MeshLambertMaterial({ color: 0x26211e });
+    leashMat.name = 'BakedDogLeash';
 
-    // Pedestrian torso shader: apply instanceColor only to the jacket/shirt band (y in [0.90, 1.44])
-    // so skin tones, hair, and hips remain natural without splitting into extra draw calls.
-    const pedBodyMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    pedBodyMat.name = 'BakedPedBody';
-    pedBodyMat.onBeforeCompile = (shader) => {
-        shader.vertexShader = shader.vertexShader.replace(
-            '#include <color_vertex>',
-            `#include <color_vertex>
-            #ifdef USE_INSTANCING_COLOR
-                if (position.y < 0.90 || position.y > 1.44) {
-                    vColor.rgb = color;
-                }
-            #endif`,
-        );
-    };
-    pedBodyMat.customProgramCacheKey = () => 'baked-ped-body-v1';
-
-    // Shared material for articulated multi-section trams: glossy glass windows glow warm
-    // golden at night, headlights glow warm white, taillights glow red, synced to uBakedNight.
+    // Shared material for articulated multi-section trams (windows glow warm at night,
+    // headlights glow warm white, taillights glow red, all synced to uBakedNight).
     const tramArticMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.40,
@@ -603,7 +832,6 @@ export function createBakedCityLife({
     });
     tramGlassMat.name = 'BakedTramGlass';
 
-    // Detailed road-fleet materials (shared across sedan, hatchback, suv, citybus).
     const fleetBodyMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.28,
@@ -618,7 +846,6 @@ export function createBakedCityLife({
     });
     fleetDetailsMat.name = 'BakedRoadFleetDetails';
 
-    // Emissive vehicle headlights / taillights synced to uBakedNight.
     const lightsMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     lightsMat.name = 'BakedLifeLights';
     lightsMat.onBeforeCompile = (shader) => {
@@ -633,8 +860,7 @@ export function createBakedCityLife({
     group.name = 'BakedCityLife';
     root.add(group);
 
-    // Articulated tram InstancedMeshes (1 mesh per model section, sharing 1 shader program)
-    // OR single-body fallback if tramModels was not provided.
+    // 1. Articulated tram InstancedMeshes (1 per model section) OR single-body fallback
     const articTramPools = [];
     if (useArticulatedTrams) {
         for (const model of decodedTrams) {
@@ -659,44 +885,19 @@ export function createBakedCityLife({
         }
     }
 
-    const tramMesh = (!useArticulatedTrams && tramPaths.length && geos.tramBodyGeo)
-        ? new THREE.InstancedMesh(geos.tramBodyGeo, tramBodyMat, MAX_TRAMS)
-        : null;
-    const tramGlassMesh = (!useArticulatedTrams && tramPaths.length && geos.tramGlassGeo)
-        ? new THREE.InstancedMesh(geos.tramGlassGeo, tramGlassMat, MAX_TRAMS)
-        : null;
-    const tramLightsMesh = (!useArticulatedTrams && tramPaths.length && geos.tramLightsGeo)
-        ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS)
-        : null;
+    const tramMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramBodyGeo)
+        ? new THREE.InstancedMesh(geos.tramBodyGeo, tramBodyMat, MAX_TRAMS) : null;
+    const tramGlassMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramGlassGeo)
+        ? new THREE.InstancedMesh(geos.tramGlassGeo, tramGlassMat, MAX_TRAMS) : null;
+    const tramLightsMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramLightsGeo)
+        ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS) : null;
 
-    const carMesh = roadPaths.length
-        ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS)
-        : null;
-    const carLightsMesh = roadPaths.length
-        ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS)
-        : null;
-    const pedBodyMesh = walkPaths.length
-        ? new THREE.InstancedMesh(geos.pedBodyGeo, pedBodyMat, MAX_PEDS)
-        : null;
-    const pedLimbAMesh = walkPaths.length
-        ? new THREE.InstancedMesh(geos.pedLimbAGeo, opaqueMat, MAX_PEDS)
-        : null;
-    const pedLimbBMesh = walkPaths.length
-        ? new THREE.InstancedMesh(geos.pedLimbBGeo, opaqueMat, MAX_PEDS)
-        : null;
-    const pedArmAMesh = walkPaths.length
-        ? new THREE.InstancedMesh(geos.pedArmAGeo, opaqueMat, MAX_PEDS)
-        : null;
-    const pedArmBMesh = walkPaths.length
-        ? new THREE.InstancedMesh(geos.pedArmBGeo, opaqueMat, MAX_PEDS)
-        : null;
+    const carMesh = validRoadIndices.length
+        ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS) : null;
+    const carLightsMesh = validRoadIndices.length
+        ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS) : null;
 
-    const allMeshes = [
-        tramMesh, tramGlassMesh, tramLightsMesh,
-        carMesh, carLightsMesh,
-        pedBodyMesh, pedLimbAMesh, pedLimbBMesh, pedArmAMesh, pedArmBMesh,
-    ].filter(Boolean);
-    for (const m of allMeshes) {
+    for (const m of [tramMesh, tramGlassMesh, tramLightsMesh, carMesh, carLightsMesh].filter(Boolean)) {
         m.frustumCulled = false;
         m.castShadow = false;
         m.receiveShadow = true;
@@ -708,13 +909,68 @@ export function createBakedCityLife({
     if (tramLightsMesh) tramLightsMesh.name = 'BakedTramLights';
     if (carMesh) carMesh.name = 'BakedCarsFar';
     if (carLightsMesh) carLightsMesh.name = 'BakedCarLightsFar';
-    if (pedBodyMesh) pedBodyMesh.name = 'BakedPedBodies';
-    if (pedLimbAMesh) pedLimbAMesh.name = 'BakedPedLegsA';
-    if (pedLimbBMesh) pedLimbBMesh.name = 'BakedPedLegsB';
-    if (pedArmAMesh) pedArmAMesh.name = 'BakedPedArmsA';
-    if (pedArmBMesh) pedArmBMesh.name = 'BakedPedArmsB';
 
-    // Asynchronously load detailed Blender road-fleet models for near-field LOD (<= 145 m).
+    // 2. Diverse pedestrian InstancedMeshes (4 archetypes + shared trousers/skirt legs + shoulder arms)
+    const disposableClonedGeos = [];
+    const pedArchetypeMeshes = [];
+    let pedLegA = null, pedLegB = null, pedSkirtLegA = null, pedSkirtLegB = null;
+    let pedArmA = null, pedArmB = null;
+    const dogBreedPools = [];
+    let leashMesh = null;
+
+    if (pedDogAssets) {
+        for (const arch of pedDogAssets.archetypes) {
+            const built = createInstancedStyleMesh(arch.bodyGeo, pedStyleMat, MAX_PEDS, `BakedPed:${arch.id}`);
+            group.add(built.mesh);
+            disposableClonedGeos.push(built.geo);
+            pedArchetypeMeshes.push({ ...built, skirtLegs: arch.skirtLegs, isChild: arch.isChild, drawn: 0 });
+        }
+        pedLegA = createInstancedStyleMesh(pedDogAssets.legAGeo, pedStyleMat, MAX_PEDS, 'BakedPedLegsA');
+        pedLegB = createInstancedStyleMesh(pedDogAssets.legBGeo, pedStyleMat, MAX_PEDS, 'BakedPedLegsB');
+        pedSkirtLegA = createInstancedStyleMesh(pedDogAssets.skirtLegAGeo, pedStyleMat, MAX_PEDS, 'BakedPedSkirtLegsA');
+        pedSkirtLegB = createInstancedStyleMesh(pedDogAssets.skirtLegBGeo, pedStyleMat, MAX_PEDS, 'BakedPedSkirtLegsB');
+        pedArmA = createInstancedStyleMesh(pedDogAssets.armAGeo, pedStyleMat, MAX_PEDS, 'BakedPedArmsA');
+        pedArmB = createInstancedStyleMesh(pedDogAssets.armBGeo, pedStyleMat, MAX_PEDS, 'BakedPedArmsB');
+        for (const slot of [pedLegA, pedLegB, pedSkirtLegA, pedSkirtLegB, pedArmA, pedArmB]) {
+            group.add(slot.mesh);
+            disposableClonedGeos.push(slot.geo);
+        }
+
+        const MAX_DOGS = 48;
+        for (const breed of pedDogAssets.dogBreeds) {
+            const bodyMesh = new THREE.InstancedMesh(breed.bodyGeo, dogCoatMat, MAX_DOGS);
+            const legsAMesh = new THREE.InstancedMesh(breed.legsAGeo, dogCoatMat, MAX_DOGS);
+            const legsBMesh = new THREE.InstancedMesh(breed.legsBGeo, dogCoatMat, MAX_DOGS);
+            bodyMesh.name = `BakedDog:${breed.id}:body`;
+            legsAMesh.name = `BakedDog:${breed.id}:legsA`;
+            legsBMesh.name = `BakedDog:${breed.id}:legsB`;
+            for (const m of [bodyMesh, legsAMesh, legsBMesh]) {
+                m.frustumCulled = false;
+                m.castShadow = false;
+                m.receiveShadow = true;
+                m.count = 0;
+                group.add(m);
+            }
+            dogBreedPools.push({
+                id: breed.id,
+                collarLocal: breed.collarLocal,
+                hipY: breed.hipY,
+                bodyMesh,
+                legsAMesh,
+                legsBMesh,
+                drawn: 0,
+            });
+        }
+        leashMesh = new THREE.InstancedMesh(pedDogAssets.leashGeo, leashMat, MAX_DOGS);
+        leashMesh.name = 'BakedDogLeashes';
+        leashMesh.frustumCulled = false;
+        leashMesh.castShadow = false;
+        leashMesh.receiveShadow = false;
+        leashMesh.count = 0;
+        group.add(leashMesh);
+    }
+
+    // 3. Detailed Blender road fleet (near-field <= 148 m) with spinning & steering wheels
     const roadFleetSlots = ROAD_FLEET_SPECS.map(spec => ({
         spec,
         ready: false,
@@ -722,11 +978,13 @@ export function createBakedCityLife({
         bodyMesh: null,
         detailsMesh: null,
         lightsMesh: null,
+        wheelMesh: null,
         drawn: 0,
+        wheelsDrawn: 0,
     }));
     let disposed = false;
 
-    if (roadPaths.length) {
+    if (validRoadIndices.length) {
         for (const slot of roadFleetSlots) {
             const url = station3dAssetUrl(`models/vehicles/fleet/${slot.spec.id}.json`);
             fetch(url, { signal })
@@ -742,12 +1000,14 @@ export function createBakedCityLife({
                     const bodyMesh = new THREE.InstancedMesh(built.bodyGeo, fleetBodyMat, MAX_CARS);
                     const detailsMesh = new THREE.InstancedMesh(built.detailsGeo, fleetDetailsMat, MAX_CARS);
                     const lightsMesh = built.lightsGeo
-                        ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, MAX_CARS)
-                        : null;
+                        ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, MAX_CARS) : null;
+                    const wheelMesh = built.wheelGeo
+                        ? new THREE.InstancedMesh(built.wheelGeo, fleetDetailsMat, MAX_CARS * 4) : null;
                     bodyMesh.name = `BakedFleet:${slot.spec.id}:body`;
                     detailsMesh.name = `BakedFleet:${slot.spec.id}:details`;
                     if (lightsMesh) lightsMesh.name = `BakedFleet:${slot.spec.id}:lights`;
-                    for (const m of [bodyMesh, detailsMesh, lightsMesh].filter(Boolean)) {
+                    if (wheelMesh) wheelMesh.name = `BakedFleet:${slot.spec.id}:wheels`;
+                    for (const m of [bodyMesh, detailsMesh, lightsMesh, wheelMesh].filter(Boolean)) {
                         m.frustumCulled = false;
                         m.castShadow = false;
                         m.receiveShadow = true;
@@ -758,53 +1018,189 @@ export function createBakedCityLife({
                     slot.bodyMesh = bodyMesh;
                     slot.detailsMesh = detailsMesh;
                     slot.lightsMesh = lightsMesh;
+                    slot.wheelMesh = wheelMesh;
                     slot.ready = true;
                 })
                 .catch(() => {});
         }
     }
 
-    // Initialize fixed agent pools
+    // 4. Helpers for picking edges/walkways (outer-ring recycling so nothing pops in!)
+    const nearbyEdgeCandidates = [];
+    function closestDistOnPath(path, x, z) {
+        const pts = path.pts;
+        const cum = path.cum;
+        const n = cum.length;
+        let bestIdx = 0;
+        let bestDistSq = Infinity;
+        for (let k = 0; k < n; k += 1) {
+            const dSq = (pts[k * 2] - x) ** 2 + (pts[k * 2 + 1] - z) ** 2;
+            if (dSq < bestDistSq) { bestDistSq = dSq; bestIdx = k; }
+        }
+        return { dist: cum[bestIdx], distSq: bestDistSq };
+    }
+
+    function pickEdge(edges, indices, playerX, playerZ, minR, maxR) {
+        nearbyEdgeCandidates.length = 0;
+        const minRSq = minR * minR;
+        const maxRSq = maxR * maxR;
+        for (let k = 0; k < indices.length; k += 1) {
+            const idx = indices[k];
+            const e = edges[idx];
+            if (!pathNearPoint(e, playerX, playerZ, maxR)) continue;
+            const c = closestDistOnPath(e, playerX, playerZ);
+            if (c.distSq <= maxRSq) {
+                nearbyEdgeCandidates.push({ idx, closestDist: c.dist, distSq: c.distSq });
+            }
+        }
+        if (!nearbyEdgeCandidates.length) return null;
+
+        // When minR > 0 (runtime recycling), prefer spawn points strictly outside minR.
+        if (minR > 0) {
+            const outer = nearbyEdgeCandidates.filter(c => c.distSq >= minRSq);
+            const pool = outer.length ? outer : nearbyEdgeCandidates;
+            const chosen = pool[Math.floor(rng() * pool.length)];
+            const edge = edges[chosen.idx];
+            // Pick start or an outer point on this edge outside minR
+            let dist = Math.min(edge.total * 0.2, rng() * 12);
+            if (sampleLocalPolyline(edge, dist, sample)) {
+                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 < minRSq) {
+                    const alt = Math.min(edge.total * 0.85, chosen.closestDist + (rng() < 0.5 ? 1 : -1) * (minR + rng() * 60));
+                    dist = Math.max(0, Math.min(edge.total, alt));
+                }
+            }
+            return { edgeIdx: chosen.idx, dist };
+        }
+
+        // Initial seeding (minR === 0): distribute evenly along the portion near the player.
+        const chosen = nearbyEdgeCandidates[Math.floor(rng() * nearbyEdgeCandidates.length)];
+        const edge = edges[chosen.idx];
+        const spread = Math.min(edge.total * 0.5, maxR * 0.8);
+        const dist = Math.max(0, Math.min(edge.total, chosen.closestDist + (rng() * 2 - 1) * spread));
+        return { edgeIdx: chosen.idx, dist };
+    }
+
+    function pickWalkPathAndDist(playerX, playerZ, minR, maxR) {
+        nearbyEdgeCandidates.length = 0;
+        const minRSq = minR * minR;
+        const maxRSq = maxR * maxR;
+        for (let k = 0; k < walkPaths.length; k += 1) {
+            const p = walkPaths[k];
+            if (!pathNearPoint(p, playerX, playerZ, maxR)) continue;
+            const c = closestDistOnPath(p, playerX, playerZ);
+            if (c.distSq <= maxRSq) {
+                nearbyEdgeCandidates.push({ idx: k, closestDist: c.dist, distSq: c.distSq });
+            }
+        }
+        if (!nearbyEdgeCandidates.length) return null;
+        if (minR > 0) {
+            const outer = nearbyEdgeCandidates.filter(c => c.distSq >= minRSq);
+            const pool = outer.length ? outer : nearbyEdgeCandidates;
+            const chosen = pool[Math.floor(rng() * pool.length)];
+            const p = walkPaths[chosen.idx];
+            const side = rng() < 0.5 ? 1 : -1;
+            const dist = Math.max(0, Math.min(p.total, chosen.closestDist + side * (minR + rng() * (maxR - minR) * 0.5)));
+            return { pathIdx: chosen.idx, dist };
+        }
+        const chosen = nearbyEdgeCandidates[Math.floor(rng() * nearbyEdgeCandidates.length)];
+        const p = walkPaths[chosen.idx];
+        const spread = Math.min(p.total * 0.5, maxR * 0.78);
+        const dist = Math.max(0, Math.min(p.total, chosen.closestDist + (rng() * 2 - 1) * spread));
+        return { pathIdx: chosen.idx, dist };
+    }
+
+    function pickNextTramEdge(edgeIdx) {
+        const next = tramEdges[edgeIdx]?.next;
+        if (!next || !next.length) return -1;
+        const valid = next.filter(idx => tramEdges[idx]);
+        if (!valid.length) return -1;
+        // Prefer outgoing edges that themselves have outgoing continuations (avoid short stubs).
+        const continuing = valid.filter(idx => tramEdges[idx].next.length > 0);
+        const pool = continuing.length ? continuing : valid;
+        return pool[Math.floor(rng() * pool.length)];
+    }
+
+    function pickNextRoadTransition(edgeIdx) {
+        const next = roadEdges[edgeIdx]?.next;
+        if (!next || !next.length) return null;
+        const valid = [];
+        for (const item of next) {
+            const targetIdx = Array.isArray(item) ? item[0] : item;
+            const targetDist = Array.isArray(item) ? item[1] : 0;
+            if (roadEdges[targetIdx]) valid.push({ edgeIdx: targetIdx, dist: targetDist });
+        }
+        if (!valid.length) return null;
+        const continuing = valid.filter(v => roadEdges[v.edgeIdx].next.length > 0);
+        const pool = continuing.length ? continuing : valid;
+        // Favor continuing straight slightly more often than sharp side turns.
+        return pool[rng() < 0.55 ? 0 : Math.floor(rng() * pool.length)];
+    }
+
+    // 5. Initialize agent pools
+    const tramSeedPool = connectedTramIndices.length ? connectedTramIndices : validTramIndices;
     const trams = [];
-    if (tramPaths.length) {
+    if (tramSeedPool.length) {
         for (let i = 0; i < MAX_TRAMS; i += 1) {
-            const pathIdx = i % tramPaths.length;
-            const path = tramPaths[pathIdx];
+            const edgeIdx = tramSeedPool[i % tramSeedPool.length];
             const modelIdx = useArticulatedTrams
-                ? pickWeightedTramModelIndex(articTramPools.length, rng())
-                : 0;
+                ? pickWeightedTramModelIndex(articTramPools.length, rng()) : 0;
             const totalLength = useArticulatedTrams ? articTramPools[modelIdx].totalLength : 20.8;
             trams.push({
-                pathIdx,
+                id: i,
+                edgeIdx,
+                prevEdgeIdx: -1,
+                nextEdgeIdx: pickNextTramEdge(edgeIdx),
                 modelIdx,
                 totalLength,
-                dist: rng() * path.total,
-                dir: rng() < 0.5 ? 1 : -1,
-                speed: 6.5 + rng() * 2.8,
+                dist: rng() * tramEdges[edgeIdx].total,
+                speed: 7.2 + rng() * 2.4,
+                curSpeed: 5.5,
                 dwellLeft: 0,
-                nextStopDist: 90 + rng() * 140,
+                lastStoppedDist: -999,
+                active: false,
+                headX: 0, headZ: 0,
+                tailX: 0, tailZ: 0,
+                fwdX: 1, fwdZ: 0,
+                heading: 0,
+                lastGroundY: NaN,
+                bellCooldown: 4 + rng() * 10,
             });
         }
     }
 
+    const roadSeedPool = connectedRoadIndices.length ? connectedRoadIndices : validRoadIndices;
     const cars = [];
-    if (roadPaths.length) {
+    if (roadSeedPool.length) {
         for (let i = 0; i < MAX_CARS; i += 1) {
-            const pathIdx = Math.floor(rng() * roadPaths.length);
-            const path = roadPaths[pathIdx];
+            const edgeIdx = roadSeedPool[Math.floor(rng() * roadSeedPool.length)];
             const specIdx = pickRoadFleetSpecIndex(rng());
             const spec = ROAD_FLEET_SPECS[specIdx];
             const palette = spec.isBus ? BUS_PALETTE : CAR_PALETTE;
-            const baseSpeed = spec.isBus ? (6.8 + rng() * 2.5) : (8.5 + rng() * 4.5);
+            const baseSpeed = spec.isBus ? (6.8 + rng() * 2.4) : (8.5 + rng() * 4.2);
             cars.push({
-                pathIdx,
+                id: i,
+                edgeIdx,
+                dist: rng() * roadEdges[edgeIdx].total,
+                inTurn: false,
+                turnDist: 0,
+                turnNextEdge: -1,
+                turnArc: { pts: new Float32Array(14), cum: new Float32Array(7), total: 0, resumeDist: 0 },
                 specIdx,
                 lengthM: spec.lengthM,
                 widthM: spec.widthM,
+                wheelBaseM: spec.wheelBaseM,
+                maxYawRate: spec.maxYawRate,
                 isBus: spec.isBus,
-                dist: rng() * path.total,
                 speed: baseSpeed,
                 curSpeed: baseSpeed,
+                yaw: 0,
+                yawInit: false,
+                steerRad: 0,
+                wheelSpin: rng() * Math.PI * 2,
+                active: false,
+                x: 0, y: 0, z: 0,
+                fwdX: 1, fwdZ: 0,
+                lastGroundY: NaN,
                 color: palette[Math.floor(rng() * palette.length)],
             });
         }
@@ -815,58 +1211,81 @@ export function createBakedCityLife({
         for (let i = 0; i < MAX_PEDS; i += 1) {
             const pathIdx = Math.floor(rng() * walkPaths.length);
             const path = walkPaths[pathIdx];
+            const rArch = rng();
+            // 32% man, 26% womanSkirt, 24% womanPonytail, 18% child
+            const archIdx = rArch < 0.32 ? 0 : rArch < 0.58 ? 1 : rArch < 0.82 ? 2 : 3;
+            const isChild = archIdx === 3;
+            const isWoman = archIdx === 1 || archIdx === 2;
+            const scale = isChild
+                ? (0.62 + rng() * 0.14)
+                : isWoman
+                    ? (0.88 + rng() * 0.10)
+                    : (0.96 + rng() * 0.12);
+            const outfitPalette = isChild ? PED_CHILD_OUTFIT_PALETTE : PED_ADULT_OUTFIT_PALETTE;
+            const hasDog = !isChild && rng() < 0.19;
+            const dogBreedIdx = hasDog ? Math.floor(rng() * 3) : -1;
+            const dogCoat = hasDog ? DOG_COAT_PALETTE[Math.floor(rng() * DOG_COAT_PALETTE.length)] : null;
             peds.push({
                 pathIdx,
+                archIdx,
+                isChild,
                 dist: rng() * path.total,
                 dir: rng() < 0.5 ? 1 : -1,
-                speed: 1.15 + rng() * 0.45,
+                speed: isChild ? (1.20 + rng() * 0.38) : (1.08 + rng() * 0.42),
                 phase: rng() * Math.PI * 2,
-                scale: 0.90 + rng() * 0.16,
-                lateralOff: (rng() - 0.5) * 1.1,
-                color: PED_PALETTE[Math.floor(rng() * PED_PALETTE.length)],
+                scale,
+                lateralOff: (rng() - 0.5) * 1.35,
+                color: outfitPalette[Math.floor(rng() * outfitPalette.length)],
+                skinColor: PED_SKIN_PALETTE[Math.floor(rng() * PED_SKIN_PALETTE.length)],
+                hairColor: PED_HAIR_PALETTE[Math.floor(rng() * PED_HAIR_PALETTE.length)],
+                lastGroundY: NaN,
+                hasDog,
+                dogBreedIdx,
+                dogCoat,
+                dogSide: rng() < 0.5 ? 1 : -1,
+                dogLeadM: 1.05 + rng() * 0.55,
+                dogActive: false,
+                dogX: 0, dogY: 0, dogZ: 0,
             });
         }
     }
 
-    // Reusable per-frame scratch objects (zero GC allocations)
+    // 6. Per-frame scratch objects (zero GC allocations)
     const sample = { x: 0, z: 0, tx: 1, tz: 0 };
     const bogieFront = { x: 0, z: 0, tx: 1, tz: 0 };
     const bogieRear = { x: 0, z: 0, tx: 1, tz: 0 };
+    const probePt = { x: 0, z: 0, tx: 1, tz: 0 };
     const mat4 = new THREE.Matrix4();
+    const wheelMat = new THREE.Matrix4();
+    const localWheelMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const limbQuat = new THREE.Quaternion();
+    const wheelQuat = new THREE.Quaternion();
+    const wheelSteerQuat = new THREE.Quaternion();
+    const wheelSpinQuat = new THREE.Quaternion();
+    const leashDir = new THREE.Vector3();
+    const leashQuat = new THREE.Quaternion();
     const scaleVec = new THREE.Vector3(1, 1, 1);
-    const upAxis = new THREE.Vector3(0, 1, 0);
-    const zAxis = new THREE.Vector3(0, 0, 1);
-    const nearbyIndices = [];
+
     let lastTimeMs = performance.now();
+    let initializedAroundPlayer = false;
     let drawnTramTotal = 0;
     let drawnCarTotal = 0;
+    let drawnPedTotal = 0;
+    let drawnDogTotal = 0;
+    let nextDogBarkAtS = nextDogBarkDelayS({ first: true, foundDog: true, randomValue: rng() });
+    let dogBarkTimerS = 0;
 
-    function pickNearbyPathAndDist(paths, playerX, playerZ, radius) {
-        nearbyIndices.length = 0;
-        for (let i = 0; i < paths.length; i += 1) {
-            if (pathNearPoint(paths[i], playerX, playerZ, radius)) nearbyIndices.push(i);
-        }
-        if (!nearbyIndices.length) return null;
-        const pathIdx = nearbyIndices[Math.floor(rng() * nearbyIndices.length)];
-        const path = paths[pathIdx];
-        const pts = path.pts;
-        const cum = path.cum;
-        const n = cum.length;
-        let bestIdx = 0;
-        let bestDistSq = Infinity;
-        for (let k = 0; k < n; k += 1) {
-            const dSq = (pts[k * 2] - playerX) ** 2 + (pts[k * 2 + 1] - playerZ) ** 2;
-            if (dSq < bestDistSq) { bestDistSq = dSq; bestIdx = k; }
-        }
-        const spread = Math.min(path.total * 0.45, radius * 0.85);
-        const dist = Math.max(0, Math.min(path.total, cum[bestIdx] + (rng() * 2 - 1) * spread));
-        return { pathIdx, dist };
+    function writeStyleSlot(slot, idx, matrix, color, skinColor, hairColor) {
+        slot.mesh.setMatrixAt(idx, matrix);
+        slot.mesh.setColorAt(idx, color);
+        const sa = slot.skinAttr.array;
+        const ha = slot.hairAttr.array;
+        const b = idx * 3;
+        sa[b] = skinColor.r; sa[b + 1] = skinColor.g; sa[b + 2] = skinColor.b;
+        ha[b] = hairColor.r; ha[b + 1] = hairColor.g; ha[b + 2] = hairColor.b;
     }
-
-    let initializedAroundPlayer = false;
 
     function update(playerX, playerZ) {
         const now = performance.now();
@@ -875,126 +1294,271 @@ export function createBakedCityLife({
 
         if (!initializedAroundPlayer) {
             initializedAroundPlayer = true;
+            // Seed initial agents cleanly spaced around the player's starting neighborhood.
+            const usedTramSpots = [];
             for (const t of trams) {
-                const pick = pickNearbyPathAndDist(tramPaths, playerX, playerZ, TRAM_ACTIVE_RADIUS_M * 0.9);
-                if (pick) { t.pathIdx = pick.pathIdx; t.dist = pick.dist; }
+                let picked = null;
+                for (let tries = 0; tries < 8; tries += 1) {
+                    const cand = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, 0, TRAM_ACTIVE_RADIUS_M * 0.88);
+                    if (!cand) break;
+                    if (!sampleLocalPolyline(tramEdges[cand.edgeIdx], cand.dist, sample)) continue;
+                    const tooClose = usedTramSpots.some(s => (s.x - sample.x) ** 2 + (s.z - sample.z) ** 2 < 48 * 48);
+                    if (!tooClose) {
+                        picked = cand;
+                        usedTramSpots.push({ x: sample.x, z: sample.z });
+                        break;
+                    }
+                }
+                if (picked) {
+                    t.edgeIdx = picked.edgeIdx;
+                    t.prevEdgeIdx = -1;
+                    t.nextEdgeIdx = pickNextTramEdge(picked.edgeIdx);
+                    t.dist = picked.dist;
+                    t.lastStoppedDist = picked.dist;
+                }
             }
+            const usedCarSpots = [];
             for (const c of cars) {
-                const pick = pickNearbyPathAndDist(roadPaths, playerX, playerZ, CAR_ACTIVE_RADIUS_M * 0.9);
-                if (pick) { c.pathIdx = pick.pathIdx; c.dist = pick.dist; }
+                let picked = null;
+                for (let tries = 0; tries < 10; tries += 1) {
+                    const cand = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, 0, CAR_ACTIVE_RADIUS_M * 0.85);
+                    if (!cand) break;
+                    if (!sampleLocalPolyline(roadEdges[cand.edgeIdx], cand.dist, sample)) continue;
+                    const minSep = c.isBus ? 22 : 15;
+                    const tooClose = usedCarSpots.some(s => (s.x - sample.x) ** 2 + (s.z - sample.z) ** 2 < minSep * minSep);
+                    if (!tooClose) {
+                        picked = cand;
+                        usedCarSpots.push({ x: sample.x, z: sample.z });
+                        break;
+                    }
+                }
+                if (picked) {
+                    c.edgeIdx = picked.edgeIdx;
+                    c.dist = picked.dist;
+                    c.inTurn = false;
+                    c.yawInit = false;
+                }
             }
             for (const p of peds) {
-                const pick = pickNearbyPathAndDist(walkPaths, playerX, playerZ, PED_ACTIVE_RADIUS_M * 0.9);
-                if (pick) { p.pathIdx = pick.pathIdx; p.dist = pick.dist; }
+                const pick = pickWalkPathAndDist(playerX, playerZ, 0, PED_ACTIVE_RADIUS_M * 0.88);
+                if (pick) {
+                    p.pathIdx = pick.pathIdx;
+                    p.dist = pick.dist;
+                }
             }
         }
 
-        // 1. Articulated Multi-Section Trams (or single-body fallback)
+        // ─── 1. Directed Switch-Respecting Articulated Trams ────────────────
         drawnTramTotal = 0;
-        if (tramPaths.length && (useArticulatedTrams || tramMesh)) {
+        if (validTramIndices.length && (useArticulatedTrams || tramMesh)) {
             if (useArticulatedTrams) {
                 for (const pool of articTramPools) pool.drawn = 0;
             }
             let drawnFallback = 0;
             const rSq = TRAM_ACTIVE_RADIUS_M * TRAM_ACTIVE_RADIUS_M;
+
             for (let i = 0; i < trams.length; i += 1) {
                 const t = trams[i];
-                let path = tramPaths[t.pathIdx];
-                if (!pathNearPoint(path, playerX, playerZ, TRAM_ACTIVE_RADIUS_M)) {
-                    const pick = pickNearbyPathAndDist(tramPaths, playerX, playerZ, TRAM_ACTIVE_RADIUS_M * 0.85);
-                    if (!pick) continue;
-                    t.pathIdx = pick.pathIdx;
-                    path = tramPaths[t.pathIdx];
+                let edge = tramEdges[t.edgeIdx];
+                if (!edge) continue;
+
+                // Only recycle trams far outside close view so nothing ever pops or vanishes.
+                if (!pathNearPoint(edge, playerX, playerZ, TRAM_ACTIVE_RADIUS_M)) {
+                    const pick = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, TRAM_SPAWN_MIN_M, TRAM_ACTIVE_RADIUS_M * 0.92);
+                    if (!pick) { t.active = false; continue; }
+                    t.edgeIdx = pick.edgeIdx;
+                    t.prevEdgeIdx = -1;
+                    t.nextEdgeIdx = pickNextTramEdge(pick.edgeIdx);
                     t.dist = pick.dist;
+                    t.lastStoppedDist = pick.dist;
+                    t.curSpeed = t.speed * 0.7;
+                    edge = tramEdges[t.edgeIdx];
                 }
-                let blocked = false;
-                for (let j = 0; j < trams.length; j += 1) {
-                    if (i === j || trams[j].pathIdx !== t.pathIdx) continue;
-                    const gap = (trams[j].dist - t.dist) * t.dir;
-                    const minGap = Math.max(TRAM_MIN_HEADWAY_M, trams[j].totalLength + 10);
-                    if (gap > 0 && gap < minGap) { blocked = true; break; }
-                }
-                if (t.dwellLeft > 0) {
-                    t.dwellLeft -= dt;
-                } else if (!blocked) {
-                    t.dist += t.dir * t.speed * dt;
-                    if (t.dist > path.total) { t.dist = path.total; t.dir = -1; t.dwellLeft = 1.5; }
-                    else if (t.dist < 0) { t.dist = 0; t.dir = 1; t.dwellLeft = 1.5; }
-                    t.nextStopDist -= t.speed * dt;
-                    if (t.nextStopDist <= 0) {
-                        t.dwellLeft = 2.8;
-                        t.nextStopDist = 140 + rng() * 140;
+
+                // Global 3D spatial tram-to-tram collision & crossing conflict avoidance
+                let targetSpeed = t.speed;
+                const probeDists = [4, 11, 19, 28];
+                let blockedByTram = false;
+                for (let pIdx = 0; pIdx < probeDists.length && !blockedByTram; pIdx += 1) {
+                    const pd = probeDists[pIdx];
+                    if (!sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, t.dist + pd, probePt)) continue;
+                    for (let j = 0; j < trams.length; j += 1) {
+                        if (i === j || !trams[j].active) continue;
+                        const o = trams[j];
+                        const distSq = pointToSegmentDistSqXZ(probePt.x, probePt.z, o.tailX, o.tailZ, o.headX, o.headZ);
+                        if (distSq < 3.6 * 3.6) {
+                            // Deterministic tie-breaker for symmetric crossings so trams never deadlock
+                            const otherDistToMe = (o.headX - t.headX) * o.fwdX + (o.headZ - t.headZ) * o.fwdZ;
+                            const sameDir = (o.fwdX * t.fwdX + o.fwdZ * t.fwdZ) > 0.35;
+                            if (sameDir || otherDistToMe < pd + 3.0 || t.id > o.id) {
+                                if (pd <= 11) {
+                                    targetSpeed = 0;
+                                    blockedByTram = true;
+                                } else {
+                                    targetSpeed = Math.min(targetSpeed, t.speed * ((pd - 10) / 22));
+                                }
+                            }
+                        }
                     }
                 }
-                if (!sampleLocalPolyline(path, t.dist, sample)) continue;
-                const dSq = (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2;
-                if (dSq > rSq) {
-                    const pick = pickNearbyPathAndDist(tramPaths, playerX, playerZ, TRAM_ACTIVE_RADIUS_M * 0.85);
-                    if (pick) { t.pathIdx = pick.pathIdx; t.dist = pick.dist; }
+
+                // Real transit stops along edge (decelerate smoothly & dwell at real stops)
+                if (edge.stops.length > 0 && t.dwellLeft <= 0) {
+                    for (let sIdx = 0; sIdx < edge.stops.length; sIdx += 1) {
+                        const stopD = edge.stops[sIdx];
+                        if (Math.abs(stopD - t.lastStoppedDist) < 20) continue;
+                        const rem = stopD - t.dist;
+                        if (rem > 0 && rem < 26) {
+                            targetSpeed = Math.min(targetSpeed, Math.max(0.8, (rem / 26) * t.speed));
+                            if (rem < 1.2) {
+                                t.dwellLeft = 4.2 + rng() * 2.2;
+                                t.lastStoppedDist = stopD;
+                                targetSpeed = 0;
+                                const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
+                                if (pDistSq < 36 * 36) playDoorOpen();
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // Subtle bell when starting from a stop near the player
+                t.bellCooldown = Math.max(0, t.bellCooldown - dt);
+                if (t.dwellLeft > 0) {
+                    t.dwellLeft -= dt;
+                    targetSpeed = 0;
+                    if (t.dwellLeft <= 0) {
+                        const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
+                        if (pDistSq < 36 * 36 && t.bellCooldown <= 0) {
+                            playDoorClose();
+                            playTramBell();
+                            t.bellCooldown = 14;
+                        }
+                    }
+                }
+
+                // Smooth acceleration / service braking
+                const accel = targetSpeed < t.curSpeed ? 2.6 : 1.4;
+                if (t.curSpeed < targetSpeed) t.curSpeed = Math.min(targetSpeed, t.curSpeed + accel * dt);
+                else t.curSpeed = Math.max(targetSpeed, t.curSpeed - accel * dt);
+                t.dist += t.curSpeed * dt;
+
+                // Transition across permitted switch junction
+                if (t.dist >= edge.total) {
+                    if (t.nextEdgeIdx >= 0 && tramEdges[t.nextEdgeIdx]) {
+                        t.dist -= edge.total;
+                        t.prevEdgeIdx = t.edgeIdx;
+                        t.edgeIdx = t.nextEdgeIdx;
+                        t.nextEdgeIdx = pickNextTramEdge(t.edgeIdx);
+                        t.lastStoppedDist = -999;
+                        edge = tramEdges[t.edgeIdx];
+                    } else {
+                        // Bbox perimeter dead-end: only recycle when comfortably far from player
+                        const curDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
+                        if (curDistSq > TRAM_SPAWN_MIN_M * TRAM_SPAWN_MIN_M) {
+                            const pick = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, TRAM_SPAWN_MIN_M, TRAM_ACTIVE_RADIUS_M * 0.92);
+                            if (pick) {
+                                t.edgeIdx = pick.edgeIdx;
+                                t.prevEdgeIdx = -1;
+                                t.nextEdgeIdx = pickNextTramEdge(pick.edgeIdx);
+                                t.dist = pick.dist;
+                                t.lastStoppedDist = -999;
+                                edge = tramEdges[t.edgeIdx];
+                            } else {
+                                t.dist = edge.total;
+                                t.curSpeed = 0;
+                            }
+                        } else {
+                            // Hold cleanly at terminal bumper rather than vanishing in front of player
+                            t.dist = edge.total;
+                            t.curSpeed = 0;
+                        }
+                    }
+                }
+
+                if (!sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, t.dist, sample)) {
+                    t.active = false;
                     continue;
                 }
+                const dSq = (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2;
+                if (dSq > rSq) {
+                    const pick = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, TRAM_SPAWN_MIN_M, TRAM_ACTIVE_RADIUS_M * 0.9);
+                    if (pick) {
+                        t.edgeIdx = pick.edgeIdx;
+                        t.prevEdgeIdx = -1;
+                        t.nextEdgeIdx = pickNextTramEdge(pick.edgeIdx);
+                        t.dist = pick.dist;
+                        t.lastStoppedDist = -999;
+                    }
+                    t.active = false;
+                    continue;
+                }
+
+                const sampledGy = sampleGroundY(sample.x, sample.z);
+                if (Number.isFinite(sampledGy)) t.lastGroundY = sampledGy;
+                if (!Number.isFinite(t.lastGroundY)) { t.active = false; continue; }
+
+                t.headX = sample.x;
+                t.headZ = sample.z;
+                t.fwdX = sample.tx;
+                t.fwdZ = sample.tz;
+                t.heading = Math.atan2(sample.tx, -sample.tz);
+                t.active = true;
 
                 if (useArticulatedTrams) {
                     const pool = articTramPools[t.modelIdx];
                     const idx = pool.drawn;
                     let cursor = t.dist;
-                    let ok = true;
-                    // Check head ground first to avoid partial placement outside loaded tiles.
-                    const headGy = sampleGroundY(sample.x, sample.z);
-                    if (!Number.isFinite(headGy)) continue;
+                    let tailX = sample.x;
+                    let tailZ = sample.z;
                     scaleVec.set(1, 1, 1);
+
                     for (let sIdx = 0; sIdx < pool.sections.length; sIdx += 1) {
                         const secLen = pool.sections[sIdx].lengthM;
-                        const secCenter = Math.max(0, Math.min(path.total, cursor - t.dir * (secLen * 0.5)));
+                        const secCenter = cursor - secLen * 0.5;
                         const halfBogie = secLen * 0.34;
-                        const dFront = Math.max(0, Math.min(path.total, secCenter + t.dir * halfBogie));
-                        const dRear = Math.max(0, Math.min(path.total, secCenter - t.dir * halfBogie));
-                        if (!sampleLocalPolyline(path, dFront, bogieFront) || !sampleLocalPolyline(path, dRear, bogieRear)) {
-                            ok = false;
-                            break;
-                        }
+                        sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter + halfBogie, bogieFront);
+                        sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter - halfBogie, bogieRear);
                         let cx = (bogieFront.x + bogieRear.x) * 0.5;
                         let cz = (bogieFront.z + bogieRear.z) * 0.5;
                         let fx = bogieFront.x - bogieRear.x;
                         let fz = bogieFront.z - bogieRear.z;
-                        const chord = Math.hypot(fx, fz);
-                        if (chord < 0.05) {
-                            sampleLocalPolyline(path, secCenter, sample);
-                            cx = sample.x;
-                            cz = sample.z;
-                            fx = sample.tx * t.dir;
-                            fz = sample.tz * t.dir;
+                        if (Math.hypot(fx, fz) < 0.05) {
+                            sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter, probePt);
+                            cx = probePt.x; cz = probePt.z;
+                            fx = probePt.tx; fz = probePt.tz;
                         }
                         const gy = sampleGroundY(cx, cz);
-                        const y = Number.isFinite(gy) ? gy + 0.17 : headGy + 0.17;
+                        const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
                         const yaw = Math.atan2(-fz, fx);
                         pos.set(cx, y, cz);
-                        quat.setFromAxisAngle(upAxis, yaw);
+                        quat.setFromAxisAngle(UP_AXIS, yaw);
                         mat4.compose(pos, quat, scaleVec);
                         pool.meshes[sIdx].setMatrixAt(idx, mat4);
-                        cursor -= t.dir * (secLen + pool.couplingGapM);
+                        tailX = bogieRear.x;
+                        tailZ = bogieRear.z;
+                        cursor -= (secLen + pool.couplingGapM);
                     }
-                    if (ok) {
-                        pool.drawn += 1;
-                        drawnTramTotal += 1;
-                    }
+                    t.tailX = tailX;
+                    t.tailZ = tailZ;
+                    pool.drawn += 1;
+                    drawnTramTotal += 1;
                 } else {
-                    const gy = sampleGroundY(sample.x, sample.z);
-                    if (!Number.isFinite(gy)) continue;
-                    const fx = sample.tx * t.dir;
-                    const fz = sample.tz * t.dir;
-                    const yaw = Math.atan2(-fz, fx);
-                    pos.set(sample.x, gy + 0.19, sample.z);
-                    quat.setFromAxisAngle(upAxis, yaw);
+                    const yaw = Math.atan2(-sample.tz, sample.tx);
+                    pos.set(sample.x, t.lastGroundY + TRAM_RAIL_TOP_LIFT_M, sample.z);
+                    quat.setFromAxisAngle(UP_AXIS, yaw);
                     scaleVec.set(1, 1, 1);
                     mat4.compose(pos, quat, scaleVec);
                     tramMesh.setMatrixAt(drawnFallback, mat4);
                     tramGlassMesh.setMatrixAt(drawnFallback, mat4);
                     tramLightsMesh.setMatrixAt(drawnFallback, mat4);
+                    t.tailX = sample.x - sample.tx * t.totalLength;
+                    t.tailZ = sample.z - sample.tz * t.totalLength;
                     drawnFallback += 1;
                     drawnTramTotal += 1;
                 }
             }
+
             if (useArticulatedTrams) {
                 for (const pool of articTramPools) {
                     for (const m of pool.meshes) {
@@ -1014,59 +1578,181 @@ export function createBakedCityLife({
             }
         }
 
-        // 2. 2-LOD Road Traffic Fleet (detailed Blender models <= 145 m, far instanced LOD beyond)
+        // ─── 2. Smooth Turning 2-LOD Road Fleet with Steering Front Wheels ──
         drawnCarTotal = 0;
-        if (carMesh && roadPaths.length) {
+        if (carMesh && validRoadIndices.length) {
             let drawnFar = 0;
-            for (const slot of roadFleetSlots) slot.drawn = 0;
+            for (const slot of roadFleetSlots) {
+                slot.drawn = 0;
+                slot.wheelsDrawn = 0;
+            }
             const rSq = CAR_ACTIVE_RADIUS_M * CAR_ACTIVE_RADIUS_M;
             const detailRSq = CAR_DETAIL_RADIUS_M * CAR_DETAIL_RADIUS_M;
+
             for (let i = 0; i < cars.length; i += 1) {
                 const c = cars[i];
-                let path = roadPaths[c.pathIdx];
-                if (!pathNearPoint(path, playerX, playerZ, CAR_ACTIVE_RADIUS_M)) {
-                    const pick = pickNearbyPathAndDist(roadPaths, playerX, playerZ, CAR_ACTIVE_RADIUS_M * 0.85);
-                    if (!pick) continue;
-                    c.pathIdx = pick.pathIdx;
-                    path = roadPaths[c.pathIdx];
+                let edge = roadEdges[c.edgeIdx];
+                if (!edge) continue;
+
+                // Only recycle far-away cars into outer spawn ring [195..340 m] (never pop-in!).
+                if (!c.inTurn && !pathNearPoint(edge, playerX, playerZ, CAR_ACTIVE_RADIUS_M)) {
+                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                    if (!pick) { c.active = false; continue; }
+                    c.edgeIdx = pick.edgeIdx;
                     c.dist = pick.dist;
+                    c.inTurn = false;
+                    c.yawInit = false;
+                    edge = roadEdges[c.edgeIdx];
                 }
-                // Length-aware same-lane headway spacing
-                let targetSpeed = c.speed;
-                for (let j = 0; j < cars.length; j += 1) {
-                    if (i === j || cars[j].pathIdx !== c.pathIdx) continue;
-                    const gap = cars[j].dist - c.dist;
-                    const minHeadway = 6.5 + (cars[j].lengthM + c.lengthM) * 0.55;
-                    const stopDist = (cars[j].lengthM + c.lengthM) * 0.5 + 1.5;
-                    if (gap > 0 && gap < minHeadway) {
-                        const denom = Math.max(1.0, minHeadway - stopDist);
-                        targetSpeed = Math.min(targetSpeed, cars[j].curSpeed * Math.max(0, (gap - stopDist) / denom));
+
+                // Slow down realistically for curves & intersections + yield to cars/trams ahead
+                let targetSpeed = c.inTurn ? Math.min(c.speed, c.isBus ? 4.6 : 5.8) : c.speed;
+
+                if (c.active) {
+                    // Spatial car-to-car conflict check (same-lane + crossing/merging traffic)
+                    for (let j = 0; j < cars.length; j += 1) {
+                        if (i === j || !cars[j].active) continue;
+                        const o = cars[j];
+                        const dx = o.x - c.x;
+                        const dz = o.z - c.z;
+                        const distSq = dx * dx + dz * dz;
+                        const checkR = (c.lengthM + o.lengthM) * 0.75 + 9.0;
+                        if (distSq > checkR * checkR) continue;
+                        const fwd = dx * c.fwdX + dz * c.fwdZ;
+                        const lat = Math.abs(-dx * c.fwdZ + dz * c.fwdX);
+                        if (fwd > -1.0 && lat < (c.widthM + o.widthM) * 0.56) {
+                            const stopDist = (c.lengthM + o.lengthM) * 0.5 + 2.2;
+                            const slowDist = stopDist + 8.5;
+                            if (fwd < stopDist) {
+                                // Yield smoothly (tie-break if overlapping so one pulls ahead cleanly)
+                                if (fwd > 0.2 || c.id > o.id) targetSpeed = 0;
+                            } else if (fwd < slowDist) {
+                                const frac = Math.max(0, (fwd - stopDist) / Math.max(1, slowDist - stopDist));
+                                targetSpeed = Math.min(targetSpeed, Math.min(o.curSpeed, c.speed) * frac);
+                            }
+                        }
+                    }
+                    // Yield cleanly to crossing/adjacent trams
+                    for (let j = 0; j < trams.length; j += 1) {
+                        const t = trams[j];
+                        if (!t.active) continue;
+                        const checkX = c.x + c.fwdX * (c.lengthM * 0.5 + 4.5);
+                        const checkZ = c.z + c.fwdZ * (c.lengthM * 0.5 + 4.5);
+                        const dSq = pointToSegmentDistSqXZ(checkX, checkZ, t.tailX, t.tailZ, t.headX, t.headZ);
+                        if (dSq < 4.2 * 4.2) {
+                            targetSpeed = 0;
+                            break;
+                        }
                     }
                 }
-                c.curSpeed += (targetSpeed - c.curSpeed) * Math.min(1, dt * 4);
-                c.dist += c.curSpeed * dt;
-                if (c.dist > path.total) {
-                    const pick = pickNearbyPathAndDist(roadPaths, playerX, playerZ, CAR_ACTIVE_RADIUS_M * 0.85);
-                    if (pick) {
-                        c.pathIdx = pick.pathIdx;
-                        path = roadPaths[c.pathIdx];
+
+                const accel = targetSpeed < c.curSpeed ? 5.2 : 2.6;
+                if (c.curSpeed < targetSpeed) c.curSpeed = Math.min(targetSpeed, c.curSpeed + accel * dt);
+                else c.curSpeed = Math.max(targetSpeed, c.curSpeed - accel * dt);
+
+                const stepM = c.curSpeed * dt;
+                if (c.inTurn) {
+                    c.turnDist += stepM;
+                    if (c.turnDist >= c.turnArc.total) {
+                        const overflow = c.turnDist - c.turnArc.total;
+                        c.edgeIdx = c.turnNextEdge;
+                        c.dist = c.turnArc.resumeDist + overflow;
+                        c.inTurn = false;
+                        edge = roadEdges[c.edgeIdx];
                     }
-                    c.dist = 0;
+                } else {
+                    c.dist += stepM;
+                    const turnTrigger = Math.max(0, edge.total - Math.min(5.0, edge.total * 0.28));
+                    if (c.dist >= turnTrigger && edge.next.length > 0) {
+                        const nextTr = pickNextRoadTransition(c.edgeIdx);
+                        if (nextTr && buildTurnConnector(edge, roadEdges[nextTr.edgeIdx], nextTr.dist, c.turnArc)) {
+                            c.inTurn = true;
+                            c.turnDist = Math.max(0, c.dist - turnTrigger);
+                            c.turnNextEdge = nextTr.edgeIdx;
+                        } else if (c.dist >= edge.total && nextTr) {
+                            c.edgeIdx = nextTr.edgeIdx;
+                            c.dist = nextTr.dist;
+                            edge = roadEdges[c.edgeIdx];
+                        }
+                    } else if (c.dist >= edge.total) {
+                        // Dead-end edge: only recycle outside CAR_SPAWN_MIN_M so vehicles never vanish up close
+                        const curDistSq = (c.x - playerX) ** 2 + (c.z - playerZ) ** 2;
+                        if (curDistSq > CAR_SPAWN_MIN_M * CAR_SPAWN_MIN_M) {
+                            const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                            if (pick) {
+                                c.edgeIdx = pick.edgeIdx;
+                                c.dist = pick.dist;
+                                c.inTurn = false;
+                                c.yawInit = false;
+                                edge = roadEdges[c.edgeIdx];
+                            }
+                        } else {
+                            c.dist = edge.total;
+                            c.curSpeed = 0;
+                        }
+                    }
                 }
-                if (!sampleLocalPolyline(path, c.dist, sample)) continue;
+
+                // Sample wheelbase front & rear axles for realistic Ackermann tracking (no jerky corner pivots!)
+                const activePath = c.inTurn ? c.turnArc : edge;
+                const activeDist = c.inTurn ? c.turnDist : c.dist;
+                if (!sampleLocalPolyline(activePath, activeDist, sample)) { c.active = false; continue; }
+
                 const dSq = (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2;
                 if (dSq > rSq) {
-                    const pick = pickNearbyPathAndDist(roadPaths, playerX, playerZ, CAR_ACTIVE_RADIUS_M * 0.85);
-                    if (pick) { c.pathIdx = pick.pathIdx; c.dist = pick.dist; }
+                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                    if (pick) {
+                        c.edgeIdx = pick.edgeIdx;
+                        c.dist = pick.dist;
+                        c.inTurn = false;
+                        c.yawInit = false;
+                    }
+                    c.active = false;
                     continue;
                 }
-                const gy = sampleGroundY(sample.x, sample.z);
-                if (!Number.isFinite(gy)) continue;
-                const yaw = Math.atan2(-sample.tz, sample.tx);
-                pos.set(sample.x, gy + 0.14, sample.z);
-                quat.setFromAxisAngle(upAxis, yaw);
+
+                const sampledGy = sampleGroundY(sample.x, sample.z);
+                if (Number.isFinite(sampledGy)) c.lastGroundY = sampledGy;
+                if (!Number.isFinite(c.lastGroundY)) { c.active = false; continue; }
+
+                const halfWb = c.wheelBaseM * 0.5;
+                sampleLocalPolyline(activePath, Math.min(activePath.total, activeDist + halfWb), bogieFront);
+                sampleLocalPolyline(activePath, Math.max(0, activeDist - halfWb), bogieRear);
+                const axDx = bogieFront.x - bogieRear.x;
+                const axDz = bogieFront.z - bogieRear.z;
+                const desiredYaw = Math.hypot(axDx, axDz) > 0.1
+                    ? Math.atan2(-axDz, axDx)
+                    : Math.atan2(-sample.tz, sample.tx);
+
+                if (!c.yawInit) {
+                    c.yaw = desiredYaw;
+                    c.yawInit = true;
+                } else {
+                    const diff = wrapAngle(desiredYaw - c.yaw);
+                    const maxStep = c.maxYawRate * dt * Math.max(0.35, Math.min(1.2, c.curSpeed / 5.0));
+                    c.yaw = wrapAngle(c.yaw + Math.max(-maxStep, Math.min(maxStep, diff)));
+                }
+
+                // Look ahead slightly to drive front-wheel Ackermann steering angle
+                sampleLocalPolyline(activePath, Math.min(activePath.total, activeDist + halfWb + 2.8), probePt);
+                const lookYaw = Math.atan2(-probePt.tz, probePt.tx);
+                const targetSteer = Math.max(-0.56, Math.min(0.56, wrapAngle(lookYaw - c.yaw) * 1.45));
+                c.steerRad += (targetSteer - c.steerRad) * Math.min(1, dt * 8.0);
 
                 const slot = roadFleetSlots[c.specIdx];
+                const wheelR = slot.geos?.wheelMeta?.wheelRadius || 0.34;
+                c.wheelSpin = (c.wheelSpin + (c.curSpeed * dt) / Math.max(0.2, wheelR)) % (Math.PI * 2);
+
+                c.x = sample.x;
+                c.y = c.lastGroundY + 0.14;
+                c.z = sample.z;
+                c.fwdX = Math.cos(c.yaw);
+                c.fwdZ = -Math.sin(c.yaw);
+                c.active = true;
+
+                pos.set(c.x, c.y, c.z);
+                quat.setFromAxisAngle(UP_AXIS, c.yaw);
+
                 if (dSq <= detailRSq && slot.ready) {
                     scaleVec.set(1, 1, 1);
                     mat4.compose(pos, quat, scaleVec);
@@ -1076,6 +1762,31 @@ export function createBakedCityLife({
                     slot.detailsMesh.setMatrixAt(idx, mat4);
                     if (slot.lightsMesh) slot.lightsMesh.setMatrixAt(idx, mat4);
                     slot.drawn += 1;
+
+                    // Render all 4 independently spinning + front-steering wheels
+                    if (slot.wheelMesh && slot.geos?.wheelMeta) {
+                        const wm = slot.geos.wheelMeta;
+                        const wConfigs = [
+                            [wm.frontAxleX, -wm.wheelHalfTrack, c.steerRad, false],
+                            [wm.frontAxleX, wm.wheelHalfTrack, c.steerRad, true],
+                            [wm.rearAxleX, -wm.wheelHalfTrack, 0, false],
+                            [wm.rearAxleX, wm.wheelHalfTrack, 0, true],
+                        ];
+                        for (let w = 0; w < 4; w += 1) {
+                            const [wx, wz, steer, isRight] = wConfigs[w];
+                            wheelSteerQuat.setFromAxisAngle(UP_AXIS, steer + (isRight ? Math.PI : 0));
+                            wheelSpinQuat.setFromAxisAngle(Z_AXIS, isRight ? c.wheelSpin : -c.wheelSpin);
+                            wheelQuat.copy(wheelSteerQuat).multiply(wheelSpinQuat);
+                            localWheelMat.compose(
+                                pos.set(wx, wm.wheelRadius, wz),
+                                wheelQuat,
+                                scaleVec,
+                            );
+                            wheelMat.multiplyMatrices(mat4, localWheelMat);
+                            slot.wheelMesh.setMatrixAt(slot.wheelsDrawn, wheelMat);
+                            slot.wheelsDrawn += 1;
+                        }
+                    }
                 } else {
                     scaleVec.set(c.lengthM / 4.25, c.isBus ? 1.72 : 1, c.widthM / 1.82);
                     mat4.compose(pos, quat, scaleVec);
@@ -1086,16 +1797,19 @@ export function createBakedCityLife({
                 }
                 drawnCarTotal += 1;
             }
+
             for (const slot of roadFleetSlots) {
                 if (!slot.ready) continue;
                 slot.bodyMesh.count = slot.drawn;
                 slot.detailsMesh.count = slot.drawn;
                 if (slot.lightsMesh) slot.lightsMesh.count = slot.drawn;
+                if (slot.wheelMesh) slot.wheelMesh.count = slot.wheelsDrawn;
                 if (slot.drawn > 0) {
                     slot.bodyMesh.instanceMatrix.needsUpdate = true;
                     if (slot.bodyMesh.instanceColor) slot.bodyMesh.instanceColor.needsUpdate = true;
                     slot.detailsMesh.instanceMatrix.needsUpdate = true;
                     if (slot.lightsMesh) slot.lightsMesh.instanceMatrix.needsUpdate = true;
+                    if (slot.wheelMesh && slot.wheelsDrawn > 0) slot.wheelMesh.instanceMatrix.needsUpdate = true;
                 }
             }
             carMesh.count = drawnFar;
@@ -1107,111 +1821,357 @@ export function createBakedCityLife({
             }
         }
 
-        // 3. Sculpted Animated Walking Pedestrians (3 instanced draw calls total)
-        if (pedBodyMesh && walkPaths.length) {
-            let drawnPeds = 0;
+        // ─── 3. Diverse Pedestrians (Men, Women, Children) & Leashed Dogs ───
+        drawnPedTotal = 0;
+        drawnDogTotal = 0;
+        if (pedArchetypeMeshes.length && walkPaths.length) {
+            for (const am of pedArchetypeMeshes) am.drawn = 0;
+            for (const dp of dogBreedPools) dp.drawn = 0;
+            let trouserLegsDrawn = 0;
+            let skirtLegsDrawn = 0;
+            let armsDrawn = 0;
+            let leashesDrawn = 0;
             const rSq = PED_ACTIVE_RADIUS_M * PED_ACTIVE_RADIUS_M;
+
             for (let i = 0; i < peds.length; i += 1) {
                 const p = peds[i];
                 let path = walkPaths[p.pathIdx];
                 if (!pathNearPoint(path, playerX, playerZ, PED_ACTIVE_RADIUS_M)) {
-                    const pick = pickNearbyPathAndDist(walkPaths, playerX, playerZ, PED_ACTIVE_RADIUS_M * 0.85);
-                    if (!pick) continue;
+                    const pick = pickWalkPathAndDist(playerX, playerZ, PED_SPAWN_MIN_M, PED_ACTIVE_RADIUS_M * 0.92);
+                    if (!pick) { p.dogActive = false; continue; }
                     p.pathIdx = pick.pathIdx;
                     path = walkPaths[p.pathIdx];
                     p.dist = pick.dist;
                 }
+
                 p.dist += p.dir * p.speed * dt;
                 if (p.dist > path.total) { p.dist = path.total; p.dir = -1; }
                 else if (p.dist < 0) { p.dist = 0; p.dir = 1; }
-                p.phase += p.speed * dt * 4.8;
+                p.phase += p.speed * dt * (p.isChild ? 6.4 : 4.8);
 
-                if (!sampleLocalPolyline(path, p.dist, sample)) continue;
+                if (!sampleLocalPolyline(path, p.dist, sample)) { p.dogActive = false; continue; }
                 const fx = sample.tx * p.dir;
                 const fz = sample.tz * p.dir;
                 const wx = sample.x - fz * p.lateralOff;
                 const wz = sample.z + fx * p.lateralOff;
                 const dSq = (wx - playerX) ** 2 + (wz - playerZ) ** 2;
                 if (dSq > rSq) {
-                    const pick = pickNearbyPathAndDist(walkPaths, playerX, playerZ, PED_ACTIVE_RADIUS_M * 0.85);
+                    const pick = pickWalkPathAndDist(playerX, playerZ, PED_SPAWN_MIN_M, PED_ACTIVE_RADIUS_M * 0.92);
                     if (pick) { p.pathIdx = pick.pathIdx; p.dist = pick.dist; }
+                    p.dogActive = false;
                     continue;
                 }
-                const gy = sampleGroundY(wx, wz);
-                if (!Number.isFinite(gy)) continue;
+
+                const sampledGy = sampleGroundY(wx, wz);
+                if (Number.isFinite(sampledGy)) p.lastGroundY = sampledGy;
+                if (!Number.isFinite(p.lastGroundY)) { p.dogActive = false; continue; }
+                const gy = p.lastGroundY;
 
                 const yaw = Math.atan2(-fz, fx);
                 const s = p.scale;
                 const swing = Math.sin(p.phase) * 0.36;
                 const bob = Math.abs(Math.sin(p.phase)) * 0.032 * s;
+                const baseY = gy + 0.11 + bob;
 
-                // Torso + head + hair
-                pos.set(wx, gy + 0.11 + bob, wz);
-                quat.setFromAxisAngle(upAxis, yaw);
+                // Archetype body (man / womanSkirt / womanPonytail / child)
+                pos.set(wx, baseY, wz);
+                quat.setFromAxisAngle(UP_AXIS, yaw);
                 scaleVec.set(s, s, s);
                 mat4.compose(pos, quat, scaleVec);
-                pedBodyMesh.setMatrixAt(drawnPeds, mat4);
-                pedBodyMesh.setColorAt(drawnPeds, p.color);
+                const am = pedArchetypeMeshes[p.archIdx];
+                writeStyleSlot(am, am.drawn, mat4, p.color, p.skinColor, p.hairColor);
+                am.drawn += 1;
 
-                // Hip-pivoted legs
-                pos.set(wx, gy + 0.11 + 0.84 * s + bob, wz);
-                limbQuat.setFromAxisAngle(zAxis, swing).premultiply(quat);
+                // Hip-pivoted legs (skin calves for skirts, trousers for others)
+                pos.set(wx, baseY + 0.84 * s, wz);
+                limbQuat.setFromAxisAngle(Z_AXIS, swing).premultiply(quat);
                 mat4.compose(pos, limbQuat, scaleVec);
-                pedLimbAMesh.setMatrixAt(drawnPeds, mat4);
+                const legSlotA = am.skirtLegs ? pedSkirtLegA : pedLegA;
+                const legSlotB = am.skirtLegs ? pedSkirtLegB : pedLegB;
+                const legIdx = am.skirtLegs ? skirtLegsDrawn : trouserLegsDrawn;
+                writeStyleSlot(legSlotA, legIdx, mat4, p.color, p.skinColor, p.hairColor);
 
-                limbQuat.setFromAxisAngle(zAxis, -swing).premultiply(quat);
+                limbQuat.setFromAxisAngle(Z_AXIS, -swing).premultiply(quat);
                 mat4.compose(pos, limbQuat, scaleVec);
-                pedLimbBMesh.setMatrixAt(drawnPeds, mat4);
+                writeStyleSlot(legSlotB, legIdx, mat4, p.color, p.skinColor, p.hairColor);
+                if (am.skirtLegs) skirtLegsDrawn += 1;
+                else trouserLegsDrawn += 1;
 
-                // Shoulder-pivoted arms (swing naturally opposite to ipsilateral leg)
-                pos.set(wx, gy + 0.11 + 1.34 * s + bob, wz);
-                limbQuat.setFromAxisAngle(zAxis, -swing * 0.85).premultiply(quat);
+                // Shoulder-pivoted arms (hand holding dog leash swings gently forward)
+                pos.set(wx, baseY + 1.34 * s, wz);
+                const armASwing = p.hasDog && p.dogSide < 0 ? 0.25 : -swing * 0.85;
+                const armBSwing = p.hasDog && p.dogSide > 0 ? 0.25 : swing * 0.85;
+                limbQuat.setFromAxisAngle(Z_AXIS, armASwing).premultiply(quat);
                 mat4.compose(pos, limbQuat, scaleVec);
-                pedArmAMesh.setMatrixAt(drawnPeds, mat4);
+                writeStyleSlot(pedArmA, armsDrawn, mat4, p.color, p.skinColor, p.hairColor);
 
-                limbQuat.setFromAxisAngle(zAxis, swing * 0.85).premultiply(quat);
+                limbQuat.setFromAxisAngle(Z_AXIS, armBSwing).premultiply(quat);
                 mat4.compose(pos, limbQuat, scaleVec);
-                pedArmBMesh.setMatrixAt(drawnPeds, mat4);
+                writeStyleSlot(pedArmB, armsDrawn, mat4, p.color, p.skinColor, p.hairColor);
+                armsDrawn += 1;
+                drawnPedTotal += 1;
 
-                drawnPeds += 1;
+                // Animated leashed dog companion!
+                if (p.hasDog && p.dogBreedIdx >= 0 && dogBreedPools[p.dogBreedIdx] && leashesDrawn < 48) {
+                    const pool = dogBreedPools[p.dogBreedIdx];
+                    if (pool.drawn < 48) {
+                        const rightX = -fz;
+                        const rightZ = fx;
+                        const dogSideOff = p.dogSide * 0.62;
+                        const dogFwdOff = p.dogLeadM;
+                        const dx = wx + fx * dogFwdOff + rightX * dogSideOff;
+                        const dz = wz + fz * dogFwdOff + rightZ * dogSideOff;
+                        const dogGyRaw = sampleGroundY(dx, dz);
+                        const dogGy = Number.isFinite(dogGyRaw) ? dogGyRaw : gy;
+                        const dogBaseY = dogGy + 0.11;
+                        const dogPhase = p.phase * 2.1;
+                        const dogBob = Math.abs(Math.sin(dogPhase)) * 0.024;
+                        const dogSwing = Math.sin(dogPhase) * 0.42;
+
+                        pos.set(dx, dogBaseY + dogBob, dz);
+                        scaleVec.set(1, 1, 1);
+                        mat4.compose(pos, quat, scaleVec);
+                        pool.bodyMesh.setMatrixAt(pool.drawn, mat4);
+                        pool.bodyMesh.setColorAt(pool.drawn, p.dogCoat);
+
+                        pos.set(dx, dogBaseY + pool.hipY + dogBob, dz);
+                        limbQuat.setFromAxisAngle(Z_AXIS, dogSwing).premultiply(quat);
+                        mat4.compose(pos, limbQuat, scaleVec);
+                        pool.legsAMesh.setMatrixAt(pool.drawn, mat4);
+                        pool.legsAMesh.setColorAt(pool.drawn, p.dogCoat);
+
+                        limbQuat.setFromAxisAngle(Z_AXIS, -dogSwing).premultiply(quat);
+                        mat4.compose(pos, limbQuat, scaleVec);
+                        pool.legsBMesh.setMatrixAt(pool.drawn, mat4);
+                        pool.legsBMesh.setColorAt(pool.drawn, p.dogCoat);
+                        pool.drawn += 1;
+
+                        // Dynamic stretched leash from walker's hand to dog's collar
+                        const handX = wx + fx * 0.14 * s + rightX * (p.dogSide * 0.24 * s);
+                        const handY = baseY + 0.92 * s;
+                        const handZ = wz + fz * 0.14 * s + rightZ * (p.dogSide * 0.24 * s);
+                        const collarX = dx + fx * pool.collarLocal.x;
+                        const collarY = dogBaseY + pool.collarLocal.y + dogBob;
+                        const collarZ = dz + fz * pool.collarLocal.x;
+                        leashDir.set(collarX - handX, collarY - handY, collarZ - handZ);
+                        const leashLen = leashDir.length();
+                        if (leashLen > 0.1) {
+                            leashDir.divideScalar(leashLen);
+                            leashQuat.setFromUnitVectors(UP_AXIS, leashDir);
+                            pos.set((handX + collarX) * 0.5, (handY + collarY) * 0.5, (handZ + collarZ) * 0.5);
+                            scaleVec.set(1, leashLen, 1);
+                            mat4.compose(pos, leashQuat, scaleVec);
+                            leashMesh.setMatrixAt(leashesDrawn, mat4);
+                            leashesDrawn += 1;
+                        }
+
+                        p.dogActive = true;
+                        p.dogX = dx;
+                        p.dogY = dogBaseY + 0.4;
+                        p.dogZ = dz;
+                        drawnDogTotal += 1;
+                    } else {
+                        p.dogActive = false;
+                    }
+                } else {
+                    p.dogActive = false;
+                }
             }
-            pedBodyMesh.count = drawnPeds;
-            pedLimbAMesh.count = drawnPeds;
-            pedLimbBMesh.count = drawnPeds;
-            pedArmAMesh.count = drawnPeds;
-            pedArmBMesh.count = drawnPeds;
-            if (drawnPeds > 0) {
-                pedBodyMesh.instanceMatrix.needsUpdate = true;
-                if (pedBodyMesh.instanceColor) pedBodyMesh.instanceColor.needsUpdate = true;
-                pedLimbAMesh.instanceMatrix.needsUpdate = true;
-                pedLimbBMesh.instanceMatrix.needsUpdate = true;
-                pedArmAMesh.instanceMatrix.needsUpdate = true;
-                pedArmBMesh.instanceMatrix.needsUpdate = true;
+
+            // Flush pedestrian & dog GPU buffers
+            for (const am of pedArchetypeMeshes) {
+                am.mesh.count = am.drawn;
+                if (am.drawn > 0) {
+                    am.mesh.instanceMatrix.needsUpdate = true;
+                    if (am.mesh.instanceColor) am.mesh.instanceColor.needsUpdate = true;
+                    am.skinAttr.needsUpdate = true;
+                    am.hairAttr.needsUpdate = true;
+                }
+            }
+            const flushStyle = (slot, count) => {
+                slot.mesh.count = count;
+                if (count > 0) {
+                    slot.mesh.instanceMatrix.needsUpdate = true;
+                    if (slot.mesh.instanceColor) slot.mesh.instanceColor.needsUpdate = true;
+                    slot.skinAttr.needsUpdate = true;
+                    slot.hairAttr.needsUpdate = true;
+                }
+            };
+            flushStyle(pedLegA, trouserLegsDrawn);
+            flushStyle(pedLegB, trouserLegsDrawn);
+            flushStyle(pedSkirtLegA, skirtLegsDrawn);
+            flushStyle(pedSkirtLegB, skirtLegsDrawn);
+            flushStyle(pedArmA, armsDrawn);
+            flushStyle(pedArmB, armsDrawn);
+
+            for (const dp of dogBreedPools) {
+                dp.bodyMesh.count = dp.drawn;
+                dp.legsAMesh.count = dp.drawn;
+                dp.legsBMesh.count = dp.drawn;
+                if (dp.drawn > 0) {
+                    dp.bodyMesh.instanceMatrix.needsUpdate = true;
+                    if (dp.bodyMesh.instanceColor) dp.bodyMesh.instanceColor.needsUpdate = true;
+                    dp.legsAMesh.instanceMatrix.needsUpdate = true;
+                    if (dp.legsAMesh.instanceColor) dp.legsAMesh.instanceColor.needsUpdate = true;
+                    dp.legsBMesh.instanceMatrix.needsUpdate = true;
+                    if (dp.legsBMesh.instanceColor) dp.legsBMesh.instanceColor.needsUpdate = true;
+                }
+            }
+            if (leashMesh) {
+                leashMesh.count = leashesDrawn;
+                if (leashesDrawn > 0) leashMesh.instanceMatrix.needsUpdate = true;
+            }
+
+            // ─── 4. Sparse Recorded Spatial Dog Barks ───────────────────────
+            dogBarkTimerS += dt;
+            if (dogBarkTimerS >= nextDogBarkAtS) {
+                dogBarkTimerS = 0;
+                const nearbyDogs = [];
+                const maxDSq = DOG_BARK_MAX_DISTANCE_M * DOG_BARK_MAX_DISTANCE_M;
+                for (let i = 0; i < peds.length; i += 1) {
+                    const p = peds[i];
+                    if (!p.dogActive) continue;
+                    const dSq = (p.dogX - playerX) ** 2 + (p.dogZ - playerZ) ** 2;
+                    if (dSq <= maxDSq) nearbyDogs.push(p);
+                }
+                if (nearbyDogs.length > 0) {
+                    const pick = nearbyDogs[Math.floor(rng() * nearbyDogs.length)];
+                    const spatial = dogBarkSpatial({
+                        dogX: pick.dogX,
+                        dogZ: pick.dogZ,
+                        cameraX: playerX,
+                        cameraZ: playerZ,
+                        maxDistanceM: DOG_BARK_MAX_DISTANCE_M,
+                    });
+                    if (spatial) {
+                        const pitch = pick.dogBreedIdx === 0 ? 1.24 : pick.dogBreedIdx === 2 ? 0.84 : 1.0;
+                        playDogBark({
+                            clipIndex: Math.floor(rng() * dogClipCount()),
+                            gain: spatial.gain,
+                            pan: spatial.pan,
+                            playbackRate: pitch * (0.94 + rng() * 0.12),
+                        });
+                    }
+                }
+                nextDogBarkAtS = nextDogBarkDelayS({
+                    first: false,
+                    foundDog: nearbyDogs.length > 0,
+                    randomValue: rng(),
+                });
             }
         }
     }
 
+    // Exposes nearby moving trams and road vehicles to Station3D's stereo street-audio mixer.
+    function getAudioObstaclesNear(x, z, radiusM = 110) {
+        const out = [];
+        const rSq = radiusM * radiusM;
+        for (let i = 0; i < trams.length; i += 1) {
+            const t = trams[i];
+            if (!t.active) continue;
+            const mx = (t.headX + t.tailX) * 0.5;
+            const mz = (t.headZ + t.tailZ) * 0.5;
+            const dx = mx - x;
+            const dz = mz - z;
+            if (dx * dx + dz * dz > rSq) continue;
+            out.push({
+                id: `baked-tram-${t.id}`,
+                kind: 'vehicle',
+                state: 'rail-moving',
+                x: mx,
+                y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + 1.5 : 0,
+                z: mz,
+                heading: t.heading,
+                speedMps: t.curSpeed,
+                widthM: 2.4,
+                lengthM: t.totalLength,
+                highway: 'tram',
+            });
+        }
+        for (let i = 0; i < cars.length; i += 1) {
+            const c = cars[i];
+            if (!c.active) continue;
+            const dx = c.x - x;
+            const dz = c.z - z;
+            if (dx * dx + dz * dz > rSq) continue;
+            out.push({
+                id: `baked-car-${c.id}`,
+                kind: 'vehicle',
+                state: 'moving',
+                x: c.x,
+                y: c.y,
+                z: c.z,
+                heading: Math.atan2(c.fwdX, -c.fwdZ),
+                speedMps: c.curSpeed,
+                widthM: c.widthM,
+                lengthM: c.lengthM,
+                highway: roadEdges[c.edgeIdx]?.hw || 'residential',
+            });
+        }
+        return out;
+    }
+
+    function soundSurfaceAt(x, z) {
+        let onRoad = false;
+        let major = false;
+        for (let i = 0; i < validRoadIndices.length; i += 1) {
+            const e = roadEdges[validRoadIndices[i]];
+            if (!pathNearPoint(e, x, z, 9)) continue;
+            const pts = e.pts;
+            const n = pts.length / 2;
+            for (let k = 0; k < n - 1; k += 1) {
+                if (pointToSegmentDistSqXZ(x, z, pts[k * 2], pts[k * 2 + 1], pts[(k + 1) * 2], pts[(k + 1) * 2 + 1]) <= 6.5 * 6.5) {
+                    onRoad = true;
+                    if (e.hw === 'primary' || e.hw === 'secondary') major = true;
+                    break;
+                }
+            }
+            if (major) break;
+        }
+        if (onRoad) return { surface: 'asphalt', major };
+        for (let i = 0; i < validTramIndices.length; i += 1) {
+            const e = tramEdges[validTramIndices[i]];
+            if (!pathNearPoint(e, x, z, 5)) continue;
+            const pts = e.pts;
+            const n = pts.length / 2;
+            for (let k = 0; k < n - 1; k += 1) {
+                if (pointToSegmentDistSqXZ(x, z, pts[k * 2], pts[k * 2 + 1], pts[(k + 1) * 2], pts[(k + 1) * 2 + 1]) <= 3.5 * 3.5) {
+                    return { surface: 'stone', trackbed: true, major: false };
+                }
+            }
+        }
+        return null;
+    }
+
     return {
         update,
+        getAudioObstaclesNear,
+        soundSurfaceAt,
         stats() {
             return {
                 trams: drawnTramTotal,
                 tramModels: articTramPools.length,
+                tramGaugeM: resolvedTramGaugeM,
                 cars: drawnCarTotal,
                 carsDetailed: roadFleetSlots.reduce((s, slot) => s + slot.drawn, 0),
-                pedestrians: pedBodyMesh?.count || 0,
+                pedestrians: drawnPedTotal,
+                dogs: drawnDogTotal,
             };
         },
         dispose() {
             disposed = true;
             group.parent?.remove(group);
             geos.dispose();
+            pedDogAssets?.dispose();
+            for (const g of disposableClonedGeos) g.dispose();
             for (const model of decodedTrams) {
                 for (const s of model.sections) s.geometry.dispose();
             }
             for (const slot of roadFleetSlots) slot.geos?.dispose();
             opaqueMat.dispose();
-            pedBodyMat.dispose();
+            pedStyleMat.dispose();
+            dogCoatMat.dispose();
+            leashMat.dispose();
             tramArticMat.dispose();
             tramBodyMat.dispose();
             tramGlassMat.dispose();

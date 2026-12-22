@@ -1329,6 +1329,18 @@ function addZebraCrosswalk(collector, x, z, dirX, dirZ, roadHalfW, heightAt, fra
     }
 }
 
+function railGaugeMeters(props, railType) {
+    const raw = props?.gauge ?? props?.tags?.gauge;
+    if (raw != null && raw !== '') {
+        const parsed = Number.parseFloat(String(raw).trim());
+        if (Number.isFinite(parsed) && parsed > 0) {
+            const m = parsed >= 100 ? parsed / 1000 : parsed;
+            if (m >= 0.6 && m <= 2.0) return m;
+        }
+    }
+    return railType === 'tram' ? 1.0 : 1.435;
+}
+
 function addSteelRails(collector, line, gaugeM, heightAt, frame) {
     const halfGauge = gaugeM * 0.5;
     const railHalfW = 0.035;
@@ -1782,7 +1794,7 @@ export function compileBakedCityTile({
             for (const line of lines) {
                 addBridgeStructure(collectors.bridgeDeck, collectors.bridgeStructure, line, halfW, deckLiftM, sampleLocal, frame);
                 if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
-                    const gaugeM = railType === 'tram' ? 1.0 : 1.435;
+                    const gaugeM = railGaugeMeters(props, railType);
                     addSteelRails(collectors.railSteel, line, gaugeM, bridgeHeightAt, frame);
                 }
             }
@@ -1790,7 +1802,7 @@ export function compileBakedCityTile({
         }
 
         if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
-            const gaugeM = railType === 'tram' ? 1.0 : 1.435;
+            const gaugeM = railGaugeMeters(props, railType);
             for (const line of lines) {
                 addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
                 if (railType === 'tram' || railType === 'light_rail') {
