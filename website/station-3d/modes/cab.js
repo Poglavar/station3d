@@ -75,6 +75,7 @@ import {
 import {
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
+    bakedCityEntrancesNear,
     bakedCityLayer,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
@@ -812,17 +813,18 @@ const BAKED_CITY_SKIPPED_LAYERS = new Set([
     'campaignTower', 'campaignFireworks', 'campaignMusic', 'gricTunnelLandmark', 'jetpackShop',
 ]);
 
-export function bakedCityLayerEntries(entries = surfaceLayerEntries) {
+export function bakedCityLayerEntries(entries = surfaceLayerEntries, { includeGtaCars = false } = {}) {
     return entries.filter(entry => !campaignPackReplacesLayer(entry?.name)
-        && !BAKED_CITY_SKIPPED_LAYERS.has(entry?.name));
+        && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
+            || (includeGtaCars && entry?.name === 'cars')));
 }
 
-function getSessionLayerEntries(isUndergroundSession, useCampaignWorldPack = false, useBakedCity = false) {
+function getSessionLayerEntries(isUndergroundSession, useCampaignWorldPack = false, useBakedCity = false, includeGtaCars = false) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
         ? campaignWorldPackLayerEntries()
         : useBakedCity
-            ? bakedCityLayerEntries()
+            ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode()) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
@@ -3876,6 +3878,7 @@ function walkBuildingFootprintsNear(cabState, x, z, walkerY) {
         return campaignWorldPackBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
     }
     if (isBakedCityActive()) {
+        if (cabState.buildingInterior) return [];
         return bakedCityBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
     }
     return getBuildingFootprintsNear(x, z, WALK_BUILDING_WALL_QUERY_RADIUS_M, band);
@@ -6220,6 +6223,7 @@ export function openCab(train, line, poseFn, options) {
         isUndergroundSession,
         !!ctx.campaignWorldPack,
         !!ctx.useBakedCity,
+        hasEnterableVehicleCapability(cabState.sessionCapabilities),
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,
@@ -6394,6 +6398,25 @@ function openFreeRoam(lat, lon, options, presetId) {
         lon: ws.lon,
         headingDeg: ws.yaw * (180 / Math.PI),
     });
+    const useBakedCity = !options?.campaignWorldPack && !!getBakedTilesConfig();
+    let authoredVehicleSpawns = Array.isArray(options?.authoredVehicleSpawns) ? options.authoredVehicleSpawns : [];
+    if (useBakedCity && preset.id === 'gta' && authoredVehicleSpawns.length === 0) {
+        const hdgDeg = Number.isFinite(initialHeadingDeg) ? initialHeadingDeg : 0;
+        const rad = hdgDeg * DEG_TO_RAD;
+        const fx = Math.sin(rad);
+        const fz = -Math.cos(rad);
+        const rx = Math.cos(rad);
+        const rz = Math.sin(rad);
+        const spawnAt = (id, type, color, fwdM, rightM, headingOffsetDeg = 0) => {
+            const g = localToGeo(fx * fwdM + rx * rightM, fz * fwdM + rz * rightM, lon, lat);
+            return { id, type, color, lat: g.lat, lon: g.lon, headingDeg: (hdgDeg + headingOffsetDeg + 360) % 360 };
+        };
+        authoredVehicleSpawns = [
+            spawnAt('baked-gta-car-1', 'sedan', 0xc9342b, 1.8, 2.1, 0),
+            spawnAt('baked-gta-car-2', 'hatchback', 0x25539e, 14.0, -2.6, 0),
+            spawnAt('baked-gta-car-3', 'suv', 0xe8e4dc, 26.0, -2.6, 180),
+        ];
+    }
     const opened = openCab(null, null, poseFn, {
         walkMode: ws,
         sessionPresetId: preset.id,
@@ -6425,7 +6448,7 @@ function openFreeRoam(lat, lon, options, presetId) {
         routeDirectionLabel: (options && options.routeDirectionLabel) || '',
         boatSpawnAnchors: (options && options.boatSpawnAnchors) || [],
         aircraftSpawnAnchors: (options && options.aircraftSpawnAnchors) || [],
-        authoredVehicleSpawns: (options && options.authoredVehicleSpawns) || [],
+        authoredVehicleSpawns,
         trafficKeepClear: options?.campaignScene?.authored?.trafficKeepClear || [],
         boatExitBerth: (options && options.boatExitBerth) || null,
         initialVehicleId: (options && options.initialVehicleId) || '',
@@ -6434,7 +6457,7 @@ function openFreeRoam(lat, lon, options, presetId) {
         campaignDefinition: (options && options.campaignDefinition) || null,
         campaignWorldEffects: (options && options.campaignWorldEffects) || {},
         campaignWorldPack: (options && options.campaignWorldPack) || null,
-        useBakedCity: !options?.campaignWorldPack && !!getBakedTilesConfig(),
+        useBakedCity,
         campaignRailResumeEffect: options?.campaignRailResumeEffect || null,
         navigationTarget: options?.navigationTarget || null,
         onCampaignInteract: (options && options.onCampaignInteract) || null,
@@ -7939,7 +7962,7 @@ function nearbyWorldInteraction(cab) {
     if (shop) return { ...shop, kind: 'shop' };
     if (cab.buildingInterior) return null;
     const door = nearestBuildingDoor(p.x, p.z);
-    if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, kind: 'enter', nameKey: 'world.enterBuilding' };
+    if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, bakedSource: door.bakedSource || null, kind: 'enter', nameKey: 'world.enterBuilding' };
     // A planned building is entered wherever the walker stands at it: its
     // street door, or a balcony reached with the jetpack.
     const planned = plannedBuildingNear(p.x, p.z, PLANNED_BUILDING_REACH_M);
@@ -7956,9 +7979,12 @@ const PLANNED_BUILDING_REACH_M = 2.5;
 // itself is loaded only when the player presses E there).
 const BUILDING_DOOR_REACH_M = 2.5;
 function nearestBuildingDoor(x, z) {
+    const candidates = isBakedCityActive()
+        ? bakedCityEntrancesNear(x, z, BUILDING_DOOR_REACH_M)
+        : getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M);
     let nearest = null;
     let best = Infinity;
-    for (const entrance of getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M)) {
+    for (const entrance of candidates) {
         const distance = Math.hypot(entrance.x - x, entrance.z - z);
         if (distance < best) { best = distance; nearest = entrance; }
     }
@@ -7974,7 +8000,7 @@ const OPENING_DOOR_TOAST_MS = 20000;
 // target: the world interaction ({ objectId, doorX, doorZ } at a surveyed
 // building's door, { planned } at a planned building).
 async function enterBuildingInterior(cab, target) {
-    const { objectId, doorX, doorZ, planned } = target;
+    const { objectId, doorX, doorZ, planned, bakedSource = null } = target;
     const walk = cab.walkMode;
     if (!walk || cab.enteringBuilding || cab.buildingInterior) return;
     const controller = new AbortController();
@@ -7998,7 +8024,7 @@ async function enterBuildingInterior(cab, target) {
             const door = Number.isFinite(doorX) && Number.isFinite(doorZ)
                 ? { x: doorX, z: doorZ, ...localToGeo(doorX, doorZ, anchorLon, anchorLat) }
                 : null;
-            interior = await interiors.enterBuilding(objectId, { ...entry, door });
+            interior = await interiors.enterBuilding(objectId, { ...entry, door, bakedSource });
         }
         // The player may have left the walk, or the session, while the door opened.
         if (!isCurrent()) {

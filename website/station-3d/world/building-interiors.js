@@ -33,7 +33,7 @@ import {
     storeyFloorYs,
     walkerLeftPlan,
 } from '../core/building-interior-plan.js';
-import { buildLandmarkWalkIndex } from '../core/landmark-walk-surfaces.js';
+import { buildLandmarkWalkIndex, landmarkSupportY } from '../core/landmark-walk-surfaces.js';
 import {
     SURFACE_CLASS,
     SURFACE_COVERAGE_STATE,
@@ -262,15 +262,18 @@ async function loadPlans(url, entrySignal, readAnswer = answer => interiorStorey
 // (where the walker stands, hasLeft, update, dispose) or { error }.
 // door: { x, z, lon, lat }, the door in scene metres and on the map;
 // toScene(lon, lat) → { x, z }.
-export async function enterBuilding(objectId, { door, toScene, signal, isCurrent }) {
+export async function enterBuilding(objectId, { door, toScene, signal, isCurrent, bakedSource = null }) {
     if (!isCurrent() || active) return { error: 'cancelled' };
-    const source = getBuildingShellSource(objectId);
+    const source = bakedSource || getBuildingShellSource(objectId);
     if (!source) return { error: 'not-loaded' };
-    const shellPlan = planBuildingShell(source, { terrainYAt: terrainEvidenceSceneYAt });
+    const terrainYFn = typeof bakedSource?.terrainYAt === 'function' ? bakedSource.terrainYAt : terrainEvidenceSceneYAt;
+    const shellPlan = planBuildingShell(source, { terrainYAt: terrainYFn });
     if (!shellPlan) return { error: 'no-shell' };
-    if (door && toScene) {
+    const provider = getWorldProvider();
+    const plansUrl = door && toScene ? buildingInteriorUrl(provider, { objectId, lon: door.lon, lat: door.lat, floor: 0 }) : null;
+    if (plansUrl && (!bakedSource || !String(plansUrl).includes('/demo-api/'))) {
         const started = performance.now();
-        const plans = await loadPlans(buildingInteriorUrl(getWorldProvider(), { objectId, lon: door.lon, lat: door.lat, floor: 0 }), signal);
+        const plans = await loadPlans(plansUrl, signal);
         if (!isCurrent() || active) return { error: 'cancelled' };
         if (plans.storeys) {
             const entered = enterByPlans({ key: String(objectId), exterior: { objectIds: [objectId] }, entryFloorY: shellPlan.levels[0], near: door }, plans, toScene);
@@ -283,7 +286,7 @@ export async function enterBuilding(objectId, { door, toScene, signal, isCurrent
             log(`${objectId}: no plans (${plans.reason}); the empty shell instead`);
         }
     }
-    return enterAsShell(objectId, shellPlan);
+    return enterAsShell(objectId, shellPlan, bakedSource);
 }
 
 // Enters a planned building (core/planned-buildings.js) by its plans, on the
@@ -468,7 +471,7 @@ function setExteriorHidden(exterior, hidden) {
 }
 
 // The empty shell of a building the provider has no plans for.
-function enterAsShell(objectId, plan) {
+function enterAsShell(objectId, plan, bakedSource = null) {
     const shell = buildBuildingShell(plan);
     if (!shell?.doorway) return { error: 'no-shell' };
     const material = wallMaterial();
@@ -482,8 +485,11 @@ function enterAsShell(objectId, plan) {
     mesh.userData.buildingInterior = String(objectId);
 
     const walkKey = `interior:${objectId}`;
-    registerBuildingInteriorWalkSurfaces(walkKey, buildLandmarkWalkIndex(shell.collision));
-    const hiddenPieces = setBuildingExteriorHidden(objectId, true);
+    const walkIndex = buildLandmarkWalkIndex(shell.collision);
+    registerBuildingInteriorWalkSurfaces(walkKey, walkIndex);
+    const hiddenPieces = bakedSource?.setExteriorHidden
+        ? bakedSource.setExteriorHidden(true)
+        : setBuildingExteriorHidden(objectId, true);
     scene.add(mesh);
     const previousNear = camera.near;
     camera.near = Math.min(previousNear, INSIDE_NEAR_M);
@@ -502,6 +508,11 @@ function enterAsShell(objectId, plan) {
             // Facing into the building (heading 0 looks along -z).
             yaw: Math.atan2(doorway.inwardX, -doorway.inwardZ),
         },
+        supportYAt(x, z, maxY) {
+            if (!pointInsideShell(plan.rings, x, z, plan.door)) return undefined;
+            const y = landmarkSupportY(walkIndex, x, z, maxY);
+            return Number.isFinite(y) ? y : doorway.floorY;
+        },
         hasLeft(x, z) {
             return !pointInsideShell(plan.rings, x, z, plan.door)
                 && distanceToShellWalls(plan.rings, x, z, plan.door) > LEAVE_DISTANCE_M;
@@ -513,7 +524,8 @@ function enterAsShell(objectId, plan) {
             geometry.dispose();
             material.dispose();
             unregisterBuildingInteriorWalkSurfaces(walkKey);
-            setBuildingExteriorHidden(objectId, false);
+            if (bakedSource?.setExteriorHidden) bakedSource.setExteriorHidden(false);
+            else setBuildingExteriorHidden(objectId, false);
             camera.near = previousNear;
             camera.updateProjectionMatrix();
         },

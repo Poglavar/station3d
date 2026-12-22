@@ -4604,6 +4604,7 @@ function updateEmergencyVehicles() {
 
 // ─── Layer protocol ────────────────────────────────────────────────────────
 
+let bakedCityParkedOnly = false;
 export const carsLayer = {
     async beginSession({
         anchorLat: lat,
@@ -4621,6 +4622,7 @@ export const carsLayer = {
         roadFormation,
         authoredVehicleSpawns,
         trafficKeepClear,
+        useBakedCity = false,
     }) {
         const generation = ++carsSessionGeneration;
         try {
@@ -4699,7 +4701,9 @@ export const carsLayer = {
         parkedReseatQueue = [];
         parkedReseatQueuedIds.clear();
         baseRoadGraphPrimed = false;
+        bakedCityParkedOnly = !!useBakedCity;
         spawnAuthoredParkedCars(authoredVehicleSpawns);
+        if (bakedCityParkedOnly) return;
         tileSource = sharedTileSession.getSource({
             // Keep simulation on its small moving ring. Using roads:graph here
             // subscribed cars to the civil layer's 1.4 km formation corridor,
@@ -4718,6 +4722,7 @@ export const carsLayer = {
         tileSource.ensureAround(0, 0);
     },
     onFrame(pose, local, dt) {
+        if (bakedCityParkedOnly) return;
         // Reseat already-visible parked cars before spending this frame on new
         // streamed work. This correction is required even on stationary frames.
         refreshParkedRailCorridors();
@@ -4898,6 +4903,7 @@ export const carsLayer = {
         bulletHoleGeometry = bulletHoleMaterial = null;
         disposeBicycleSessionCaches();
         isCarNight = false;
+        bakedCityParkedOnly = false;
     },
 };
 

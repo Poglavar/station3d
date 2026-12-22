@@ -604,22 +604,98 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly =
     const groundY = hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null;
     // Surface roads sit slightly above the terrain grid (0.13 m lift).
     let best = Number.isFinite(groundY) ? groundY + 0.13 : -Infinity;
-    if (!drivableOnly) {
-        if (hit) {
-            const roofY = hit.entry.collision.roofYAt(x, z, maxY);
-            if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
-        }
-        if (active?.models?.length) {
-            for (const m of active.models) {
-                if (!m.collision) continue;
-                const r = (m.radiusM || 60) + 12;
-                if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
-                const lmRoofY = m.collision.roofYAt(x, z, maxY);
-                if (Number.isFinite(lmRoofY) && lmRoofY > best && lmRoofY <= maxY) best = lmRoofY;
-            }
+    if (hit) {
+        const roofY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: drivableOnly });
+        if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
+    }
+    if (!drivableOnly && active?.models?.length) {
+        for (const m of active.models) {
+            if (!m.collision) continue;
+            const r = (m.radiusM || 60) + 12;
+            if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
+            const lmRoofY = m.collision.roofYAt(x, z, maxY);
+            if (Number.isFinite(lmRoofY) && lmRoofY > best && lmRoofY <= maxY) best = lmRoofY;
         }
     }
     return best > -Infinity ? best : null;
+}
+
+export function bakedCityEntrancesNear(x, z, radiusM = 2.6) {
+    if (!active) return [];
+    const gy = bakedCityTerrainHeightAtLocal(x, z);
+    const baseHint = Number.isFinite(gy) ? gy : 0;
+    const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM + 2.5, {
+        minY: baseHint - 1.5,
+        maxY: baseHint + 4.5,
+    });
+    let best = null;
+    let bestDist = radiusM;
+    for (const fp of footprints) {
+        for (const seg of fp.segments || []) {
+            const dx = seg.bx - seg.ax;
+            const dz = seg.bz - seg.az;
+            const len = Math.hypot(dx, dz);
+            if (len < 2.2) continue;
+            const tx = dx / len;
+            const tz = dz / len;
+            const t = Math.max(1.0 / len, Math.min(1 - 1.0 / len, ((x - seg.ax) * dx + (z - seg.az) * dz) / (len * len)));
+            const px = seg.ax + dx * t;
+            const pz = seg.az + dz * t;
+            const dist = Math.hypot(x - px, z - pz);
+            if (dist >= bestDist) continue;
+            bestDist = dist;
+            // Inward direction points away from the walker across the wall.
+            let ix = -tz;
+            let iz = tx;
+            if ((x - px) * ix + (z - pz) * iz > 0) { ix = -ix; iz = -iz; }
+            best = { objectId: fp.objectId, px, pz, tx, tz, ix, iz, seg, len };
+        }
+    }
+    if (!best) return [];
+
+    const isModel = String(best.objectId).startsWith('model:');
+    const modelId = isModel ? String(best.objectId).slice('model:'.length) : null;
+    const modelRecord = modelId ? active.models?.find(m => m.id === modelId) : null;
+    const halfSpan = Math.max(4.5, Math.min(10.0, best.len * 0.48));
+    const depth = modelRecord ? Math.max(10, Math.min(18, modelRecord.radiusM || 12)) : 10;
+    const p0 = [best.px - best.tx * halfSpan, best.pz - best.tz * halfSpan];
+    const p1 = [best.px + best.tx * halfSpan, best.pz + best.tz * halfSpan];
+    const p2 = [p1[0] + best.ix * depth, p1[1] + best.iz * depth];
+    const p3 = [p0[0] + best.ix * depth, p0[1] + best.iz * depth];
+    const floorY = Math.max(baseHint + 0.14, best.seg.baseY);
+    const topY = Math.max(floorY + 3.4, Math.min(floorY + 24, best.seg.topY));
+
+    const bakedSource = {
+        rings: [[p0, p1, p2, p3]],
+        baseY: floorY,
+        topY,
+        walls: [],
+        entrance: {
+            wallX: best.px,
+            wallZ: best.pz,
+            y: floorY,
+            doorWidthM: 1.6,
+            doorHeightM: 2.5,
+        },
+        terrainYAt: bakedCityTerrainHeightAtLocal,
+        setExteriorHidden(hidden) {
+            if (!modelRecord) return 0;
+            let count = 0;
+            for (const level of MODEL_LEVELS) {
+                const slot = modelRecord.levels[level];
+                if (!slot?.mesh) continue;
+                slot.mesh.visible = !hidden && modelRecord.drawn === level;
+                count += 1;
+            }
+            return count;
+        },
+    };
+    return [{
+        objectId: best.objectId,
+        x: best.px,
+        z: best.pz,
+        bakedSource,
+    }];
 }
 
 export function bakedCitySpawnYAtLocal(x, z) {
@@ -713,10 +789,46 @@ export function bakedCityStats() {
 }
 
 function createTerrainReferenceAdapter() {
+    const sample = (x, z) => {
+        const y = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
+        return Number.isFinite(y) ? y : bakedCityTerrainHeightAtLocal(x, z);
+    };
+    const captureReadSnapshot = () => {
+        // Freeze the currently resident tile list so Rapier collider sampling
+        // reads an immutable set of decoded height grids across cooperative steps.
+        const entries = active ? Array.from(active.resident.values()) : [];
+        const evidenceSceneYAtLocal = (x, z) => {
+            for (let i = 0; i < entries.length; i += 1) {
+                const entry = entries[i];
+                const lx = x - entry.offsetX;
+                const lz = z - entry.offsetZ;
+                if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
+                    && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
+                    const g = sampleTileHeightGrid(entry.decoded, lx, lz);
+                    if (Number.isFinite(g)) return g + 0.13;
+                }
+            }
+            return null;
+        };
+        return Object.freeze({
+            contract: 'station3d-ground-read-snapshot-v1',
+            revision: entries.length,
+            bounded: true,
+            evidenceSceneYAtLocal,
+            sceneYAtLocal: evidenceSceneYAtLocal,
+            absoluteToSceneY: (absY) => absY,
+            sampleStepMForBounds: () => 8,
+            release: () => {},
+        });
+    };
     return Object.freeze({
-        sceneYAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
-        evidenceSceneYAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
-        heightAtLocal: (x, z) => bakedCityTerrainHeightAtLocal(x, z),
+        get revision() { return active ? active.resident.size : 0; },
+        sceneYAtLocal: sample,
+        evidenceSceneYAtLocal: sample,
+        heightAtLocal: sample,
+        absoluteToSceneY: (absY) => absY,
+        sampleStepMForBounds: () => 8,
+        captureReadSnapshot,
     });
 }
 

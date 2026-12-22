@@ -649,11 +649,11 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     const roofBuckets = new Map();
     const supportMeshes = [];
     if (decoded.buildings?.positions && decoded.buildings?.indices) {
-        supportMeshes.push({ pos: decoded.buildings.positions, idx: decoded.buildings.indices });
+        supportMeshes.push({ pos: decoded.buildings.positions, idx: decoded.buildings.indices, isBridge: false });
     }
     for (const s of decoded.surfaces || []) {
         if (s.kind === 'bridgeDeck' && s.positions && s.indices) {
-            supportMeshes.push({ pos: s.positions, idx: s.indices });
+            supportMeshes.push({ pos: s.positions, idx: s.indices, isBridge: true });
         }
     }
     for (let m = 0; m < supportMeshes.length; m += 1) {
@@ -692,7 +692,7 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         }
     }
 
-    function roofYAt(x, z, maxY = Infinity) {
+    function roofYAt(x, z, maxY = Infinity, { bridgeOnly = false } = {}) {
         if (supportMeshes.length === 0 || roofBuckets.size === 0) return null;
         const cx = Math.floor(x / cellSizeM);
         const cz = Math.floor(z / cellSizeM);
@@ -702,7 +702,9 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const lz = z - offsetZ;
         let best = -Infinity;
         for (let k = 0; k < list.length; k += 2) {
-            const { pos: bPos, idx: bIdx } = supportMeshes[list[k]];
+            const mesh = supportMeshes[list[k]];
+            if (bridgeOnly && !mesh.isBridge) continue;
+            const { pos: bPos, idx: bIdx } = mesh;
             const tri = list[k + 1];
             const ia = bIdx[tri] * 3;
             const ib = bIdx[tri + 1] * 3;

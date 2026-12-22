@@ -1,9 +1,11 @@
 // Boots Station3D into a free-roam walk backed by pre-baked S3T1 city tiles.
 
 const status = document.querySelector('#status');
-const button = document.querySelector('#open-walk');
+const walkButton = document.querySelector('#open-walk');
+const gtaButton = document.querySelector('#open-gta');
 const params = new URLSearchParams(location.search);
 const manifestUrl = params.get('manifest') || '/baked/manifest.json';
+const initialMode = String(params.get('mode') || 'walk').toLowerCase();
 
 try {
     const [station3d, manifest] = await Promise.all([
@@ -50,18 +52,28 @@ try {
         explorerControls: { clock: true },
     });
 
-    const openNow = () => {
+    const openWalkNow = () => {
         station3d.openWalk(lat, lon, {
             initialHeadingDeg: heading,
             freeRoam: true,
         });
     };
+    const openGtaNow = () => {
+        station3d.openGta(lat, lon, {
+            initialHeadingDeg: heading,
+        });
+    };
 
-    button.disabled = false;
+    walkButton.disabled = false;
+    if (gtaButton) gtaButton.disabled = false;
     const modelNote = manifest.modelCount ? `, ${manifest.modelCount} custom 3D models` : '';
     status.textContent = `Ready (${manifest.tileCount} baked tiles${modelNote}, ${(manifest.totals.brBytes / 1048576).toFixed(1)} MB Brotli).`;
-    button.addEventListener('click', openNow);
-    if (params.get('auto') !== '0') openNow();
+    walkButton.addEventListener('click', openWalkNow);
+    gtaButton?.addEventListener('click', openGtaNow);
+    if (params.get('auto') !== '0') {
+        if (initialMode === 'gta') openGtaNow();
+        else openWalkNow();
+    }
 } catch (error) {
     status.textContent = `Failed to load baked city: ${error.message}`;
     console.error(error);
