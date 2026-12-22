@@ -262,19 +262,80 @@ export function createBakedCityMaterials() {
 
     const surfaces = {
         terrain: createProceduralSurfaceMaterial(0xb4aa99, { grainScale: 0.25, grainStrength: 0.12, polygonOffset: 2, name: 'terrain' }),
-        asphalt: createProceduralSurfaceMaterial(0x4a4d52, { grainScale: 0.9, grainStrength: 0.16, polygonOffset: -2, name: 'asphalt' }),
+        asphalt: createProceduralSurfaceMaterial(0x44474d, { grainScale: 0.9, grainStrength: 0.16, polygonOffset: -2, name: 'asphalt' }),
         sidewalk: createProceduralSurfaceMaterial(0xcbc4b8, { grainScale: 1.2, grainStrength: 0.12, polygonOffset: -1, name: 'sidewalk' }),
         cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: -2, name: 'cycleway' }),
         greenery: createProceduralSurfaceMaterial(0x6b8f55, { grainScale: 0.35, grainStrength: 0.18, polygonOffset: -1, name: 'greenery' }),
         water: createProceduralSurfaceMaterial(0x4b7fa3, { grainScale: 0.3, grainStrength: 0.10, polygonOffset: -2, name: 'water' }),
         rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.6, grainStrength: 0.18, polygonOffset: -3, name: 'rail' }),
         curb: createProceduralSurfaceMaterial(0xdad5cc, { grainScale: 1.4, grainStrength: 0.10, polygonOffset: -3, name: 'curb' }),
+        roadMarking: new THREE.MeshLambertMaterial({
+            color: 0xeeece4,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -4,
+        }),
+        railSteel: new THREE.MeshLambertMaterial({
+            color: 0x5f646b,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -4,
+        }),
     };
+    surfaces.roadMarking.name = 'BakedSurface:roadMarking';
+    surfaces.railSteel.name = 'BakedSurface:railSteel';
 
     const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x6b4f3a });
     treeTrunk.name = 'BakedCityTreeTrunk';
     const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff });
     treeCrown.name = 'BakedCityTreeCrown';
+
+    const lampPole = new THREE.MeshLambertMaterial({ color: 0x3a3f46 });
+    lampPole.name = 'BakedLampPole';
+
+    // Lamp bulb + soft halo synced to uBakedNight — zero real-time point lights.
+    const lampBulb = new THREE.MeshLambertMaterial({ color: 0xfff3d6 });
+    lampBulb.name = 'BakedLampBulb';
+    lampBulb.onBeforeCompile = (shader) => {
+        shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uBakedNight;')
+            .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.84, 0.52) * (0.15 + 1.85 * uBakedNight);');
+    };
+    lampBulb.customProgramCacheKey = () => 'baked-lamp-bulb-v1';
+
+    // Soft additive night glow pool on the ground under each streetlamp (zero lights, 1 instanced draw/tile).
+    const lampHalo = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+            uBakedNight: facadeUniforms.uBakedNight,
+        },
+        vertexShader: `
+            varying vec2 vUv;
+            void main() {
+                vUv = uv;
+                vec4 worldPos = vec4(position, 1.0);
+                #ifdef USE_INSTANCING
+                    worldPos = instanceMatrix * worldPos;
+                #endif
+                gl_Position = projectionMatrix * modelViewMatrix * worldPos;
+            }
+        `,
+        fragmentShader: `
+            uniform float uBakedNight;
+            varying vec2 vUv;
+            void main() {
+                if (uBakedNight <= 0.01) discard;
+                float d = length((vUv - 0.5) * 2.0);
+                if (d >= 1.0) discard;
+                float falloff = pow(1.0 - d, 2.2);
+                gl_FragColor = vec4(1.0, 0.78, 0.42, falloff * 0.28 * uBakedNight);
+            }
+        `,
+    });
+    lampHalo.name = 'BakedLampHalo';
 
     const landmarkOpaque = new THREE.MeshLambertMaterial({
         vertexColors: true,
@@ -306,6 +367,9 @@ export function createBakedCityMaterials() {
         surfaces,
         treeTrunk,
         treeCrown,
+        lampPole,
+        lampBulb,
+        lampHalo,
         landmarkOpaque,
         landmarkGlazed,
         facadeUniforms,
@@ -313,6 +377,9 @@ export function createBakedCityMaterials() {
             building.dispose();
             treeTrunk.dispose();
             treeCrown.dispose();
+            lampPole.dispose();
+            lampBulb.dispose();
+            lampHalo.dispose();
             landmarkOpaque.dispose();
             landmarkGlazed.dispose();
             for (const mat of Object.values(surfaces)) mat.dispose();

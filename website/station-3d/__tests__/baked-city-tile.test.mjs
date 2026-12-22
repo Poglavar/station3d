@@ -41,7 +41,17 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
 
     const roads = [{
         type: 'Feature',
-        properties: { highway_type: 'residential' },
+        properties: {
+            osm_id: 1,
+            highway_type: 'residential',
+            centerline_geometry: {
+                type: 'LineString',
+                coordinates: [
+                    [midLon - dLon * 2, midLat],
+                    [midLon + dLon * 2, midLat],
+                ],
+            },
+        },
         geometry: {
             type: 'Polygon',
             coordinates: [[
@@ -50,6 +60,29 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
                 [midLon + dLon * 2, midLat + dLat * 0.3],
                 [midLon - dLon * 2, midLat + dLat * 0.3],
                 [midLon - dLon * 2, midLat - dLat * 0.3],
+            ]],
+        },
+    }, {
+        type: 'Feature',
+        properties: {
+            osm_id: 2,
+            railway_type: 'tram',
+            centerline_geometry: {
+                type: 'LineString',
+                coordinates: [
+                    [midLon - dLon * 1.5, midLat - dLat * 0.5],
+                    [midLon + dLon * 1.5, midLat - dLat * 0.5],
+                ],
+            },
+        },
+        geometry: {
+            type: 'Polygon',
+            coordinates: [[
+                [midLon - dLon * 1.5, midLat - dLat * 0.6],
+                [midLon + dLon * 1.5, midLat - dLat * 0.6],
+                [midLon + dLon * 1.5, midLat - dLat * 0.4],
+                [midLon - dLon * 1.5, midLat - dLat * 0.4],
+                [midLon - dLon * 1.5, midLat - dLat * 0.6],
             ]],
         },
     }];
@@ -110,7 +143,10 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     assert.ok(decoded.surfaces.some(s => s.kind === 'terrain'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'asphalt'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'curb'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'roadMarking'));
+    assert.ok(decoded.surfaces.some(s => s.kind === 'railSteel'));
     assert.ok(decoded.surfaces.some(s => s.kind === 'greenery'));
+    assert.ok(decoded.lamps.length >= 4, 'expected streetlamps along residential road');
     assert.ok(decoded.buildings);
     assert.equal(decoded.trees.length, 12);
 

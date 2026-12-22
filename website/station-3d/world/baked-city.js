@@ -100,31 +100,90 @@ function createWorkerDecoder() {
     return { decode, stop };
 }
 
-function createSharedTreeGeometries() {
+function createSharedPropGeometries() {
     const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1, 6);
     trunkGeo.translate(0, 0.5, 0);
     const crownGeo = new THREE.IcosahedronGeometry(1, 1);
     const coniferGeo = new THREE.ConeGeometry(1, 1, 7);
     coniferGeo.translate(0, 0.5, 0);
+
+    // Sleek 6.4 m streetlamp post + 1.3 m arm pointing along +X (over the carriageway).
+    const post = new THREE.CylinderGeometry(0.06, 0.11, 6.4, 6);
+    post.translate(0, 3.2, 0);
+    const arm = new THREE.BoxGeometry(1.35, 0.08, 0.08);
+    arm.translate(0.65, 6.32, 0);
+    const poleGeo = mergeSimpleGeometries([post, arm]);
+    post.dispose();
+    arm.dispose();
+
+    const bulbGeo = new THREE.BoxGeometry(0.42, 0.12, 0.22);
+    bulbGeo.translate(1.25, 6.24, 0);
+
+    const haloGeo = new THREE.PlaneGeometry(11, 11);
+    haloGeo.rotateX(-Math.PI / 2);
+    haloGeo.translate(1.25, 0.18, 0);
+
     return {
         trunkGeo,
         crownGeo,
         coniferGeo,
+        poleGeo,
+        bulbGeo,
+        haloGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeo.dispose();
             coniferGeo.dispose();
+            poleGeo.dispose();
+            bulbGeo.dispose();
+            haloGeo.dispose();
         },
     };
 }
 
-function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
+function mergeSimpleGeometries(geos) {
+    let totalVerts = 0;
+    let totalIdx = 0;
+    for (const g of geos) {
+        totalVerts += g.attributes.position.count;
+        totalIdx += g.index ? g.index.count : g.attributes.position.count;
+    }
+    const pos = new Float32Array(totalVerts * 3);
+    const norm = new Float32Array(totalVerts * 3);
+    const idx = new Uint16Array(totalIdx);
+    let vOff = 0;
+    let iOff = 0;
+    for (const g of geos) {
+        const p = g.attributes.position.array;
+        const n = g.attributes.normal.array;
+        pos.set(p, vOff * 3);
+        norm.set(n, vOff * 3);
+        if (g.index) {
+            const gi = g.index.array;
+            for (let i = 0; i < gi.length; i += 1) idx[iOff + i] = gi[i] + vOff;
+            iOff += gi.length;
+        } else {
+            const c = g.attributes.position.count;
+            for (let i = 0; i < c; i += 1) idx[iOff + i] = i + vOff;
+            iOff += c;
+        }
+        vOff += g.attributes.position.count;
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    merged.setIndex(new THREE.BufferAttribute(idx, 1));
+    return merged;
+}
+
+function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     const group = new THREE.Group();
     group.name = `BakedTile:${tileKey(decoded.tile.z, decoded.tile.x, decoded.tile.y)}`;
     group.position.set(offsetX, 0, offsetZ);
     group.matrixAutoUpdate = false;
     group.updateMatrix();
     const ownedGeometries = [];
+    let lampHaloMesh = null;
 
     for (const surface of decoded.surfaces || []) {
         const mat = materials.surfaces[surface.kind] || materials.surfaces.terrain;
@@ -179,7 +238,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
         const quat = new THREE.Quaternion();
         const scale = new THREE.Vector3();
 
-        const trunks = new THREE.InstancedMesh(treeGeos.trunkGeo, materials.treeTrunk, treeCount);
+        const trunks = new THREE.InstancedMesh(propGeos.trunkGeo, materials.treeTrunk, treeCount);
         trunks.name = 'BakedTreeTrunks';
         trunks.castShadow = false;
         trunks.receiveShadow = true;
@@ -200,7 +259,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
         group.add(trunks);
 
         if (broadleaf.length > 0) {
-            const crowns = new THREE.InstancedMesh(treeGeos.crownGeo, materials.treeCrown, broadleaf.length);
+            const crowns = new THREE.InstancedMesh(propGeos.crownGeo, materials.treeCrown, broadleaf.length);
             crowns.name = 'BakedTreeCrowns';
             crowns.castShadow = true;
             crowns.receiveShadow = true;
@@ -224,7 +283,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
         }
 
         if (conifers.length > 0) {
-            const cones = new THREE.InstancedMesh(treeGeos.coniferGeo, materials.treeCrown, conifers.length);
+            const cones = new THREE.InstancedMesh(propGeos.coniferGeo, materials.treeCrown, conifers.length);
             cones.name = 'BakedConiferCrowns';
             cones.castShadow = true;
             cones.receiveShadow = true;
@@ -248,7 +307,57 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, treeGeos) {
         }
     }
 
-    return { group, ownedGeometries };
+    const lamps = decoded.lamps;
+    const lampCount = lamps ? Math.floor(lamps.length / 4) : 0;
+    if (lampCount > 0) {
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const scale = new THREE.Vector3(1, 1, 1);
+
+        const poles = new THREE.InstancedMesh(propGeos.poleGeo, materials.lampPole, lampCount);
+        poles.name = 'BakedLampPoles';
+        poles.castShadow = false;
+        poles.receiveShadow = true;
+        poles.matrixAutoUpdate = false;
+
+        const bulbs = new THREE.InstancedMesh(propGeos.bulbGeo, materials.lampBulb, lampCount);
+        bulbs.name = 'BakedLampBulbs';
+        bulbs.castShadow = false;
+        bulbs.receiveShadow = false;
+        bulbs.matrixAutoUpdate = false;
+
+        const halos = new THREE.InstancedMesh(propGeos.haloGeo, materials.lampHalo, lampCount);
+        halos.name = 'BakedLampHalos';
+        halos.castShadow = false;
+        halos.receiveShadow = false;
+        halos.visible = materials.facadeUniforms.uBakedNight.value > 0.01;
+        halos.matrixAutoUpdate = false;
+
+        for (let i = 0; i < lampCount; i += 1) {
+            const off = i * 4;
+            pos.set(lamps[off], lamps[off + 1], lamps[off + 2]);
+            quat.setFromAxisAngle(upAxis, lamps[off + 3]);
+            dummy.compose(pos, quat, scale);
+            poles.setMatrixAt(i, dummy);
+            bulbs.setMatrixAt(i, dummy);
+            halos.setMatrixAt(i, dummy);
+        }
+        poles.instanceMatrix.needsUpdate = true;
+        bulbs.instanceMatrix.needsUpdate = true;
+        halos.instanceMatrix.needsUpdate = true;
+        poles.computeBoundingSphere();
+        bulbs.computeBoundingSphere();
+        halos.computeBoundingSphere();
+        poles.updateMatrix();
+        bulbs.updateMatrix();
+        halos.updateMatrix();
+        group.add(poles, bulbs, halos);
+        lampHaloMesh = halos;
+    }
+
+    return { group, ownedGeometries, lampHaloMesh };
 }
 
 function disposeTileEntry(entry) {
@@ -406,8 +515,8 @@ function createTerrainReferenceAdapter() {
 function publishDecodedTile(state, key, decoded) {
     if (active !== state) return;
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
-    const { group, ownedGeometries } = buildTileGroup(
-        decoded, offset.x, offset.z, state.materials, state.treeGeos,
+    const { group, ownedGeometries, lampHaloMesh } = buildTileGroup(
+        decoded, offset.x, offset.z, state.materials, state.propGeos,
     );
     state.root.add(group);
     const collision = createBakedTileCollision(decoded, offset.x, offset.z);
@@ -419,6 +528,7 @@ function publishDecodedTile(state, key, decoded) {
         decoded,
         group,
         ownedGeometries,
+        lampHaloMesh,
         collision,
     });
 }
@@ -658,8 +768,8 @@ function pumpStreaming(state, lon, lat) {
     }
 }
 
-function syncAtmosphere(materials) {
-    const u = materials.facadeUniforms;
+function syncAtmosphere(state) {
+    const u = state.materials.facadeUniforms;
     const sunDir = getSunDirection?.();
     if (sunDir) u.uBakedSunDir.value.copy(sunDir).normalize();
     const hour = typeof getCurrentHour === 'function' ? getCurrentHour() : 12;
@@ -669,6 +779,13 @@ function syncAtmosphere(materials) {
             : hour > 19.5 ? Math.min(1, (hour - 19.5) / 1.5) : 0);
     u.uBakedNight.value = night;
     u.uBakedPhase.value = (Math.floor(hour * 60) % 60) * Math.PI / 30;
+    const showHalos = night > 0.01;
+    if (state.halosVisible !== showHalos) {
+        state.halosVisible = showHalos;
+        for (const entry of state.resident.values()) {
+            if (entry.lampHaloMesh) entry.lampHaloMesh.visible = showHalos;
+        }
+    }
 }
 
 export const bakedCityLayer = {
@@ -684,7 +801,7 @@ export const bakedCityLayer = {
         const manifest = await manifestRes.json();
 
         const materials = createBakedCityMaterials();
-        const treeGeos = createSharedTreeGeometries();
+        const propGeos = createSharedPropGeometries();
         const root = new THREE.Group();
         root.name = 'BakedCityWorld';
         markInspectionLayer(root, {
@@ -732,7 +849,8 @@ export const bakedCityLayer = {
             root,
             modelGroup,
             materials,
-            treeGeos,
+            propGeos,
+            halosVisible: null,
             decoder: createWorkerDecoder(),
             resident: new Map(),
             inFlight: new Map(),
@@ -785,7 +903,7 @@ export const bakedCityLayer = {
         await Promise.all(startupJobs);
         if (active !== state) return;
         state.initialRevealMs = Math.round(performance.now() - startedAt);
-        syncAtmosphere(state.materials);
+        syncAtmosphere(state);
 
         // Kick off surrounding tiles and detailed model LODs asynchronously.
         pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
@@ -797,7 +915,7 @@ export const bakedCityLayer = {
     onFrame(ctx, pose) {
         const state = active;
         if (!state) return;
-        syncAtmosphere(state.materials);
+        syncAtmosphere(state);
 
         // Upload at most MAX_UPLOADS_PER_FRAME decoded tiles per frame to keep pacing flat.
         let uploaded = 0;
@@ -863,6 +981,6 @@ export const bakedCityLayer = {
         }
         state.root.parent?.remove(state.root);
         state.materials.dispose();
-        state.treeGeos.dispose();
+        state.propGeos.dispose();
     },
 };

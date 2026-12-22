@@ -16,6 +16,8 @@ export const SURFACE_KINDS = Object.freeze([
     'water',
     'rail',
     'curb',
+    'roadMarking',
+    'railSteel',
 ]);
 
 const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
@@ -361,6 +363,7 @@ export function encodeBakedCityTile({
     surfaces = [],
     buildings = null,
     trees = null,
+    lamps = null,
     walls = null,
 }) {
     if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
@@ -438,6 +441,9 @@ export function encodeBakedCityTile({
     const treeCount = trees ? Math.floor(trees.length / 6) : 0;
     const treesRef = treeCount > 0 ? pushBytes(trees instanceof Float32Array ? trees : Float32Array.from(trees)) : null;
 
+    const lampCount = lamps ? Math.floor(lamps.length / 4) : 0;
+    const lampsRef = lampCount > 0 ? pushBytes(lamps instanceof Float32Array ? lamps : Float32Array.from(lamps)) : null;
+
     const wallCount = walls ? Math.floor(walls.length / 8) : 0;
     const wallsRef = wallCount > 0 ? pushBytes(walls instanceof Float32Array ? walls : Float32Array.from(walls)) : null;
 
@@ -454,6 +460,7 @@ export function encodeBakedCityTile({
         surfaces: surfaceHeaders,
         buildings: buildingHeader,
         trees: treeCount > 0 ? { count: treeCount, ...treesRef } : null,
+        lamps: lampCount > 0 ? { count: lampCount, ...lampsRef } : null,
         walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
     };
     const headerBytes = new TextEncoder().encode(JSON.stringify(header));
@@ -541,6 +548,7 @@ export function decodeBakedCityTile(input) {
     }
 
     const trees = header.trees ? copyTyped(Float32Array, header.trees) : new Float32Array(0);
+    const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
 
     return {
@@ -555,6 +563,7 @@ export function decodeBakedCityTile(input) {
         surfaces,
         buildings,
         trees,
+        lamps,
         walls,
     };
 }

@@ -22,12 +22,32 @@ const SURFACE_LIFT_M = Object.freeze({
     sidewalk: 0.09,
     asphalt: 0.13,
     cycleway: 0.15,
-    rail: 0.17,
+    rail: 0.16,
+    roadMarking: 0.165,
+    railSteel: 0.195,
 });
 const CURB_HEIGHT_M = 0.14;
 const CURB_WIDTH_M = 0.18;
 const MAX_EDGE_STEP_M = 14;
 const CLIP_MARGIN_M = 1.5;
+
+const DRIVABLE_HIGHWAYS = new Set([
+    'motorway', 'motorway_link',
+    'trunk', 'trunk_link',
+    'primary', 'primary_link',
+    'secondary', 'secondary_link',
+    'tertiary', 'tertiary_link',
+    'residential', 'unclassified',
+]);
+const LAMP_HIGHWAYS = new Set([
+    ...DRIVABLE_HIGHWAYS,
+    'pedestrian', 'living_street',
+]);
+const DEFAULT_ROAD_HALF_WIDTH_M = Object.freeze({
+    motorway: 7.0, trunk: 6.5, primary: 5.5, secondary: 4.8,
+    tertiary: 4.0, residential: 3.2, unclassified: 3.2,
+    pedestrian: 3.5, living_street: 3.0,
+});
 
 function finite(value) {
     return typeof value === 'number' && Number.isFinite(value);
@@ -230,18 +250,55 @@ function addDrapedPolygon(collector, outerLocal, holeLocals, heightAt, liftM) {
     }
 }
 
-function addCurbRibbon(collector, ring, heightAt, baseLiftM, frame) {
+function pointInRing(x, z, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = ring[i][0], zi = ring[i][1];
+        const xj = ring[j][0], zj = ring[j][1];
+        if (((zi > z) !== (zj > z)) && (x < ((xj - xi) * (z - zi)) / (zj - zi) + xi)) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+function makeIndexedRing(ring) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const pt of ring) {
+        if (pt[0] < minX) minX = pt[0];
+        if (pt[0] > maxX) maxX = pt[0];
+        if (pt[1] < minZ) minZ = pt[1];
+        if (pt[1] > maxZ) maxZ = pt[1];
+    }
+    return { ring, minX, maxX, minZ, maxZ };
+}
+
+function pointInsideOtherRings(x, z, rings, skipIndex) {
+    for (let i = 0; i < rings.length; i += 1) {
+        if (i === skipIndex) continue;
+        const r = rings[i];
+        if (x < r.minX || x > r.maxX || z < r.minZ || z > r.maxZ) continue;
+        if (pointInRing(x, z, r.ring)) return true;
+    }
+    return false;
+}
+
+function addCurbRibbon(collector, ring, heightAt, baseLiftM, frame, asphaltRings = null, selfIndex = -1) {
     if (ring.length < 3) return;
     const area = ringSignedArea(ring);
     const ccw = area > 0;
+    const minClipX = -CLIP_MARGIN_M + 0.25;
+    const maxClipX = frame.spanX + CLIP_MARGIN_M - 0.25;
+    const minClipZ = -CLIP_MARGIN_M + 0.25;
+    const maxClipZ = frame.spanZ + CLIP_MARGIN_M - 0.25;
     for (let i = 0; i < ring.length; i += 1) {
         const a = ring[i];
         const b = ring[(i + 1) % ring.length];
         // Skip artificial edges created by clipping against the tile border.
-        if ((Math.abs(a[0]) < 0.2 && Math.abs(b[0]) < 0.2)
-            || (Math.abs(a[0] - frame.spanX) < 0.2 && Math.abs(b[0] - frame.spanX) < 0.2)
-            || (Math.abs(a[1]) < 0.2 && Math.abs(b[1]) < 0.2)
-            || (Math.abs(a[1] - frame.spanZ) < 0.2 && Math.abs(b[1] - frame.spanZ) < 0.2)) {
+        if ((a[0] <= minClipX && b[0] <= minClipX)
+            || (a[0] >= maxClipX && b[0] >= maxClipX)
+            || (a[1] <= minClipZ && b[1] <= minClipZ)
+            || (a[1] >= maxClipZ && b[1] >= maxClipZ)) {
             continue;
         }
         const dx = b[0] - a[0];
@@ -251,6 +308,15 @@ function addCurbRibbon(collector, ring, heightAt, baseLiftM, frame) {
         // Outward normal in XZ plane
         const nx = (ccw ? dz : -dz) / len;
         const nz = (ccw ? -dx : dx) / len;
+        // Skip rounded road end-caps and overlapping edges that lie inside another road polygon (intersections).
+        if (asphaltRings && asphaltRings.length > 1) {
+            const mx = (a[0] + b[0]) * 0.5;
+            const mz = (a[1] + b[1]) * 0.5;
+            if (pointInsideOtherRings(mx, mz, asphaltRings, selfIndex)
+                || pointInsideOtherRings(mx + nx * 0.45, mz + nz * 0.45, asphaltRings, selfIndex)) {
+                continue;
+            }
+        }
         const ya = heightAt(a[0], a[1]) + baseLiftM;
         const yb = heightAt(b[0], b[1]) + baseLiftM;
         const ox = nx * CURB_WIDTH_M;
@@ -701,6 +767,286 @@ function packTrees(treeList, frame, sampleLocal) {
     return Float32Array.from(out);
 }
 
+function extractCenterlines(feature, frame) {
+    const geom = feature?.properties?.centerline_geometry || (
+        feature?.geometry?.type === 'LineString' || feature?.geometry?.type === 'MultiLineString'
+            ? feature.geometry
+            : null
+    );
+    if (!geom) return [];
+    const lines = geom.type === 'LineString'
+        ? [geom.coordinates]
+        : geom.type === 'MultiLineString'
+            ? geom.coordinates
+            : [];
+    const out = [];
+    for (const coords of lines) {
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const pts = [];
+        for (const c of coords) {
+            if (!Array.isArray(c) || c.length < 2) continue;
+            const p = geoToTileLocal(c[0], c[1], frame);
+            pts.push([p.x, p.z]);
+        }
+        if (pts.length >= 2) out.push(pts);
+    }
+    return out;
+}
+
+function insideTile(x, z, frame, margin = 1) {
+    return x >= -margin && x <= frame.spanX + margin && z >= -margin && z <= frame.spanZ + margin;
+}
+
+function emitRibbonQuad(collector, ax, az, bx, bz, halfW, heightAt, liftM, heightM = 0) {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.05) return;
+    const nx = (-dz / len) * halfW;
+    const nz = (dx / len) * halfW;
+    const ya = heightAt(ax, az) + liftM;
+    const yb = heightAt(bx, bz) + liftM;
+    const topA = ya + heightM;
+    const topB = yb + heightM;
+    // Top face (+Y normal)
+    const v0 = collector.pushVertex(ax - nx, topA, az - nz, 0, 1, 0);
+    const v1 = collector.pushVertex(ax + nx, topA, az + nz, 0, 1, 0);
+    const v2 = collector.pushVertex(bx + nx, topB, bz + nz, 0, 1, 0);
+    const v3 = collector.pushVertex(bx - nx, topB, bz - nz, 0, 1, 0);
+    // Ensure upward-facing winding
+    const crossY = ((az + nz) - (az - nz)) * ((bx + nx) - (ax - nx))
+        - ((ax + nx) - (ax - nx)) * ((bz + nz) - (az - nz));
+    if (crossY >= 0) {
+        collector.pushTri(v0, v1, v2);
+        collector.pushTri(v0, v2, v3);
+    } else {
+        collector.pushTri(v0, v2, v1);
+        collector.pushTri(v0, v3, v2);
+    }
+    if (heightM > 0.01) {
+        // Vertical sides of raised steel rail
+        collector.pushFlatTri(ax - nx, ya, az - nz, bx - nx, yb, bz - nz, bx - nx, topB, bz - nz);
+        collector.pushFlatTri(ax - nx, ya, az - nz, bx - nx, topB, bz - nz, ax - nx, topA, az - nz);
+        collector.pushFlatTri(bx + nx, yb, bz + nz, ax + nx, ya, az + nz, ax + nx, topA, az + nz);
+        collector.pushFlatTri(bx + nx, yb, bz + nz, ax + nx, topA, az + nz, bx + nx, topB, bz + nz);
+    }
+}
+
+function laneOffsetsForRoad(props) {
+    const hw = String(props?.highway_type || props?.highway || '').toLowerCase();
+    const tags = props?.tags || props || {};
+    const lanes = Number(tags.lanes);
+    const laneW = 3.1;
+    if (Number.isFinite(lanes) && lanes >= 2 && lanes <= 8) {
+        const count = Math.round(lanes);
+        const offsets = [];
+        for (let i = 1; i < count; i += 1) {
+            offsets.push((i - count * 0.5) * laneW);
+        }
+        return offsets;
+    }
+    if (hw === 'primary' || hw === 'trunk' || hw === 'motorway') return [-laneW, 0, laneW];
+    if (hw === 'secondary' || hw === 'tertiary' || hw === 'residential' || hw === 'unclassified') return [0];
+    return [];
+}
+
+function roadHalfWidthM(props) {
+    const tags = props?.tags || props || {};
+    const w = Number(props?.width_meters ?? tags.width);
+    if (Number.isFinite(w) && w >= 2 && w <= 40) return w * 0.5;
+    const lanes = Number(tags.lanes);
+    if (Number.isFinite(lanes) && lanes >= 1 && lanes <= 8) return Math.max(2.6, lanes * 1.65);
+    const hw = String(props?.highway_type || props?.highway || '').toLowerCase();
+    return DEFAULT_ROAD_HALF_WIDTH_M[hw] ?? 3.2;
+}
+
+function tracePolylineDirection(line, startIndex, step, targetDistM = 8, minDistM = 4.5) {
+    const origin = line[startIndex];
+    let total = 0;
+    let prev = origin;
+    let samplePt = null;
+    for (let idx = startIndex + step; idx >= 0 && idx < line.length; idx += step) {
+        const cur = line[idx];
+        const seg = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+        if (seg < 0.05) continue;
+        if (!samplePt && total + seg >= targetDistM) {
+            const t = (targetDistM - total) / seg;
+            samplePt = [prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t];
+        }
+        total += seg;
+        prev = cur;
+        if (total >= targetDistM) break;
+    }
+    if (total < minDistM) return null;
+    const end = samplePt || prev;
+    const dx = end[0] - origin[0];
+    const dz = end[1] - origin[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.5) return null;
+    return { dx: dx / len, dz: dz / len };
+}
+
+function addDashedLaneMarkings(collector, line, offsets, heightAt, frame, clearZones = null) {
+    const dashLen = 3.0;
+    const period = 6.0;
+    const halfW = 0.075;
+    for (const lateral of offsets) {
+        let accum = 0;
+        for (let i = 0; i < line.length - 1; i += 1) {
+            const a = line[i];
+            const b = line[i + 1];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const segLen = Math.hypot(dx, dz);
+            if (segLen < 0.2) continue;
+            const ux = dx / segLen;
+            const uz = dz / segLen;
+            const rx = -uz;
+            const rz = ux;
+            let pos = 0;
+            while (pos < segLen) {
+                const phase = (accum + pos) % period;
+                if (phase < dashLen) {
+                    const take = Math.min(dashLen - phase, segLen - pos);
+                    if (take >= 0.4) {
+                        const sx = a[0] + ux * pos + rx * lateral;
+                        const sz = a[1] + uz * pos + rz * lateral;
+                        const ex = a[0] + ux * (pos + take) + rx * lateral;
+                        const ez = a[1] + uz * (pos + take) + rz * lateral;
+                        const mx = (sx + ex) * 0.5;
+                        const mz = (sz + ez) * 0.5;
+                        let blocked = false;
+                        if (clearZones) {
+                            for (const zc of clearZones) {
+                                const ddx = mx - zc.x;
+                                const ddz = mz - zc.z;
+                                if (ddx * ddx + ddz * ddz < zc.r2) { blocked = true; break; }
+                            }
+                        }
+                        if (!blocked && insideTile(mx, mz, frame, 0.5)) {
+                            emitRibbonQuad(collector, sx, sz, ex, ez, halfW, heightAt, SURFACE_LIFT_M.roadMarking, 0);
+                        }
+                    }
+                    pos += Math.max(0.1, dashLen - phase);
+                } else {
+                    pos += period - phase;
+                }
+            }
+            accum += segLen;
+        }
+    }
+}
+
+function addZebraCrosswalk(collector, x, z, dirX, dirZ, roadHalfW, heightAt, frame) {
+    if (!insideTile(x, z, frame, 0)) return;
+    const rx = -dirZ;
+    const rz = dirX;
+    const stripeLen = 2.6;
+    const stripeHalfW = 0.22;
+    const pitch = 0.85;
+    const usable = Math.max(1.2, roadHalfW - 0.55);
+    const count = Math.floor(usable / pitch);
+    for (let k = -count; k <= count; k += 1) {
+        const off = k * pitch;
+        const cx = x + rx * off;
+        const cz = z + rz * off;
+        emitRibbonQuad(
+            collector,
+            cx - dirX * (stripeLen * 0.5), cz - dirZ * (stripeLen * 0.5),
+            cx + dirX * (stripeLen * 0.5), cz + dirZ * (stripeLen * 0.5),
+            stripeHalfW, heightAt, SURFACE_LIFT_M.roadMarking, 0,
+        );
+    }
+}
+
+function addSteelRails(collector, line, gaugeM, heightAt, frame) {
+    const halfGauge = gaugeM * 0.5;
+    const railHalfW = 0.035;
+    const railHeightM = 0.04;
+    const maxStep = 8.0;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.1) continue;
+        const rx = (-dz / segLen) * halfGauge;
+        const rz = (dx / segLen) * halfGauge;
+        const steps = Math.max(1, Math.ceil(segLen / maxStep));
+        for (let s = 0; s < steps; s += 1) {
+            const t0 = s / steps;
+            const t1 = (s + 1) / steps;
+            const x0 = a[0] + dx * t0;
+            const z0 = a[1] + dz * t0;
+            const x1 = a[0] + dx * t1;
+            const z1 = a[1] + dz * t1;
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.0)) continue;
+            emitRibbonQuad(collector, x0 - rx, z0 - rz, x1 - rx, z1 - rz, railHalfW, heightAt, SURFACE_LIFT_M.railSteel, railHeightM);
+            emitRibbonQuad(collector, x0 + rx, z0 + rz, x1 + rx, z1 + rz, railHalfW, heightAt, SURFACE_LIFT_M.railSteel, railHeightM);
+        }
+    }
+}
+
+function placeStreetLampsForRoad(line, halfW, heightAt, frame, lampGrid, outLamps, maxLamps) {
+    const spacingM = 28;
+    const minDistM = 14;
+    const cellM = 14;
+    const offsetM = halfW + 0.45;
+    let accum = spacingM * 0.5;
+    let side = 1;
+    for (let i = 0; i < line.length - 1 && outLamps.length < maxLamps * 4; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.5) continue;
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        let pos = 0;
+        while (pos < segLen && outLamps.length < maxLamps * 4) {
+            const rem = spacingM - accum;
+            if (pos + rem > segLen) {
+                accum += segLen - pos;
+                break;
+            }
+            pos += rem;
+            accum = 0;
+            side = -side;
+            const rx = -uz * side;
+            const rz = ux * side;
+            const lx = a[0] + ux * pos + rx * offsetM;
+            const lz = a[1] + uz * pos + rz * offsetM;
+            if (lx < 1 || lx >= frame.spanX - 1 || lz < 1 || lz >= frame.spanZ - 1) continue;
+            const cx = Math.floor(lx / cellM);
+            const cz = Math.floor(lz / cellM);
+            let tooClose = false;
+            for (let gx = cx - 1; gx <= cx + 1 && !tooClose; gx += 1) {
+                for (let gz = cz - 1; gz <= cz + 1 && !tooClose; gz += 1) {
+                    const bucket = lampGrid.get(`${gx}:${gz}`);
+                    if (!bucket) continue;
+                    for (let k = 0; k < bucket.length; k += 2) {
+                        if (Math.hypot(bucket[k] - lx, bucket[k + 1] - lz) < minDistM) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (tooClose) continue;
+            const key = `${cx}:${cz}`;
+            let bucket = lampGrid.get(key);
+            if (!bucket) lampGrid.set(key, bucket = []);
+            bucket.push(lx, lz);
+            // Yaw rotates local +X arm to point inward toward the road centreline (-rx, -rz).
+            const yaw = Math.atan2(rz, -rx);
+            const ly = heightAt(lx, lz) + SURFACE_LIFT_M.sidewalk;
+            outLamps.push(lx, ly, lz, yaw);
+        }
+    }
+}
+
 // Compiles one complete S3T1 binary tile from provider data.
 export function compileBakedCityTile({
     tile,
@@ -725,6 +1071,8 @@ export function compileBakedCityTile({
         water: createMeshCollector(),
         rail: createMeshCollector(),
         curb: createMeshCollector(),
+        roadMarking: createMeshCollector(),
+        railSteel: createMeshCollector(),
     };
 
     const minX = -CLIP_MARGIN_M;
@@ -732,7 +1080,8 @@ export function compileBakedCityTile({
     const minZ = -CLIP_MARGIN_M;
     const maxZ = frame.spanZ + CLIP_MARGIN_M;
 
-    const addFeaturePolygons = (feature, kind, withCurbs = false) => {
+    const asphaltRings = [];
+    const addFeaturePolygons = (feature, kind, collectCurb = false) => {
         const collector = collectors[kind];
         const lift = SURFACE_LIFT_M[kind] ?? 0.08;
         if (!collector) return;
@@ -744,8 +1093,8 @@ export function compileBakedCityTile({
                 .map(r => clipRingToRect(geoRingToTileLocal(r, frame), minX, maxX, minZ, maxZ))
                 .filter(r => r.length >= 3);
             addDrapedPolygon(collector, clippedOuter, clippedHoles, sampleLocal, lift);
-            if (withCurbs) {
-                addCurbRibbon(collectors.curb, clippedOuter, sampleLocal, lift, frame);
+            if (collectCurb) {
+                asphaltRings.push(makeIndexedRing(clippedOuter));
             }
         }
     };
@@ -757,13 +1106,116 @@ export function compileBakedCityTile({
     for (const f of water) {
         addFeaturePolygons(f, 'water', false);
     }
+
+    const lampGrid = new Map();
+    const packedLampCoords = [];
+    const junctionNodes = new Map();
+    const drivableRoads = [];
+    const seenCenterlineIds = new Set();
+
     for (const f of roads) {
         const kind = classifyRoadSurface(f);
         addFeaturePolygons(f, kind, kind === 'asphalt');
+
+        const props = f?.properties || {};
+        const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}`;
+        if (props.osm_id != null && seenCenterlineIds.has(osmKey)) continue;
+        if (props.osm_id != null) seenCenterlineIds.add(osmKey);
+
+        const lines = extractCenterlines(f, frame);
+        if (!lines.length) continue;
+
+        const railType = String(props.railway_type || props.railway || '').toLowerCase();
+        const hwType = String(props.highway_type || props.highway || '').toLowerCase();
+
+        if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
+            const gaugeM = railType === 'tram' ? 1.0 : 1.435;
+            for (const line of lines) addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
+        }
+
+        if (DRIVABLE_HIGHWAYS.has(hwType) && !railType) {
+            const offsets = laneOffsetsForRoad(props);
+            const halfW = roadHalfWidthM(props);
+            for (const line of lines) {
+                if (offsets.length) drivableRoads.push({ line, offsets });
+                // Track road vertices to find 3+ way intersections for zebra crosswalks.
+                for (let i = 0; i < line.length; i += 1) {
+                    const p = line[i];
+                    if (!insideTile(p[0], p[1], frame, 2)) continue;
+                    const qk = `${Math.round(p[0] * 2)}:${Math.round(p[1] * 2)}`;
+                    let entry = junctionNodes.get(qk);
+                    if (!entry) junctionNodes.set(qk, entry = { x: p[0], z: p[1], arms: [] });
+                    const pushArm = (dir) => {
+                        if (!dir) return;
+                        for (const existing of entry.arms) {
+                            if (existing.dx * dir.dx + existing.dz * dir.dz > 0.88) {
+                                existing.halfW = Math.max(existing.halfW, halfW);
+                                return;
+                            }
+                        }
+                        entry.arms.push({ dx: dir.dx, dz: dir.dz, halfW });
+                    };
+                    if (i > 0) pushArm(tracePolylineDirection(line, i, -1));
+                    if (i + 1 < line.length) pushArm(tracePolylineDirection(line, i, 1));
+                }
+            }
+        }
+
+        if (LAMP_HIGHWAYS.has(hwType) && !railType) {
+            const halfW = roadHalfWidthM(props);
+            for (const line of lines) {
+                placeStreetLampsForRoad(line, halfW, sampleLocal, frame, lampGrid, packedLampCoords, 160);
+            }
+        }
+    }
+
+    // Emit curbs only on true road edges (skipping overlapping segments inside intersections).
+    for (let i = 0; i < asphaltRings.length; i += 1) {
+        addCurbRibbon(collectors.curb, asphaltRings[i].ring, sampleLocal, SURFACE_LIFT_M.asphalt, frame, asphaltRings, i);
+    }
+
+    // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
+    // so dashed lane markings stop cleanly before entering intersections.
+    const clearZones = [];
+    const placedZebras = [];
+    for (const node of junctionNodes.values()) {
+        if (node.arms.length < 3) continue;
+        let maxHalfW = 3.5;
+        for (const arm of node.arms) {
+            if (arm.halfW > maxHalfW) maxHalfW = arm.halfW;
+        }
+        const crossRadius = Math.min(10, maxHalfW + 3.2);
+        clearZones.push({ x: node.x, z: node.z, r2: crossRadius * crossRadius });
+        for (const arm of node.arms) {
+            const setback = Math.min(9.5, Math.max(5.2, maxHalfW + 1.8));
+            const zx = node.x + arm.dx * setback;
+            const zz = node.z + arm.dz * setback;
+            if (!insideTile(zx, zz, frame, 0)) continue;
+            let dup = false;
+            for (const prev of placedZebras) {
+                if (Math.hypot(prev[0] - zx, prev[1] - zz) < 4.5) { dup = true; break; }
+            }
+            if (dup) continue;
+            placedZebras.push([zx, zz]);
+            addZebraCrosswalk(
+                collectors.roadMarking,
+                zx,
+                zz,
+                arm.dx,
+                arm.dz,
+                arm.halfW,
+                sampleLocal,
+                frame,
+            );
+        }
+    }
+
+    for (const road of drivableRoads) {
+        addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, sampleLocal, frame, clearZones);
     }
 
     const surfaces = [terrainSurface];
-    for (const kind of ['water', 'greenery', 'sidewalk', 'asphalt', 'cycleway', 'rail', 'curb']) {
+    for (const kind of ['water', 'greenery', 'sidewalk', 'asphalt', 'cycleway', 'rail', 'curb', 'roadMarking', 'railSteel']) {
         const mesh = collectors[kind].finish(kind);
         if (mesh) surfaces.push(mesh);
     }
@@ -773,6 +1225,7 @@ export function compileBakedCityTile({
         : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal);
 
     const packedTrees = packTrees(trees, frame, sampleLocal);
+    const packedLamps = Float32Array.from(packedLampCoords);
     const packedWalls = Float32Array.from(builtBuildings.walls || []);
 
     const bytes = encodeBakedCityTile({
@@ -784,6 +1237,7 @@ export function compileBakedCityTile({
         surfaces,
         buildings: builtBuildings.buildings,
         trees: packedTrees,
+        lamps: packedLamps,
         walls: packedWalls,
     });
 
@@ -798,6 +1252,7 @@ export function compileBakedCityTile({
             surfaces: surfaces.length,
             buildingTriangles: builtBuildings.buildings ? Math.round(builtBuildings.buildings.indices.length / 3) : 0,
             trees: Math.floor(packedTrees.length / 6),
+            lamps: Math.floor(packedLamps.length / 4),
             walls: Math.floor(packedWalls.length / 8),
         },
     };

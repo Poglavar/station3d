@@ -32,7 +32,8 @@ if (args.includes('--help') || args.includes('-h') || !args.includes('--run')) {
   --terrain-source KEY   Optional terrain source key (e.g. best-available or dgu-dtm-20m)
   --massing-release ID   Optional MST1 release ID for surveyed roofs (falls back to Overture/LOD1)
   --buildings SOURCE     overture | lod1 | massing (default: auto)
-  --force                Rebuild existing tiles instead of resuming`);
+  --force-tiles          Rebuild existing S3T1 tiles while reusing cached 3D models
+  --force                Rebuild both tiles and 3D models instead of resuming`);
     process.exit(args.includes('--help') || args.includes('-h') ? 0 : 1);
 }
 
@@ -49,6 +50,7 @@ const terrainSource = arg('--terrain-source', 'best-available');
 let massingRelease = arg('--massing-release', null);
 const buildingsMode = arg('--buildings', 'auto');
 const force = args.includes('--force');
+const forceTiles = force || args.includes('--force-tiles');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -64,16 +66,23 @@ async function fetchJson(url, { optional = false, timeoutMs = 15000 } = {}) {
     }
 }
 
-async function fetchBytes(url, { optional = false, timeoutMs = 15000 } = {}) {
-    try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-        if (res.status === 404 && optional) return null;
-        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-        return new Uint8Array(await res.arrayBuffer());
-    } catch (error) {
-        if (optional) return null;
-        throw error;
+async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 2 } = {}) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404 && optional) return null;
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return new Uint8Array(await res.arrayBuffer());
+        } catch (error) {
+            if (attempt < retries) {
+                await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+                continue;
+            }
+            if (optional) return null;
+            throw error;
+        }
     }
+    return null;
 }
 
 function decodeTerrainResponse(payload) {
@@ -207,7 +216,7 @@ async function bakeOneTile(tile) {
     const brPath = `${filePath}.br`;
     const metaPath = `${filePath}.json`;
 
-    if (!force && existsSync(filePath) && existsSync(brPath) && existsSync(metaPath)) {
+    if (!forceTiles && existsSync(filePath) && existsSync(brPath) && existsSync(metaPath)) {
         const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
         const existing = readFileSync(filePath);
         if (sha256(existing) === meta.sha256) {
@@ -303,6 +312,7 @@ async function bakeOneTile(tile) {
         triangles: compiled.stats.triangles,
         buildingTriangles: compiled.stats.buildingTriangles,
         trees: compiled.stats.trees,
+        lamps: compiled.stats.lamps,
         walls: compiled.stats.walls,
     };
 
@@ -373,6 +383,7 @@ if (modelsToBake.length > 0) {
                 const url = `${apiBase}/buildings/landmark-models/${encodeURIComponent(m.id)}/${level}`;
                 const bytes = await fetchBytes(url, { optional: true, timeoutMs: 30000 });
                 if (!bytes) {
+                    console.error(`[bake] WARN: failed to fetch model ${m.id}/${level}`);
                     ok = false;
                     break;
                 }
