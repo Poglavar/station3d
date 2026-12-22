@@ -243,6 +243,16 @@ const allStops = [];
     }
 }
 
+// Fetch measured facade wall colours once (optional — cities without measurements keep procedural walls).
+let facadeColorsMap = null;
+{
+    const fcRes = await fetchJson(`${apiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000 });
+    if (fcRes?.colors && typeof fcRes.colors === 'object' && Object.keys(fcRes.colors).length > 0) {
+        facadeColorsMap = fcRes.colors;
+        console.error(`[bake] loaded ${Object.keys(facadeColorsMap).length} measured facade colours`);
+    }
+}
+
 // Fetch street-name labels once for the overall bake bbox.
 const streetLabels = [];
 {
@@ -342,6 +352,7 @@ async function bakeOneTile(tile) {
     const [
         terrainRes, roadsRes, decorRes, waterRes, treesRes,
         footpathsRes, hedgesRes, crossingsRes, benchesRes, trafficLightsRes, fountainsRes,
+        lod1ColorRes,
         ...mst1Parts
     ] = await Promise.all([
         fetchJson(terrainUrl, { optional: true }),
@@ -355,14 +366,28 @@ async function bakeOneTile(tile) {
         fetchJson(`${apiBase}/decor?kind=benches&bbox=${bboxStr}`, { optional: true }),
         fetchJson(`${apiBase}/decor?kind=traffic_lights&bbox=${bboxStr}`, { optional: true }),
         fetchJson(`${apiBase}/decor?kind=fountains&bbox=${bboxStr}`, { optional: true }),
+        facadeColorsMap ? fetchJson(`${apiBase}/buildings-lod1?bbox=${bboxStr}`, { optional: true }) : Promise.resolve(null),
         ...mst1Promises,
     ]);
+
+    const facadeColorPolygons = [];
+    if (facadeColorsMap && Array.isArray(lod1ColorRes?.features)) {
+        for (const f of lod1ColorRes.features) {
+            const oid = f?.properties?.object_id ?? f?.properties?.id;
+            const hit = oid != null ? facadeColorsMap[String(oid)] : null;
+            if (hit && typeof hit[0] === 'string') {
+                facadeColorPolygons.push({ hex: hit[0], geometry: f.geometry });
+            }
+        }
+    }
 
     const mst1Buildings = mst1Parts.filter(Boolean);
     let geojsonBuildings = [];
     if (mst1Buildings.length === 0) {
         const endpoint = buildingsMode === 'lod1' ? 'buildings-lod1' : 'buildings-overture';
-        const bRes = await fetchJson(`${apiBase}/${endpoint}?bbox=${bboxStr}`, { optional: true });
+        const bRes = endpoint === 'buildings-lod1' && lod1ColorRes
+            ? lod1ColorRes
+            : await fetchJson(`${apiBase}/${endpoint}?bbox=${bboxStr}`, { optional: true });
         geojsonBuildings = bRes?.features || [];
     }
 
@@ -385,6 +410,7 @@ async function bakeOneTile(tile) {
         trafficLights: Array.isArray(trafficLightsRes) ? trafficLightsRes : [],
         fountains: Array.isArray(fountainsRes) ? fountainsRes : [],
         stops: tileStops,
+        facadeColorPolygons,
         mst1Buildings,
         geojsonBuildings,
         hiddenFeatureIds,
@@ -411,6 +437,9 @@ async function bakeOneTile(tile) {
         trees: compiled.stats.trees,
         lamps: compiled.stats.lamps,
         props: compiled.stats.props,
+        coloredBuildings: compiled.stats.coloredBuildings,
+        passages: compiled.stats.passages,
+        bridges: compiled.stats.bridges,
         walls: compiled.stats.walls,
     };
 

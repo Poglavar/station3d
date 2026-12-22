@@ -347,6 +347,10 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         geo.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
         geo.setAttribute('aBakedWall', new THREE.BufferAttribute(b.wall, 4));
         geo.setAttribute('aBakedStyle', new THREE.BufferAttribute(b.style, 4));
+        const colorArr = b.color && b.color.length === (b.positions.length / 3) * 4
+            ? b.color
+            : new Uint8Array((b.positions.length / 3) * 4);
+        geo.setAttribute('aBakedColor', new THREE.BufferAttribute(colorArr, 4, true));
         geo.setIndex(new THREE.BufferAttribute(b.indices, 1));
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);

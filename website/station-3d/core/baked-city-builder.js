@@ -575,7 +575,350 @@ function extractWallSegmentsFromTriangles(positions, indices, outWalls) {
     }
 }
 
-function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null) {
+function parseHexRgb(hex) {
+    if (typeof hex !== 'string') return null;
+    const m = hex.trim().match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function buildIndexedColorPolygons(colorFeatures, frame) {
+    const out = [];
+    for (const item of colorFeatures || []) {
+        const rgb = Array.isArray(item?.rgb) ? item.rgb : parseHexRgb(item?.hex);
+        if (!rgb) continue;
+        for (const poly of extractPolygons(item.geometry)) {
+            const ring = geoRingToTileLocal(poly[0], frame);
+            if (ring.length < 3) continue;
+            const indexed = makeIndexedRing(ring);
+            out.push({ ...indexed, r: rgb[0], g: rgb[1], b: rgb[2] });
+        }
+    }
+    return out;
+}
+
+function lookupColorPolygonAt(x, z, colorPolys) {
+    for (let i = 0; i < colorPolys.length; i += 1) {
+        const p = colorPolys[i];
+        if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
+        if (pointInRing(x, z, p.ring)) return p;
+    }
+    return null;
+}
+
+function assignMeasuredBuildingColors(positions, indices, features, colorPolys) {
+    const vertexCount = Math.floor(positions.length / 3);
+    const colors = new Uint8Array(vertexCount * 4);
+    let matchedFeatures = 0;
+    if (!colorPolys?.length && !features.some(f => f.measuredRgb)) {
+        return { colors, matchedFeatures: 0 };
+    }
+    for (const f of features) {
+        let rgb = f.measuredRgb || null;
+        if (!rgb && colorPolys?.length) {
+            let sx = 0, sz = 0, cnt = 0;
+            const end = f.firstIndex + f.indexCount;
+            for (let i = f.firstIndex; i < end; i += 1) {
+                const vi = indices[i] * 3;
+                sx += positions[vi];
+                sz += positions[vi + 2];
+                cnt += 1;
+            }
+            if (cnt > 0) {
+                const hit = lookupColorPolygonAt(sx / cnt, sz / cnt, colorPolys);
+                if (hit) rgb = [hit.r, hit.g, hit.b];
+            }
+        }
+        if (!rgb) continue;
+        matchedFeatures += 1;
+        const end = f.firstIndex + f.indexCount;
+        for (let i = f.firstIndex; i < end; i += 1) {
+            const c = indices[i] * 4;
+            colors[c] = rgb[0];
+            colors[c + 1] = rgb[1];
+            colors[c + 2] = rgb[2];
+            colors[c + 3] = 255;
+        }
+    }
+    return { colors, matchedFeatures };
+}
+
+// Clips a 3D polygon (array of [x, y, z]) to the half-space evalFn(p) >= 0.
+function clipPoly3D(poly, evalFn) {
+    if (poly.length < 3) return [];
+    const out = [];
+    let prev = poly[poly.length - 1];
+    let prevVal = evalFn(prev);
+    for (let i = 0; i < poly.length; i += 1) {
+        const cur = poly[i];
+        const curVal = evalFn(cur);
+        if (curVal >= 0) {
+            if (prevVal < 0) {
+                const t = prevVal / (prevVal - curVal);
+                out.push([
+                    prev[0] + (cur[0] - prev[0]) * t,
+                    prev[1] + (cur[1] - prev[1]) * t,
+                    prev[2] + (cur[2] - prev[2]) * t,
+                ]);
+            }
+            out.push(cur);
+        } else if (prevVal >= 0) {
+            const t = prevVal / (prevVal - curVal);
+            out.push([
+                prev[0] + (cur[0] - prev[0]) * t,
+                prev[1] + (cur[1] - prev[1]) * t,
+                prev[2] + (cur[2] - prev[2]) * t,
+            ]);
+        }
+        prev = cur;
+        prevVal = curVal;
+    }
+    return out.length >= 3 ? out : [];
+}
+
+function buildPassageCorridors(roads, frame, sampleLocal) {
+    const corridors = [];
+    const seen = new Set();
+    for (const f of roads || []) {
+        const props = f?.properties || {};
+        const tags = props.tags || {};
+        const tun = String(props.tunnel || tags.tunnel || '').toLowerCase();
+        if (tun !== 'building_passage') continue;
+        const lines = extractCenterlines(f, frame);
+        for (const line of lines) {
+            for (let i = 0; i < line.length - 1; i += 1) {
+                const a = line[i];
+                const b = line[i + 1];
+                const dx = b[0] - a[0];
+                const dz = b[1] - a[1];
+                const segLen = Math.hypot(dx, dz);
+                if (segLen < 1.8) continue;
+                const mx = (a[0] + b[0]) * 0.5;
+                const mz = (a[1] + b[1]) * 0.5;
+                if (!insideTile(mx, mz, frame, 4)) continue;
+                const key = `${Math.round(mx)}:${Math.round(mz)}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const ux = dx / segLen;
+                const uz = dz / segLen;
+                const rx = -uz;
+                const rz = ux;
+                const halfLen = segLen * 0.5 + 1.0;
+                const halfW = 1.8;
+                const floorY = sampleLocal(mx, mz) + SURFACE_LIFT_M.sidewalk;
+                const ceilY = floorY + 3.85;
+                const pad = halfLen + halfW + 1;
+                corridors.push({
+                    mx, mz, ux, uz, rx, rz, halfLen, halfW, floorY, ceilY,
+                    minX: mx - pad, maxX: mx + pad, minZ: mz - pad, maxZ: mz + pad,
+                    carvedMinU: Infinity,
+                    carvedMaxU: -Infinity,
+                    carvedCount: 0,
+                });
+            }
+        }
+    }
+    return corridors;
+}
+
+function carveTrianglesAgainstPassages(srcPos, srcNorm, srcIdx, srcFeatures, passages) {
+    if (!passages?.length || !srcIdx?.length) {
+        return { positions: srcPos, normals: srcNorm, indices: srcIdx, features: srcFeatures };
+    }
+    const collector = createMeshCollector();
+    const outFeatures = [];
+
+    const pushPoly = (poly, nx, ny, nz) => {
+        if (poly.length < 3) return;
+        const base = collector.pushVertex(poly[0][0], poly[0][1], poly[0][2], nx, ny, nz);
+        let prev = collector.pushVertex(poly[1][0], poly[1][1], poly[1][2], nx, ny, nz);
+        for (let k = 2; k < poly.length; k += 1) {
+            const cur = collector.pushVertex(poly[k][0], poly[k][1], poly[k][2], nx, ny, nz);
+            collector.pushTri(base, prev, cur);
+            prev = cur;
+        }
+    };
+
+    for (const f of srcFeatures) {
+        const firstIndex = collector.indices.length;
+        const end = f.firstIndex + f.indexCount;
+        for (let i = f.firstIndex; i < end; i += 3) {
+            const ia = srcIdx[i] * 3;
+            const ib = srcIdx[i + 1] * 3;
+            const ic = srcIdx[i + 2] * 3;
+            const p0 = [srcPos[ia], srcPos[ia + 1], srcPos[ia + 2]];
+            const p1 = [srcPos[ib], srcPos[ib + 1], srcPos[ib + 2]];
+            const p2 = [srcPos[ic], srcPos[ic + 1], srcPos[ic + 2]];
+            const nx = srcNorm[ia], ny = srcNorm[ia + 1], nz = srcNorm[ia + 2];
+
+            // Only carve vertical wall triangles whose lower portion can overlap a passage.
+            let pieces = [[p0, p1, p2]];
+            if (Math.abs(ny) < 0.35) {
+                const tMinX = Math.min(p0[0], p1[0], p2[0]);
+                const tMaxX = Math.max(p0[0], p1[0], p2[0]);
+                const tMinZ = Math.min(p0[2], p1[2], p2[2]);
+                const tMaxZ = Math.max(p0[2], p1[2], p2[2]);
+                const tMinY = Math.min(p0[1], p1[1], p2[1]);
+
+                for (const c of passages) {
+                    if (tMinY >= c.ceilY || tMaxX < c.minX || tMinX > c.maxX || tMaxZ < c.minZ || tMinZ > c.maxZ) {
+                        continue;
+                    }
+                    const nextPieces = [];
+                    for (const poly of pieces) {
+                        // Quick check whether poly overlaps corridor along u and s
+                        let minU = Infinity, maxU = -Infinity, minS = Infinity, maxS = -Infinity, pMinY = Infinity;
+                        for (const pt of poly) {
+                            const dx = pt[0] - c.mx;
+                            const dz = pt[2] - c.mz;
+                            const u = dx * c.ux + dz * c.uz;
+                            const s = dx * c.rx + dz * c.rz;
+                            if (u < minU) minU = u;
+                            if (u > maxU) maxU = u;
+                            if (s < minS) minS = s;
+                            if (s > maxS) maxS = s;
+                            if (pt[1] < pMinY) pMinY = pt[1];
+                        }
+                        if (pMinY >= c.ceilY || maxU < -c.halfLen || minU > c.halfLen || maxS < -c.halfW || minS > c.halfW) {
+                            nextPieces.push(poly);
+                            continue;
+                        }
+                        // Carve doorway: keep y >= ceilY, keep s <= -halfW, keep s >= +halfW.
+                        const above = clipPoly3D(poly, pt => pt[1] - c.ceilY);
+                        if (above.length >= 3) nextPieces.push(above);
+                        const below = clipPoly3D(poly, pt => c.ceilY - pt[1]);
+                        if (below.length >= 3) {
+                            const left = clipPoly3D(below, pt => -c.halfW - ((pt[0] - c.mx) * c.rx + (pt[2] - c.mz) * c.rz));
+                            if (left.length >= 3) nextPieces.push(left);
+                            const right = clipPoly3D(below, pt => ((pt[0] - c.mx) * c.rx + (pt[2] - c.mz) * c.rz) - c.halfW);
+                            if (right.length >= 3) nextPieces.push(right);
+                            const midU = (Math.max(-c.halfLen, minU) + Math.min(c.halfLen, maxU)) * 0.5;
+                            if (midU < c.carvedMinU) c.carvedMinU = midU;
+                            if (midU > c.carvedMaxU) c.carvedMaxU = midU;
+                            c.carvedCount += 1;
+                        }
+                    }
+                    pieces = nextPieces;
+                    if (!pieces.length) break;
+                }
+            }
+            for (const poly of pieces) pushPoly(poly, nx, ny, nz);
+        }
+        const count = collector.indices.length - firstIndex;
+        if (count >= 3) {
+            outFeatures.push({ ...f, firstIndex, indexCount: count });
+        }
+    }
+    return {
+        positions: Float32Array.from(collector.positions),
+        normals: Float32Array.from(collector.normals),
+        indices: Uint32Array.from(collector.indices),
+        features: outFeatures,
+    };
+}
+
+function emitPassageLinings(collector, passages) {
+    for (const c of passages || []) {
+        if (c.carvedCount === 0) continue;
+        const u0 = Math.max(-c.halfLen, c.carvedMinU - 0.6);
+        const u1 = Math.min(c.halfLen, c.carvedMaxU + 0.6);
+        if (u1 - u0 < 1.2) continue;
+        const w = c.halfW - 0.04;
+        const x0 = c.mx + c.ux * u0;
+        const z0 = c.mz + c.uz * u0;
+        const x1 = c.mx + c.ux * u1;
+        const z1 = c.mz + c.uz * u1;
+        const rx = c.rx * w;
+        const rz = c.rz * w;
+        const y0 = c.floorY - 0.05;
+        const y1 = c.ceilY;
+        // Ceiling soffit
+        collector.pushFlatTri(x0 - rx, y1, z0 - rz, x1 - rx, y1, z1 - rz, x1 + rx, y1, z1 + rz);
+        collector.pushFlatTri(x0 - rx, y1, z0 - rz, x1 + rx, y1, z1 + rz, x0 + rx, y1, z0 + rz);
+        // Left & right interior passage walls
+        collector.pushFlatTri(x0 - rx, y0, z0 - rz, x1 - rx, y0, z1 - rz, x1 - rx, y1, z1 - rz);
+        collector.pushFlatTri(x0 - rx, y0, z0 - rz, x1 - rx, y1, z1 - rz, x0 - rx, y1, z0 - rz);
+        collector.pushFlatTri(x1 + rx, y0, z1 + rz, x0 + rx, y0, z0 + rz, x0 + rx, y1, z0 + rz);
+        collector.pushFlatTri(x1 + rx, y0, z1 + rz, x0 + rx, y1, z0 + rz, x1 + rx, y1, z1 + rz);
+    }
+}
+
+function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLiftM, heightAt, frame) {
+    const slabThicknessM = 0.65;
+    const parapetH = 1.02;
+    const parapetW = 0.24;
+    const pierSpacingM = 16;
+    const maxStep = 8;
+    let totalLen = 0;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        totalLen += Math.hypot(line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]);
+    }
+    if (totalLen < 3) return;
+    let pierAccum = pierSpacingM * 0.5;
+    let accum = 0;
+    const elevAt = (x, z) => heightAt(x, z) + deckLiftM;
+
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.2) continue;
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        const rx = -uz;
+        const rz = ux;
+        const steps = Math.max(1, Math.ceil(segLen / maxStep));
+        for (let s = 0; s < steps; s += 1) {
+            const t0 = s / steps;
+            const t1 = (s + 1) / steps;
+            const x0 = a[0] + dx * t0;
+            const z0 = a[1] + dz * t0;
+            const x1 = a[0] + dx * t1;
+            const z1 = a[1] + dz * t1;
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 2.0)) continue;
+            // Walkable/drivable top deck
+            emitRibbonQuad(deckCollector, x0, z0, x1, z1, halfW, elevAt, 0.02, 0);
+            // Concrete girder slab + side walls
+            emitRibbonQuad(structCollector, x0, z0, x1, z1, halfW + 0.15, elevAt, -slabThicknessM, slabThicknessM);
+            // Left & right side parapets
+            const pOff = halfW + 0.04;
+            emitRibbonQuad(structCollector, x0 - rx * pOff, z0 - rz * pOff, x1 - rx * pOff, z1 - rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
+            emitRibbonQuad(structCollector, x0 + rx * pOff, z0 + rz * pOff, x1 + rx * pOff, z1 + rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
+        }
+        // Vertical concrete bridge piers down to terrain every ~16 m
+        let pos = 0;
+        while (pos < segLen) {
+            const need = pierSpacingM - pierAccum;
+            if (pos + need > segLen) {
+                pierAccum += segLen - pos;
+                break;
+            }
+            pos += need;
+            pierAccum = 0;
+            const px = a[0] + ux * pos;
+            const pz = a[1] + uz * pos;
+            if (!insideTile(px, pz, frame, 1.0)) continue;
+            const gy = heightAt(px, pz) - 0.6;
+            const topY = heightAt(px, pz) + deckLiftM - slabThicknessM;
+            const pierH = Math.max(0.5, topY - gy);
+            const pierHalfW = Math.min(halfW * 0.65, 2.2);
+            const pierHalfLen = 0.55;
+            emitRibbonQuad(
+                structCollector,
+                px - ux * pierHalfLen, pz - uz * pierHalfLen,
+                px + ux * pierHalfLen, pz + uz * pierHalfLen,
+                pierHalfW,
+                () => gy, 0, pierH,
+            );
+        }
+        accum += segLen;
+    }
+}
+
+function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { colorPolys = null, passages = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seenIds = new Set();
@@ -632,14 +975,25 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null) {
             }
         }
     }
-    if (collector.indices.length === 0) return { buildings: null, walls: [] };
-    const positions = Float32Array.from(collector.positions);
-    const normals = Float32Array.from(collector.normals);
-    const indices = Uint32Array.from(collector.indices);
-    const { wall, style } = computeBuildingFacadeAttributes({ positions, indices, features });
+    if (collector.indices.length === 0) return { buildings: null, walls: [], coloredBuildings: 0 };
+    let positions = Float32Array.from(collector.positions);
+    let normals = Float32Array.from(collector.normals);
+    let indices = Uint32Array.from(collector.indices);
+    let finalFeatures = features;
+    if (passages?.length) {
+        const carved = carveTrianglesAgainstPassages(positions, normals, indices, features, passages);
+        positions = carved.positions;
+        normals = carved.normals;
+        indices = carved.indices;
+        finalFeatures = carved.features;
+    }
+    const { wall, style } = computeBuildingFacadeAttributes({ positions, indices, features: finalFeatures });
+    const { colors: color, matchedFeatures: coloredBuildings } = assignMeasuredBuildingColors(
+        positions, indices, finalFeatures, colorPolys,
+    );
     const walls = [];
     extractWallSegmentsFromTriangles(positions, indices, walls);
-    return { buildings: { positions, normals, indices, wall, style }, walls };
+    return { buildings: { positions, normals, indices, wall, style, color }, walls, coloredBuildings };
 }
 
 function estimateBuildingHeightM(props, areaM2) {
@@ -652,10 +1006,9 @@ function estimateBuildingHeightM(props, areaM2) {
     return 7;
 }
 
-function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal) {
+function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
-    const walls = [];
     const seen = new Set();
 
     for (const feature of buildingFeatures || []) {
@@ -730,7 +1083,6 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal) {
                     const v3 = collector.pushVertex(p0[0], topY, p0[1], nx, 0, nz);
                     collector.pushTri(v0, v1, v2);
                     collector.pushTri(v0, v2, v3);
-                    walls.push(p0[0], p0[1], p1[0], p1[1], baseY, topY, nx, nz);
                 }
             };
             emitWalls(outer, true);
@@ -744,15 +1096,29 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal) {
                 indexCount: count,
                 surveyed: false,
                 measuredRoof: Number.isFinite(Number(feature?.properties?.height ?? feature?.properties?.eave_height_m)),
+                measuredRgb: parseHexRgb(feature?.properties?.facade_color),
             });
         }
     }
-    if (collector.indices.length === 0) return { buildings: null, walls: [] };
-    const positions = Float32Array.from(collector.positions);
-    const normals = Float32Array.from(collector.normals);
-    const indices = Uint32Array.from(collector.indices);
-    const { wall, style } = computeBuildingFacadeAttributes({ positions, indices, features });
-    return { buildings: { positions, normals, indices, wall, style }, walls };
+    if (collector.indices.length === 0) return { buildings: null, walls: [], coloredBuildings: 0 };
+    let positions = Float32Array.from(collector.positions);
+    let normals = Float32Array.from(collector.normals);
+    let indices = Uint32Array.from(collector.indices);
+    let finalFeatures = features;
+    if (passages?.length) {
+        const carved = carveTrianglesAgainstPassages(positions, normals, indices, features, passages);
+        positions = carved.positions;
+        normals = carved.normals;
+        indices = carved.indices;
+        finalFeatures = carved.features;
+    }
+    const { wall, style } = computeBuildingFacadeAttributes({ positions, indices, features: finalFeatures });
+    const { colors: color, matchedFeatures: coloredBuildings } = assignMeasuredBuildingColors(
+        positions, indices, finalFeatures, colorPolys,
+    );
+    const walls = [];
+    extractWallSegmentsFromTriangles(positions, indices, walls);
+    return { buildings: { positions, normals, indices, wall, style, color }, walls, coloredBuildings };
 }
 
 function packTrees(treeList, frame, sampleLocal) {
@@ -1306,6 +1672,7 @@ export function compileBakedCityTile({
     trafficLights = [],
     fountains = [],
     stops = [],
+    facadeColorPolygons = [],
     mst1Buildings = [],
     geojsonBuildings = [],
     hiddenFeatureIds = null,
@@ -1330,6 +1697,9 @@ export function compileBakedCityTile({
         roadMarking: createMeshCollector(),
         railSteel: createMeshCollector(),
         catenaryWire: createMeshCollector(),
+        passage: createMeshCollector(),
+        bridgeDeck: createMeshCollector(),
+        bridgeStructure: createMeshCollector(),
     };
 
     const minX = -CLIP_MARGIN_M;
@@ -1374,20 +1744,50 @@ export function compileBakedCityTile({
     const roadCenterlines = [];
     const seenCenterlineIds = new Set();
 
+    let bridgeCount = 0;
     for (const f of roads) {
-        const kind = classifyRoadSurface(f);
-        addFeaturePolygons(f, kind, kind === 'asphalt');
-
         const props = f?.properties || {};
-        const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}`;
+        const tags = props.tags || {};
+        const railType = String(props.railway_type || props.railway || '').toLowerCase();
+        const hwType = String(props.highway_type || props.highway || '').toLowerCase();
+        const brTag = String(props.bridge || tags.bridge || '').toLowerCase();
+        const tunTag = String(props.tunnel || tags.tunnel || '').toLowerCase();
+        const layerNum = Number(props.layer ?? tags.layer);
+        const isBridge = (brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1);
+        const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage')
+            || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
+
+        // Skip draping underground tunnels onto surface streets (avoids z-fighting with roads above).
+        if (isUnderground) continue;
+
+        const kind = classifyRoadSurface(f);
+        if (!isBridge) {
+            addFeaturePolygons(f, kind, kind === 'asphalt');
+        }
+
+        const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}:${isBridge ? 'b' : 'g'}`;
         if (props.osm_id != null && seenCenterlineIds.has(osmKey)) continue;
         if (props.osm_id != null) seenCenterlineIds.add(osmKey);
 
         const lines = extractCenterlines(f, frame);
         if (!lines.length) continue;
 
-        const railType = String(props.railway_type || props.railway || '').toLowerCase();
-        const hwType = String(props.highway_type || props.highway || '').toLowerCase();
+        if (isBridge) {
+            bridgeCount += 1;
+            const level = Number.isFinite(layerNum) && layerNum >= 1 ? Math.min(3, Math.round(layerNum)) : 1;
+            const isPed = hwType === 'footway' || hwType === 'pedestrian' || hwType === 'steps' || hwType === 'path' || hwType === 'cycleway';
+            const deckLiftM = (isPed ? 3.8 : 5.2) * level;
+            const halfW = railType ? (railType === 'tram' ? 1.8 : 2.6) : (isPed ? 1.6 : roadHalfWidthM(props));
+            const bridgeHeightAt = (x, z) => sampleLocal(x, z) + deckLiftM;
+            for (const line of lines) {
+                addBridgeStructure(collectors.bridgeDeck, collectors.bridgeStructure, line, halfW, deckLiftM, sampleLocal, frame);
+                if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
+                    const gaugeM = railType === 'tram' ? 1.0 : 1.435;
+                    addSteelRails(collectors.railSteel, line, gaugeM, bridgeHeightAt, frame);
+                }
+            }
+            continue;
+        }
 
         if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
             const gaugeM = railType === 'tram' ? 1.0 : 1.435;
@@ -1531,19 +1931,25 @@ export function compileBakedCityTile({
         packedProps.push(PROP_KINDS.FOUNTAIN, p.x, y, p.z, 0, radius);
     }
 
+    const passages = buildPassageCorridors(roads, frame, sampleLocal);
+    const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
+
+    const builtBuildings = mst1Buildings.length > 0
+        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages })
+        : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal, { colorPolys, passages });
+
+    emitPassageLinings(collectors.passage, passages);
+    const carvedPassages = passages.filter(c => c.carvedCount > 0).length;
+
     const surfaces = [terrainSurface];
     for (const kind of [
         'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
         'rail', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
-        'hedge', 'catenaryWire',
+        'hedge', 'catenaryWire', 'passage', 'bridgeDeck', 'bridgeStructure',
     ]) {
         const mesh = collectors[kind].finish(kind);
         if (mesh) surfaces.push(mesh);
     }
-
-    const builtBuildings = mst1Buildings.length > 0
-        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds)
-        : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal);
 
     const packedTrees = packTrees(trees, frame, sampleLocal);
     const packedLamps = Float32Array.from(packedLampCoords);
@@ -1574,6 +1980,9 @@ export function compileBakedCityTile({
             triangles: Math.round(triangleCount),
             surfaces: surfaces.length,
             buildingTriangles: builtBuildings.buildings ? Math.round(builtBuildings.buildings.indices.length / 3) : 0,
+            coloredBuildings: builtBuildings.coloredBuildings || 0,
+            passages: carvedPassages,
+            bridges: bridgeCount,
             trees: Math.floor(packedTrees.length / 6),
             lamps: Math.floor(packedLamps.length / 4),
             props: Math.floor(packedPropsArr.length / 6),

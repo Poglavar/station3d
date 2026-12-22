@@ -23,6 +23,9 @@ export const SURFACE_KINDS = Object.freeze([
     'roadMarking',
     'railSteel',
     'catenaryWire',
+    'passage',
+    'bridgeDeck',
+    'bridgeStructure',
 ]);
 
 export const PROP_KINDS = Object.freeze({
@@ -436,6 +439,7 @@ export function encodeBakedCityTile({
         const idxRef = pushBytes(packedIdx);
         const wallRef = pushBytes(buildings.wall);
         const styleRef = pushBytes(buildings.style);
+        const colorRef = buildings.color?.length ? pushBytes(buildings.color) : null;
         buildingHeader = {
             vertexCount,
             indexCount,
@@ -449,6 +453,7 @@ export function encodeBakedCityTile({
             idx: idxRef,
             wall: wallRef,
             style: styleRef,
+            color: colorRef,
         };
     }
 
@@ -562,7 +567,8 @@ export function decodeBakedCityTile(input) {
             : copyTyped(Uint32Array, b.idx);
         const wall = copyTyped(Uint16Array, b.wall);
         const style = copyTyped(Uint8Array, b.style);
-        buildings = { positions, normals, indices, wall, style };
+        const color = b.color ? copyTyped(Uint8Array, b.color) : null;
+        buildings = { positions, normals, indices, wall, style, color };
     }
 
     const trees = header.trees ? copyTyped(Float32Array, header.trees) : new Float32Array(0);
@@ -641,9 +647,17 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     }
 
     const roofBuckets = new Map();
-    const bPos = decoded.buildings?.positions || null;
-    const bIdx = decoded.buildings?.indices || null;
-    if (bPos && bIdx) {
+    const supportMeshes = [];
+    if (decoded.buildings?.positions && decoded.buildings?.indices) {
+        supportMeshes.push({ pos: decoded.buildings.positions, idx: decoded.buildings.indices });
+    }
+    for (const s of decoded.surfaces || []) {
+        if (s.kind === 'bridgeDeck' && s.positions && s.indices) {
+            supportMeshes.push({ pos: s.positions, idx: s.indices });
+        }
+    }
+    for (let m = 0; m < supportMeshes.length; m += 1) {
+        const { pos: bPos, idx: bIdx } = supportMeshes[m];
         for (let i = 0; i < bIdx.length; i += 3) {
             const ia = bIdx[i] * 3;
             const ib = bIdx[i + 1] * 3;
@@ -672,14 +686,14 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
                     const key = `${cx}:${cz}`;
                     let list = roofBuckets.get(key);
                     if (!list) roofBuckets.set(key, list = []);
-                    list.push(i);
+                    list.push(m, i);
                 }
             }
         }
     }
 
     function roofYAt(x, z, maxY = Infinity) {
-        if (!bPos || !bIdx || roofBuckets.size === 0) return null;
+        if (supportMeshes.length === 0 || roofBuckets.size === 0) return null;
         const cx = Math.floor(x / cellSizeM);
         const cz = Math.floor(z / cellSizeM);
         const list = roofBuckets.get(`${cx}:${cz}`);
@@ -687,8 +701,9 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const lx = x - offsetX;
         const lz = z - offsetZ;
         let best = -Infinity;
-        for (let k = 0; k < list.length; k += 1) {
-            const tri = list[k];
+        for (let k = 0; k < list.length; k += 2) {
+            const { pos: bPos, idx: bIdx } = supportMeshes[list[k]];
+            const tri = list[k + 1];
             const ia = bIdx[tri] * 3;
             const ib = bIdx[tri + 1] * 3;
             const ic = bIdx[tri + 2] * 3;

@@ -17,9 +17,11 @@ const DEFAULT_PALETTE = Object.freeze({
 const FACADE_VERTEX_DECL = `
 attribute vec4 aBakedWall;
 attribute vec4 aBakedStyle;
+attribute vec4 aBakedColor;
 varying vec3 vBakedNormal;
 varying vec4 vBakedWall;
 varying vec4 vBakedStyle;
+varying vec4 vBakedColor;
 varying vec2 vBakedPos;
 `;
 
@@ -27,6 +29,7 @@ const FACADE_VERTEX_ASSIGN = `
 vBakedNormal = normal;
 vBakedWall = aBakedWall * 0.01;
 vBakedStyle = vec4(aBakedStyle.x / 255.0, aBakedStyle.y * 0.5, aBakedStyle.z, aBakedStyle.w);
+vBakedColor = aBakedColor;
 vBakedPos = position.xz;
 `;
 
@@ -45,6 +48,7 @@ uniform vec3 uBakedSunDir;
 varying vec3 vBakedNormal;
 varying vec4 vBakedWall;
 varying vec4 vBakedStyle;
+varying vec4 vBakedColor;
 varying vec2 vBakedPos;
 float gBakedWindowGlow;
 
@@ -111,6 +115,9 @@ vec3 bakedCityFacade() {
         : pick < 0.85 ? uBakedWalls[2]
         : uBakedWalls[3];
     wall *= 0.94 + 0.10 * fract(seed * 3.17);
+    if (vBakedColor.a > 0.5) {
+        wall = pow(max(vBakedColor.rgb, vec3(0.0)), vec3(2.2));
+    }
 
     // Subtle plaster grain up close, pre-filtered by pixel footprint so far walls stay clean.
     float grainPx = max(fwidth(vBakedWall.y), fwidth(height));
@@ -294,7 +301,11 @@ export function createBakedCityMaterials() {
             color: 0x2b3036,
             side: THREE.DoubleSide,
         }),
+        passage: createProceduralSurfaceMaterial(0x7e766b, { grainScale: 1.8, grainStrength: 0.14, polygonOffset: 0, name: 'passage' }),
+        bridgeDeck: createProceduralSurfaceMaterial(0x4b4e54, { grainScale: 1.0, grainStrength: 0.15, polygonOffset: -2, name: 'bridgeDeck' }),
+        bridgeStructure: createProceduralSurfaceMaterial(0xa8a39a, { grainScale: 1.1, grainStrength: 0.14, polygonOffset: 0, name: 'bridgeStructure' }),
     };
+    surfaces.passage.side = THREE.DoubleSide;
     surfaces.tactileStrip.name = 'BakedSurface:tactileStrip';
     surfaces.roadMarking.name = 'BakedSurface:roadMarking';
     surfaces.railSteel.name = 'BakedSurface:railSteel';
