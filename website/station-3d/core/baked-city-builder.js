@@ -505,7 +505,7 @@ function extractWallSegmentsFromTriangles(positions, indices, outWalls) {
     }
 }
 
-function buildBuildingsFromMst1(mst1Buffers, frame) {
+function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null) {
     const collector = createMeshCollector();
     const features = [];
     const seenIds = new Set();
@@ -532,6 +532,7 @@ function buildBuildingsFromMst1(mst1Buffers, frame) {
         }
         for (const f of mst.features) {
             if (seenIds.has(f.featureId)) continue;
+            if (hiddenFeatureIds?.has(f.featureId)) continue;
             seenIds.add(f.featureId);
             const firstIndex = collector.indices.length;
             const remap = new Map();
@@ -709,6 +710,7 @@ export function compileBakedCityTile({
     water = [],
     mst1Buildings = [],
     geojsonBuildings = [],
+    hiddenFeatureIds = null,
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
@@ -767,7 +769,7 @@ export function compileBakedCityTile({
     }
 
     const builtBuildings = mst1Buildings.length > 0
-        ? buildBuildingsFromMst1(mst1Buildings, frame)
+        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds)
         : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal);
 
     const packedTrees = packTrees(trees, frame, sampleLocal);

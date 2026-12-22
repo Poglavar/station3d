@@ -1,9 +1,10 @@
-// Web Worker decoder for S3T1 baked-city tiles: unpacks quantized binary buffers
-// into GPU-ready typed arrays off the main thread and transfers ownership back.
+// Web Worker decoder for S3T1 baked-city tiles and LMD1 custom 3D building models:
+// unpacks quantized binary buffers into GPU-ready typed arrays off the main thread.
 
 import { decodeBakedCityTile } from '../core/baked-city-tile.js';
+import { decodeBakedLandmarkModel } from '../core/baked-landmark-model.js';
 
-function collectTransferables(decoded) {
+function collectTileTransferables(decoded) {
     const buffers = new Set();
     if (decoded.heightGrid) buffers.add(decoded.heightGrid.buffer);
     for (const s of decoded.surfaces || []) {
@@ -23,11 +24,21 @@ function collectTransferables(decoded) {
     return [...buffers];
 }
 
-self.onmessage = ({ data: { job, buffer } }) => {
+function collectModelTransferables(decoded) {
+    const buffers = [decoded.positions.buffer, decoded.colors.buffer, decoded.indices.buffer];
+    if (decoded.glass) buffers.push(decoded.glass.buffer);
+    return buffers;
+}
+
+self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon } }) => {
     try {
+        if (type === 'model') {
+            const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });
+            self.postMessage({ job, decoded }, collectModelTransferables(decoded));
+            return;
+        }
         const decoded = decodeBakedCityTile(buffer);
-        const transfer = collectTransferables(decoded);
-        self.postMessage({ job, decoded }, transfer);
+        self.postMessage({ job, decoded }, collectTileTransferables(decoded));
     } catch (error) {
         self.postMessage({ job, error: error?.message || String(error) });
     }

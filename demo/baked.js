@@ -58,7 +58,8 @@ try {
     };
 
     button.disabled = false;
-    status.textContent = `Ready (${manifest.tileCount} baked tiles, ${(manifest.totals.brBytes / 1048576).toFixed(1)} MB Brotli).`;
+    const modelNote = manifest.modelCount ? `, ${manifest.modelCount} custom 3D models` : '';
+    status.textContent = `Ready (${manifest.tileCount} baked tiles${modelNote}, ${(manifest.totals.brBytes / 1048576).toFixed(1)} MB Brotli).`;
     button.addEventListener('click', openNow);
     if (params.get('auto') !== '0') openNow();
 } catch (error) {

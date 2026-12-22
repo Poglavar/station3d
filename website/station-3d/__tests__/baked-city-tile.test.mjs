@@ -13,6 +13,12 @@ import {
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
 import { compileBakedCityTile } from '../core/baked-city-builder.js';
+import {
+    buildLandmarkCollision,
+    decodeBakedLandmarkModel,
+    LMD1_MAGIC,
+    planBakedModels,
+} from '../core/baked-landmark-model.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -148,4 +154,71 @@ test('computeBuildingFacadeAttributes assigns non-zero wall length and window to
 test('shouldHideCatchAllGround hides catch-all plane when bakedCity is active', () => {
     assert.equal(shouldHideCatchAllGround({ bakedCity: true }), true);
     assert.equal(shouldHideCatchAllGround({ bakedCity: false }), false);
+});
+
+test('decodeBakedLandmarkModel unpacks LMD1 positions, colours, glass mask, and collision', () => {
+    const header = {
+        version: 1,
+        id: 'test-tower',
+        detail: 'coarse',
+        vertexCount: 4,
+        triangleCount: 2,
+        indexBytes: 2,
+        frame: { minZ: 120, sizeX: 20, sizeY: 20, sizeZ: 30 },
+        anchor: {
+            origin: [15.977, 45.813],
+            east: [15.97726, 45.813],
+            south: [15.977, 45.81282],
+        },
+        parts: [
+            { kind: 'glass', color: '446688', vertexStart: 0, vertexCount: 4, indexStart: 0, indexCount: 6 },
+        ],
+    };
+    const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+    const posStart = 8 + headerBytes.byteLength;
+    const idxStart = posStart + Math.ceil((4 * 6) / 4) * 4;
+    const total = idxStart + 6 * 2;
+    const buf = new Uint8Array(total);
+    const view = new DataView(buf.buffer);
+    view.setUint32(0, LMD1_MAGIC, true);
+    view.setUint32(4, headerBytes.byteLength, true);
+    buf.set(headerBytes, 8);
+    // Vertical 20m x 30m glass wall at south=0
+    const rawVerts = [
+        0, 0, 0,
+        65535, 0, 0,
+        65535, 65535, 0,
+        0, 65535, 0,
+    ];
+    for (let i = 0; i < rawVerts.length; i += 1) view.setUint16(posStart + i * 2, rawVerts[i], true);
+    const rawIdx = [0, 1, 2, 0, 2, 3];
+    for (let i = 0; i < rawIdx.length; i += 1) view.setUint16(idxStart + i * 2, rawIdx[i], true);
+
+    const decoded = decodeBakedLandmarkModel(buf, { anchorLat: 45.813, anchorLon: 15.977 });
+    assert.equal(decoded.id, 'test-tower');
+    assert.equal(decoded.triangleCount, 2);
+    assert.ok(decoded.positions[1] === 120);
+    assert.ok(Math.abs(decoded.positions[2 * 3 + 1] - 150) < 0.01);
+    assert.ok(decoded.glass && decoded.glass[0] > 0);
+    assert.ok(decoded.colors[2] > decoded.colors[0]); // blue > red
+
+    const collision = buildLandmarkCollision(decoded);
+    const walls = collision.wallsNear(10, 0, 25, { minY: 115, maxY: 155 }, 'model:test-tower');
+    assert.equal(walls.length, 1);
+    assert.equal(walls[0].segments.length, 1);
+});
+
+test('planBakedModels upgrades nearby models within triangle budget and keeps far ones light', () => {
+    const models = [
+        { id: 'near-a', sceneX: 50, sceneZ: 0, radiusM: 20, triangles: 20000, levelTriangles: { far: 2000, coarse: 5000, fine: 20000 } },
+        { id: 'mid-b', sceneX: 350, sceneZ: 0, radiusM: 20, triangles: 20000, levelTriangles: { far: 2000, coarse: 5000, fine: 20000 } },
+        { id: 'far-c', sceneX: 800, sceneZ: 0, radiusM: 20, triangles: 20000, levelTriangles: { far: 2000, coarse: 5000, fine: 20000 } },
+        { id: 'out-d', sceneX: 2000, sceneZ: 0, radiusM: 20, triangles: 20000, levelTriangles: { far: 2000, coarse: 5000, fine: 20000 } },
+    ];
+    const plan = planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 30000 });
+    const byId = Object.fromEntries(plan.map(p => [p.model.id, p.level]));
+    assert.equal(byId['near-a'], 'fine');
+    assert.equal(byId['mid-b'], 'coarse');
+    assert.equal(byId['far-c'], 'far');
+    assert.equal(byId['out-d'], undefined);
 });

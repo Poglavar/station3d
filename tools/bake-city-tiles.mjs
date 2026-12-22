@@ -12,6 +12,10 @@ import {
     lonLatToTile,
     tileBoundsGeo,
 } from '../website/station-3d/core/baked-city-tile.js';
+import {
+    decodeBakedLandmarkModel,
+    MODEL_LEVELS,
+} from '../website/station-3d/core/baked-landmark-model.js';
 import { compileBakedCityTile } from '../website/station-3d/core/baked-city-builder.js';
 import { terrainGridApiUrl } from '../website/station-3d/core/terrain-api-grid.js';
 
@@ -155,6 +159,28 @@ if (!massingRelease && (buildingsMode === 'auto' || buildingsMode === 'massing')
     }
 }
 
+const skipModels = args.includes('--no-models');
+const hiddenFeatureIds = new Set();
+let modelsToBake = [];
+if (!skipModels && massingRelease) {
+    const modelCatalog = await fetchJson(
+        `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+        { optional: true, timeoutMs: 10000 },
+    );
+    if (Array.isArray(modelCatalog?.models)) {
+        const margin = 0.004;
+        modelsToBake = modelCatalog.models.filter((m) => (
+            Number.isFinite(m.lon) && Number.isFinite(m.lat)
+            && m.lon >= west - margin && m.lon <= east + margin
+            && m.lat >= south - margin && m.lat <= north + margin
+        ));
+        for (const m of modelsToBake) {
+            for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
+        }
+        console.error(`[bake] ${modelsToBake.length} custom 3D models in bbox (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+    }
+}
+
 const nw = lonLatToTile(west, north, zoom);
 const se = lonLatToTile(east, south, zoom);
 const tileList = [];
@@ -255,6 +281,7 @@ async function bakeOneTile(tile) {
         water: waterRes?.features || [],
         mst1Buildings,
         geojsonBuildings,
+        hiddenFeatureIds,
         trees: parseTreeTile(treesRes),
     });
 
@@ -310,6 +337,91 @@ async function worker() {
 
 await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
+// Pack custom 3D building models (far, coarse, fine LMD1 files + Brotli)
+const manifestModels = [];
+let modelRawBytes = 0;
+let modelBrBytes = 0;
+let modelFilesBuilt = 0;
+let modelFilesSkipped = 0;
+
+if (modelsToBake.length > 0) {
+    console.error(`[bake] packing ${modelsToBake.length} custom 3D models (${MODEL_LEVELS.join('/')})...`);
+    let mCursor = 0;
+    async function modelWorker() {
+        while (mCursor < modelsToBake.length) {
+            const m = modelsToBake[mCursor++];
+            const levelTriangles = {};
+            const levelBytes = {};
+            let ok = true;
+            for (const level of MODEL_LEVELS) {
+                const relPath = `models/${m.id}/${level}.lmd1`;
+                const filePath = join(outDir, relPath);
+                const brPath = `${filePath}.br`;
+                const metaPath = `${filePath}.json`;
+                if (!force && existsSync(filePath) && existsSync(brPath) && existsSync(metaPath)) {
+                    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+                    const existing = readFileSync(filePath);
+                    if (meta.version === m.version && sha256(existing) === meta.sha256) {
+                        levelTriangles[level] = meta.triangles;
+                        levelBytes[level] = meta.brBytes;
+                        modelRawBytes += meta.rawBytes;
+                        modelBrBytes += meta.brBytes;
+                        modelFilesSkipped += 1;
+                        continue;
+                    }
+                }
+                const url = `${apiBase}/buildings/landmark-models/${encodeURIComponent(m.id)}/${level}`;
+                const bytes = await fetchBytes(url, { optional: true, timeoutMs: 30000 });
+                if (!bytes) {
+                    ok = false;
+                    break;
+                }
+                const decoded = decodeBakedLandmarkModel(bytes);
+                const br = brotliCompressSync(bytes, {
+                    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+                });
+                const meta = {
+                    id: m.id,
+                    version: m.version,
+                    level,
+                    sha256: sha256(bytes),
+                    rawBytes: bytes.byteLength,
+                    brBytes: br.byteLength,
+                    triangles: decoded.triangleCount,
+                };
+                mkdirSync(dirname(filePath), { recursive: true });
+                writeFileSync(`${filePath}.tmp`, bytes);
+                renameSync(`${filePath}.tmp`, filePath);
+                writeFileSync(`${brPath}.tmp`, br);
+                renameSync(`${brPath}.tmp`, brPath);
+                writeFileSync(`${metaPath}.tmp`, `${JSON.stringify(meta, null, 2)}\n`);
+                renameSync(`${metaPath}.tmp`, metaPath);
+                levelTriangles[level] = decoded.triangleCount;
+                levelBytes[level] = br.byteLength;
+                modelRawBytes += bytes.byteLength;
+                modelBrBytes += br.byteLength;
+                modelFilesBuilt += 1;
+            }
+            if (ok) {
+                manifestModels.push({
+                    id: m.id,
+                    version: m.version,
+                    lon: m.lon,
+                    lat: m.lat,
+                    radiusM: m.radius_m,
+                    groundM: Number.isFinite(m.ground_z_m) ? m.ground_z_m : null,
+                    triangles: m.triangles,
+                    levelTriangles,
+                    levelBytes,
+                });
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: concurrency }, () => modelWorker()));
+    manifestModels.sort((a, b) => a.id.localeCompare(b.id));
+    console.error(`[bake] packed ${manifestModels.length}/${modelsToBake.length} models (${modelFilesBuilt} built, ${modelFilesSkipped} skipped) · ${(modelRawBytes / 1048576).toFixed(2)} MB raw · ${(modelBrBytes / 1048576).toFixed(2)} MB Brotli`);
+}
+
 manifestTiles.sort((a, b) => a.key.localeCompare(b.key));
 const manifest = {
     contract: 'station3d-baked-city-manifest-v1',
@@ -318,14 +430,21 @@ const manifest = {
     zoom,
     bounds: { west, south, east, north },
     tileUrlTemplate: 'tiles/{z}/{x}/{y}.s3t1',
+    modelUrlTemplate: manifestModels.length > 0 ? 'models/{id}/{level}.lmd1' : null,
     tileCount: manifestTiles.length,
+    modelCount: manifestModels.length,
     totals: {
-        rawBytes: totalRawBytes,
-        brBytes: totalBrBytes,
+        rawBytes: totalRawBytes + modelRawBytes,
+        brBytes: totalBrBytes + modelBrBytes,
+        tileRawBytes: totalRawBytes,
+        tileBrBytes: totalBrBytes,
+        modelRawBytes,
+        modelBrBytes,
         triangles: totalTris,
     },
     tiles: manifestTiles.map(t => t.key),
+    models: manifestModels,
 };
 writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 const totalS = ((Date.now() - startedAt) / 1000).toFixed(2);
-console.error(`[bake] DONE in ${totalS}s (${skipped} skipped) · ${manifestTiles.length} tiles · ${(totalRawBytes / 1048576).toFixed(2)} MB raw · ${(totalBrBytes / 1048576).toFixed(2)} MB Brotli · ${(totalTris / 1e6).toFixed(2)}M tris`);
+console.error(`[bake] DONE in ${totalS}s (${skipped} tiles skipped) · ${manifestTiles.length} tiles + ${manifestModels.length} models · ${((totalRawBytes + modelRawBytes) / 1048576).toFixed(2)} MB raw · ${((totalBrBytes + modelBrBytes) / 1048576).toFixed(2)} MB Brotli · ${(totalTris / 1e6).toFixed(2)}M tile tris`);

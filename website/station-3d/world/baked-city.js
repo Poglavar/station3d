@@ -10,6 +10,12 @@ import {
     sampleTileHeightGrid,
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
+import {
+    buildLandmarkCollision,
+    DEFAULT_MODEL_TRIANGLE_BUDGET,
+    MODEL_LEVELS,
+    planBakedModels,
+} from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -19,7 +25,10 @@ import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
 const DEFAULT_KEEP_RADIUS = 3;
 const MAX_CONCURRENT_FETCHES = 6;
+const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 2;
+const MAX_MODEL_UPLOADS_PER_FRAME = 2;
+const MODEL_KEEP_MULTIPLIER = 4;
 const TREE_TONE_COLORS = [
     new THREE.Color(0x4b7740),
     new THREE.Color(0x5a8849),
@@ -59,7 +68,7 @@ function createWorkerDecoder() {
         for (const pending of jobs.values()) pending.reject(error);
         jobs.clear();
     };
-    const decode = (buffer, signal) => {
+    const decode = (buffer, signal, extra = {}) => {
         if (!worker) {
             const url = globalThis.__station3DAssetConfig?.bakedCityWorkerUrl
                 || new URL('../workers/baked-city-worker.js', import.meta.url);
@@ -85,7 +94,7 @@ function createWorkerDecoder() {
                 resolve: (value) => { signal?.removeEventListener('abort', onAbort); resolve(value); },
                 reject: (err) => { signal?.removeEventListener('abort', onAbort); reject(err); },
             });
-            worker.postMessage({ job, buffer }, [buffer]);
+            worker.postMessage({ job, buffer, ...extra }, [buffer]);
         });
     };
     return { decode, stop };
@@ -276,13 +285,23 @@ export function bakedCityTerrainHeightAtLocal(x, z) {
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
-    if (!hit) return null;
-    const groundY = sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
+    const groundY = hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null;
     // Surface roads sit slightly above the terrain grid (0.13 m lift).
     let best = Number.isFinite(groundY) ? groundY + 0.13 : -Infinity;
     if (!drivableOnly) {
-        const roofY = hit.entry.collision.roofYAt(x, z, maxY);
-        if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
+        if (hit) {
+            const roofY = hit.entry.collision.roofYAt(x, z, maxY);
+            if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
+        }
+        if (active?.models?.length) {
+            for (const m of active.models) {
+                if (!m.collision) continue;
+                const r = (m.radiusM || 60) + 12;
+                if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
+                const lmRoofY = m.collision.roofYAt(x, z, maxY);
+                if (Number.isFinite(lmRoofY) && lmRoofY > best && lmRoofY <= maxY) best = lmRoofY;
+            }
+        }
     }
     return best > -Infinity ? best : null;
 }
@@ -299,6 +318,13 @@ export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = n
         if (x + radiusM < entry.offsetX - 30 || x - radiusM > entry.offsetX + entry.decoded.spanX + 30) continue;
         if (z + radiusM < entry.offsetZ - 30 || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 30) continue;
         const res = entry.collision.wallsNear(x, z, radiusM, verticalRange, entry.key);
+        if (res.length) out.push(...res);
+    }
+    for (const m of active.models || []) {
+        if (!m.collision) continue;
+        const reach = (m.radiusM || 60) + radiusM + 10;
+        if (Math.abs(x - m.sceneX) > reach || Math.abs(z - m.sceneZ) > reach) continue;
+        const res = m.collision.wallsNear(x, z, radiusM, verticalRange, `model:${m.id}`);
         if (res.length) out.push(...res);
     }
     return out;
@@ -339,11 +365,31 @@ export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders =
 
 export function bakedCityStats() {
     if (!active) return null;
+    let modelsDrawn = 0;
+    let modelsFine = 0;
+    let modelsCoarse = 0;
+    let modelsFar = 0;
+    let modelTriangles = 0;
+    for (const m of active.models || []) {
+        if (!m.drawn) continue;
+        modelsDrawn += 1;
+        if (m.drawn === 'fine') modelsFine += 1;
+        else if (m.drawn === 'coarse') modelsCoarse += 1;
+        else modelsFar += 1;
+        modelTriangles += m.levels[m.drawn]?.triangles || 0;
+    }
     return {
         residentTiles: active.resident.size,
         inFlight: active.inFlight.size,
         queuedUploads: active.uploadQueue.length,
         manifestTiles: active.availableKeys ? active.availableKeys.size : null,
+        manifestModels: active.models?.length || 0,
+        modelsDrawn,
+        modelsFine,
+        modelsCoarse,
+        modelsFar,
+        modelTriangles,
+        modelsInFlight: active.modelInFlight?.size || 0,
         totalBytesDownloaded: active.totalBytesDownloaded,
         initialRevealMs: active.initialRevealMs,
     };
@@ -410,6 +456,171 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     } finally {
         state.inFlight.delete(key);
     }
+}
+
+function resolveModelUrl(state, id, level) {
+    const template = state.modelUrlTemplate
+        .replace('{id}', encodeURIComponent(id))
+        .replace('{level}', encodeURIComponent(level));
+    return new URL(template, state.manifestBaseUrl).href;
+}
+
+function setModelDrawnLevel(record, level) {
+    if (record.drawn === level) return;
+    if (record.drawn && record.levels[record.drawn]?.mesh) {
+        record.levels[record.drawn].mesh.visible = false;
+    }
+    record.drawn = level;
+    if (level && record.levels[level]?.mesh) {
+        record.levels[level].mesh.visible = true;
+    }
+}
+
+function publishDecodedModel(state, record, level, decoded) {
+    if (active !== state) return;
+    if (record.levels[level]?.mesh) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(decoded.positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(decoded.colors, 3, true));
+    if (decoded.glass) geo.setAttribute('aBakedGlass', new THREE.BufferAttribute(decoded.glass, 1));
+    geo.setIndex(new THREE.BufferAttribute(decoded.indices, 1));
+    geo.computeBoundingSphere();
+
+    const material = decoded.glass ? state.materials.landmarkGlazed : state.materials.landmarkOpaque;
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.name = `BakedModel:${record.id}:${level}`;
+    mesh.position.set(decoded.offsetX, 0, decoded.offsetZ);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.visible = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    state.modelGroup.add(mesh);
+
+    record.levels[level] = { mesh, geometry: geo, triangles: decoded.triangleCount };
+    // Prefer 'coarse' for solid wall/roof collision; fall back to 'far' until 'coarse' arrives.
+    if (level === 'coarse' || (!record.collision && level === 'far')) {
+        record.collision = buildLandmarkCollision(decoded);
+        record.collisionLevel = level;
+    }
+    const wantedIdx = record.wanted ? MODEL_LEVELS.indexOf(record.wanted) : -1;
+    const drawnIdx = record.drawn ? MODEL_LEVELS.indexOf(record.drawn) : -1;
+    const arrivedIdx = MODEL_LEVELS.indexOf(level);
+    if (wantedIdx >= 0 && arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) {
+        setModelDrawnLevel(record, level);
+    }
+}
+
+async function fetchAndDecodeModel(state, record, level, { immediate = false } = {}) {
+    const reqKey = `${record.id}:${level}`;
+    if (record.levels[level] || state.modelInFlight.has(reqKey) || state.modelMissing.has(reqKey)) return;
+    const controller = new AbortController();
+    state.modelInFlight.set(reqKey, controller);
+    try {
+        const url = resolveModelUrl(state, record.id, level);
+        const res = await fetch(url, { signal: controller.signal });
+        if (res.status === 404) {
+            state.modelMissing.add(reqKey);
+            return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+        const buffer = await res.arrayBuffer();
+        state.totalBytesDownloaded += buffer.byteLength;
+        const decoded = await state.decoder.decode(buffer, controller.signal, {
+            type: 'model',
+            anchorLat: state.anchorLat,
+            anchorLon: state.anchorLon,
+        });
+        if (active !== state || controller.signal.aborted) return;
+        if (immediate) {
+            publishDecodedModel(state, record, level, decoded);
+        } else {
+            state.modelUploadQueue.push({ record, level, decoded });
+        }
+    } catch (error) {
+        if (error?.name !== 'AbortError') {
+            console.warn(`[baked-city] failed model ${reqKey}:`, error?.message || error);
+        }
+    } finally {
+        state.modelInFlight.delete(reqKey);
+    }
+}
+
+function trimKeptModels(state) {
+    const cap = state.modelBudgetTriangles * MODEL_KEEP_MULTIPLIER;
+    let total = 0;
+    const evictable = [];
+    for (const m of state.models) {
+        for (const level of MODEL_LEVELS) {
+            const slot = m.levels[level];
+            if (!slot) continue;
+            total += slot.triangles;
+            if (m.drawn !== level) evictable.push({ record: m, level, used: m.used, triangles: slot.triangles });
+        }
+    }
+    if (total <= cap) return;
+    evictable.sort((a, b) => a.used - b.used);
+    for (const item of evictable) {
+        if (total <= cap) break;
+        const slot = item.record.levels[item.level];
+        if (!slot) continue;
+        slot.mesh.parent?.remove(slot.mesh);
+        slot.geometry.dispose();
+        item.record.levels[item.level] = null;
+        total -= item.triangles;
+    }
+}
+
+function pumpModels(state, playerX, playerZ) {
+    if (!state.models.length || !state.modelUrlTemplate) return;
+    state.modelClock += 1;
+    const planned = planBakedModels({
+        models: state.models,
+        playerX,
+        playerZ,
+        budgetTriangles: state.modelBudgetTriangles,
+    });
+    const wantedIds = new Set();
+    const fetchBuckets = [[], [], []]; // far, coarse, fine
+
+    for (const entry of planned) {
+        const record = entry.model;
+        wantedIds.add(record.id);
+        record.used = state.modelClock;
+        record.wanted = entry.level;
+        const targetRank = MODEL_LEVELS.indexOf(entry.level);
+        // Display the highest already-loaded level up to targetRank
+        let bestLoaded = null;
+        for (let r = targetRank; r >= 0; r -= 1) {
+            if (record.levels[MODEL_LEVELS[r]]) {
+                bestLoaded = MODEL_LEVELS[r];
+                break;
+            }
+        }
+        setModelDrawnLevel(record, bestLoaded);
+        // Queue missing levels (far first across all models, then coarse, then fine)
+        for (let r = 0; r <= targetRank; r += 1) {
+            const lvl = MODEL_LEVELS[r];
+            const reqKey = `${record.id}:${lvl}`;
+            if (!record.levels[lvl] && !state.modelInFlight.has(reqKey) && !state.modelMissing.has(reqKey)) {
+                fetchBuckets[r].push({ record, level: lvl });
+            }
+        }
+    }
+
+    for (const record of state.models) {
+        if (!wantedIds.has(record.id)) {
+            record.wanted = null;
+            setModelDrawnLevel(record, null);
+        }
+    }
+
+    const queue = fetchBuckets.flat();
+    const slots = Math.max(0, MAX_CONCURRENT_MODEL_FETCHES - state.modelInFlight.size);
+    for (let i = 0; i < Math.min(slots, queue.length); i += 1) {
+        fetchAndDecodeModel(state, queue[i].record, queue[i].level, { immediate: false });
+    }
+    trimKeptModels(state);
 }
 
 function pumpStreaming(state, lon, lat) {
@@ -482,7 +693,31 @@ export const bakedCityLayer = {
             category: 'Baked world',
             source: manifestUrl,
         });
+        const modelGroup = new THREE.Group();
+        modelGroup.name = 'BakedCityModels';
+        root.add(modelGroup);
         scene.add(root);
+
+        const models = (Array.isArray(manifest.models) ? manifest.models : []).map((m) => {
+            const pos = geoToLocal(m.lon, m.lat, ctx.anchorLon, ctx.anchorLat);
+            return {
+                id: String(m.id),
+                version: m.version || '',
+                lon: m.lon,
+                lat: m.lat,
+                sceneX: pos.x,
+                sceneZ: pos.z,
+                radiusM: Number(m.radiusM) || 30,
+                triangles: Number(m.triangles) || 1000,
+                levelTriangles: m.levelTriangles || {},
+                levels: { far: null, coarse: null, fine: null },
+                drawn: null,
+                wanted: null,
+                collision: null,
+                collisionLevel: null,
+                used: 0,
+            };
+        });
 
         const state = {
             anchorLat: ctx.anchorLat,
@@ -492,8 +727,10 @@ export const bakedCityLayer = {
             keepRadius: Number(cfg.keepRadius ?? DEFAULT_KEEP_RADIUS),
             manifestBaseUrl: new URL('./', manifestUrl).href,
             tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
+            modelUrlTemplate: cfg.modelUrlTemplate || manifest.modelUrlTemplate || null,
             availableKeys: Array.isArray(manifest.tiles) ? new Set(manifest.tiles) : null,
             root,
+            modelGroup,
             materials,
             treeGeos,
             decoder: createWorkerDecoder(),
@@ -501,6 +738,14 @@ export const bakedCityLayer = {
             inFlight: new Map(),
             missing: new Set(),
             uploadQueue: [],
+            models,
+            modelBudgetTriangles: Number(cfg.modelBudgetTriangles) || DEFAULT_MODEL_TRIANGLE_BUDGET,
+            modelInFlight: new Map(),
+            modelMissing: new Set(),
+            modelUploadQueue: [],
+            modelClock: 0,
+            lastModelPlanX: Infinity,
+            lastModelPlanZ: Infinity,
             totalBytesDownloaded: 0,
             initialRevealMs: null,
             lastCenterKey: '',
@@ -510,7 +755,7 @@ export const bakedCityLayer = {
         if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
 
         // Blocking startup fetches ONLY the player's own tile (plus up to 3 touching
-        // neighbours if standing near a tile edge) so reveal happens in ~0.3-1.0 s.
+        // neighbours) and lightweight 'far' models within 300 m so reveal stays fast.
         const startTile = lonLatToTile(ctx.anchorLon, ctx.anchorLat, state.zoom);
         const startBounds = tileBoundsGeo(state.zoom, startTile.x, startTile.y);
         const midLon = (startBounds.west + startBounds.east) * 0.5;
@@ -523,13 +768,30 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        await Promise.all(initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true })));
+        const startupJobs = initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true }));
+        if (state.modelUrlTemplate && state.models.length > 0) {
+            const nearbyModels = planBakedModels({
+                models: state.models,
+                playerX: 0,
+                playerZ: 0,
+                maxRangeM: 320,
+                budgetTriangles: state.modelBudgetTriangles,
+            }).slice(0, 12);
+            for (const entry of nearbyModels) {
+                entry.model.wanted = entry.level;
+                startupJobs.push(fetchAndDecodeModel(state, entry.model, 'far', { immediate: true }));
+            }
+        }
+        await Promise.all(startupJobs);
         if (active !== state) return;
         state.initialRevealMs = Math.round(performance.now() - startedAt);
         syncAtmosphere(state.materials);
 
-        // Kick off surrounding ring asynchronously (non-blocking)
+        // Kick off surrounding tiles and detailed model LODs asynchronously.
         pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
+        pumpModels(state, 0, 0);
+        state.lastModelPlanX = 0;
+        state.lastModelPlanZ = 0;
     },
 
     onFrame(ctx, pose) {
@@ -547,17 +809,32 @@ export const bakedCityLayer = {
             }
         }
 
+        // Upload at most MAX_MODEL_UPLOADS_PER_FRAME decoded custom models per frame.
+        let modelUploaded = 0;
+        while (state.modelUploadQueue.length > 0 && modelUploaded < MAX_MODEL_UPLOADS_PER_FRAME) {
+            const next = state.modelUploadQueue.shift();
+            publishDecodedModel(state, next.record, next.level, next.decoded);
+            modelUploaded += 1;
+        }
+
         const lon = Number.isFinite(pose?.lon)
             ? pose.lon
             : (Number.isFinite(pose?.x) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lon : state.anchorLon);
         const lat = Number.isFinite(pose?.lat)
             ? pose.lat
             : (Number.isFinite(pose?.z) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lat : state.anchorLat);
+        const playerPos = geoToLocal(lon, lat, state.anchorLon, state.anchorLat);
         const center = lonLatToTile(lon, lat, state.zoom);
         const centerKey = tileKey(center.z, center.x, center.y);
         if (centerKey !== state.lastCenterKey || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0)) {
             state.lastCenterKey = centerKey;
             pumpStreaming(state, lon, lat);
+        }
+        const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
+        if (movedM >= 15 || (state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {
+            state.lastModelPlanX = playerPos.x;
+            state.lastModelPlanZ = playerPos.z;
+            pumpModels(state, playerPos.x, playerPos.z);
         }
     },
 
@@ -568,9 +845,22 @@ export const bakedCityLayer = {
         for (const ctrl of state.inFlight.values()) ctrl.abort();
         state.inFlight.clear();
         state.uploadQueue.length = 0;
+        for (const ctrl of state.modelInFlight.values()) ctrl.abort();
+        state.modelInFlight.clear();
+        state.modelUploadQueue.length = 0;
         state.decoder.stop(new Error('Session ended'));
         for (const entry of state.resident.values()) disposeTileEntry(entry);
         state.resident.clear();
+        for (const m of state.models) {
+            for (const level of MODEL_LEVELS) {
+                const slot = m.levels[level];
+                if (!slot) continue;
+                slot.mesh.parent?.remove(slot.mesh);
+                slot.geometry.dispose();
+                m.levels[level] = null;
+            }
+            m.collision = null;
+        }
         state.root.parent?.remove(state.root);
         state.materials.dispose();
         state.treeGeos.dispose();

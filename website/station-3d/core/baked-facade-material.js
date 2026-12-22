@@ -199,6 +199,37 @@ diffuseColor.rgb *= (1.0 + surfG * uGrainStrength * surfFade);`);
     return material;
 }
 
+const LANDMARK_GLASS_FRAGMENT = `
+uniform float uBakedNight;
+uniform float uBakedPhase;
+varying vec4 vLandmarkPane;
+
+float lmHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float lmOccupied(float seed) {
+    return step(0.58 + 0.055 * sin(uBakedPhase + seed * 937.0), seed);
+}
+float landmarkPaneGlow(vec3 viewNormal) {
+    vec3 n = abs(viewNormal * mat3(viewMatrix));
+    float seed = vLandmarkPane.w;
+    if (seed < 0.5 || uBakedNight <= 0.0 || n.y > 0.35) return 0.0;
+    vec3 p = vLandmarkPane.xyz;
+    float along = n.x > n.z ? p.z : p.x;
+    vec2 pixel = fwidth(vec2(along, p.y));
+    float sharp = 1.0 - smoothstep(0.35, 1.4, max(pixel.x, pixel.y));
+    if (seed > 254.5) return sharp * uBakedNight;
+    vec2 pitch = vec2(2.8, 3.15);
+    vec2 cell = vec2(along, p.y) / pitch;
+    vec2 edge = abs(fract(cell) - 0.5);
+    vec2 feather = max(pixel / pitch, vec2(0.001));
+    vec2 pane = 1.0 - smoothstep(vec2(0.46, 0.38) - feather, vec2(0.46, 0.38) + feather, edge);
+    vec2 offset = vec2(floor(seed + 0.5), n.x > n.z ? 53.0 : 17.0);
+    float chance = lmHash(floor(cell) + offset);
+    return pane.x * pane.y * sharp * lmOccupied(chance) * (0.65 + 0.35 * chance) * uBakedNight;
+}
+`;
+
 export function createBakedCityMaterials() {
     const facadeUniforms = {
         uBakedWalls: { value: DEFAULT_PALETTE.walls.map(c => new THREE.Color(c)) },
@@ -245,16 +276,45 @@ export function createBakedCityMaterials() {
     const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff });
     treeCrown.name = 'BakedCityTreeCrown';
 
+    const landmarkOpaque = new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        flatShading: true,
+        side: THREE.DoubleSide,
+    });
+    landmarkOpaque.name = 'BakedLandmarkOpaque';
+
+    const landmarkGlazed = new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        flatShading: true,
+        side: THREE.DoubleSide,
+    });
+    landmarkGlazed.name = 'BakedLandmarkGlazed';
+    landmarkGlazed.onBeforeCompile = (shader) => {
+        shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
+        shader.uniforms.uBakedPhase = facadeUniforms.uBakedPhase;
+        shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nattribute float aBakedGlass;\nvarying vec4 vLandmarkPane;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLandmarkPane = vec4(position, aBakedGlass);');
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', `#include <common>\n${LANDMARK_GLASS_FRAGMENT}`)
+            .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * landmarkPaneGlow(normal) * 1.15;');
+    };
+    landmarkGlazed.customProgramCacheKey = () => 'baked-landmark-glass-v1';
+
     return {
         building,
         surfaces,
         treeTrunk,
         treeCrown,
+        landmarkOpaque,
+        landmarkGlazed,
         facadeUniforms,
         dispose() {
             building.dispose();
             treeTrunk.dispose();
             treeCrown.dispose();
+            landmarkOpaque.dispose();
+            landmarkGlazed.dispose();
             for (const mat of Object.values(surfaces)) mat.dispose();
         },
     };

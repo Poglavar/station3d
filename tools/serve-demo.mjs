@@ -20,6 +20,7 @@ const types = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
+    '.lmd1': 'application/octet-stream',
     '.mp3': 'audio/mpeg',
     '.s3t1': 'application/octet-stream',
     '.wasm': 'application/wasm',
