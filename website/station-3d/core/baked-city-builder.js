@@ -1366,6 +1366,156 @@ function addDashedLaneMarkings(collector, line, offsets, heightAt, frame, clearZ
     }
 }
 
+function addParkingBayMarkings(collector, parkingPolys, heightAt, frame) {
+    if (!parkingPolys || parkingPolys.length === 0) return;
+    const lineHalfW = 0.055; // 11 cm crisp European parking stall line
+    const liftM = 0.022;     // 2.2 cm lift clears 1 cm S3T1 Y-quantization cleanly above asphalt
+    const inPoly = (x, z, outer, holes) => {
+        if (!pointInRing(x, z, outer)) return false;
+        for (let h = 0; h < holes.length; h += 1) {
+            if (pointInRing(x, z, holes[h])) return false;
+        }
+        return true;
+    };
+    const emitLine = (x0, z0, x1, z1) => {
+        const mx = (x0 + x1) * 0.5;
+        const mz = (z0 + z1) * 0.5;
+        if (!insideTile(mx, mz, frame, 0.5)) return;
+        emitRibbonQuad(collector, x0, z0, x1, z1, lineHalfW, heightAt, liftM, 0);
+    };
+
+    for (const poly of parkingPolys) {
+        const { outer, holes } = poly;
+        if (!outer || outer.length < 3) continue;
+        const area = Math.abs(ringSignedArea(outer));
+        if (area < 24 || area > 28000) continue;
+
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const p of outer) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minZ) minZ = p[1];
+            if (p[1] > maxZ) maxZ = p[1];
+        }
+        if (maxX < -2 || minX > frame.spanX + 2 || maxZ < -2 || minZ > frame.spanZ + 2) continue;
+
+        // Collect straight boundary edges with inward normals
+        const edges = [];
+        for (let i = 0; i < outer.length; i += 1) {
+            const a = outer[i];
+            const b = outer[(i + 1) % outer.length];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const len = Math.hypot(dx, dz);
+            if (len < 5.0) continue;
+            const ex = dx / len;
+            const ez = dz / len;
+            // Pick whichever normal points inside the parking polygon
+            const midX = (a[0] + b[0]) * 0.5;
+            const midZ = (a[1] + b[1]) * 0.5;
+            let nx = -ez;
+            let nz = ex;
+            if (!inPoly(midX + nx * 0.65, midZ + nz * 0.65, outer, holes)) {
+                nx = ez;
+                nz = -ex;
+                if (!inPoly(midX + nx * 0.65, midZ + nz * 0.65, outer, holes)) continue;
+            }
+            edges.push({ a, ex, ez, nx, nz, len });
+        }
+        if (edges.length === 0) continue;
+        edges.sort((u, v) => v.len - u.len);
+
+        const occupied = []; // accepted stall center + half-span bounding circles to avoid crossing rows
+        const stallFits = (ox, oz, ex, ez, nx, nz, s0, s1, d0, d1) => {
+            const margin = 0.28;
+            const pts = [
+                [s0 + margin, d0 + margin],
+                [s1 - margin, d0 + margin],
+                [s0 + margin, d1 - margin],
+                [s1 - margin, d1 - margin],
+                [(s0 + s1) * 0.5, (d0 + d1) * 0.5],
+            ];
+            for (const [s, d] of pts) {
+                const px = ox + ex * s + nx * d;
+                const pz = oz + ez * s + nz * d;
+                if (!inPoly(px, pz, outer, holes)) return false;
+            }
+            const cx = ox + ex * ((s0 + s1) * 0.5) + nx * ((d0 + d1) * 0.5);
+            const cz = oz + ez * ((s0 + s1) * 0.5) + nz * ((d0 + d1) * 0.5);
+            const minSep = Math.min(s1 - s0, d1 - d0) * 0.88;
+            for (const prev of occupied) {
+                if (Math.hypot(cx - prev[0], cz - prev[1]) < Math.min(minSep, prev[2])) return false;
+            }
+            return { cx, cz, r: minSep };
+        };
+
+        const placeRow = (ox, oz, ex, ez, nx, nz, rowLen, depthStart, { preferParallel = false } = {}) => {
+            const variants = preferParallel
+                ? [{ mode: 'parallel', span: 5.4, depth: 2.25 }, { mode: 'perp', span: 2.5, depth: 4.9 }]
+                : [{ mode: 'perp', span: 2.5, depth: 4.9 }, { mode: 'parallel', span: 5.4, depth: 2.25 }];
+            for (const v of variants) {
+                const clearance = 0.45;
+                const usable = rowLen - clearance * 2;
+                const count = Math.floor(usable / v.span);
+                if (count < 1) continue;
+                const startS = clearance + (usable - count * v.span) * 0.5;
+                const kept = [];
+                for (let k = 0; k < count; k += 1) {
+                    const s0 = startS + k * v.span;
+                    const s1 = s0 + v.span;
+                    const hit = stallFits(ox, oz, ex, ez, nx, nz, s0, s1, depthStart, depthStart + v.depth);
+                    if (hit) kept.push({ s0, s1, hit });
+                }
+                if (kept.length === 0) continue;
+                if (v.mode === 'perp' && kept.length < 2 && rowLen >= 6.0) continue;
+                for (const st of kept) occupied.push([st.hit.cx, st.hit.cz, st.hit.r]);
+                const dFront = depthStart + 0.24;
+                const dBack = depthStart + v.depth - 0.16;
+                const pt = (s, d) => [ox + ex * s + nx * d, oz + ez * s + nz * d];
+                // Emit stall divider lines (deduped shared boundaries) + back curb/stop line
+                const seenDiv = new Set();
+                for (const st of kept) {
+                    for (const s of [st.s0, st.s1]) {
+                        const key = Math.round(s * 100);
+                        if (seenDiv.has(key)) continue;
+                        seenDiv.add(key);
+                        const p0 = pt(s, dFront);
+                        const p1 = pt(s, dBack);
+                        emitLine(p0[0], p0[1], p1[0], p1[1]);
+                    }
+                    const b0 = pt(st.s0 + 0.08, dBack);
+                    const b1 = pt(st.s1 - 0.08, dBack);
+                    emitLine(b0[0], b0[1], b1[0], b1[1]);
+                }
+                return v.mode;
+            }
+            return null;
+        };
+
+        // 1. Perimeter rows along qualifying straight edges (perpendicular first, parallel fallback on narrow bays)
+        for (const e of edges.slice(0, 6)) {
+            placeRow(e.a[0], e.a[1], e.ex, e.ez, e.nx, e.nz, e.len, 0.12);
+        }
+
+        // 2. Interior double-loaded parking aisles for larger surface parking lots (4.9 m stall + 5.8 m drive aisle)
+        if (area >= 420) {
+            const main = edges[0];
+            let maxDepth = 0;
+            for (const p of outer) {
+                const d = (p[0] - main.a[0]) * main.nx + (p[1] - main.a[1]) * main.nz;
+                if (d > maxDepth) maxDepth = d;
+            }
+            // Start first interior row after outer row (5.0 m) + drive aisle (5.8 m) = 10.8 m
+            for (let rowD = 10.8; rowD + 5.2 < maxDepth - 5.6; rowD += 15.6) {
+                placeRow(main.a[0], main.a[1], main.ex, main.ez, main.nx, main.nz, main.len, rowD);
+                if (rowD + 10.0 < maxDepth - 5.6) {
+                    placeRow(main.a[0], main.a[1], main.ex, main.ez, main.nx, main.nz, main.len, rowD + 4.95);
+                }
+            }
+        }
+    }
+}
+
 function addZebraCrosswalk(collector, x, z, dirX, dirZ, roadHalfW, heightAt, frame) {
     if (!insideTile(x, z, frame, 0)) return;
     const rx = -dirZ;
@@ -2233,9 +2383,18 @@ export function compileBakedCityTile({
         }
     };
 
+    const parkingPolys = [];
     for (const f of decor) {
         const kind = classifyDecorSurface(f);
         if (kind) pushFeatureToLayer(f, kind);
+        if (String(f?.properties?.t || '').toLowerCase() === 'parking') {
+            for (const poly of extractPolygons(f.geometry)) {
+                const outer = geoRingToTileLocal(poly[0], frame);
+                if (outer.length < 3) continue;
+                const holes = poly.slice(1).map(r => geoRingToTileLocal(r, frame)).filter(r => r.length >= 3);
+                parkingPolys.push({ outer, holes });
+            }
+        }
     }
     for (const f of water) {
         pushFeatureToLayer(f, 'water');
@@ -2468,6 +2627,9 @@ export function compileBakedCityTile({
     for (const road of drivableRoads) {
         addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, sampleLocal, frame, clearZones);
     }
+
+    // Procedural European parking stall lines on OSM parking bays & surface lots
+    addParkingBayMarkings(collectors.roadMarking, parkingPolys, tramSurfaceHeightAt, frame);
 
     // Add real OSM pedestrian crossings (deduped against junction zebras).
     for (const item of crossings) {
