@@ -165,9 +165,11 @@ function buildManBodyGeo() {
         // Broad tapered jacket / torso
         partCyl(0.20, 0.158, 0.46, 10, 0, 1.15, 0, 0xffffff, PART_OUTFIT, 0.75, 1.0, 1.14),
         partSphere(0.20, 10, 6, 0, 1.36, 0, 0xf6f6f6, PART_OUTFIT, 0.70, 0.44, 1.20),
-        // Neck & head
+        // Neck & head + subtle eyes
         partCyl(0.052, 0.064, 0.10, 8, 0.005, 1.47, 0, 0xffffff, PART_SKIN),
         partSphere(0.112, 10, 8, 0.012, 1.595, 0, 0xffffff, PART_SKIN, 0.96, 1.10, 0.90),
+        partSphere(0.014, 5, 4, 0.108, 1.612, -0.036, 0x1c1c20, PART_FIXED),
+        partSphere(0.014, 5, 4, 0.108, 1.612, 0.036, 0x1c1c20, PART_FIXED),
         // Short sculpted hair crown
         partSphere(0.118, 10, 6, -0.012, 1.635, 0, 0xffffff, PART_HAIR, 1.00, 0.88, 0.96),
     ]);
@@ -180,9 +182,11 @@ function buildWomanSkirtBodyGeo() {
         // Slimmer tapered bodice / coat upper
         partCyl(0.172, 0.138, 0.43, 10, 0, 1.15, 0, 0xffffff, PART_OUTFIT, 0.74, 1.0, 1.04),
         partSphere(0.172, 10, 6, 0, 1.35, 0, 0xf6f6f6, PART_OUTFIT, 0.68, 0.42, 1.08),
-        // Neck & head
+        // Neck & head + subtle eyes
         partCyl(0.044, 0.054, 0.11, 8, 0.005, 1.46, 0, 0xffffff, PART_SKIN),
         partSphere(0.106, 10, 8, 0.012, 1.585, 0, 0xffffff, PART_SKIN, 0.94, 1.08, 0.88),
+        partSphere(0.013, 5, 4, 0.102, 1.602, -0.034, 0x1c1c20, PART_FIXED),
+        partSphere(0.013, 5, 4, 0.102, 1.602, 0.034, 0x1c1c20, PART_FIXED),
         // Flowing shoulder-length hair (crown + back fall + side locks)
         partSphere(0.116, 10, 6, -0.010, 1.625, 0, 0xffffff, PART_HAIR, 1.02, 0.92, 1.02),
         partCyl(0.108, 0.128, 0.30, 10, -0.045, 1.46, 0, 0xffffff, PART_HAIR, 0.72, 1.0, 1.05),
@@ -198,9 +202,11 @@ function buildWomanPonytailBodyGeo() {
         // Fitted jacket / sweater
         partCyl(0.174, 0.140, 0.44, 10, 0, 1.15, 0, 0xffffff, PART_OUTFIT, 0.74, 1.0, 1.05),
         partSphere(0.175, 10, 6, 0, 1.35, 0, 0xf6f6f6, PART_OUTFIT, 0.68, 0.42, 1.08),
-        // Neck & head
+        // Neck & head + subtle eyes
         partCyl(0.044, 0.054, 0.11, 8, 0.005, 1.46, 0, 0xffffff, PART_SKIN),
         partSphere(0.106, 10, 8, 0.012, 1.585, 0, 0xffffff, PART_SKIN, 0.94, 1.08, 0.88),
+        partSphere(0.013, 5, 4, 0.102, 1.602, -0.034, 0x1c1c20, PART_FIXED),
+        partSphere(0.013, 5, 4, 0.102, 1.602, 0.034, 0x1c1c20, PART_FIXED),
         // Hair crown + sculpted ponytail swooping down behind head
         partSphere(0.114, 10, 6, -0.010, 1.625, 0, 0xffffff, PART_HAIR, 1.00, 0.90, 0.98),
         partSphere(0.052, 8, 6, -0.115, 1.60, 0, 0xffffff, PART_HAIR),
@@ -218,11 +224,74 @@ function buildChildBodyGeo() {
         // Small school backpack on the back (-X)
         partBox(0.15, 0.32, 0.26, -0.18, 1.16, 0, 0x323b4a, PART_FIXED),
         partBox(0.04, 0.14, 0.20, -0.26, 1.10, 0, 0xe6a135, PART_FIXED),
-        // Slightly larger child head proportion
+        // Slightly larger child head proportion + subtle eyes
         partCyl(0.048, 0.058, 0.09, 8, 0.005, 1.45, 0, 0xffffff, PART_SKIN),
         partSphere(0.132, 10, 8, 0.014, 1.59, 0, 0xffffff, PART_SKIN, 0.98, 1.06, 0.94),
+        partSphere(0.016, 5, 4, 0.132, 1.606, -0.042, 0x1c1c20, PART_FIXED),
+        partSphere(0.016, 5, 4, 0.132, 1.606, 0.042, 0x1c1c20, PART_FIXED),
         partSphere(0.138, 10, 6, -0.010, 1.635, 0, 0xffffff, PART_HAIR, 1.02, 0.92, 0.98),
     ]);
+}
+
+// Bent seated legs + shoes for bench-sitting pedestrians (origin at ground y=0, hip at y=0.48).
+function buildSeatedLegsGeo() {
+    return mergeTaggedParts([
+        // Thighs extending forward (+X)
+        partCyl(0.072, 0.062, 0.40, 8, 0.18, 0.50, -0.105, 0x2f3644, PART_FIXED, 1, 1, 1, Math.PI * 0.5),
+        partCyl(0.072, 0.062, 0.40, 8, 0.18, 0.50, 0.105, 0x2f3644, PART_FIXED, 1, 1, 1, Math.PI * 0.5),
+        // Shins dropping vertically to ground
+        partCyl(0.058, 0.048, 0.44, 8, 0.36, 0.28, -0.105, 0x2f3644, PART_FIXED),
+        partCyl(0.058, 0.048, 0.44, 8, 0.36, 0.28, 0.105, 0x2f3644, PART_FIXED),
+        // Shoes resting flat on ground
+        partBox(0.22, 0.08, 0.10, 0.41, 0.04, -0.105, 0x222428, PART_FIXED),
+        partBox(0.22, 0.08, 0.10, 0.41, 0.04, 0.105, 0x222428, PART_FIXED),
+    ]);
+}
+
+// Sculpted city bicycle + leaning cyclist facing +X (grounded at y=0).
+// Uses PART_OUTFIT for jersey + frame accents, PART_HAIR for helmet, PART_SKIN for face/hands.
+function buildCyclistGeometry() {
+    const bikeParts = [
+        // Diamond frame tubes (tinted lightly via PART_FIXED dark charcoal + seat + handlebars)
+        partCyl(0.022, 0.022, 0.62, 6, 0.02, 0.72, 0, 0x2a313a, PART_FIXED, 1, 1, 1, Math.PI * 0.46),
+        partCyl(0.022, 0.022, 0.66, 6, 0.14, 0.54, 0, 0x2a313a, PART_FIXED, 1, 1, 1, -0.68),
+        partCyl(0.022, 0.022, 0.58, 6, -0.16, 0.58, 0, 0x2a313a, PART_FIXED, 1, 1, 1, 0.22),
+        partCyl(0.020, 0.020, 0.54, 6, 0.45, 0.62, 0, 0x2a313a, PART_FIXED, 1, 1, 1, 0.26),
+        // Rear stays
+        partCyl(0.016, 0.016, 0.48, 5, -0.38, 0.46, -0.05, 0x3b424c, PART_FIXED, 1, 1, 1, 0.72),
+        partCyl(0.016, 0.016, 0.48, 5, -0.38, 0.46, 0.05, 0x3b424c, PART_FIXED, 1, 1, 1, 0.72),
+        // Handlebars & saddle
+        partBox(0.05, 0.04, 0.56, 0.38, 0.94, 0, 0x1c1f24, PART_FIXED),
+        partBox(0.24, 0.06, 0.14, -0.22, 0.92, 0, 0x1e2024, PART_FIXED),
+        // Cyclist seated & leaning forward
+        partCyl(0.15, 0.14, 0.18, 8, -0.20, 1.00, 0, 0x2b323e, PART_FIXED, 0.85, 1, 1.05),
+        partCyl(0.18, 0.14, 0.48, 8, -0.06, 1.26, 0, 0xffffff, PART_OUTFIT, 0.76, 1, 1.08, -0.44),
+        // Arms reaching forward to handlebars
+        partCyl(0.046, 0.038, 0.48, 6, 0.22, 1.15, -0.22, 0xf2f2f2, PART_OUTFIT, 1, 1, 1, -0.92),
+        partCyl(0.046, 0.038, 0.48, 6, 0.22, 1.15, 0.22, 0xf2f2f2, PART_OUTFIT, 1, 1, 1, -0.92),
+        // Pedalling legs (asymmetric crank pose)
+        partCyl(0.062, 0.048, 0.44, 6, -0.04, 0.72, -0.13, 0x2c3442, PART_FIXED, 1, 1, 1, 0.35),
+        partCyl(0.062, 0.048, 0.44, 6, -0.08, 0.62, 0.13, 0x2c3442, PART_FIXED, 1, 1, 1, -0.30),
+        // Head + helmet
+        partSphere(0.105, 8, 6, 0.09, 1.56, 0, 0xffffff, PART_SKIN),
+        partSphere(0.120, 8, 6, 0.08, 1.61, 0, 0xffffff, PART_HAIR, 1.12, 0.78, 1.02),
+    ];
+    const bikeGeo = mergeTaggedParts(bikeParts);
+
+    // Bicycle wheel (torus tire + spokes) centered at origin in XY plane
+    const tire = new THREE.TorusGeometry(0.34, 0.028, 6, 14);
+    const hub = new THREE.CylinderGeometry(0.03, 0.03, 0.07, 6);
+    hub.rotateX(Math.PI * 0.5);
+    const spokeA = new THREE.BoxGeometry(0.64, 0.014, 0.014);
+    const spokeB = new THREE.BoxGeometry(0.014, 0.64, 0.014);
+    const wheelGeo = mergeTaggedParts([
+        [tire, 0x1d2024, PART_FIXED],
+        [hub, 0x9aa2ac, PART_FIXED],
+        [spokeA, 0x8a929c, PART_FIXED],
+        [spokeB, 0x8a929c, PART_FIXED],
+    ]);
+
+    return { bikeGeo, wheelGeo };
 }
 
 // Builds a sculpted dog facing +X with grounded paws at y=0 (body + head + ears + tail + collar).
@@ -363,12 +432,16 @@ export function createPedestrianAndDogAssets() {
         };
     });
 
+    const seatedLegsGeo = buildSeatedLegsGeo();
+    const { bikeGeo, wheelGeo: bikeWheelGeo } = buildCyclistGeometry();
+
     // Unit cylinder along +Y from -0.5 to +0.5 for dynamic stretched dog leashes
     const leashGeo = new THREE.CylinderGeometry(0.011, 0.011, 1.0, 5);
 
     const allDisposable = [
         manBodyGeo, womanSkirtBodyGeo, womanPonytailBodyGeo, childBodyGeo,
-        legAGeo, legBGeo, skirtLegAGeo, skirtLegBGeo, armAGeo, armBGeo, leashGeo,
+        legAGeo, legBGeo, skirtLegAGeo, skirtLegBGeo, armAGeo, armBGeo,
+        seatedLegsGeo, bikeGeo, bikeWheelGeo, leashGeo,
         ...dogBreeds.flatMap(b => [b.bodyGeo, b.legsAGeo, b.legsBGeo]),
     ];
 
@@ -385,6 +458,9 @@ export function createPedestrianAndDogAssets() {
         skirtLegBGeo,
         armAGeo,
         armBGeo,
+        seatedLegsGeo,
+        bikeGeo,
+        bikeWheelGeo,
         dogBreeds,
         leashGeo,
         dispose() {

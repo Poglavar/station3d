@@ -227,13 +227,14 @@ function createSharedPropGeometries() {
         createColoredBox(0.46, 0.06, 0.07, 0.0, 0.62, 0.74, 0x2d3238),
     ]);
 
-    // Traffic signal pole with signal head facing +X (red / amber / green lenses).
+    // Traffic signal pole with signal head facing +X (dim unlit lenses; live glowing
+    // active red/amber/green lenses are drawn by baked-city-life's signal controller).
     const trafficLightGeo = mergeColoredGeometries([
         createColoredCyl(0.065, 0.085, 4.4, 6, 0, 2.2, 0, 0x454c54),
         createColoredBox(0.28, 0.92, 0.32, 0.14, 3.65, 0, 0x1e2226),
-        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.92, 0, 0xe03c31),
-        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.65, 0, 0xf0b323),
-        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.38, 0, 0x2eb85c),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.92, 0, 0x3b1512),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.65, 0, 0x3d2e0d),
+        createColoredBox(0.06, 0.18, 0.18, 0.29, 3.38, 0, 0x10341c),
         createColoredBox(0.22, 0.56, 0.24, -0.11, 2.55, 0, 0x1e2226),
     ]);
 
@@ -654,6 +655,42 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly =
         }
     }
     return best > -Infinity ? best : null;
+}
+
+export function bakedCityPropsNear(kind, x, z, radiusM = 180) {
+    if (!active) return [];
+    const rSq = radiusM * radiusM;
+    const out = [];
+    for (const entry of active.resident.values()) {
+        const props = entry.decoded?.props;
+        if (!props || !props.length) continue;
+        const ox = entry.offsetX;
+        const oz = entry.offsetZ;
+        for (let i = 0; i < props.length; i += 6) {
+            if (Math.round(props[i]) !== kind) continue;
+            const px = ox + props[i + 1];
+            const py = props[i + 2];
+            const pz = oz + props[i + 3];
+            const dx = px - x;
+            const dz = pz - z;
+            if (dx * dx + dz * dz <= rSq) {
+                out.push({ x: px, y: py, z: pz, yaw: props[i + 4], scale: props[i + 5] });
+            }
+        }
+    }
+    return out;
+}
+
+export function bakedCityNearbyDog(x, z, y = null) {
+    return active?.cityLife?.getNearbyDog?.(x, z, y) || null;
+}
+
+export function bakedCityPetDog(id, kind = 'pat') {
+    return active?.cityLife?.petNearbyDog?.(id, kind) || false;
+}
+
+export function bakedCityHoldDog(id, held) {
+    active?.cityLife?.holdDogInteraction?.(id, held);
 }
 
 export function bakedCityAudioObstaclesNear(x, z, radiusM = 110) {
@@ -1527,6 +1564,7 @@ export const bakedCityLayer = {
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
+                        getNearbyProps: bakedCityPropsNear,
                         signal: state.lifeAbort.signal,
                     });
                 })

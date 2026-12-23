@@ -9,6 +9,8 @@
 
 import * as THREE from 'three';
 import { station3dAssetUrl } from '../core/asset-url.js';
+import { PROP_KINDS } from '../core/baked-city-tile.js';
+import { getLang } from '../core/i18n.js';
 import { geoToLocal } from '../core/math.js';
 import { sampleLocalPolyline } from '../core/baked-traffic-network.js';
 import {
@@ -16,7 +18,17 @@ import {
     dogBarkSpatial,
     nextDogBarkDelayS,
 } from '../core/ambient-dog-sounds.js';
-import { dogClipCount, playDogBark, preloadDogSfx } from '../ui/dog-sfx.js';
+import {
+    PEDESTRIAN_CONVERSATIONS,
+    pedestrianConversationLine,
+} from '../core/pedestrian-conversations.js';
+import { dogClipCount, playDogBark, playDogPant, preloadDogSfx } from '../ui/dog-sfx.js';
+import { playHonk, preloadHonkSfx } from '../ui/honk-sfx.js';
+import {
+    playPedestrianConversationLine,
+    preloadPedestrianConversations,
+} from '../ui/pedestrian-conversation-sfx.js';
+import { preloadSirens, updateSirens } from '../ui/siren-sfx.js';
 import { playDoorClose, playDoorOpen, playTramBell, startTramSounds } from '../ui/tram-sounds.js';
 import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
 import {
@@ -44,13 +56,24 @@ const MAX_PEDS = 200;
 const PED_ACTIVE_RADIUS_M = 175;
 const PED_SPAWN_MIN_M = 95;
 
+const MAX_CYCLISTS = 24;
+const CYCLIST_ACTIVE_RADIUS_M = 210;
+const MAX_TRAFFIC_SIGNALS = 96;
+const MAX_BENCH_SITTERS = 24;
+const SIGNAL_CYCLE_S = 35.0; // 0..15 green, 15..17.5 yellow, 17.5..35 red
+
 const FALLBACK_TRAM_BLUE_LINEAR = [0.0018, 0.0595, 0.2747];
 
 const ROAD_FLEET_SPECS = [
-    { id: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.38, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85 },
-    { id: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.30, isBus: false, wheelBaseM: 2.55, maxYawRate: 1.95 },
-    { id: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.22, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.75 },
-    { id: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.10, isBus: true, wheelBaseM: 6.50, maxYawRate: 1.05 },
+    { id: 'sedan', study: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.26, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85 },
+    { id: 'hatchback', study: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.20, isBus: false, wheelBaseM: 2.55, maxYawRate: 1.95 },
+    { id: 'suv', study: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.16, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.75 },
+    { id: 'van', study: 'van', lengthM: 5.35, widthM: 2.02, weight: 0.10, isBus: false, wheelBaseM: 3.30, maxYawRate: 1.55 },
+    { id: 'taxi', study: 'taxi', lengthM: 4.65, widthM: 1.84, weight: 0.08, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85, livery: 'taxi' },
+    { id: 'boxtruck', study: 'boxtruck', lengthM: 7.40, widthM: 2.38, weight: 0.07, isBus: false, wheelBaseM: 4.40, maxYawRate: 1.25, livery: 'truck' },
+    { id: 'citybus', study: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.07, isBus: true, wheelBaseM: 6.50, maxYawRate: 1.05, livery: 'bus' },
+    { id: 'police', study: 'sedan', lengthM: 4.68, widthM: 1.84, weight: 0.03, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.95, livery: 'police', roofH: 1.50 },
+    { id: 'ambulance', study: 'van', lengthM: 5.45, widthM: 2.04, weight: 0.03, isBus: false, wheelBaseM: 3.30, maxYawRate: 1.65, livery: 'ambulance', roofH: 2.24 },
 ];
 
 const CAR_PALETTE = [
@@ -62,6 +85,17 @@ const CAR_PALETTE = [
 const BUS_PALETTE = [
     0x0a4994, 0x1055a6, 0x0d4f9c, 0xe8edf2,
 ].map(c => new THREE.Color(c));
+
+const TAXI_PALETTE = [0xf2c228, 0xf5f5f2, 0xe8b920].map(c => new THREE.Color(c));
+const TRUCK_PALETTE = [0xf0f2f4, 0xdce2e8, 0xc8d0d8, 0xe8e4dc].map(c => new THREE.Color(c));
+const POLICE_COLOR = new THREE.Color(0xeef2f8);
+const AMBULANCE_COLOR = new THREE.Color(0xf7f5f2);
+const CYCLIST_PALETTE = [0xd93838, 0x2563eb, 0xe8a825, 0x16a34a, 0x7c3aed, 0xf97316, 0x0ea5e9].map(c => new THREE.Color(c));
+const SIGNAL_RED = new THREE.Color(0xff3828);
+const SIGNAL_YELLOW = new THREE.Color(0xffc820);
+const SIGNAL_GREEN = new THREE.Color(0x22f068);
+const LIGHTBAR_BLUE = new THREE.Color(0x2884ff);
+const LIGHTBAR_RED = new THREE.Color(0xff2c24);
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -731,6 +765,7 @@ export function createBakedCityLife({
     root,
     facadeUniforms,
     sampleGroundY,
+    getNearbyProps = null,
     signal = null,
 }) {
     if (!network) return null;
@@ -768,8 +803,12 @@ export function createBakedCityLife({
     const pedDogAssets = walkPaths.length ? createPedestrianAndDogAssets() : null;
     const rng = mulberry32(20261223);
 
-    // Preload recorded CC0 dog barks & enable synthesized tram bell cues cleanly once audio unlocks.
+    // Preload recorded CC0 dog barks, car horns, emergency sirens, street conversations,
+    // and enable synthesized tram bell cues cleanly once audio unlocks.
     preloadDogSfx();
+    preloadHonkSfx();
+    preloadSirens();
+    preloadPedestrianConversations();
     startTramSounds();
 
     const opaqueMat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -970,6 +1009,47 @@ export function createBakedCityLife({
         group.add(leashMesh);
     }
 
+    // Seated bench legs, animated cyclists, traffic-signal lenses & emergency lightbars
+    const pedSeatedLegs = pedDogAssets
+        ? createInstancedStyleMesh(pedDogAssets.seatedLegsGeo, pedStyleMat, MAX_BENCH_SITTERS, 'BakedPedSeatedLegs')
+        : null;
+    const cyclistMesh = (pedDogAssets && validRoadIndices.length)
+        ? createInstancedStyleMesh(pedDogAssets.bikeGeo, pedStyleMat, MAX_CYCLISTS, 'BakedCyclists')
+        : null;
+    const cyclistWheelMesh = (pedDogAssets && validRoadIndices.length)
+        ? new THREE.InstancedMesh(pedDogAssets.bikeWheelGeo, opaqueMat, MAX_CYCLISTS * 2)
+        : null;
+    for (const slot of [pedSeatedLegs, cyclistMesh].filter(Boolean)) {
+        group.add(slot.mesh);
+        disposableClonedGeos.push(slot.geo);
+    }
+    if (cyclistWheelMesh) {
+        cyclistWheelMesh.name = 'BakedCyclistWheels';
+        cyclistWheelMesh.frustumCulled = false;
+        cyclistWheelMesh.castShadow = false;
+        cyclistWheelMesh.receiveShadow = true;
+        cyclistWheelMesh.count = 0;
+        group.add(cyclistWheelMesh);
+    }
+
+    const signalLensGeo = new THREE.BoxGeometry(0.08, 0.21, 0.21);
+    const signalLensMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    signalLensMat.name = 'BakedTrafficSignalLens';
+    const signalLensMesh = new THREE.InstancedMesh(signalLensGeo, signalLensMat, MAX_TRAFFIC_SIGNALS);
+    signalLensMesh.name = 'BakedTrafficSignalLenses';
+    signalLensMesh.frustumCulled = false;
+    signalLensMesh.count = 0;
+    group.add(signalLensMesh);
+
+    const lightbarGeo = new THREE.BoxGeometry(0.24, 0.14, 0.56);
+    const lightbarMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    lightbarMat.name = 'BakedEmergencyLightbar';
+    const lightbarMesh = new THREE.InstancedMesh(lightbarGeo, lightbarMat, 32);
+    lightbarMesh.name = 'BakedEmergencyLightbars';
+    lightbarMesh.frustumCulled = false;
+    lightbarMesh.count = 0;
+    group.add(lightbarMesh);
+
     // 3. Detailed Blender road fleet (near-field <= 148 m) with spinning & steering wheels
     const roadFleetSlots = ROAD_FLEET_SPECS.map(spec => ({
         spec,
@@ -985,10 +1065,16 @@ export function createBakedCityLife({
     let disposed = false;
 
     if (validRoadIndices.length) {
+        const studyFetches = new Map();
+        const fetchStudyDoc = (study) => {
+            if (!studyFetches.has(study)) {
+                const url = station3dAssetUrl(`models/vehicles/fleet/${study}.json`);
+                studyFetches.set(study, fetch(url, { signal }).then(r => (r.ok ? r.json() : null)).catch(() => null));
+            }
+            return studyFetches.get(study);
+        };
         for (const slot of roadFleetSlots) {
-            const url = station3dAssetUrl(`models/vehicles/fleet/${slot.spec.id}.json`);
-            fetch(url, { signal })
-                .then(res => (res.ok ? res.json() : null))
+            fetchStudyDoc(slot.spec.study || slot.spec.id)
                 .then((doc) => {
                     if (disposed || signal?.aborted || !doc) return;
                     const built = buildRoadFleetGeometries(doc, slot.spec);
@@ -1175,8 +1261,17 @@ export function createBakedCityLife({
             const edgeIdx = roadSeedPool[Math.floor(rng() * roadSeedPool.length)];
             const specIdx = pickRoadFleetSpecIndex(rng());
             const spec = ROAD_FLEET_SPECS[specIdx];
-            const palette = spec.isBus ? BUS_PALETTE : CAR_PALETTE;
-            const baseSpeed = spec.isBus ? (6.8 + rng() * 2.4) : (8.5 + rng() * 4.2);
+            const color = spec.livery === 'bus' ? BUS_PALETTE[Math.floor(rng() * BUS_PALETTE.length)]
+                : spec.livery === 'taxi' ? TAXI_PALETTE[Math.floor(rng() * TAXI_PALETTE.length)]
+                : spec.livery === 'truck' ? TRUCK_PALETTE[Math.floor(rng() * TRUCK_PALETTE.length)]
+                : spec.livery === 'police' ? POLICE_COLOR
+                : spec.livery === 'ambulance' ? AMBULANCE_COLOR
+                : CAR_PALETTE[Math.floor(rng() * CAR_PALETTE.length)];
+            const isEmergency = spec.livery === 'police' || spec.livery === 'ambulance';
+            const baseSpeed = isEmergency ? (11.5 + rng() * 3.0)
+                : spec.isBus ? (6.8 + rng() * 2.4)
+                : spec.livery === 'truck' ? (7.2 + rng() * 2.5)
+                : (8.5 + rng() * 4.2);
             cars.push({
                 id: i,
                 edgeIdx,
@@ -1191,20 +1286,61 @@ export function createBakedCityLife({
                 wheelBaseM: spec.wheelBaseM,
                 maxYawRate: spec.maxYawRate,
                 isBus: spec.isBus,
+                livery: spec.livery || null,
+                isEmergency,
+                roofH: spec.roofH || 1.5,
                 speed: baseSpeed,
                 curSpeed: baseSpeed,
                 yaw: 0,
                 yawInit: false,
                 steerRad: 0,
                 wheelSpin: rng() * Math.PI * 2,
+                honkCooldown: 0,
                 active: false,
                 x: 0, y: 0, z: 0,
                 fwdX: 1, fwdZ: 0,
                 lastGroundY: NaN,
-                color: palette[Math.floor(rng() * palette.length)],
+                color,
             });
         }
     }
+
+    // Animated cyclists riding along road right edges
+    const cyclists = [];
+    if (cyclistMesh && roadSeedPool.length) {
+        for (let i = 0; i < MAX_CYCLISTS; i += 1) {
+            const edgeIdx = roadSeedPool[Math.floor(rng() * roadSeedPool.length)];
+            cyclists.push({
+                edgeIdx,
+                dist: rng() * roadEdges[edgeIdx].total,
+                speed: 4.5 + rng() * 1.9,
+                curSpeed: 4.8,
+                wheelSpin: rng() * Math.PI * 2,
+                lastGroundY: NaN,
+                color: CYCLIST_PALETTE[Math.floor(rng() * CYCLIST_PALETTE.length)],
+                skinColor: PED_SKIN_PALETTE[Math.floor(rng() * PED_SKIN_PALETTE.length)],
+                helmetColor: CYCLIST_PALETTE[Math.floor(rng() * CYCLIST_PALETTE.length)],
+            });
+        }
+    }
+
+    // Bench sitters & conversing pedestrian pairs (static/ambient social life)
+    const benchSitters = [];
+    for (let i = 0; i < MAX_BENCH_SITTERS; i += 1) {
+        const archIdx = i % 3; // adults sitting on benches
+        benchSitters.push({
+            archIdx,
+            scale: archIdx === 0 ? (0.96 + rng() * 0.10) : (0.89 + rng() * 0.08),
+            color: PED_ADULT_OUTFIT_PALETTE[Math.floor(rng() * PED_ADULT_OUTFIT_PALETTE.length)],
+            skinColor: PED_SKIN_PALETTE[Math.floor(rng() * PED_SKIN_PALETTE.length)],
+            hairColor: PED_HAIR_PALETTE[Math.floor(rng() * PED_HAIR_PALETTE.length)],
+            seatSide: rng() < 0.5 ? -0.35 : 0.35,
+            phase: rng() * Math.PI * 2,
+        });
+    }
+
+    // Pick 12 pairs of adult walkers (indices 0..23) as conversing sidewalk pairs
+    const convPairCount = 12;
 
     const peds = [];
     if (walkPaths.length) {
@@ -1226,9 +1362,13 @@ export function createBakedCityLife({
             const dogBreedIdx = hasDog ? Math.floor(rng() * 3) : -1;
             const dogCoat = hasDog ? DOG_COAT_PALETTE[Math.floor(rng() * DOG_COAT_PALETTE.length)] : null;
             peds.push({
+                id: `baked-ped-${i}`,
                 pathIdx,
-                archIdx,
-                isChild,
+                archIdx: i < convPairCount * 2 ? (i % 3) : archIdx,
+                isChild: i < convPairCount * 2 ? false : isChild,
+                isConversing: i < convPairCount * 2,
+                convPartner: i < convPairCount * 2 ? (i % 2 === 0 ? i + 1 : i - 1) : -1,
+                convSide: i % 2 === 0 ? 1 : -1,
                 dist: rng() * path.total,
                 dir: rng() < 0.5 ? 1 : -1,
                 speed: isChild ? (1.20 + rng() * 0.38) : (1.08 + rng() * 0.42),
@@ -1239,12 +1379,14 @@ export function createBakedCityLife({
                 skinColor: PED_SKIN_PALETTE[Math.floor(rng() * PED_SKIN_PALETTE.length)],
                 hairColor: PED_HAIR_PALETTE[Math.floor(rng() * PED_HAIR_PALETTE.length)],
                 lastGroundY: NaN,
-                hasDog,
-                dogBreedIdx,
-                dogCoat,
+                hasDog: i < convPairCount * 2 ? false : hasDog,
+                dogBreedIdx: i < convPairCount * 2 ? -1 : dogBreedIdx,
+                dogCoat: i < convPairCount * 2 ? null : dogCoat,
                 dogSide: rng() < 0.5 ? 1 : -1,
                 dogLeadM: 1.05 + rng() * 0.55,
                 dogActive: false,
+                dogHeld: false,
+                dogPetUntilMs: 0,
                 dogX: 0, dogY: 0, dogZ: 0,
             });
         }
@@ -1272,10 +1414,33 @@ export function createBakedCityLife({
     let initializedAroundPlayer = false;
     let drawnTramTotal = 0;
     let drawnCarTotal = 0;
+    let drawnCyclistTotal = 0;
     let drawnPedTotal = 0;
     let drawnDogTotal = 0;
+    let drawnBenchSitters = 0;
     let nextDogBarkAtS = nextDogBarkDelayS({ first: true, foundDog: true, randomValue: rng() });
     let dogBarkTimerS = 0;
+    let convAudioTimerS = 0;
+    let nextConvAudioAtS = 6 + rng() * 8;
+    let convScriptIdx = Math.floor(rng() * Math.max(1, PEDESTRIAN_CONVERSATIONS.length));
+    let convLineIdx = 0;
+
+    // Cached nearby baked props (traffic lights & benches), refreshed when player moves > 25 m
+    let cachedSignals = [];
+    let cachedBenches = [];
+    let lastPropQueryX = Infinity;
+    let lastPropQueryZ = Infinity;
+    let lastPropQueryMs = 0;
+    const activeSirens = [];
+
+    function signalStateForYaw(yaw, simSec) {
+        // Poles facing roughly N-S vs E-W alternate by half a signal cycle
+        const axisShift = Math.abs(Math.cos(yaw)) > Math.abs(Math.sin(yaw)) ? 0 : SIGNAL_CYCLE_S * 0.5;
+        const phase = (simSec + axisShift) % SIGNAL_CYCLE_S;
+        if (phase < 15.0) return 2; // GREEN
+        if (phase < 17.5) return 1; // YELLOW
+        return 0; // RED
+    }
 
     function writeStyleSlot(slot, idx, matrix, color, skinColor, hairColor) {
         slot.mesh.setMatrixAt(idx, matrix);
@@ -1346,6 +1511,54 @@ export function createBakedCityLife({
                     p.dist = pick.dist;
                 }
             }
+            // Snap conversing pair partners together onto the same walkway spot
+            for (let i = 0; i < convPairCount * 2 && i + 1 < peds.length; i += 2) {
+                peds[i + 1].pathIdx = peds[i].pathIdx;
+                peds[i + 1].dist = peds[i].dist;
+                peds[i + 1].lateralOff = peds[i].lateralOff;
+            }
+            for (const cy of cyclists) {
+                const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, 0, CYCLIST_ACTIVE_RADIUS_M * 0.85);
+                if (pick) { cy.edgeIdx = pick.edgeIdx; cy.dist = pick.dist; }
+            }
+        }
+
+        // Refresh cached traffic signals & park benches periodically as tiles stream in
+        const simSec = now * 0.001;
+        if (getNearbyProps && (Math.hypot(playerX - lastPropQueryX, playerZ - lastPropQueryZ) > 25 || now - lastPropQueryMs > 3000)) {
+            lastPropQueryX = playerX;
+            lastPropQueryZ = playerZ;
+            lastPropQueryMs = now;
+            cachedSignals = getNearbyProps(PROP_KINDS.TRAFFIC_LIGHT, playerX, playerZ, 220);
+            cachedBenches = getNearbyProps(PROP_KINDS.BENCH, playerX, playerZ, 165);
+        }
+
+        // Update active glowing traffic-light lenses (1 shared InstancedMesh)
+        if (cachedSignals.length > 0) {
+            let lensesDrawn = 0;
+            for (let i = 0; i < cachedSignals.length && lensesDrawn < MAX_TRAFFIC_SIGNALS; i += 1) {
+                const sig = cachedSignals[i];
+                const state = signalStateForYaw(sig.yaw, simSec);
+                sig.state = state;
+                const lensY = state === 0 ? 3.92 : state === 1 ? 3.65 : 3.38;
+                const col = state === 0 ? SIGNAL_RED : state === 1 ? SIGNAL_YELLOW : SIGNAL_GREEN;
+                const cosY = Math.cos(sig.yaw);
+                const sinY = Math.sin(sig.yaw);
+                pos.set(sig.x + cosY * 0.31, sig.y + lensY, sig.z - sinY * 0.31);
+                quat.setFromAxisAngle(UP_AXIS, sig.yaw);
+                scaleVec.set(1, 1, 1);
+                mat4.compose(pos, quat, scaleVec);
+                signalLensMesh.setMatrixAt(lensesDrawn, mat4);
+                signalLensMesh.setColorAt(lensesDrawn, col);
+                lensesDrawn += 1;
+            }
+            signalLensMesh.count = lensesDrawn;
+            if (lensesDrawn > 0) {
+                signalLensMesh.instanceMatrix.needsUpdate = true;
+                if (signalLensMesh.instanceColor) signalLensMesh.instanceColor.needsUpdate = true;
+            }
+        } else {
+            signalLensMesh.count = 0;
         }
 
         // ─── 1. Directed Switch-Respecting Articulated Trams ────────────────
@@ -1580,6 +1793,9 @@ export function createBakedCityLife({
 
         // ─── 2. Smooth Turning 2-LOD Road Fleet with Steering Front Wheels ──
         drawnCarTotal = 0;
+        activeSirens.length = 0;
+        let lightbarsDrawn = 0;
+        const flashPhase = Math.floor(simSec * 7.5) % 2 === 0;
         if (carMesh && validRoadIndices.length) {
             let drawnFar = 0;
             for (const slot of roadFleetSlots) {
@@ -1642,6 +1858,45 @@ export function createBakedCityLife({
                         if (dSq < 4.2 * 4.2) {
                             targetSpeed = 0;
                             break;
+                        }
+                    }
+                    // Stop cleanly for RED / YELLOW traffic signals ahead (emergency vehicles may proceed)
+                    if (!c.isEmergency && targetSpeed > 0 && cachedSignals.length > 0 && !c.inTurn) {
+                        for (let sIdx = 0; sIdx < cachedSignals.length; sIdx += 1) {
+                            const sig = cachedSignals[sIdx];
+                            if (sig.state === 2) continue; // GREEN
+                            const sdx = sig.x - c.x;
+                            const sdz = sig.z - c.z;
+                            const fwd = sdx * c.fwdX + sdz * c.fwdZ;
+                            if (fwd < 3.5 || fwd > 16.0) continue;
+                            const lat = Math.abs(-sdx * c.fwdZ + sdz * c.fwdX);
+                            if (lat > 7.5) continue;
+                            // Signal head faces (+cos(yaw), -sin(yaw)); oncoming traffic faces opposite
+                            const sigFaceX = Math.cos(sig.yaw);
+                            const sigFaceZ = -Math.sin(sig.yaw);
+                            if (c.fwdX * sigFaceX + c.fwdZ * sigFaceZ < -0.45) {
+                                if (fwd < 7.5) targetSpeed = 0;
+                                else targetSpeed = Math.min(targetSpeed, c.speed * ((fwd - 7.5) / 8.5));
+                                break;
+                            }
+                        }
+                    }
+                    // Brake and honk if player steps directly into the lane ahead!
+                    c.honkCooldown = Math.max(0, c.honkCooldown - dt);
+                    const pdx = playerX - c.x;
+                    const pdz = playerZ - c.z;
+                    const pFwd = pdx * c.fwdX + pdz * c.fwdZ;
+                    const pLat = Math.abs(-pdx * c.fwdZ + pdz * c.fwdX);
+                    const noseClear = c.lengthM * 0.5;
+                    if (pFwd > noseClear && pFwd < noseClear + 11.5 && pLat < c.widthM * 0.5 + 0.9) {
+                        targetSpeed = pFwd < noseClear + 4.5 ? 0 : Math.min(targetSpeed, 2.0);
+                        if (c.honkCooldown <= 0 && c.curSpeed > 1.8) {
+                            c.honkCooldown = 5.5 + rng() * 3.0;
+                            const distM = Math.hypot(pdx, pdz);
+                            playHonk({
+                                gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 30)),
+                                playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                            });
                         }
                     }
                 }
@@ -1763,6 +2018,19 @@ export function createBakedCityLife({
                     if (slot.lightsMesh) slot.lightsMesh.setMatrixAt(idx, mat4);
                     slot.drawn += 1;
 
+                    // Flashing roof lightbar & proximity siren for police / ambulance
+                    if (c.isEmergency && lightbarsDrawn < 32) {
+                        const lbColor = ((c.id + (flashPhase ? 1 : 0)) % 2 === 0) ? LIGHTBAR_BLUE : LIGHTBAR_RED;
+                        pos.set(c.x, c.y + c.roofH, c.z);
+                        mat4.compose(pos, quat, scaleVec);
+                        lightbarMesh.setMatrixAt(lightbarsDrawn, mat4);
+                        lightbarMesh.setColorAt(lightbarsDrawn, lbColor);
+                        lightbarsDrawn += 1;
+                        // Restore vehicle transform for wheel composition
+                        pos.set(c.x, c.y, c.z);
+                        mat4.compose(pos, quat, scaleVec);
+                    }
+
                     // Render all 4 independently spinning + front-steering wheels
                     if (slot.wheelMesh && slot.geos?.wheelMeta) {
                         const wm = slot.geos.wheelMeta;
@@ -1795,8 +2063,19 @@ export function createBakedCityLife({
                     carLightsMesh.setMatrixAt(drawnFar, mat4);
                     drawnFar += 1;
                 }
+                if (c.isEmergency) {
+                    const distM = Math.sqrt(dSq);
+                    if (distM <= 260) activeSirens.push({ key: c, livery: c.livery, distanceM: distM });
+                }
                 drawnCarTotal += 1;
             }
+
+            lightbarMesh.count = lightbarsDrawn;
+            if (lightbarsDrawn > 0) {
+                lightbarMesh.instanceMatrix.needsUpdate = true;
+                if (lightbarMesh.instanceColor) lightbarMesh.instanceColor.needsUpdate = true;
+            }
+            updateSirens(activeSirens);
 
             for (const slot of roadFleetSlots) {
                 if (!slot.ready) continue;
@@ -1818,6 +2097,72 @@ export function createBakedCityLife({
                 carMesh.instanceMatrix.needsUpdate = true;
                 if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
                 carLightsMesh.instanceMatrix.needsUpdate = true;
+            }
+        }
+
+        // ─── 2b. Animated GPU-Instanced Cyclists ────────────────────────────
+        drawnCyclistTotal = 0;
+        if (cyclistMesh && cyclistWheelMesh && cyclists.length) {
+            let bikeWheelsDrawn = 0;
+            const cyRSq = CYCLIST_ACTIVE_RADIUS_M * CYCLIST_ACTIVE_RADIUS_M;
+            for (let i = 0; i < cyclists.length; i += 1) {
+                const cy = cyclists[i];
+                let edge = roadEdges[cy.edgeIdx];
+                if (!edge || !pathNearPoint(edge, playerX, playerZ, CYCLIST_ACTIVE_RADIUS_M)) {
+                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, 95, CYCLIST_ACTIVE_RADIUS_M * 0.9);
+                    if (!pick) continue;
+                    cy.edgeIdx = pick.edgeIdx;
+                    cy.dist = pick.dist;
+                    edge = roadEdges[cy.edgeIdx];
+                }
+                cy.dist += cy.curSpeed * dt;
+                if (cy.dist >= edge.total) {
+                    const nextTr = pickNextRoadTransition(cy.edgeIdx);
+                    if (nextTr) {
+                        cy.edgeIdx = nextTr.edgeIdx;
+                        cy.dist = nextTr.dist;
+                        edge = roadEdges[cy.edgeIdx];
+                    } else {
+                        cy.dist = 0;
+                    }
+                }
+                if (!sampleLocalPolyline(edge, cy.dist, sample)) continue;
+                // Offset 0.85 m toward the right curb edge of the driving lane
+                const rx = -sample.tz;
+                const rz = sample.tx;
+                const bx = sample.x + rx * 0.85;
+                const bz = sample.z + rz * 0.85;
+                if ((bx - playerX) ** 2 + (bz - playerZ) ** 2 > cyRSq) continue;
+                const sampledGy = sampleGroundY(bx, bz);
+                if (Number.isFinite(sampledGy)) cy.lastGroundY = sampledGy;
+                if (!Number.isFinite(cy.lastGroundY)) continue;
+
+                const yaw = Math.atan2(-sample.tz, sample.tx);
+                cy.wheelSpin = (cy.wheelSpin + (cy.curSpeed * dt) / 0.34) % (Math.PI * 2);
+                pos.set(bx, cy.lastGroundY + 0.14, bz);
+                quat.setFromAxisAngle(UP_AXIS, yaw);
+                scaleVec.set(1, 1, 1);
+                mat4.compose(pos, quat, scaleVec);
+                writeStyleSlot(cyclistMesh, drawnCyclistTotal, mat4, cy.color, cy.skinColor, cy.helmetColor);
+
+                // Front & rear spinning bicycle wheels
+                wheelSpinQuat.setFromAxisAngle(Z_AXIS, -cy.wheelSpin);
+                for (const wx of [0.54, -0.50]) {
+                    localWheelMat.compose(pos.set(wx, 0.34, 0), wheelSpinQuat, scaleVec);
+                    wheelMat.multiplyMatrices(mat4, localWheelMat);
+                    cyclistWheelMesh.setMatrixAt(bikeWheelsDrawn, wheelMat);
+                    bikeWheelsDrawn += 1;
+                }
+                drawnCyclistTotal += 1;
+            }
+            cyclistMesh.mesh.count = drawnCyclistTotal;
+            cyclistWheelMesh.count = bikeWheelsDrawn;
+            if (drawnCyclistTotal > 0) {
+                cyclistMesh.mesh.instanceMatrix.needsUpdate = true;
+                if (cyclistMesh.mesh.instanceColor) cyclistMesh.mesh.instanceColor.needsUpdate = true;
+                cyclistMesh.skinAttr.needsUpdate = true;
+                cyclistMesh.hairAttr.needsUpdate = true;
+                cyclistWheelMesh.instanceMatrix.needsUpdate = true;
             }
         }
 
@@ -1844,20 +2189,44 @@ export function createBakedCityLife({
                     p.dist = pick.dist;
                 }
 
-                p.dist += p.dir * p.speed * dt;
-                if (p.dist > path.total) { p.dist = path.total; p.dir = -1; }
-                else if (p.dist < 0) { p.dist = 0; p.dir = 1; }
-                p.phase += p.speed * dt * (p.isChild ? 6.4 : 4.8);
+                if (p.isConversing) {
+                    // Conversing sidewalk pairs stand face-to-face and gesture lightly
+                    p.phase += dt * 2.2;
+                } else if (!p.dogHeld && now >= p.dogPetUntilMs) {
+                    p.dist += p.dir * p.speed * dt;
+                    if (p.dist > path.total) { p.dist = path.total; p.dir = -1; }
+                    else if (p.dist < 0) { p.dist = 0; p.dir = 1; }
+                    p.phase += p.speed * dt * (p.isChild ? 6.4 : 4.8);
+                } else {
+                    p.phase += dt * 3.0;
+                }
 
                 if (!sampleLocalPolyline(path, p.dist, sample)) { p.dogActive = false; continue; }
                 const fx = sample.tx * p.dir;
                 const fz = sample.tz * p.dir;
-                const wx = sample.x - fz * p.lateralOff;
-                const wz = sample.z + fx * p.lateralOff;
+                let wx = sample.x - fz * p.lateralOff;
+                let wz = sample.z + fx * p.lateralOff;
+                let yaw = Math.atan2(-fz, fx);
+                if (p.isConversing) {
+                    // Stand 0.56 m apart facing each other along the sidewalk tangent
+                    wx += sample.tx * (p.convSide * 0.56);
+                    wz += sample.tz * (p.convSide * 0.56);
+                    yaw = Math.atan2(-sample.tz * (-p.convSide), sample.tx * (-p.convSide));
+                }
                 const dSq = (wx - playerX) ** 2 + (wz - playerZ) ** 2;
                 if (dSq > rSq) {
-                    const pick = pickWalkPathAndDist(playerX, playerZ, PED_SPAWN_MIN_M, PED_ACTIVE_RADIUS_M * 0.92);
-                    if (pick) { p.pathIdx = pick.pathIdx; p.dist = pick.dist; }
+                    if (!p.isConversing) {
+                        const pick = pickWalkPathAndDist(playerX, playerZ, PED_SPAWN_MIN_M, PED_ACTIVE_RADIUS_M * 0.92);
+                        if (pick) { p.pathIdx = pick.pathIdx; p.dist = pick.dist; }
+                    } else if (p.convSide > 0 && peds[p.convPartner]) {
+                        const pick = pickWalkPathAndDist(playerX, playerZ, PED_SPAWN_MIN_M, PED_ACTIVE_RADIUS_M * 0.92);
+                        if (pick) {
+                            p.pathIdx = pick.pathIdx; p.dist = pick.dist;
+                            peds[p.convPartner].pathIdx = pick.pathIdx;
+                            peds[p.convPartner].dist = pick.dist;
+                            peds[p.convPartner].lateralOff = p.lateralOff;
+                        }
+                    }
                     p.dogActive = false;
                     continue;
                 }
@@ -1867,10 +2236,10 @@ export function createBakedCityLife({
                 if (!Number.isFinite(p.lastGroundY)) { p.dogActive = false; continue; }
                 const gy = p.lastGroundY;
 
-                const yaw = Math.atan2(-fz, fx);
                 const s = p.scale;
-                const swing = Math.sin(p.phase) * 0.36;
-                const bob = Math.abs(Math.sin(p.phase)) * 0.032 * s;
+                const stationary = p.isConversing || p.dogHeld || now < p.dogPetUntilMs;
+                const swing = stationary ? 0 : Math.sin(p.phase) * 0.36;
+                const bob = stationary ? 0 : Math.abs(Math.sin(p.phase)) * 0.032 * s;
                 const baseY = gy + 0.11 + bob;
 
                 // Archetype body (man / womanSkirt / womanPonytail / child)
@@ -1897,10 +2266,14 @@ export function createBakedCityLife({
                 if (am.skirtLegs) skirtLegsDrawn += 1;
                 else trouserLegsDrawn += 1;
 
-                // Shoulder-pivoted arms (hand holding dog leash swings gently forward)
+                // Shoulder-pivoted arms (hand holding dog leash or conversing gesture)
                 pos.set(wx, baseY + 1.34 * s, wz);
-                const armASwing = p.hasDog && p.dogSide < 0 ? 0.25 : -swing * 0.85;
-                const armBSwing = p.hasDog && p.dogSide > 0 ? 0.25 : swing * 0.85;
+                const armASwing = p.isConversing
+                    ? 0.22 + Math.sin(p.phase * 1.4) * 0.18
+                    : (p.hasDog && p.dogSide < 0 ? 0.25 : -swing * 0.85);
+                const armBSwing = p.isConversing
+                    ? 0.14 + Math.cos(p.phase * 1.1) * 0.14
+                    : (p.hasDog && p.dogSide > 0 ? 0.25 : swing * 0.85);
                 limbQuat.setFromAxisAngle(Z_AXIS, armASwing).premultiply(quat);
                 mat4.compose(pos, limbQuat, scaleVec);
                 writeStyleSlot(pedArmA, armsDrawn, mat4, p.color, p.skinColor, p.hairColor);
@@ -1925,8 +2298,11 @@ export function createBakedCityLife({
                         const dogGy = Number.isFinite(dogGyRaw) ? dogGyRaw : gy;
                         const dogBaseY = dogGy + 0.11;
                         const dogPhase = p.phase * 2.1;
-                        const dogBob = Math.abs(Math.sin(dogPhase)) * 0.024;
-                        const dogSwing = Math.sin(dogPhase) * 0.42;
+                        const excitedPet = now < p.dogPetUntilMs;
+                        const dogBob = excitedPet
+                            ? Math.abs(Math.sin(simSec * 14)) * 0.055
+                            : (stationary ? 0 : Math.abs(Math.sin(dogPhase)) * 0.024);
+                        const dogSwing = stationary ? 0 : Math.sin(dogPhase) * 0.42;
 
                         pos.set(dx, dogBaseY + dogBob, dz);
                         scaleVec.set(1, 1, 1);
@@ -1978,6 +2354,50 @@ export function createBakedCityLife({
                 }
             }
 
+            // Seat adults naturally on nearby baked park benches!
+            drawnBenchSitters = 0;
+            if (pedSeatedLegs && cachedBenches.length > 0) {
+                const limit = Math.min(cachedBenches.length, benchSitters.length);
+                for (let b = 0; b < limit; b += 1) {
+                    const bench = cachedBenches[b];
+                    const sitter = benchSitters[b];
+                    const s = sitter.scale;
+                    const cosB = Math.cos(bench.yaw);
+                    const sinB = Math.sin(bench.yaw);
+                    // Seat sits on bench slats (local +Z along bench length, facing +X)
+                    const sx = bench.x + sinB * sitter.seatSide + cosB * 0.04;
+                    const sz = bench.z + cosB * sitter.seatSide - sinB * 0.04;
+                    const sy = bench.y;
+                    quat.setFromAxisAngle(UP_AXIS, bench.yaw);
+                    scaleVec.set(s, s, s);
+                    // Torso lowered by 0.34 m onto the bench seat height
+                    pos.set(sx, sy - 0.34 * s, sz);
+                    mat4.compose(pos, quat, scaleVec);
+                    const am = pedArchetypeMeshes[sitter.archIdx];
+                    if (am.drawn < MAX_PEDS) {
+                        writeStyleSlot(am, am.drawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
+                        am.drawn += 1;
+                    }
+                    // Seated bent legs grounded at bench.y
+                    pos.set(sx, sy, sz);
+                    mat4.compose(pos, quat, scaleVec);
+                    writeStyleSlot(pedSeatedLegs, drawnBenchSitters, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
+                    // Relaxed resting arms
+                    pos.set(sx, sy + (1.34 - 0.34) * s, sz);
+                    limbQuat.setFromAxisAngle(Z_AXIS, 0.32).premultiply(quat);
+                    mat4.compose(pos, limbQuat, scaleVec);
+                    if (armsDrawn < MAX_PEDS) {
+                        writeStyleSlot(pedArmA, armsDrawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
+                        writeStyleSlot(pedArmB, armsDrawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
+                        armsDrawn += 1;
+                    }
+                    drawnBenchSitters += 1;
+                    drawnPedTotal += 1;
+                }
+            } else if (pedSeatedLegs) {
+                pedSeatedLegs.mesh.count = 0;
+            }
+
             // Flush pedestrian & dog GPU buffers
             for (const am of pedArchetypeMeshes) {
                 am.mesh.count = am.drawn;
@@ -2003,6 +2423,7 @@ export function createBakedCityLife({
             flushStyle(pedSkirtLegB, skirtLegsDrawn);
             flushStyle(pedArmA, armsDrawn);
             flushStyle(pedArmB, armsDrawn);
+            if (pedSeatedLegs) flushStyle(pedSeatedLegs, drawnBenchSitters);
 
             for (const dp of dogBreedPools) {
                 dp.bodyMesh.count = dp.drawn;
@@ -2058,6 +2479,41 @@ export function createBakedCityLife({
                     foundDog: nearbyDogs.length > 0,
                     randomValue: rng(),
                 });
+            }
+
+            // ─── 4b. Sparse Spatial Pedestrian Conversations ────────────────
+            convAudioTimerS += dt;
+            if (convAudioTimerS >= nextConvAudioAtS && PEDESTRIAN_CONVERSATIONS.length > 0) {
+                convAudioTimerS = 0;
+                let nearestPair = null;
+                let nearestDSq = 28 * 28;
+                for (let i = 0; i < convPairCount * 2 && i < peds.length; i += 2) {
+                    const p = peds[i];
+                    if (!sampleLocalPolyline(walkPaths[p.pathIdx], p.dist, probePt)) continue;
+                    const dSq = (probePt.x - playerX) ** 2 + (probePt.z - playerZ) ** 2;
+                    if (dSq < nearestDSq) {
+                        nearestDSq = dSq;
+                        nearestPair = { x: probePt.x, z: probePt.z };
+                    }
+                }
+                if (nearestPair) {
+                    const script = PEDESTRIAN_CONVERSATIONS[convScriptIdx % PEDESTRIAN_CONVERSATIONS.length];
+                    const rawLine = script.lines[convLineIdx % script.lines.length];
+                    const line = pedestrianConversationLine(rawLine, getLang());
+                    const distM = Math.sqrt(nearestDSq);
+                    const prox = Math.max(0, 1 - distM / 28);
+                    playPedestrianConversationLine(line, { gain: 0.10 + 0.28 * prox * prox, pan: 0 });
+                    convLineIdx += 1;
+                    if (convLineIdx >= script.lines.length) {
+                        convLineIdx = 0;
+                        convScriptIdx = (convScriptIdx + 1) % PEDESTRIAN_CONVERSATIONS.length;
+                        nextConvAudioAtS = 14 + rng() * 16;
+                    } else {
+                        nextConvAudioAtS = 3.2 + rng() * 2.0;
+                    }
+                } else {
+                    nextConvAudioAtS = 6 + rng() * 6;
+                }
             }
         }
     }
@@ -2143,10 +2599,47 @@ export function createBakedCityLife({
         return null;
     }
 
+    function getNearbyDog(x, z, y = null) {
+        let best = null;
+        let bestDist = 2.8;
+        for (let i = 0; i < peds.length; i += 1) {
+            const p = peds[i];
+            if (!p.dogActive) continue;
+            if (Number.isFinite(y) && Math.abs(p.dogY - y) > 2.5) continue;
+            const d = Math.hypot(p.dogX - x, p.dogZ - z);
+            if (d < bestDist) {
+                bestDist = d;
+                best = { id: p.id, x: p.dogX, y: p.dogY, z: p.dogZ, distanceM: d };
+            }
+        }
+        return best;
+    }
+
+    function holdDogInteraction(id, held) {
+        for (let i = 0; i < peds.length; i += 1) {
+            if (peds[i].id === id) { peds[i].dogHeld = !!held; return; }
+        }
+    }
+
+    function petNearbyDog(id) {
+        for (let i = 0; i < peds.length; i += 1) {
+            if (peds[i].id === id && peds[i].dogActive) {
+                peds[i].dogHeld = false;
+                peds[i].dogPetUntilMs = performance.now() + 3600;
+                playDogPant({ gain: 0.45 });
+                return true;
+            }
+        }
+        return false;
+    }
+
     return {
         update,
         getAudioObstaclesNear,
         soundSurfaceAt,
+        getNearbyDog,
+        holdDogInteraction,
+        petNearbyDog,
         stats() {
             return {
                 trams: drawnTramTotal,
@@ -2154,12 +2647,16 @@ export function createBakedCityLife({
                 tramGaugeM: resolvedTramGaugeM,
                 cars: drawnCarTotal,
                 carsDetailed: roadFleetSlots.reduce((s, slot) => s + slot.drawn, 0),
+                cyclists: drawnCyclistTotal,
                 pedestrians: drawnPedTotal,
+                benchSitters: drawnBenchSitters,
                 dogs: drawnDogTotal,
+                signals: signalLensMesh.count,
             };
         },
         dispose() {
             disposed = true;
+            updateSirens([]);
             group.parent?.remove(group);
             geos.dispose();
             pedDogAssets?.dispose();
@@ -2168,6 +2665,10 @@ export function createBakedCityLife({
                 for (const s of model.sections) s.geometry.dispose();
             }
             for (const slot of roadFleetSlots) slot.geos?.dispose();
+            signalLensGeo.dispose();
+            signalLensMat.dispose();
+            lightbarGeo.dispose();
+            lightbarMat.dispose();
             opaqueMat.dispose();
             pedStyleMat.dispose();
             dogCoatMat.dispose();

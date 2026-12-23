@@ -77,7 +77,10 @@ import {
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
     bakedCityEntrancesNear,
+    bakedCityHoldDog,
     bakedCityLayer,
+    bakedCityNearbyDog,
+    bakedCityPetDog,
     bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
@@ -7965,7 +7968,7 @@ function nearbyWorldInteraction(cab) {
         || (cab.controllerRouter?.activeId || 'foot') !== 'foot') return null;
     const w = cab.walkMode;
     const p = geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
-    const dog = getNearbyDog(p.x, p.z, w.y);
+    const dog = isBakedCityActive() ? bakedCityNearbyDog(p.x, p.z, w.y) : getNearbyDog(p.x, p.z, w.y);
     if (dog) return { ...dog, kind: 'dog', nameKey: 'world.dog' };
     if (cab.campaignScene) return null;
     const lift = nearestLiftLanding(p.x, p.z, w.y);
@@ -8107,12 +8110,14 @@ function interactWithWorld(cab) {
     clearWalkKeys();
     const title = t(target.nameKey);
     if (target.kind === 'dog') {
-        holdDogInteraction(target.id, true);
-        showWorldChoices({ title, onDismiss: () => holdDogInteraction(target.id, false), choices: ['pat', 'scratch'].map(kind => ({
+        const holdFn = isBakedCityActive() ? bakedCityHoldDog : holdDogInteraction;
+        const petFn = isBakedCityActive() ? bakedCityPetDog : petNearbyDog;
+        holdFn(target.id, true);
+        showWorldChoices({ title, onDismiss: () => holdFn(target.id, false), choices: ['pat', 'scratch'].map(kind => ({
             label: t(`world.dog.${kind}`), action: () => {
                 closeWorldChoices();
                 const nearby = nearbyWorldInteraction(cab);
-                if (nearby?.id === target.id && petNearbyDog(target.id, kind)) {
+                if (nearby?.id === target.id && petFn(target.id, kind)) {
                     showCabToast(t(`world.dog.${kind}Done`), 3700);
                 }
             },
