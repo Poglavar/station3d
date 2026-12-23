@@ -1804,6 +1804,20 @@ export function compileBakedCityTile({
         if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
             const gaugeM = railGaugeMeters(props, railType);
             for (const line of lines) {
+                if (railType === 'rail') {
+                    // Heavy-rail gravel ballast bed + cross sleepers beneath the 1.435 m steel rails.
+                    for (let i = 0; i < line.length - 1; i += 1) {
+                        const a = line[i];
+                        const b = line[i + 1];
+                        const dx = b[0] - a[0];
+                        const dz = b[1] - a[1];
+                        const segLen = Math.hypot(dx, dz);
+                        if (segLen < 0.2) continue;
+                        if (insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 2.5)) {
+                            emitRibbonQuad(collectors.rail, a[0], a[1], b[0], b[1], 2.25, sampleLocal, SURFACE_LIFT_M.rail, 0);
+                        }
+                    }
+                }
                 addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
                 if (railType === 'tram' || railType === 'light_rail') {
                     tramLines.push(line);

@@ -104,8 +104,10 @@ vec3 bakedCityFacade() {
         float course = height / max(sqrt(max(0.0, 1.0 - n.y * n.y)), 0.2) / 0.36;
         float pixel = fwidth(course);
         float joint = smoothstep(0.36, 0.5, abs(fract(course) - 0.5));
+        float ribCoord = (abs(n.x) > abs(n.z) ? vBakedPos.y : vBakedPos.x) / 0.24;
+        float rib = smoothstep(0.32, 0.5, abs(fract(ribCoord) - 0.5)) * (1.0 - smoothstep(0.25, 0.9, fwidth(ribCoord)));
         vec3 tile = mix(uBakedRoofTile, uBakedRoofTileDark, fract(seed * 5.37));
-        return tile * (1.0 - 0.2 * joint * (1.0 - smoothstep(0.3, 1.0, pixel)));
+        return tile * (1.0 - 0.20 * joint * (1.0 - smoothstep(0.3, 1.0, pixel)) - 0.10 * rib);
     }
     if (n.y < -0.35) return uBakedUnderside;
 
@@ -126,7 +128,9 @@ vec3 bakedCityFacade() {
 
     float urban = step(7.5, buildingHeight);
     float plinth = urban * (1.0 - smoothstep(3.0, 3.35, height));
-    vec3 color = wall * mix(0.72, 1.0, smoothstep(0.0, 3.4, height));
+    // Soft ground contact-AO darkening the bottom 1.35 m where walls meet sidewalks/plazas
+    float contactAo = mix(0.68, 1.0, smoothstep(0.0, 1.35, height));
+    vec3 color = wall * mix(0.76, 1.0, smoothstep(0.0, 3.4, height)) * contactAo;
     color = mix(color, color * vec3(0.84, 0.83, 0.80), plinth * 0.58);
     // Roofline cornice shadow & highlight band
     float belowEave = abs(vBakedWall.w - height);
@@ -192,6 +196,13 @@ vec3 bakedCityFacade() {
         color = mix(color, trimTone, frameMask * sharp * 0.92);
         color = mix(color, glass, glassMask * sharp);
         color = mix(color, trimTone, mullionMask * 0.9);
+        // Subtle wrought-iron balcony railing on select upper residential bays
+        float hasBalcony = step(0.76, bakedHash(vec2(floor(bay) * 3.1 + seed * 41.0, row + 1.0))) * step(0.5, row) * (1.0 - shopfront) * fits;
+        float railBand = bakedBand(fromCentre, -halfWidth - 0.18, halfWidth + 0.18, pixelAlong)
+            * bakedBand(aboveFloor, 0.10, 0.92, pixelUp) * hasBalcony * detailFade;
+        float railTop = bakedBand(aboveFloor, 0.84, 0.92, max(pixelUp, 0.01));
+        float railBar = step(0.68, fract(fromCentre * 8.0));
+        color = mix(color, vec3(0.10, 0.11, 0.12), railBand * max(railTop, railBar * 0.75) * 0.85);
         color = mix(color, color * 0.93, (1.0 - sharp) * fits);
     }
     return color;
@@ -280,6 +291,7 @@ export function createBakedCityMaterials() {
         uBakedUnderside: { value: new THREE.Color(DEFAULT_PALETTE.underside) },
         uBakedNight: { value: 0 },
         uBakedPhase: { value: 0 },
+        uBakedTime: { value: 0 },
         uBakedSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52) },
     };
 
@@ -306,7 +318,36 @@ export function createBakedCityMaterials() {
         cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: -2, name: 'cycleway' }),
         greenery: createProceduralSurfaceMaterial(0x6b8f55, { grainScale: 0.35, grainStrength: 0.18, polygonOffset: -1, name: 'greenery' }),
         hedge: createProceduralSurfaceMaterial(0x3f6b36, { grainScale: 2.2, grainStrength: 0.22, polygonOffset: 0, name: 'hedge' }),
-        water: createProceduralSurfaceMaterial(0x4b7fa3, { grainScale: 0.3, grainStrength: 0.10, polygonOffset: -2, name: 'water' }),
+        water: (() => {
+            const mat = new THREE.MeshStandardMaterial({
+                color: 0x3b7299,
+                roughness: 0.18,
+                metalness: 0.25,
+                polygonOffset: true,
+                polygonOffsetFactor: -2,
+                polygonOffsetUnits: -2,
+            });
+            mat.name = 'water';
+            mat.onBeforeCompile = (shader) => {
+                shader.uniforms.uBakedTime = facadeUniforms.uBakedTime;
+                shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
+                shader.vertexShader = shader.vertexShader
+                    .replace('#include <common>', '#include <common>\nvarying vec2 vWaterXZ;')
+                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterXZ = position.xz;');
+                shader.fragmentShader = shader.fragmentShader
+                    .replace('#include <common>', `#include <common>\nuniform float uBakedTime;\nuniform float uBakedNight;\nvarying vec2 vWaterXZ;`)
+                    .replace('#include <color_fragment>', `#include <color_fragment>
+float w1 = sin(vWaterXZ.x * 0.45 + uBakedTime * 1.4) * cos(vWaterXZ.y * 0.38 - uBakedTime * 1.1);
+float w2 = sin((vWaterXZ.x + vWaterXZ.y) * 0.95 - uBakedTime * 2.1);
+float ripple = w1 * 0.6 + w2 * 0.4;
+float sparkle = smoothstep(0.68, 0.96, ripple) * (1.0 - uBakedNight * 0.65);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, uBakedNight * 0.65);
+diffuseColor.rgb *= (0.94 + 0.12 * ripple);
+diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
+            };
+            mat.customProgramCacheKey = () => 'baked-city-water-v1';
+            return mat;
+        })(),
         rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.6, grainStrength: 0.18, polygonOffset: -3, name: 'rail' }),
         curb: createProceduralSurfaceMaterial(0xdad5cc, { grainScale: 1.4, grainStrength: 0.10, polygonOffset: -3, name: 'curb' }),
         platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: -3, name: 'platform' }),

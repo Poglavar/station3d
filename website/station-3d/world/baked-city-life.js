@@ -60,6 +60,8 @@ const MAX_CYCLISTS = 24;
 const CYCLIST_ACTIVE_RADIUS_M = 210;
 const MAX_TRAFFIC_SIGNALS = 96;
 const MAX_BENCH_SITTERS = 24;
+const MAX_TRAINS = 6;
+const MAX_PARKED_CARS = 56;
 const SIGNAL_CYCLE_S = 35.0; // 0..15 green, 15..17.5 yellow, 17.5..35 red
 
 const FALLBACK_TRAM_BLUE_LINEAR = [0.0018, 0.0595, 0.2747];
@@ -774,6 +776,7 @@ export function createBakedCityLife({
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
     const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
+    const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: 80 }).filter(Boolean);
     const roadEdges = projectNetworkPaths(rawRoadEdges, anchorLon, anchorLat, { minLenM: 12 });
     const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat, { minLenM: 18 }).filter(Boolean);
 
@@ -932,9 +935,49 @@ export function createBakedCityLife({
         ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS) : null;
 
     const carMesh = validRoadIndices.length
-        ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS) : null;
+        ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS + MAX_PARKED_CARS) : null;
     const carLightsMesh = validRoadIndices.length
-        ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS) : null;
+        ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS + MAX_PARKED_CARS) : null;
+
+    // 3-car regional commuter EMU train (2 instanced draw calls total: sleek body + night-glow windows/lights)
+    let trainBodyGeo = null, trainGlowGeo = null;
+    let trainBodyMesh = null, trainGlowMesh = null;
+    if (trainPaths.length) {
+        const bParts = [];
+        const gParts = [];
+        for (const cx of [21.0, 0.0, -21.0]) {
+            // Sleek white/royal-blue commuter EMU coach (19.6 m long x 2.85 m wide x 3.85 m tall)
+            bParts.push(
+                createColoredBox(19.6, 0.55, 2.82, cx, 0.65, 0, 0x262b32),
+                createColoredBox(19.6, 2.55, 2.86, cx, 2.15, 0, 0xeef1f5),
+                createColoredBox(19.65, 0.42, 2.89, cx, 1.15, 0, 0x0a4994),
+                createColoredBox(19.65, 0.16, 2.90, cx, 0.88, 0, 0xc82824),
+                createColoredBox(18.6, 0.34, 2.25, cx, 3.60, 0, 0xc8cdd4),
+            );
+            // Continuous panoramic window band glowing warmly at night
+            gParts.push(createColoredBox(17.8, 0.96, 2.90, cx, 2.38, 0, 0xfff0c8));
+        }
+        // Front (+X) headlights & rear (-X) taillights
+        gParts.push(
+            createColoredBox(0.14, 0.24, 0.42, 30.88, 1.35, -0.85, 0xfff8dc),
+            createColoredBox(0.14, 0.24, 0.42, 30.88, 1.35, 0.85, 0xfff8dc),
+            createColoredBox(0.14, 0.24, 0.42, -30.88, 1.35, -0.85, 0xf02420),
+            createColoredBox(0.14, 0.24, 0.42, -30.88, 1.35, 0.85, 0xf02420),
+        );
+        trainBodyGeo = mergeColoredParts(bParts);
+        trainGlowGeo = mergeColoredParts(gParts);
+        trainBodyMesh = new THREE.InstancedMesh(trainBodyGeo, tramBodyMat, MAX_TRAINS);
+        trainGlowMesh = new THREE.InstancedMesh(trainGlowGeo, lightsMat, MAX_TRAINS);
+        trainBodyMesh.name = 'BakedRegionalTrains';
+        trainGlowMesh.name = 'BakedRegionalTrainGlow';
+        for (const m of [trainBodyMesh, trainGlowMesh]) {
+            m.frustumCulled = false;
+            m.castShadow = false;
+            m.receiveShadow = true;
+            m.count = 0;
+            group.add(m);
+        }
+    }
 
     for (const m of [tramMesh, tramGlassMesh, tramLightsMesh, carMesh, carLightsMesh].filter(Boolean)) {
         m.frustumCulled = false;
@@ -1083,12 +1126,13 @@ export function createBakedCityLife({
                         built.dispose();
                         return;
                     }
-                    const bodyMesh = new THREE.InstancedMesh(built.bodyGeo, fleetBodyMat, MAX_CARS);
-                    const detailsMesh = new THREE.InstancedMesh(built.detailsGeo, fleetDetailsMat, MAX_CARS);
+                    const maxFleet = MAX_CARS + MAX_PARKED_CARS;
+                    const bodyMesh = new THREE.InstancedMesh(built.bodyGeo, fleetBodyMat, maxFleet);
+                    const detailsMesh = new THREE.InstancedMesh(built.detailsGeo, fleetDetailsMat, maxFleet);
                     const lightsMesh = built.lightsGeo
-                        ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, MAX_CARS) : null;
+                        ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, maxFleet) : null;
                     const wheelMesh = built.wheelGeo
-                        ? new THREE.InstancedMesh(built.wheelGeo, fleetDetailsMat, MAX_CARS * 4) : null;
+                        ? new THREE.InstancedMesh(built.wheelGeo, fleetDetailsMat, maxFleet * 4) : null;
                     bodyMesh.name = `BakedFleet:${slot.spec.id}:body`;
                     detailsMesh.name = `BakedFleet:${slot.spec.id}:details`;
                     if (lightsMesh) lightsMesh.name = `BakedFleet:${slot.spec.id}:lights`;
@@ -1302,6 +1346,66 @@ export function createBakedCityLife({
                 lastGroundY: NaN,
                 color,
             });
+        }
+    }
+
+    // Heavy-rail regional commuter trains
+    const trains = [];
+    if (trainPaths.length) {
+        for (let i = 0; i < MAX_TRAINS; i += 1) {
+            const pathIdx = i % trainPaths.length;
+            trains.push({
+                id: i,
+                pathIdx,
+                dist: rng() * trainPaths[pathIdx].total,
+                dir: rng() < 0.5 ? 1 : -1,
+                speed: 16.5 + rng() * 5.5,
+                active: false,
+                x: 0, y: 0, z: 0,
+                heading: 0,
+                lastGroundY: NaN,
+            });
+        }
+    }
+
+    // Curbside parked cars along residential/tertiary streets (0 extra draw calls — reuses roadFleetSlots!)
+    const parkedCurbCars = [];
+    if (validRoadIndices.length) {
+        const resRoadIndices = validRoadIndices.filter(idx => {
+            const hw = roadEdges[idx]?.hw;
+            return (hw === 'residential' || hw === 'tertiary' || hw === 'unclassified') && roadEdges[idx].total >= 40;
+        });
+        const parkPool = resRoadIndices.length ? resRoadIndices : validRoadIndices;
+        const usedSpots = [];
+        for (let i = 0; i < MAX_PARKED_CARS && parkPool.length; i += 1) {
+            for (let tries = 0; tries < 10; tries += 1) {
+                const edgeIdx = parkPool[Math.floor(rng() * parkPool.length)];
+                const e = roadEdges[edgeIdx];
+                const dist = 12 + rng() * Math.max(4, e.total - 24);
+                const tmpS = { x: 0, z: 0, tx: 1, tz: 0 };
+                if (!sampleLocalPolyline(e, dist, tmpS)) continue;
+                const px = tmpS.x - tmpS.tz * 1.95;
+                const pz = tmpS.z + tmpS.tx * 1.95;
+                if (usedSpots.some(s => (s.x - px) ** 2 + (s.z - pz) ** 2 < 9.5 * 9.5)) continue;
+                usedSpots.push({ x: px, z: pz });
+                const specIdx = Math.floor(rng() * 4); // sedan, hatchback, suv, van
+                const spec = ROAD_FLEET_SPECS[specIdx];
+                parkedCurbCars.push({
+                    id: 1000 + i,
+                    specIdx,
+                    x: px,
+                    z: pz,
+                    yaw: Math.atan2(-tmpS.tz, tmpS.tx),
+                    fwdX: tmpS.tx,
+                    fwdZ: tmpS.tz,
+                    lengthM: spec.lengthM,
+                    widthM: spec.widthM,
+                    color: CAR_PALETTE[Math.floor(rng() * CAR_PALETTE.length)],
+                    lastGroundY: NaN,
+                    hijacked: false,
+                });
+                break;
+            }
         }
     }
 
@@ -2128,6 +2232,52 @@ export function createBakedCityLife({
                 drawnCarTotal += 1;
             }
 
+            // Append stationary curbside parked cars directly into the same fleet InstancedMeshes (+0 draws!)
+            for (let i = 0; i < parkedCurbCars.length; i += 1) {
+                const pc = parkedCurbCars[i];
+                if (pc.hijacked) continue;
+                const dSq = (pc.x - playerX) ** 2 + (pc.z - playerZ) ** 2;
+                if (dSq > rSq) continue;
+                const sGy = sampleGroundY(pc.x, pc.z);
+                if (Number.isFinite(sGy)) pc.lastGroundY = sGy;
+                if (!Number.isFinite(pc.lastGroundY)) continue;
+                const slot = roadFleetSlots[pc.specIdx];
+                pos.set(pc.x, pc.lastGroundY + 0.14, pc.z);
+                quat.setFromAxisAngle(UP_AXIS, pc.yaw);
+                if (dSq <= detailRSq && slot.ready) {
+                    scaleVec.set(1, 1, 1);
+                    mat4.compose(pos, quat, scaleVec);
+                    const idx = slot.drawn;
+                    slot.bodyMesh.setMatrixAt(idx, mat4);
+                    slot.bodyMesh.setColorAt(idx, pc.color);
+                    slot.detailsMesh.setMatrixAt(idx, mat4);
+                    slot.drawn += 1;
+                    if (slot.wheelMesh && slot.geos?.wheelMeta) {
+                        const wm = slot.geos.wheelMeta;
+                        const wConfigs = [
+                            [wm.frontAxleX, -wm.wheelHalfTrack, false],
+                            [wm.frontAxleX, wm.wheelHalfTrack, true],
+                            [wm.rearAxleX, -wm.wheelHalfTrack, false],
+                            [wm.rearAxleX, wm.wheelHalfTrack, true],
+                        ];
+                        for (let w = 0; w < 4; w += 1) {
+                            const [wx, wz, isRight] = wConfigs[w];
+                            wheelQuat.setFromAxisAngle(UP_AXIS, isRight ? Math.PI : 0);
+                            localWheelMat.compose(pos.set(wx, wm.wheelRadius, wz), wheelQuat, scaleVec);
+                            wheelMat.multiplyMatrices(mat4, localWheelMat);
+                            slot.wheelMesh.setMatrixAt(slot.wheelsDrawn, wheelMat);
+                            slot.wheelsDrawn += 1;
+                        }
+                    }
+                } else {
+                    scaleVec.set(pc.lengthM / 4.25, 1, pc.widthM / 1.82);
+                    mat4.compose(pos, quat, scaleVec);
+                    carMesh.setMatrixAt(drawnFar, mat4);
+                    carMesh.setColorAt(drawnFar, pc.color);
+                    drawnFar += 1;
+                }
+            }
+
             lightbarMesh.count = lightbarsDrawn;
             if (lightbarsDrawn > 0) {
                 lightbarMesh.instanceMatrix.needsUpdate = true;
@@ -2155,6 +2305,44 @@ export function createBakedCityLife({
                 carMesh.instanceMatrix.needsUpdate = true;
                 if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
                 carLightsMesh.instanceMatrix.needsUpdate = true;
+            }
+        }
+
+        // ─── 1b. Heavy-Rail Regional Trains (2 instanced draws total) ───────
+        if (trainBodyMesh && trainGlowMesh && trains.length) {
+            let drawnTrains = 0;
+            for (let i = 0; i < trains.length; i += 1) {
+                const tr = trains[i];
+                const path = trainPaths[tr.pathIdx];
+                if (!path) continue;
+                tr.dist += tr.dir * tr.speed * dt;
+                if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
+                else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
+                if (!sampleLocalPolyline(path, tr.dist, sample)) { tr.active = false; continue; }
+                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 900 * 900) { tr.active = false; continue; }
+                const gy = sampleGroundY(sample.x, sample.z);
+                if (Number.isFinite(gy)) tr.lastGroundY = gy;
+                if (!Number.isFinite(tr.lastGroundY)) { tr.active = false; continue; }
+                const fx = sample.tx * tr.dir;
+                const fz = sample.tz * tr.dir;
+                tr.x = sample.x;
+                tr.y = tr.lastGroundY + TRAM_RAIL_TOP_LIFT_M;
+                tr.z = sample.z;
+                tr.heading = Math.atan2(fx, -fz);
+                tr.active = true;
+                pos.set(tr.x, tr.y, tr.z);
+                quat.setFromAxisAngle(UP_AXIS, Math.atan2(-fz, fx));
+                scaleVec.set(1, 1, 1);
+                mat4.compose(pos, quat, scaleVec);
+                trainBodyMesh.setMatrixAt(drawnTrains, mat4);
+                trainGlowMesh.setMatrixAt(drawnTrains, mat4);
+                drawnTrains += 1;
+            }
+            trainBodyMesh.count = drawnTrains;
+            trainGlowMesh.count = drawnTrains;
+            if (drawnTrains > 0) {
+                trainBodyMesh.instanceMatrix.needsUpdate = true;
+                trainGlowMesh.instanceMatrix.needsUpdate = true;
             }
         }
 
@@ -2719,15 +2907,42 @@ export function createBakedCityLife({
                 };
             }
         }
+        for (let i = 0; i < parkedCurbCars.length; i += 1) {
+            const pc = parkedCurbCars[i];
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            const d = Math.hypot(pc.x - x, pc.z - z) - 1.0;
+            if (d < bestDist) {
+                bestDist = d;
+                const spec = ROAD_FLEET_SPECS[pc.specIdx];
+                best = {
+                    id: pc.id,
+                    x: pc.x,
+                    y: pc.lastGroundY + 0.14,
+                    z: pc.z,
+                    fwdX: pc.fwdX,
+                    fwdZ: pc.fwdZ,
+                    gtaType: gtaTypeMap[spec?.id] || 'sedan',
+                    colorHex: pc.color.getHex(),
+                    distanceM: Math.max(0, d),
+                };
+            }
+        }
         return best;
     }
 
     function claimCar(carId) {
         const c = cars.find(item => item.id === carId);
-        if (!c || c.hijacked) return false;
-        c.hijacked = true;
-        c.active = false;
-        return true;
+        if (c && !c.hijacked) {
+            c.hijacked = true;
+            c.active = false;
+            return true;
+        }
+        const pc = parkedCurbCars.find(item => item.id === carId);
+        if (pc && !pc.hijacked) {
+            pc.hijacked = true;
+            return true;
+        }
+        return false;
     }
 
     function getNearbyTram(x, z, maxDistM = 5.6) {
@@ -2845,8 +3060,10 @@ export function createBakedCityLife({
                 trams: drawnTramTotal,
                 tramModels: articTramPools.length,
                 tramGaugeM: resolvedTramGaugeM,
+                trains: trainBodyMesh?.count || 0,
                 cars: drawnCarTotal,
                 carsDetailed: roadFleetSlots.reduce((s, slot) => s + slot.drawn, 0),
+                parkedCars: parkedCurbCars.filter(p => !p.hijacked).length,
                 cyclists: drawnCyclistTotal,
                 pedestrians: drawnPedTotal,
                 benchSitters: drawnBenchSitters,
@@ -2859,6 +3076,8 @@ export function createBakedCityLife({
             updateSirens([]);
             group.parent?.remove(group);
             geos.dispose();
+            trainBodyGeo?.dispose();
+            trainGlowGeo?.dispose();
             pedDogAssets?.dispose();
             for (const g of disposableClonedGeos) g.dispose();
             for (const model of decodedTrams) {

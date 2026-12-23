@@ -570,6 +570,7 @@ export function buildBakedTrafficNetwork(roadFeatures, {
     const seen = new Set();
     const tramSegs = [];
     const rawTramDirSegs = [];
+    const heavyRailSegs = [];
     const roadSegs = [];
     const walkSegs = [];
     const gaugeCounts = new Map();
@@ -622,6 +623,12 @@ export function buildBakedTrafficNetwork(roadFeatures, {
                 rawTramDirSegs.push({ coords, oneway: onewayDir });
                 const dirCoords = onewayDir === -1 ? coords.slice().reverse() : coords;
                 tramSegs.push({ coords: dirCoords, meta: { oneway: onewayDir !== 0, groupKey: 'tram' } });
+            }
+        } else if (railType === 'rail') {
+            const service = String(props.service ?? tags.service ?? '').toLowerCase();
+            if (service === 'yard' || service === 'siding' || service === 'spur') continue;
+            for (const coords of lines) {
+                if (coords.length >= 2) heavyRailSegs.push({ coords, meta: { oneway: false, groupKey: 'rail' } });
             }
         } else if (DRIVABLE_TRAFFIC_HIGHWAYS.has(hwType) && !railType) {
             const ow = String(props.oneway ?? tags.oneway ?? '').toLowerCase();
@@ -699,6 +706,14 @@ export function buildBakedTrafficNetwork(roadFeatures, {
     }
     const roadGraph = buildDirectedRoadGraph(roads);
 
+    const trains = stitchPolylines(heavyRailSegs, {
+        maxGapM: 6.0,
+        minCosAngle: 0.75,
+        minLengthM: 120,
+        allowReverse: true,
+        maxPaths: 24,
+    }).map(p => ({ coords: p.coords, lengthM: p.lengthM }));
+
     const walks = stitchPolylines(walkSegs, {
         maxGapM: 3.5,
         minCosAngle: 0.55,
@@ -714,6 +729,7 @@ export function buildBakedTrafficNetwork(roadFeatures, {
         tramGraph,
         roadGraph,
         trams,
+        trains,
         roads,
         walks,
     };

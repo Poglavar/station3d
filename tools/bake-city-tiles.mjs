@@ -188,24 +188,47 @@ const skipModels = args.includes('--no-models');
 const hiddenFeatureIds = new Set();
 let modelsToBake = [];
 if (!skipModels && massingRelease) {
-    const modelCatalog = await fetchJson(
-        `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
-        { optional: true, timeoutMs: 25000, retries: 3 },
-    );
-    if (!modelCatalog) {
-        console.error('[bake] WARN: landmark-models catalog returned null (continuing without custom 3D models)');
+    const existingManifestPath = join(outDir, 'manifest.json');
+    let reusedCatalog = false;
+    if (!forceTiles && existsSync(existingManifestPath)) {
+        try {
+            const prev = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
+            if (Array.isArray(prev?.models) && prev.models.length > 0) {
+                modelsToBake = prev.models.map(m => ({
+                    id: m.id,
+                    version: m.version,
+                    lon: m.lon,
+                    lat: m.lat,
+                    radius_m: m.radiusM,
+                    ground_z_m: m.groundM,
+                    triangles: m.triangles,
+                    hides: [],
+                }));
+                reusedCatalog = true;
+                console.error(`[bake] reused ${modelsToBake.length} cached 3D models from manifest.json`);
+            }
+        } catch {}
     }
-    if (Array.isArray(modelCatalog?.models)) {
-        const margin = 0.004;
-        modelsToBake = modelCatalog.models.filter((m) => (
-            Number.isFinite(m.lon) && Number.isFinite(m.lat)
-            && m.lon >= west - margin && m.lon <= east + margin
-            && m.lat >= south - margin && m.lat <= north + margin
-        ));
-        for (const m of modelsToBake) {
-            for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
+    if (!reusedCatalog) {
+        const modelCatalog = await fetchJson(
+            `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+            { optional: true, timeoutMs: 25000, retries: 3 },
+        );
+        if (!modelCatalog) {
+            console.error('[bake] WARN: landmark-models catalog returned null (continuing without custom 3D models)');
         }
-        console.error(`[bake] ${modelsToBake.length} custom 3D models in bbox (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+        if (Array.isArray(modelCatalog?.models)) {
+            const margin = 0.004;
+            modelsToBake = modelCatalog.models.filter((m) => (
+                Number.isFinite(m.lon) && Number.isFinite(m.lat)
+                && m.lon >= west - margin && m.lon <= east + margin
+                && m.lat >= south - margin && m.lat <= north + margin
+            ));
+            for (const m of modelsToBake) {
+                for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
+            }
+            console.error(`[bake] ${modelsToBake.length} custom 3D models in bbox (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+        }
     }
 }
 
@@ -648,6 +671,51 @@ if (tramModelsFile && existsSync(resolve(tramModelsFile))) {
     tramModelsBrBytes = readFileSync(tramOutBrPath).byteLength;
 }
 
+// Bake a coarse wide distant terrain horizon grid (~16 km x 16 km, 1 draw call)
+// so surrounding hills/mountains and outer valley terrain frame the baked city skyline.
+let horizonUrl = null;
+let horizonBrBytes = 0;
+const horizonPath = join(outDir, 'horizon.json');
+const horizonBrPath = `${horizonPath}.br`;
+if (force || forceNetwork || !existsSync(horizonPath) || !existsSync(horizonBrPath)) {
+    const hPadLon = 0.085;
+    const hPadLat = 0.060;
+    const hBbox = [west - hPadLon, south - hPadLat, east + hPadLon, north + hPadLat];
+    const hResDeg = (hBbox[3] - hBbox[1]) / 64;
+    const hUrl = terrainGridApiUrl(apiBase, { bbox: hBbox, resolutionDeg: hResDeg, source: terrainSource });
+    const hRes = await fetchJson(hUrl, { optional: true, timeoutMs: 20000 });
+    const hGrid = decodeTerrainResponse(hRes);
+    if (hGrid && hGrid.width >= 4 && hGrid.height >= 4) {
+        const dm = new Int16Array(hGrid.heights.length);
+        for (let i = 0; i < hGrid.heights.length; i += 1) {
+            const v = hGrid.heights[i];
+            dm[i] = Number.isFinite(v) ? Math.max(-30000, Math.min(30000, Math.round(v * 10))) : 0;
+        }
+        const horizonPayload = {
+            contract: 'station3d-baked-horizon-v1',
+            width: hGrid.width,
+            height: hGrid.height,
+            bounds: hGrid.bounds,
+            innerBounds: { west, south, east, north },
+            heightsDmBase64: Buffer.from(dm.buffer).toString('base64'),
+        };
+        const rawHBuf = Buffer.from(JSON.stringify(horizonPayload));
+        const brHBuf = brotliCompressSync(rawHBuf, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+        });
+        writeFileSync(`${horizonPath}.tmp`, rawHBuf);
+        renameSync(`${horizonPath}.tmp`, horizonPath);
+        writeFileSync(`${horizonBrPath}.tmp`, brHBuf);
+        renameSync(`${horizonBrPath}.tmp`, horizonBrPath);
+        horizonUrl = 'horizon.json';
+        horizonBrBytes = brHBuf.byteLength;
+        console.error(`[bake] baked distant terrain horizon (${hGrid.width}x${hGrid.height}): ${(rawHBuf.byteLength / 1024).toFixed(0)} KB raw (${(brHBuf.byteLength / 1024).toFixed(0)} KB br)`);
+    }
+} else {
+    horizonUrl = 'horizon.json';
+    horizonBrBytes = readFileSync(horizonBrPath).byteLength;
+}
+
 manifestTiles.sort((a, b) => a.key.localeCompare(b.key));
 const manifest = {
     contract: 'station3d-baked-city-manifest-v1',
@@ -659,18 +727,20 @@ const manifest = {
     modelUrlTemplate: manifestModels.length > 0 ? 'models/{id}/{level}.lmd1' : null,
     networkUrl,
     tramModelsUrl,
+    horizonUrl,
     tramGaugeM,
     tileCount: manifestTiles.length,
     modelCount: manifestModels.length,
     totals: {
         rawBytes: totalRawBytes + modelRawBytes,
-        brBytes: totalBrBytes + modelBrBytes + networkBrBytes + tramModelsBrBytes,
+        brBytes: totalBrBytes + modelBrBytes + networkBrBytes + tramModelsBrBytes + horizonBrBytes,
         tileRawBytes: totalRawBytes,
         tileBrBytes: totalBrBytes,
         modelRawBytes,
         modelBrBytes,
         networkBrBytes,
         tramModelsBrBytes,
+        horizonBrBytes,
         triangles: totalTris,
     },
     tiles: manifestTiles.map(t => t.key),

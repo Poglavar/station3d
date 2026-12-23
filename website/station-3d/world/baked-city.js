@@ -1423,6 +1423,114 @@ function createBakedStreetSigns(rawLabels, anchorLon, anchorLat, root) {
     };
 }
 
+function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
+    if (!payload?.heightsDmBase64 || !payload?.bounds || !(payload.width >= 4) || !(payload.height >= 4)) return null;
+    const rawStr = atob(payload.heightsDmBase64);
+    const bytes = new Uint8Array(rawStr.length);
+    for (let i = 0; i < rawStr.length; i += 1) bytes[i] = rawStr.charCodeAt(i);
+    const dm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    const w = payload.width;
+    const h = payload.height;
+    const b = payload.bounds;
+    const inner = payload.innerBounds || null;
+    const count = w * h;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+
+    // Find baseline valley height near anchor so elevation coloring adapts to any city!
+    let baseH = 0;
+    const midIdx = Math.floor(h / 2) * w + Math.floor(w / 2);
+    if (midIdx >= 0 && midIdx < dm.length) baseH = dm[midIdx] * 0.1;
+
+    const cValley = new THREE.Color(0xaba395);
+    const cFoothill = new THREE.Color(0x6f875c);
+    const cForest = new THREE.Color(0x41603c);
+    const cRidge = new THREE.Color(0x526b4a);
+    const tmp = new THREE.Color();
+
+    for (let row = 0; row < h; row += 1) {
+        const v = row / (h - 1);
+        const lat = b.north - v * (b.north - b.south);
+        for (let col = 0; col < w; col += 1) {
+            const u = col / (w - 1);
+            const lon = b.west + u * (b.east - b.west);
+            const idx = row * w + col;
+            const local = geoToLocal(lon, lat, anchorLon, anchorLat);
+            let y = dm[idx] * 0.1;
+            const relH = y - baseH;
+            // Depress inside the detailed S3T1 bbox so tiles always sit cleanly above with zero z-fighting.
+            if (inner && lon >= inner.west + 0.002 && lon <= inner.east - 0.002
+                && lat >= inner.south + 0.002 && lat <= inner.north - 0.002) {
+                y -= 4.5;
+            } else {
+                y -= 1.2;
+            }
+            positions[idx * 3] = local.x;
+            positions[idx * 3 + 1] = y;
+            positions[idx * 3 + 2] = local.z;
+            if (relH < 35) tmp.copy(cValley).lerp(cFoothill, Math.max(0, relH / 35) * 0.45);
+            else if (relH < 160) tmp.copy(cFoothill).lerp(cForest, (relH - 35) / 125);
+            else tmp.copy(cForest).lerp(cRidge, Math.min(1, (relH - 160) / 450));
+            colors[idx * 3] = tmp.r;
+            colors[idx * 3 + 1] = tmp.g;
+            colors[idx * 3 + 2] = tmp.b;
+        }
+    }
+
+    const indices = new Uint32Array((w - 1) * (h - 1) * 6);
+    let ptr = 0;
+    for (let row = 0; row < h - 1; row += 1) {
+        for (let col = 0; col < w - 1; col += 1) {
+            const a = row * w + col;
+            const bIdx = a + 1;
+            const c = a + w;
+            const d = c + 1;
+            indices[ptr++] = a; indices[ptr++] = c; indices[ptr++] = bIdx;
+            indices[ptr++] = bIdx; indices[ptr++] = c; indices[ptr++] = d;
+        }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.computeVertexNormals();
+
+    const horizonUniforms = {
+        uHorizonFogColor: { value: new THREE.Color(0x9ab8d4) },
+    };
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false });
+    mat.name = 'BakedDistantHorizon';
+    mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uHorizonFogColor = horizonUniforms.uHorizonFogColor;
+        shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying float vHorizonDist;')
+            .replace(
+                '#include <project_vertex>',
+                '#include <project_vertex>\nvHorizonDist = length(mvPosition.xyz);',
+            );
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform vec3 uHorizonFogColor;\nvarying float vHorizonDist;')
+            .replace(
+                '#include <dithering_fragment>',
+                [
+                    'float hHaze = clamp((vHorizonDist - 1100.0) / 14500.0, 0.0, 0.58);',
+                    'gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizonFogColor, hHaze);',
+                    '#include <dithering_fragment>',
+                ].join('\n'),
+            );
+    };
+    mat.customProgramCacheKey = () => 'baked-distant-horizon-v1';
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'BakedDistantHorizon';
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    return { mesh, geo, mat, uniforms: horizonUniforms };
+}
+
 function syncAtmosphere(state) {
     const u = state.materials.facadeUniforms;
     const sunDir = getSunDirection?.();
@@ -1434,6 +1542,10 @@ function syncAtmosphere(state) {
             : hour > 19.5 ? Math.min(1, (hour - 19.5) / 1.5) : 0);
     u.uBakedNight.value = night;
     u.uBakedPhase.value = (Math.floor(hour * 60) % 60) * Math.PI / 30;
+    if (u.uBakedTime) u.uBakedTime.value = performance.now() * 0.001;
+    if (state.horizon?.uniforms?.uHorizonFogColor && scene.fog?.color) {
+        state.horizon.uniforms.uHorizonFogColor.value.copy(scene.fog.color);
+    }
     const showHalos = night > 0.01;
     if (state.halosVisible !== showHalos) {
         state.halosVisible = showHalos;
@@ -1570,6 +1682,25 @@ export const bakedCityLayer = {
         state.lastModelPlanX = 0;
         state.lastModelPlanZ = 0;
 
+        if (manifest.horizonUrl) {
+            const hUrl = new URL(manifest.horizonUrl, state.manifestBaseUrl).href;
+            fetch(hUrl, { signal: state.lifeAbort.signal })
+                .then(r => (r.ok ? r.json() : null))
+                .then((payload) => {
+                    if (!payload || active !== state) return;
+                    const built = buildDistantHorizonMesh(payload, state.anchorLon, state.anchorLat);
+                    if (!built) return;
+                    state.horizon = built;
+                    state.root.add(built.mesh);
+                    if (camera && camera.far < 18000) {
+                        state.prevCameraFar = camera.far;
+                        camera.far = 18000;
+                        camera.updateProjectionMatrix();
+                    }
+                })
+                .catch(() => {});
+        }
+
         if (manifest.networkUrl && cfg.life !== false) {
             const netUrl = new URL(manifest.networkUrl, state.manifestBaseUrl).href;
             const tramModelsUrl = manifest.tramModelsUrl
@@ -1603,6 +1734,11 @@ export const bakedCityLayer = {
     onFrame(ctx, pose) {
         const state = active;
         if (!state) return;
+        if (state.horizon && camera && camera.far < 18000) {
+            if (state.prevCameraFar == null) state.prevCameraFar = camera.far;
+            camera.far = 18000;
+            camera.updateProjectionMatrix();
+        }
         syncAtmosphere(state);
 
         // Upload at most MAX_UPLOADS_PER_FRAME decoded tiles per frame to keep pacing flat.
@@ -1672,6 +1808,17 @@ export const bakedCityLayer = {
             m.collision = null;
         }
         state.streetSigns?.dispose();
+        if (state.horizon) {
+            state.horizon.mesh.parent?.remove(state.horizon.mesh);
+            state.horizon.geo.dispose();
+            state.horizon.mat.dispose();
+            state.horizon = null;
+        }
+        if (state.prevCameraFar != null && camera) {
+            camera.far = state.prevCameraFar;
+            camera.updateProjectionMatrix();
+            state.prevCameraFar = null;
+        }
         state.root.parent?.remove(state.root);
         state.materials.dispose();
         state.propGeos.dispose();
