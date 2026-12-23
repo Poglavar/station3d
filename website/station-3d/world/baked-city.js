@@ -630,17 +630,31 @@ function findEntryAtLocal(state, x, z) {
     return null;
 }
 
+export function bakedCityGroundAtLocal(x, z) {
+    const hit = findEntryAtLocal(active, x, z);
+    if (!hit) return null;
+    const exact = hit.entry.collision.groundAt(x, z);
+    if (exact) return exact;
+    const gridY = sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
+    return Number.isFinite(gridY) ? { y: gridY, kind: 'terrain' } : null;
+}
+
 export function bakedCityTerrainHeightAtLocal(x, z) {
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
+    const exactY = hit.entry.collision.groundYAt(x, z);
+    if (Number.isFinite(exactY)) return exactY;
     return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
 }
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
-    const groundY = hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null;
-    // Surface roads sit slightly above the terrain grid (0.13 m lift).
-    let best = Number.isFinite(groundY) ? groundY + 0.13 : -Infinity;
+    const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
+    const groundY = Number.isFinite(exactY)
+        ? exactY
+        : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
+    // Single authoritative ground surface: zero magic lift offsets needed.
+    let best = Number.isFinite(groundY) ? groundY : -Infinity;
     if (hit) {
         const roofY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: drivableOnly });
         if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;

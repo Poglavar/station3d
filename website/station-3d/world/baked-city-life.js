@@ -45,7 +45,8 @@ import {
 const MAX_TRAMS = 26;
 const TRAM_ACTIVE_RADIUS_M = 480;
 const TRAM_SPAWN_MIN_M = 210;
-const TRAM_RAIL_TOP_LIFT_M = 0.23;
+const TRAM_RAIL_TOP_LIFT_M = 0.03;
+const HEAVY_RAIL_TOP_LIFT_M = 0.05;
 
 const MAX_CARS = 110;
 const CAR_ACTIVE_RADIUS_M = 360;
@@ -2161,7 +2162,7 @@ export function createBakedCityLife({
                 c.wheelSpin = (c.wheelSpin + (c.curSpeed * dt) / Math.max(0.2, wheelR)) % (Math.PI * 2);
 
                 c.x = sample.x;
-                c.y = c.lastGroundY + 0.14;
+                c.y = c.lastGroundY;
                 c.z = sample.z;
                 c.fwdX = Math.cos(c.yaw);
                 c.fwdZ = -Math.sin(c.yaw);
@@ -2242,7 +2243,7 @@ export function createBakedCityLife({
                 if (Number.isFinite(sGy)) pc.lastGroundY = sGy;
                 if (!Number.isFinite(pc.lastGroundY)) continue;
                 const slot = roadFleetSlots[pc.specIdx];
-                pos.set(pc.x, pc.lastGroundY + 0.14, pc.z);
+                pos.set(pc.x, pc.lastGroundY, pc.z);
                 quat.setFromAxisAngle(UP_AXIS, pc.yaw);
                 if (dSq <= detailRSq && slot.ready) {
                     scaleVec.set(1, 1, 1);
@@ -2326,7 +2327,7 @@ export function createBakedCityLife({
                 const fx = sample.tx * tr.dir;
                 const fz = sample.tz * tr.dir;
                 tr.x = sample.x;
-                tr.y = tr.lastGroundY + TRAM_RAIL_TOP_LIFT_M;
+                tr.y = tr.lastGroundY + HEAVY_RAIL_TOP_LIFT_M;
                 tr.z = sample.z;
                 tr.heading = Math.atan2(fx, -fz);
                 tr.active = true;
@@ -2385,7 +2386,7 @@ export function createBakedCityLife({
 
                 const yaw = Math.atan2(-sample.tz, sample.tx);
                 cy.wheelSpin = (cy.wheelSpin + (cy.curSpeed * dt) / 0.34) % (Math.PI * 2);
-                pos.set(bx, cy.lastGroundY + 0.14, bz);
+                pos.set(bx, cy.lastGroundY, bz);
                 quat.setFromAxisAngle(UP_AXIS, yaw);
                 scaleVec.set(1, 1, 1);
                 mat4.compose(pos, quat, scaleVec);
@@ -2486,7 +2487,7 @@ export function createBakedCityLife({
                 const stationary = p.isConversing || p.dogHeld || now < p.dogPetUntilMs;
                 const swing = stationary ? 0 : Math.sin(p.phase) * 0.36;
                 const bob = stationary ? 0 : Math.abs(Math.sin(p.phase)) * 0.032 * s;
-                const baseY = gy + 0.11 + bob;
+                const baseY = gy + bob;
 
                 // Archetype body (man / womanSkirt / womanPonytail / child)
                 pos.set(wx, baseY, wz);
@@ -2542,7 +2543,7 @@ export function createBakedCityLife({
                         const dz = wz + fz * dogFwdOff + rightZ * dogSideOff;
                         const dogGyRaw = sampleGroundY(dx, dz);
                         const dogGy = Number.isFinite(dogGyRaw) ? dogGyRaw : gy;
-                        const dogBaseY = dogGy + 0.11;
+                        const dogBaseY = dogGy;
                         const dogPhase = p.phase * 2.1;
                         const excitedPet = now < p.dogPetUntilMs;
                         const dogBob = excitedPet
@@ -2917,7 +2918,7 @@ export function createBakedCityLife({
                 best = {
                     id: pc.id,
                     x: pc.x,
-                    y: pc.lastGroundY + 0.14,
+                    y: pc.lastGroundY,
                     z: pc.z,
                     fwdX: pc.fwdX,
                     fwdZ: pc.fwdZ,
@@ -2993,7 +2994,7 @@ export function createBakedCityLife({
         const gy = sampleGroundY(ex, ez);
         return {
             x: ex,
-            y: (Number.isFinite(gy) ? gy : (t.lastGroundY || 0)) + 0.14,
+            y: Number.isFinite(gy) ? gy : (t.lastGroundY || 0),
             z: ez,
             yaw: Math.atan2(t.fwdX, -t.fwdZ),
         };

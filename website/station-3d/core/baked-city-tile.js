@@ -406,7 +406,9 @@ export function encodeBakedCityTile({
         const vertexCount = Math.floor((surface.positions?.length || 0) / 3);
         const indexCount = surface.indices?.length || 0;
         if (!vertexCount || !indexCount) continue;
-        const b = meshBoundsXZ(surface.positions, frame.spanX, frame.spanZ);
+        const b = surface.sharedTileBounds
+            ? { minX: 0, spanX: frame.spanX, minZ: 0, spanZ: frame.spanZ }
+            : meshBoundsXZ(surface.positions, frame.spanX, frame.spanZ);
         const posRef = pushBytes(packQuantizedPositions(surface.positions, b.minX, b.spanX, b.minZ, b.spanZ, baseY));
         const normRef = pushBytes(packNormals(surface.normals));
         const indexBytes = vertexCount <= 65535 ? 2 : 4;
@@ -777,5 +779,104 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         }];
     }
 
-    return { roofYAt, wallsNear, wallCount };
+    // Lazy exact O(1) ground triangle index covering the tile's actual rendered
+    // ground surfaces so render == collision == vehicles == pedestrians with zero drift.
+    // 'platform' is indexed first; all other ground surfaces are mutually disjoint
+    // planar partitions, so the first hit is exact and can early-return immediately.
+    const GROUND_SURFACE_KINDS = new Set([
+        'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
+        'greenery', 'water', 'rail', 'platform',
+    ]);
+    const groundCellM = 6;
+    let groundIndexBuilt = false;
+    let groundMeshes = null;
+    let groundCols = 0;
+    let groundRows = 0;
+    let groundBuckets = null;
+
+    function ensureGroundIndex() {
+        if (groundIndexBuilt) return;
+        groundIndexBuilt = true;
+        groundMeshes = [];
+        for (const s of decoded.surfaces || []) {
+            if (s.kind === 'platform' && s.positions?.length && s.indices?.length) {
+                groundMeshes.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+            }
+        }
+        for (const s of decoded.surfaces || []) {
+            if (s.kind !== 'platform' && GROUND_SURFACE_KINDS.has(s.kind) && s.positions?.length && s.indices?.length) {
+                groundMeshes.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+            }
+        }
+        if (groundMeshes.length === 0) return;
+        groundCols = Math.max(1, Math.ceil((decoded.spanX || 450) / groundCellM));
+        groundRows = Math.max(1, Math.ceil((decoded.spanZ || 450) / groundCellM));
+        groundBuckets = Array.from({ length: groundCols * groundRows }, () => []);
+        const invCell = 1 / groundCellM;
+        for (let m = 0; m < groundMeshes.length; m += 1) {
+            const { pos, idx } = groundMeshes[m];
+            for (let i = 0; i < idx.length; i += 3) {
+                const ia = idx[i] * 3;
+                const ib = idx[i + 1] * 3;
+                const ic = idx[i + 2] * 3;
+                const minX = Math.min(pos[ia], pos[ib], pos[ic]);
+                const maxX = Math.max(pos[ia], pos[ib], pos[ic]);
+                const minZ = Math.min(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+                const maxZ = Math.max(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+                const cx0 = Math.max(0, Math.min(groundCols - 1, Math.floor(minX * invCell)));
+                const cx1 = Math.max(0, Math.min(groundCols - 1, Math.floor(maxX * invCell)));
+                const cz0 = Math.max(0, Math.min(groundRows - 1, Math.floor(minZ * invCell)));
+                const cz1 = Math.max(0, Math.min(groundRows - 1, Math.floor(maxZ * invCell)));
+                for (let cz = cz0; cz <= cz1; cz += 1) {
+                    const rowOff = cz * groundCols;
+                    for (let cx = cx0; cx <= cx1; cx += 1) {
+                        groundBuckets[rowOff + cx].push(m, i);
+                    }
+                }
+            }
+        }
+    }
+
+    function groundAt(x, z) {
+        ensureGroundIndex();
+        if (!groundBuckets) return null;
+        const lx = x - offsetX;
+        const lz = z - offsetZ;
+        if (lx < -0.25 || lx > decoded.spanX + 0.25 || lz < -0.25 || lz > decoded.spanZ + 0.25) return null;
+        const cx = Math.max(0, Math.min(groundCols - 1, Math.floor(lx / groundCellM)));
+        const cz = Math.max(0, Math.min(groundRows - 1, Math.floor(lz / groundCellM)));
+        const list = groundBuckets[cz * groundCols + cx];
+        if (!list || list.length === 0) return null;
+        for (let k = 0; k < list.length; k += 2) {
+            const mesh = groundMeshes[list[k]];
+            const { pos, idx } = mesh;
+            const tri = list[k + 1];
+            const ia = idx[tri] * 3;
+            const ib = idx[tri + 1] * 3;
+            const ic = idx[tri + 2] * 3;
+            const ax = pos[ia];
+            const az = pos[ia + 2];
+            const v0x = pos[ib] - ax;
+            const v0z = pos[ib + 2] - az;
+            const v1x = pos[ic] - ax;
+            const v1z = pos[ic + 2] - az;
+            const denom = v0x * v1z - v1x * v0z;
+            if (Math.abs(denom) < 1e-7) continue;
+            const v2x = lx - ax;
+            const v2z = lz - az;
+            const u = (v2x * v1z - v1x * v2z) / denom;
+            const v = (v0x * v2z - v2x * v0z) / denom;
+            if (u < -0.002 || v < -0.002 || u + v > 1.002) continue;
+            const y = pos[ia + 1] + u * (pos[ib + 1] - pos[ia + 1]) + v * (pos[ic + 1] - pos[ia + 1]);
+            return { y, kind: mesh.kind };
+        }
+        return null;
+    }
+
+    function groundYAt(x, z) {
+        const hit = groundAt(x, z);
+        return hit ? hit.y : null;
+    }
+
+    return { roofYAt, groundAt, groundYAt, wallsNear, wallCount };
 }

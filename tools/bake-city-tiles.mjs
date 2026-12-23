@@ -63,7 +63,7 @@ const forceNetwork = force || forceTiles || args.includes('--force-network');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 2 } = {}) {
+async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 4 } = {}) {
     for (let attempt = 0; attempt <= retries; attempt += 1) {
         try {
             const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -72,7 +72,7 @@ async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 2
             return await res.json();
         } catch (error) {
             if (attempt < retries) {
-                await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
+                await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
                 continue;
             }
             if (optional) return null;
@@ -82,7 +82,7 @@ async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 2
     return null;
 }
 
-async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 2 } = {}) {
+async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 4 } = {}) {
     for (let attempt = 0; attempt <= retries; attempt += 1) {
         try {
             const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -91,7 +91,7 @@ async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 
             return new Uint8Array(await res.arrayBuffer());
         } catch (error) {
             if (attempt < retries) {
-                await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+                await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
                 continue;
             }
             if (optional) return null;
@@ -358,8 +358,8 @@ async function bakeOneTile(tile) {
     ];
     const bboxStr = queryBbox.map(v => v.toFixed(6)).join(',');
 
-    // Request terrain grid (~8 m resolution for z16)
-    const terrainResDeg = (bounds.north - bounds.south) / 48;
+    // Request high-resolution LiDAR/DTM terrain grid (~2.2 m pixel resolution at z16)
+    const terrainResDeg = (bounds.north - bounds.south) / 192;
     const terrainUrl = terrainGridApiUrl(apiBase, {
         bbox: queryBbox,
         resolutionDeg: terrainResDeg,
@@ -386,8 +386,8 @@ async function bakeOneTile(tile) {
         lod1ColorRes,
         ...mst1Parts
     ] = await Promise.all([
-        fetchJson(terrainUrl, { optional: true }),
-        fetchJson(`${apiBase}/roads/cab?bbox=${bboxStr}`, { optional: true }),
+        fetchJson(terrainUrl, { optional: false, timeoutMs: 20000 }),
+        fetchJson(`${apiBase}/roads/cab?bbox=${bboxStr}`, { optional: false, timeoutMs: 20000 }),
         fetchJson(`${apiBase}/decor?kind=greenery&bbox=${bboxStr}`, { optional: true }),
         fetchJson(`${apiBase}/water?bbox=${bboxStr}`, { optional: true }),
         tile.z === 16 ? fetchJson(`${apiBase}/trees/tiles/16/${tile.x}/${tile.y}`, { optional: true }) : Promise.resolve(null),

@@ -23,6 +23,10 @@ import {
     buildBakedTrafficNetwork,
     sampleLocalPolyline,
 } from '../core/baked-traffic-network.js';
+import {
+    conditionTerrainGrid,
+    partitionGroundLayers,
+} from '../core/baked-ground-partition.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -386,4 +390,105 @@ test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and sam
     assert.equal(ok, true);
     assert.ok(Math.abs(sample.x - 40) < 0.01);
     assert.ok(Math.abs(sample.tx - 1) < 0.01);
+});
+
+test('unified ground partition tiles 100% of tile with zero overlap, preserves cliffs, and recesses asphalt 12 cm below sidewalk', () => {
+    const frame = { spanX: 100, spanZ: 100, bounds: { west: 15.97, east: 15.9713, south: 45.81, north: 45.8109 } };
+    // Overlapping road, sidewalk, and park polygons
+    const rawLayers = {
+        rail: [],
+        asphalt: [{ outer: [[20, 40], [80, 40], [80, 52], [20, 52]], holes: [] }],
+        cycleway: [],
+        footpath: [],
+        sidewalk: [{ outer: [[15, 35], [85, 35], [85, 58], [15, 58]], holes: [] }],
+        greenery: [{ outer: [[10, 10], [90, 10], [90, 90], [10, 90]], holes: [] }],
+        water: [],
+    };
+    const part = partitionGroundLayers(frame, rawLayers, ['rail', 'asphalt', 'cycleway', 'footpath', 'sidewalk', 'greenery', 'water']);
+    const polyArea = (polys) => {
+        let sum = 0;
+        const ringArea = (r) => {
+            let a = 0;
+            for (let i = 0; i < r.length; i += 1) {
+                const p = r[i], q = r[(i + 1) % r.length];
+                a += p[0] * q[1] - q[0] * p[1];
+            }
+            return Math.abs(a) * 0.5;
+        };
+        for (const p of polys) {
+            sum += ringArea(p.outer);
+            for (const h of p.holes || []) sum -= ringArea(h);
+        }
+        return sum;
+    };
+    const aAsphalt = polyArea(part.asphalt);
+    const aSidewalk = polyArea(part.sidewalk);
+    const aGreen = polyArea(part.greenery);
+    const aTerrain = polyArea(part.terrain);
+    assert.ok(Math.abs(aAsphalt - 720) < 0.2, `asphalt area ${aAsphalt}`);
+    assert.ok(Math.abs(aSidewalk - (70 * 23 - 720)) < 0.5, `sidewalk should subtract asphalt (${aSidewalk})`);
+    assert.ok(Math.abs((aAsphalt + aSidewalk + aGreen + aTerrain) - 10000) < 0.5, 'exact 100% tile coverage with zero gaps/overlap');
+
+    // Bilateral LiDAR conditioning should smooth +/-0.12 m jitter while preserving a 3.0 m retaining wall cliff
+    const w = 33, h = 33;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            const jitter = ((r + c) % 2 === 0 ? 0.12 : -0.12);
+            heights[r * w + c] = (r < 16 ? 123.0 : 120.0) + jitter;
+        }
+    }
+    const conditioned = conditionTerrainGrid(frame, { width: w, height: h, bounds: frame.bounds, heights }, [], { gridSize: 33, pad: 2 });
+    const highY = conditioned.sampleLocal(50, 20);
+    const lowY = conditioned.sampleLocal(50, 80);
+    assert.ok(highY - lowY > 2.6, `retaining wall drop should stay sharp (${(highY - lowY).toFixed(2)} m)`);
+
+    // End-to-end exact groundAt() should report asphalt 12 cm lower than sidewalk
+    const tile = lonLatToTile(15.977, 45.813, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.1;
+    const dLat = (bounds.north - bounds.south) * 0.1;
+    const flatHeights = new Float32Array(16).fill(120);
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: 4, height: 4, bounds, heights: flatHeights },
+        roads: [{
+            type: 'Feature',
+            properties: { osm_id: 1, highway_type: 'residential' },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    [midLon - dLon, midLat - dLat * 0.4],
+                    [midLon + dLon, midLat - dLat * 0.4],
+                    [midLon + dLon, midLat + dLat * 0.4],
+                    [midLon - dLon, midLat + dLat * 0.4],
+                    [midLon - dLon, midLat - dLat * 0.4],
+                ]],
+            },
+        }],
+        decor: [{
+            type: 'Feature',
+            properties: { t: 'paving' },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    [midLon - dLon * 2, midLat - dLat * 2],
+                    [midLon + dLon * 2, midLat - dLat * 2],
+                    [midLon + dLon * 2, midLat + dLat * 2],
+                    [midLon - dLon * 2, midLat + dLat * 2],
+                    [midLon - dLon * 2, midLat - dLat * 2],
+                ]],
+            },
+        }],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const col = createBakedTileCollision(decoded, 0, 0);
+    const roadHit = col.groundAt(decoded.spanX * 0.5, decoded.spanZ * 0.5);
+    const walkHit = col.groundAt(decoded.spanX * 0.5, decoded.spanZ * 0.5 + dLat * 111320 * 1.1);
+    assert.equal(roadHit?.kind, 'asphalt');
+    assert.equal(walkHit?.kind, 'sidewalk');
+    assert.ok(Math.abs((walkHit.y - roadHit.y) - 0.12) < 0.025, `curb step should be ~0.12 m (got ${(walkHit.y - roadHit.y).toFixed(3)} m)`);
 });

@@ -310,22 +310,133 @@ export function createBakedCityMaterials() {
     };
     building.customProgramCacheKey = () => 'baked-city-facade-v1';
 
+    const terrainMat = (() => {
+        const material = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            side: THREE.FrontSide,
+        });
+        material.name = 'terrain';
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;\nvarying float vTerrainUp;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;\nvTerrainUp = normal.y;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying float vTerrainUp;`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
+float surfG = (surfNoise(vSurfXZ * 0.45) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 2.1) - 0.5) * 0.4;
+// Subtle fwidth-filtered stone paving joint grid on flat urban ground
+vec2 slabUv = vSurfXZ / 0.85;
+vec2 slabEdge = abs(fract(slabUv) - 0.5);
+float slabPx = max(length(fwidth(slabUv)), 0.01);
+float slabFade = 1.0 - smoothstep(0.10, 0.35, slabPx);
+float slabJoint = max(smoothstep(0.455, 0.495, slabEdge.x), smoothstep(0.455, 0.495, slabEdge.y)) * slabFade;
+float slabTint = (surfHash(floor(slabUv)) - 0.5) * 0.045 * slabFade;
+// Flat unmarked urban gaps read as warm stone paving; steep natural slopes shade as vegetated hillsides
+float slopeMask = 1.0 - smoothstep(0.86, 0.96, vTerrainUp);
+vec3 urbanStone = vec3(0.56, 0.53, 0.48) * (1.0 + slabTint - 0.09 * slabJoint);
+vec3 hillGrass = vec3(0.15, 0.25, 0.09);
+vec3 cliffRock = vec3(0.28, 0.26, 0.23);
+float cliffMask = 1.0 - smoothstep(0.55, 0.78, vTerrainUp);
+vec3 baseTone = mix(urbanStone, mix(hillGrass, cliffRock, cliffMask), slopeMask);
+diffuseColor.rgb = baseTone * (1.0 + surfG * 0.14 * surfFade);`);
+        };
+        material.customProgramCacheKey = () => 'baked-city-terrain-v3';
+        return material;
+    })();
+
+    const sidewalkMat = (() => {
+        const material = new THREE.MeshLambertMaterial({
+            color: 0xcbc4b8,
+            side: THREE.FrontSide,
+        });
+        material.name = 'sidewalk';
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
+float surfG = (surfNoise(vSurfXZ * 1.1) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 4.5) - 0.5) * 0.4;
+vec2 slabUv = vSurfXZ / 0.78;
+vec2 slabEdge = abs(fract(slabUv) - 0.5);
+float slabPx = max(length(fwidth(slabUv)), 0.01);
+float slabFade = 1.0 - smoothstep(0.10, 0.35, slabPx);
+float slabJoint = max(smoothstep(0.455, 0.495, slabEdge.x), smoothstep(0.455, 0.495, slabEdge.y)) * slabFade;
+float slabTint = (surfHash(floor(slabUv)) - 0.5) * 0.055 * slabFade;
+diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint);`);
+        };
+        material.customProgramCacheKey = () => 'baked-city-sidewalk-v2';
+        return material;
+    })();
+
+    const greeneryMat = (() => {
+        const material = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            side: THREE.FrontSide,
+        });
+        material.name = 'greenery';
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float surfFade = 1.0 - smoothstep(0.5, 3.0, surfPx);
+float patchN = surfNoise(vSurfXZ * 0.09);
+float bladeN = (surfNoise(vSurfXZ * 1.4) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 4.2) - 0.5) * 0.4;
+vec3 meadowA = vec3(0.145, 0.255, 0.095);
+vec3 meadowB = vec3(0.205, 0.305, 0.115);
+diffuseColor.rgb = mix(meadowA, meadowB, patchN) * (1.0 + bladeN * 0.18 * surfFade);`);
+        };
+        material.customProgramCacheKey = () => 'baked-city-greenery-v2';
+        return material;
+    })();
+
+    const curbMat = (() => {
+        const material = new THREE.MeshLambertMaterial({
+            color: 0xd6d0c6,
+            side: THREE.FrontSide,
+        });
+        material.name = 'curb';
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;\nvarying float vCurbUp;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;\nvCurbUp = normal.y;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying float vCurbUp;`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float surfFade = 1.0 - smoothstep(0.3, 1.8, surfPx);
+float joint = smoothstep(0.45, 0.495, abs(fract((vSurfXZ.x + vSurfXZ.y) * 0.95) - 0.5)) * surfFade;
+float grain = (surfNoise(vSurfXZ * 2.2) - 0.5) * 0.12 * surfFade;
+// Vertical curb riser reads slightly darker/weathered than top granite cap for crisp street/sidewalk separation
+float faceShade = mix(0.72, 1.0, smoothstep(0.2, 0.8, vCurbUp));
+diffuseColor.rgb *= faceShade * (1.0 + grain - 0.16 * joint);`);
+        };
+        material.customProgramCacheKey = () => 'baked-city-curb-v2';
+        return material;
+    })();
+
     const surfaces = {
-        terrain: createProceduralSurfaceMaterial(0xb4aa99, { grainScale: 0.25, grainStrength: 0.12, polygonOffset: 2, name: 'terrain' }),
-        asphalt: createProceduralSurfaceMaterial(0x44474d, { grainScale: 0.9, grainStrength: 0.16, polygonOffset: -2, name: 'asphalt' }),
-        sidewalk: createProceduralSurfaceMaterial(0xcbc4b8, { grainScale: 1.2, grainStrength: 0.12, polygonOffset: -1, name: 'sidewalk' }),
-        footpath: createProceduralSurfaceMaterial(0xc8bda9, { grainScale: 1.5, grainStrength: 0.18, polygonOffset: -2, name: 'footpath' }),
-        cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: -2, name: 'cycleway' }),
-        greenery: createProceduralSurfaceMaterial(0x6b8f55, { grainScale: 0.35, grainStrength: 0.18, polygonOffset: -1, name: 'greenery' }),
+        terrain: terrainMat,
+        asphalt: createProceduralSurfaceMaterial(0x41444a, { grainScale: 0.9, grainStrength: 0.18, polygonOffset: 0, name: 'asphalt' }),
+        sidewalk: sidewalkMat,
+        footpath: createProceduralSurfaceMaterial(0xc8bda9, { grainScale: 1.5, grainStrength: 0.18, polygonOffset: 0, name: 'footpath' }),
+        cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: 0, name: 'cycleway' }),
+        greenery: greeneryMat,
         hedge: createProceduralSurfaceMaterial(0x3f6b36, { grainScale: 2.2, grainStrength: 0.22, polygonOffset: 0, name: 'hedge' }),
         water: (() => {
             const mat = new THREE.MeshStandardMaterial({
                 color: 0x3b7299,
                 roughness: 0.18,
                 metalness: 0.25,
-                polygonOffset: true,
-                polygonOffsetFactor: -2,
-                polygonOffsetUnits: -2,
             });
             mat.name = 'water';
             mat.onBeforeCompile = (shader) => {
@@ -348,9 +459,9 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             mat.customProgramCacheKey = () => 'baked-city-water-v1';
             return mat;
         })(),
-        rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.6, grainStrength: 0.18, polygonOffset: -3, name: 'rail' }),
-        curb: createProceduralSurfaceMaterial(0xdad5cc, { grainScale: 1.4, grainStrength: 0.10, polygonOffset: -3, name: 'curb' }),
-        platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: -3, name: 'platform' }),
+        rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.8, grainStrength: 0.22, polygonOffset: 0, name: 'rail' }),
+        curb: curbMat,
+        platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: 0, name: 'platform' }),
         tactileStrip: new THREE.MeshLambertMaterial({
             color: 0xe6c235,
             polygonOffset: true,

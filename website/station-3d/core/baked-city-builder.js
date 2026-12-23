@@ -15,25 +15,55 @@ import {
     seedOfId,
     tileLocalFrame,
 } from './baked-city-tile.js';
+import {
+    buildAdaptiveTerrainField,
+    bufferPolylineToPolygons,
+    conditionTerrainGrid,
+    emitConformingBoundaryWall,
+    emitConformingGroundSurface,
+    partitionGroundLayers,
+    sampleElevationGrid,
+} from './baked-ground-partition.js';
 
-const DEFAULT_GRID_SIZE = 49;
+export { sampleElevationGrid };
+
+const DEFAULT_GRID_SIZE = 129;
+const CARRIAGEWAY_RECESS_M = -0.12;
+const WATER_RECESS_M = -0.35;
+const GROUND_PRIORITY_ORDER = Object.freeze([
+    'rail',
+    'asphalt',
+    'cycleway',
+    'footpath',
+    'sidewalk',
+    'greenery',
+    'water',
+]);
+const SHARED_BOUNDS_SURFACE_KINDS = new Set([
+    'terrain',
+    'rail',
+    'asphalt',
+    'cycleway',
+    'footpath',
+    'sidewalk',
+    'greenery',
+    'water',
+    'curb',
+]);
 const SURFACE_LIFT_M = Object.freeze({
-    water: 0.04,
-    greenery: 0.05,
-    sidewalk: 0.09,
-    footpath: 0.105,
-    asphalt: 0.13,
-    cycleway: 0.15,
-    rail: 0.16,
-    platform: 0.16,
-    roadMarking: 0.165,
-    railSteel: 0.195,
-    tactileStrip: 0.388,
+    water: WATER_RECESS_M,
+    greenery: 0.0,
+    sidewalk: 0.0,
+    footpath: 0.0,
+    asphalt: CARRIAGEWAY_RECESS_M,
+    cycleway: 0.0,
+    rail: 0.0,
+    platform: 0.0,
+    roadMarking: CARRIAGEWAY_RECESS_M + 0.018,
+    railSteel: 0.015,
+    tactileStrip: 0.232,
 });
-const CURB_HEIGHT_M = 0.14;
-const CURB_WIDTH_M = 0.18;
-const MAX_EDGE_STEP_M = 14;
-const CLIP_MARGIN_M = 1.5;
+const CURB_WIDTH_M = 0.16;
 
 const DRIVABLE_HIGHWAYS = new Set([
     'motorway', 'motorway_link',
@@ -55,94 +85,6 @@ const DEFAULT_ROAD_HALF_WIDTH_M = Object.freeze({
 
 function finite(value) {
     return typeof value === 'number' && Number.isFinite(value);
-}
-
-// Samples a north-to-south regular elevation grid by lon/lat using bilinear interpolation.
-export function sampleElevationGrid(grid, lon, lat) {
-    if (!grid?.heights?.length || !grid.width || !grid.height) return null;
-    const { west, south, east, north } = grid.bounds;
-    const w = grid.width;
-    const h = grid.height;
-    const u = ((lon - west) / (east - west)) * w - 0.5;
-    const v = ((north - lat) / (north - south)) * h - 0.5;
-    const cu = Math.max(0, Math.min(w - 1, u));
-    const cv = Math.max(0, Math.min(h - 1, v));
-    const x0 = Math.min(w - 2, Math.floor(cu));
-    const y0 = Math.min(h - 2, Math.floor(cv));
-    const x1 = Math.min(w - 1, x0 + 1);
-    const y1 = Math.min(h - 1, y0 + 1);
-    const tx = Math.max(0, Math.min(1, cu - x0));
-    const ty = Math.max(0, Math.min(1, cv - y0));
-    const h00 = grid.heights[y0 * w + x0];
-    const h10 = grid.heights[y0 * w + x1];
-    const h01 = grid.heights[y1 * w + x0];
-    const h11 = grid.heights[y1 * w + x1];
-    const samples = [h00, h10, h01, h11].filter(finite);
-    if (samples.length === 0) return null;
-    const fb = samples.reduce((a, b) => a + b, 0) / samples.length;
-    const v00 = finite(h00) ? h00 : fb;
-    const v10 = finite(h10) ? h10 : fb;
-    const v01 = finite(h01) ? h01 : fb;
-    const v11 = finite(h11) ? h11 : fb;
-    const top = v00 + (v10 - v00) * tx;
-    const bot = v01 + (v11 - v01) * tx;
-    return top + (bot - top) * ty;
-}
-
-// Sutherland-Hodgman 2D polygon clip against an axis-aligned rectangle.
-function clipRingToRect(ring, minX, maxX, minZ, maxZ) {
-    let pts = ring;
-    const clipEdge = (input, inside, intersect) => {
-        if (input.length < 3) return [];
-        const out = [];
-        let prev = input[input.length - 1];
-        let prevIn = inside(prev);
-        for (let i = 0; i < input.length; i += 1) {
-            const curr = input[i];
-            const currIn = inside(curr);
-            if (currIn) {
-                if (!prevIn) out.push(intersect(prev, curr));
-                out.push(curr);
-            } else if (prevIn) {
-                out.push(intersect(prev, curr));
-            }
-            prev = curr;
-            prevIn = currIn;
-        }
-        return out;
-    };
-    const lerpX = (a, b, x) => {
-        const t = Math.abs(b[0] - a[0]) < 1e-9 ? 0 : (x - a[0]) / (b[0] - a[0]);
-        return [x, a[1] + (b[1] - a[1]) * t];
-    };
-    const lerpZ = (a, b, z) => {
-        const t = Math.abs(b[1] - a[1]) < 1e-9 ? 0 : (z - a[1]) / (b[1] - a[1]);
-        return [a[0] + (b[0] - a[0]) * t, z];
-    };
-    pts = clipEdge(pts, p => p[0] >= minX, (a, b) => lerpX(a, b, minX));
-    pts = clipEdge(pts, p => p[0] <= maxX, (a, b) => lerpX(a, b, maxX));
-    pts = clipEdge(pts, p => p[1] >= minZ, (a, b) => lerpZ(a, b, minZ));
-    pts = clipEdge(pts, p => p[1] <= maxZ, (a, b) => lerpZ(a, b, maxZ));
-    return pts;
-}
-
-function densifyRing(ring, maxStepM) {
-    if (ring.length < 3) return ring;
-    const out = [];
-    for (let i = 0; i < ring.length; i += 1) {
-        const a = ring[i];
-        const b = ring[(i + 1) % ring.length];
-        out.push(a);
-        const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        if (dist > maxStepM) {
-            const steps = Math.ceil(dist / maxStepM);
-            for (let s = 1; s < steps; s += 1) {
-                const t = s / steps;
-                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-            }
-        }
-    }
-    return out;
 }
 
 function stripClosingPoint(ring) {
@@ -202,56 +144,17 @@ function createMeshCollector() {
             const i2 = this.pushVertex(cx, cy, cz, inx, iny, inz);
             indices.push(i0, i1, i2);
         },
-        finish(kind) {
+        finish(kind, { sharedTileBounds = false } = {}) {
             if (indices.length === 0) return null;
             return {
                 kind,
+                sharedTileBounds,
                 positions: Float32Array.from(positions),
                 normals: Float32Array.from(normals),
                 indices: Uint32Array.from(indices),
             };
         },
     };
-}
-
-function addDrapedPolygon(collector, outerLocal, holeLocals, heightAt, liftM) {
-    if (outerLocal.length < 3) return;
-    const denseOuter = densifyRing(outerLocal, MAX_EDGE_STEP_M);
-    const flat = [];
-    const holes = [];
-    for (const p of denseOuter) flat.push(p[0], p[1]);
-    for (const hole of holeLocals || []) {
-        if (hole.length < 3) continue;
-        const denseHole = densifyRing(hole, MAX_EDGE_STEP_M);
-        holes.push(flat.length / 2);
-        for (const p of denseHole) flat.push(p[0], p[1]);
-    }
-    const tris = earcut(flat, holes.length ? holes : undefined, 2);
-    if (tris.length < 3) return;
-    const baseIndex = collector.positions.length / 3;
-    const ptCount = flat.length / 2;
-    for (let i = 0; i < ptCount; i += 1) {
-        const x = flat[i * 2];
-        const z = flat[i * 2 + 1];
-        const y = heightAt(x, z) + liftM;
-        collector.pushVertex(x, y, z, 0, 1, 0);
-    }
-    // Ensure upward-facing winding (+Y normal in right-handed x-east, y-up, z-south):
-    // For (ax, az), (bx, bz), (cx, cz), cross(b-a, c-a).y = (bz-az)*(cx-ax) - (bx-ax)*(cz-az).
-    for (let i = 0; i < tris.length; i += 3) {
-        const ia = tris[i];
-        const ib = tris[i + 1];
-        const ic = tris[i + 2];
-        const ax = flat[ia * 2];
-        const az = flat[ia * 2 + 1];
-        const bx = flat[ib * 2];
-        const bz = flat[ib * 2 + 1];
-        const cx = flat[ic * 2];
-        const cz = flat[ic * 2 + 1];
-        const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
-        if (ny >= 0) collector.pushTri(baseIndex + ia, baseIndex + ib, baseIndex + ic);
-        else collector.pushTri(baseIndex + ia, baseIndex + ic, baseIndex + ib);
-    }
 }
 
 function pointInRing(x, z, ring) {
@@ -277,83 +180,37 @@ function makeIndexedRing(ring) {
     return { ring, minX, maxX, minZ, maxZ };
 }
 
-function pointInsideOtherRings(x, z, rings, skipIndex) {
-    for (let i = 0; i < rings.length; i += 1) {
-        if (i === skipIndex) continue;
-        const r = rings[i];
-        if (x < r.minX || x > r.maxX || z < r.minZ || z > r.maxZ) continue;
-        if (pointInRing(x, z, r.ring)) return true;
+function buildIndexedPolygons(polygons) {
+    const out = [];
+    for (const poly of polygons || []) {
+        if (!poly?.outer || poly.outer.length < 3) continue;
+        const indexed = makeIndexedRing(poly.outer);
+        out.push({ ...indexed, holes: poly.holes || [] });
     }
-    return false;
+    return out;
 }
 
-function addCurbRibbon(collector, ring, heightAt, baseLiftM, frame, asphaltRings = null, selfIndex = -1) {
-    if (ring.length < 3) return;
-    const area = ringSignedArea(ring);
-    const ccw = area > 0;
-    const minClipX = -CLIP_MARGIN_M + 0.25;
-    const maxClipX = frame.spanX + CLIP_MARGIN_M - 0.25;
-    const minClipZ = -CLIP_MARGIN_M + 0.25;
-    const maxClipZ = frame.spanZ + CLIP_MARGIN_M - 0.25;
-    for (let i = 0; i < ring.length; i += 1) {
-        const a = ring[i];
-        const b = ring[(i + 1) % ring.length];
-        // Skip artificial edges created by clipping against the tile border.
-        if ((a[0] <= minClipX && b[0] <= minClipX)
-            || (a[0] >= maxClipX && b[0] >= maxClipX)
-            || (a[1] <= minClipZ && b[1] <= minClipZ)
-            || (a[1] >= maxClipZ && b[1] >= maxClipZ)) {
-            continue;
+function pointInIndexedPolygons(x, z, indexedPolys) {
+    for (let i = 0; i < indexedPolys.length; i += 1) {
+        const p = indexedPolys[i];
+        if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
+        if (!pointInRing(x, z, p.ring)) continue;
+        let inHole = false;
+        for (let h = 0; h < p.holes.length; h += 1) {
+            if (pointInRing(x, z, p.holes[h])) { inHole = true; break; }
         }
-        const dx = b[0] - a[0];
-        const dz = b[1] - a[1];
-        const len = Math.hypot(dx, dz);
-        if (len < 0.5) continue;
-        // Outward normal in XZ plane
-        const nx = (ccw ? dz : -dz) / len;
-        const nz = (ccw ? -dx : dx) / len;
-        // Skip rounded road end-caps and overlapping edges that lie inside another road polygon (intersections).
-        if (asphaltRings && asphaltRings.length > 1) {
-            const mx = (a[0] + b[0]) * 0.5;
-            const mz = (a[1] + b[1]) * 0.5;
-            if (pointInsideOtherRings(mx, mz, asphaltRings, selfIndex)
-                || pointInsideOtherRings(mx + nx * 0.45, mz + nz * 0.45, asphaltRings, selfIndex)) {
-                continue;
-            }
-        }
-        const ya = heightAt(a[0], a[1]) + baseLiftM;
-        const yb = heightAt(b[0], b[1]) + baseLiftM;
-        const ox = nx * CURB_WIDTH_M;
-        const oz = nz * CURB_WIDTH_M;
-        // Top bevel of curb
-        collector.pushFlatTri(
-            a[0], ya + CURB_HEIGHT_M, a[1],
-            b[0], yb + CURB_HEIGHT_M, b[1],
-            b[0] + ox, yb + CURB_HEIGHT_M, b[1] + oz,
-        );
-        collector.pushFlatTri(
-            a[0], ya + CURB_HEIGHT_M, a[1],
-            b[0] + ox, yb + CURB_HEIGHT_M, b[1] + oz,
-            a[0] + ox, ya + CURB_HEIGHT_M, a[1] + oz,
-        );
-        // Road-facing vertical face of curb
-        collector.pushFlatTri(
-            a[0], ya, a[1],
-            b[0], yb, b[1],
-            b[0], yb + CURB_HEIGHT_M, b[1],
-        );
-        collector.pushFlatTri(
-            a[0], ya, a[1],
-            b[0], yb + CURB_HEIGHT_M, b[1],
-            a[0], ya + CURB_HEIGHT_M, a[1],
-        );
+        if (!inHole) return true;
     }
+    return false;
 }
 
 function classifyRoadSurface(feature) {
     const props = feature?.properties || {};
     const rail = String(props.railway_type || props.railway || '').toLowerCase();
-    if (rail === 'tram' || rail === 'rail' || rail === 'light_rail') return 'rail';
+    // Heavy rail owns a dedicated gravel ballast corridor; street trams ride on
+    // whichever asphalt or pedestrian plaza surface owns the street.
+    if (rail === 'rail') return 'rail';
+    if (rail === 'tram' || rail === 'light_rail') return null;
     const hw = String(props.highway_type || props.highway || '').toLowerCase();
     if (hw === 'cycleway') return 'cycleway';
     if (hw === 'pedestrian' || hw === 'footway' || hw === 'path' || hw === 'steps' || hw === 'living_street') {
@@ -365,9 +222,9 @@ function classifyRoadSurface(feature) {
 function classifyDecorSurface(feature) {
     const t = String(feature?.properties?.t || '').toLowerCase();
     if (t === 'water') return 'water';
-    if (t === 'paving') return 'sidewalk';
+    if (t === 'paving' || t === 'playground') return 'sidewalk';
     if (t === 'parking') return 'asphalt';
-    if (t === 'grass' || t === 'forest' || t === 'park' || t === 'meadow' || t === 'pitch') return 'greenery';
+    if (t === 'grass' || t === 'forest' || t === 'park' || t === 'meadow' || t === 'pitch' || t === 'flowerbed') return 'greenery';
     return null;
 }
 
@@ -387,93 +244,6 @@ function geoRingToTileLocal(ring, frame) {
         out.push([p.x, p.z]);
     }
     return out;
-}
-
-function buildTerrainMeshAndGrid(frame, elevationGrid, gridSize = DEFAULT_GRID_SIZE) {
-    const heights = new Float32Array(gridSize * gridSize);
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let row = 0; row < gridSize; row += 1) {
-        const v = row / (gridSize - 1);
-        const lat = frame.bounds.north - (frame.bounds.north - frame.bounds.south) * v;
-        for (let col = 0; col < gridSize; col += 1) {
-            const u = col / (gridSize - 1);
-            const lon = frame.bounds.west + (frame.bounds.east - frame.bounds.west) * u;
-            const h = sampleElevationGrid(elevationGrid, lon, lat);
-            const y = finite(h) ? h : 0;
-            heights[row * gridSize + col] = y;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-        }
-    }
-    if (!Number.isFinite(minY)) { minY = 0; maxY = 0; }
-    const baseY = Math.round((minY + maxY) * 0.5 * 10) / 10;
-
-    const heightGrid = new Int16Array(gridSize * gridSize);
-    const positions = new Float32Array(gridSize * gridSize * 3);
-    const normals = new Float32Array(gridSize * gridSize * 3);
-    const stepX = frame.spanX / (gridSize - 1);
-    const stepZ = frame.spanZ / (gridSize - 1);
-
-    for (let row = 0; row < gridSize; row += 1) {
-        for (let col = 0; col < gridSize; col += 1) {
-            const idx = row * gridSize + col;
-            const y = heights[idx];
-            heightGrid[idx] = Math.max(-32768, Math.min(32767, Math.round((y - baseY) * 100)));
-            positions[idx * 3] = col * stepX;
-            positions[idx * 3 + 1] = y;
-            positions[idx * 3 + 2] = row * stepZ;
-
-            const left = heights[row * gridSize + Math.max(0, col - 1)];
-            const right = heights[row * gridSize + Math.min(gridSize - 1, col + 1)];
-            const up = heights[Math.max(0, row - 1) * gridSize + col];
-            const down = heights[Math.min(gridSize - 1, row + 1) * gridSize + col];
-            const dx = (right - left) / (stepX * (col === 0 || col === gridSize - 1 ? 1 : 2));
-            const dz = (down - up) / (stepZ * (row === 0 || row === gridSize - 1 ? 1 : 2));
-            const len = Math.hypot(-dx, 1, -dz) || 1;
-            normals[idx * 3] = -dx / len;
-            normals[idx * 3 + 1] = 1 / len;
-            normals[idx * 3 + 2] = -dz / len;
-        }
-    }
-
-    const indices = new Uint32Array((gridSize - 1) * (gridSize - 1) * 6);
-    let ptr = 0;
-    for (let row = 0; row < gridSize - 1; row += 1) {
-        for (let col = 0; col < gridSize - 1; col += 1) {
-            const a = row * gridSize + col;
-            const b = a + 1;
-            const c = a + gridSize;
-            const d = c + 1;
-            indices[ptr++] = a;
-            indices[ptr++] = c;
-            indices[ptr++] = b;
-            indices[ptr++] = b;
-            indices[ptr++] = c;
-            indices[ptr++] = d;
-        }
-    }
-
-    const sampleLocal = (x, z) => {
-        const u = Math.max(0, Math.min(gridSize - 1, (x / frame.spanX) * (gridSize - 1)));
-        const v = Math.max(0, Math.min(gridSize - 1, (z / frame.spanZ) * (gridSize - 1)));
-        const x0 = Math.min(gridSize - 2, Math.floor(u));
-        const z0 = Math.min(gridSize - 2, Math.floor(v));
-        const tx = u - x0;
-        const tz = v - z0;
-        const i00 = z0 * gridSize + x0;
-        const top = heights[i00] + (heights[i00 + 1] - heights[i00]) * tx;
-        const bot = heights[i00 + gridSize] + (heights[i00 + gridSize + 1] - heights[i00 + gridSize]) * tx;
-        return top + (bot - top) * tz;
-    };
-
-    return {
-        baseY,
-        gridSize,
-        heightGrid,
-        terrainSurface: { kind: 'terrain', positions, normals, indices },
-        sampleLocal,
-    };
 }
 
 // Decodes an MST1 binary tile (from /api/massing) directly into building triangles
@@ -918,7 +688,82 @@ function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLif
     }
 }
 
-function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { colorPolys = null, passages = null } = {}) {
+function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal) {
+    if (!sampleLocal || !walls?.length) {
+        return { positions, normals, indices, wall, style, color };
+    }
+    const extraPos = [];
+    const extraNorm = [];
+    const extraIdx = [];
+    const extraWall = [];
+    const extraStyle = [];
+    const extraColor = color ? [] : null;
+    const baseVertOffset = positions.length / 3;
+    let addedVerts = 0;
+
+    for (let i = 0; i < walls.length; i += 8) {
+        const ax = walls[i];
+        const az = walls[i + 1];
+        const bx = walls[i + 2];
+        const bz = walls[i + 3];
+        const baseY = walls[i + 4];
+        const nx = walls[i + 6];
+        const nz = walls[i + 7];
+        const gA = sampleLocal(ax, az);
+        const gB = sampleLocal(bx, bz);
+        if (!finite(gA) || !finite(gB)) continue;
+        const needY = Math.min(gA, gB) - 0.85;
+        if (baseY <= Math.min(gA, gB) - 0.25) continue;
+        // Guard against adding skirts under upper-floor overhangs / balconies (> 3.2 m above ground)
+        if (baseY - Math.max(gA, gB) > 3.2) continue;
+
+        const v0 = baseVertOffset + addedVerts;
+        // Outward-facing vertical plinth quad matching wall normal (nx, 0, nz)
+        const dx = bx - ax;
+        const dz = bz - az;
+        // Cross((b-a), (0, -1, 0)) = (dz, 0, -dx). Align winding with (nx, nz).
+        const flip = (dz * nx - dx * nz) < 0;
+        const p0x = flip ? bx : ax;
+        const p0z = flip ? bz : az;
+        const p1x = flip ? ax : bx;
+        const p1z = flip ? az : bz;
+        const segLenCm = Math.min(65535, Math.round(Math.hypot(dx, dz) * 100));
+
+        extraPos.push(
+            p0x, needY, p0z,
+            p1x, needY, p1z,
+            p1x, baseY + 0.04, p1z,
+            p0x, baseY + 0.04, p0z,
+        );
+        for (let k = 0; k < 4; k += 1) {
+            extraNorm.push(nx, 0, nz);
+            // height = 0, windowTop = 0 -> renders as solid stone foundation plinth with contact-AO
+            extraWall.push(0, k === 1 || k === 2 ? segLenCm : 0, segLenCm, 0);
+            extraStyle.push(64, 20, 1, 1);
+            if (extraColor) extraColor.push(148, 143, 134, 255);
+        }
+        extraIdx.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
+        addedVerts += 4;
+    }
+
+    if (addedVerts === 0) return { positions, normals, indices, wall, style, color };
+
+    const concatF32 = (a, b) => { const o = new Float32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+    const concatU32 = (a, b) => { const o = new Uint32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+    const concatU16 = (a, b) => { const o = new Uint16Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+    const concatU8 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+
+    return {
+        positions: concatF32(positions, extraPos),
+        normals: concatF32(normals, extraNorm),
+        indices: concatU32(indices, extraIdx),
+        wall: concatU16(wall, extraWall),
+        style: concatU8(style, extraStyle),
+        color: extraColor ? concatU8(color, extraColor) : null,
+    };
+}
+
+function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { colorPolys = null, passages = null, sampleLocal = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seenIds = new Set();
@@ -993,7 +838,8 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
     );
     const walls = [];
     extractWallSegmentsFromTriangles(positions, indices, walls);
-    return { buildings: { positions, normals, indices, wall, style, color }, walls, coloredBuildings };
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal);
+    return { buildings: grounded, walls, coloredBuildings };
 }
 
 function estimateBuildingHeightM(props, areaM2) {
@@ -1118,7 +964,8 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
     );
     const walls = [];
     extractWallSegmentsFromTriangles(positions, indices, walls);
-    return { buildings: { positions, normals, indices, wall, style, color }, walls, coloredBuildings };
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal);
+    return { buildings: grounded, walls, coloredBuildings };
 }
 
 function packTrees(treeList, frame, sampleLocal) {
@@ -1341,11 +1188,10 @@ function railGaugeMeters(props, railType) {
     return railType === 'tram' ? 1.0 : 1.435;
 }
 
-function addSteelRails(collector, line, gaugeM, heightAt, frame) {
+function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.008, railHeightM = 0.032) {
     const halfGauge = gaugeM * 0.5;
     const railHalfW = 0.035;
-    const railHeightM = 0.04;
-    const maxStep = 8.0;
+    const maxStep = 6.0;
     for (let i = 0; i < line.length - 1; i += 1) {
         const a = line[i];
         const b = line[i + 1];
@@ -1363,9 +1209,9 @@ function addSteelRails(collector, line, gaugeM, heightAt, frame) {
             const z0 = a[1] + dz * t0;
             const x1 = a[0] + dx * t1;
             const z1 = a[1] + dz * t1;
-            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.0)) continue;
-            emitRibbonQuad(collector, x0 - rx, z0 - rz, x1 - rx, z1 - rz, railHalfW, heightAt, SURFACE_LIFT_M.railSteel, railHeightM);
-            emitRibbonQuad(collector, x0 + rx, z0 + rz, x1 + rx, z1 + rz, railHalfW, heightAt, SURFACE_LIFT_M.railSteel, railHeightM);
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 0.5)) continue;
+            emitRibbonQuad(collector, x0 - rx, z0 - rz, x1 - rx, z1 - rz, railHalfW, heightAt, railLiftM, railHeightM);
+            emitRibbonQuad(collector, x0 + rx, z0 + rz, x1 + rx, z1 + rz, railHalfW, heightAt, railLiftM, railHeightM);
         }
     }
 }
@@ -1692,9 +1538,45 @@ export function compileBakedCityTile({
     gridSize = DEFAULT_GRID_SIZE,
 }) {
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
-    const { baseY, heightGrid, terrainSurface, sampleLocal } = buildTerrainMeshAndGrid(frame, elevationGrid, gridSize);
+
+    // 1. Pre-scan ground-level road & rail corridors for civil LiDAR conditioning
+    const gradingCorridors = [];
+    const preSeenIds = new Set();
+    for (const f of roads) {
+        const props = f?.properties || {};
+        const tags = props.tags || {};
+        const railType = String(props.railway_type || props.railway || '').toLowerCase();
+        const hwType = String(props.highway_type || props.highway || '').toLowerCase();
+        const brTag = String(props.bridge || tags.bridge || '').toLowerCase();
+        const tunTag = String(props.tunnel || tags.tunnel || '').toLowerCase();
+        const layerNum = Number(props.layer ?? tags.layer);
+        const isBridge = (brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1);
+        const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage')
+            || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
+        if (isBridge || isUnderground) continue;
+        const isRail = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
+        if (!isRail && !DRIVABLE_HIGHWAYS.has(hwType)) continue;
+        const key = `${props.osm_id ?? ''}:${railType || hwType}`;
+        if (props.osm_id != null && preSeenIds.has(key)) continue;
+        if (props.osm_id != null) preSeenIds.add(key);
+        const lines = extractCenterlines(f, frame);
+        const halfW = isRail ? (railType === 'rail' ? 2.4 : 1.8) : roadHalfWidthM(props);
+        for (const line of lines) gradingCorridors.push({ line, halfW, isRail });
+    }
+
+    // 2. Condition high-res LiDAR heightfield + build watertight 2:1 adaptive terrain triangulation
+    const terrain = conditionTerrainGrid(frame, elevationGrid, gradingCorridors, { gridSize });
+    const { baseY, heightGrid } = terrain;
+    const terrainField = buildAdaptiveTerrainField(terrain, frame.spanX, frame.spanZ, {
+        flatErrorM: 0.14,
+        slopeErrorM: 0.055,
+        slopeDropM: 1.1,
+        maxLeafCells: 16,
+    });
+    const sampleLocal = (x, z) => terrainField.heightAt(x, z);
 
     const collectors = {
+        terrain: createMeshCollector(),
         asphalt: createMeshCollector(),
         sidewalk: createMeshCollector(),
         footpath: createMeshCollector(),
@@ -1714,36 +1596,41 @@ export function compileBakedCityTile({
         bridgeStructure: createMeshCollector(),
     };
 
-    const minX = -CLIP_MARGIN_M;
-    const maxX = frame.spanX + CLIP_MARGIN_M;
-    const minZ = -CLIP_MARGIN_M;
-    const maxZ = frame.spanZ + CLIP_MARGIN_M;
-
-    const asphaltRings = [];
-    const addFeaturePolygons = (feature, kind, collectCurb = false) => {
-        const collector = collectors[kind];
-        const lift = SURFACE_LIFT_M[kind] ?? 0.08;
-        if (!collector) return;
+    // 3. Gather all ground surface polygons for exact 2D planar partitioning (zero overlaps!)
+    const rawGroundLayers = {
+        rail: [],
+        asphalt: [],
+        cycleway: [],
+        footpath: [],
+        sidewalk: [],
+        greenery: [],
+        water: [],
+    };
+    const pushFeatureToLayer = (feature, kind) => {
+        const bucket = rawGroundLayers[kind];
+        if (!bucket) return;
         for (const poly of extractPolygons(feature.geometry)) {
-            const rawOuter = geoRingToTileLocal(poly[0], frame);
-            const clippedOuter = clipRingToRect(rawOuter, minX, maxX, minZ, maxZ);
-            if (clippedOuter.length < 3) continue;
-            const clippedHoles = poly.slice(1)
-                .map(r => clipRingToRect(geoRingToTileLocal(r, frame), minX, maxX, minZ, maxZ))
-                .filter(r => r.length >= 3);
-            addDrapedPolygon(collector, clippedOuter, clippedHoles, sampleLocal, lift);
-            if (collectCurb) {
-                asphaltRings.push(makeIndexedRing(clippedOuter));
-            }
+            const outer = geoRingToTileLocal(poly[0], frame);
+            if (outer.length < 3) continue;
+            const holes = poly.slice(1).map(r => geoRingToTileLocal(r, frame)).filter(r => r.length >= 3);
+            bucket.push({ outer, holes });
         }
     };
 
     for (const f of decor) {
         const kind = classifyDecorSurface(f);
-        if (kind) addFeaturePolygons(f, kind, false);
+        if (kind) pushFeatureToLayer(f, kind);
     }
     for (const f of water) {
-        addFeaturePolygons(f, 'water', false);
+        pushFeatureToLayer(f, 'water');
+    }
+    for (const seg of footpaths) {
+        if (!Array.isArray(seg) || seg.length < 4) continue;
+        const p0 = geoToTileLocal(seg[0], seg[1], frame);
+        const p1 = geoToTileLocal(seg[2], seg[3], frame);
+        const widthM = finite(seg[4]) ? Math.max(0.8, Math.min(4.0, seg[4])) : 1.4;
+        const polys = bufferPolylineToPolygons([[p0.x, p0.z], [p1.x, p1.z]], widthM * 0.5);
+        for (const p of polys) rawGroundLayers.footpath.push(p);
     }
 
     const lampGrid = new Map();
@@ -1753,6 +1640,8 @@ export function compileBakedCityTile({
     const junctionNodes = new Map();
     const drivableRoads = [];
     const tramLines = [];
+    const heavyRailLines = [];
+    const tramTrackEntries = [];
     const roadCenterlines = [];
     const seenCenterlineIds = new Set();
 
@@ -1769,12 +1658,12 @@ export function compileBakedCityTile({
         const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage')
             || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
 
-        // Skip draping underground tunnels onto surface streets (avoids z-fighting with roads above).
+        // Skip draping underground tunnels onto surface streets.
         if (isUnderground) continue;
 
         const kind = classifyRoadSurface(f);
-        if (!isBridge) {
-            addFeaturePolygons(f, kind, kind === 'asphalt');
+        if (!isBridge && kind && kind !== 'rail') {
+            pushFeatureToLayer(f, kind);
         }
 
         const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}:${isBridge ? 'b' : 'g'}`;
@@ -1795,7 +1684,7 @@ export function compileBakedCityTile({
                 addBridgeStructure(collectors.bridgeDeck, collectors.bridgeStructure, line, halfW, deckLiftM, sampleLocal, frame);
                 if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
                     const gaugeM = railGaugeMeters(props, railType);
-                    addSteelRails(collectors.railSteel, line, gaugeM, bridgeHeightAt, frame);
+                    addSteelRails(collectors.railSteel, line, gaugeM, bridgeHeightAt, frame, 0.025, 0.035);
                 }
             }
             continue;
@@ -1805,22 +1694,13 @@ export function compileBakedCityTile({
             const gaugeM = railGaugeMeters(props, railType);
             for (const line of lines) {
                 if (railType === 'rail') {
-                    // Heavy-rail gravel ballast bed + cross sleepers beneath the 1.435 m steel rails.
-                    for (let i = 0; i < line.length - 1; i += 1) {
-                        const a = line[i];
-                        const b = line[i + 1];
-                        const dx = b[0] - a[0];
-                        const dz = b[1] - a[1];
-                        const segLen = Math.hypot(dx, dz);
-                        if (segLen < 0.2) continue;
-                        if (insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 2.5)) {
-                            emitRibbonQuad(collectors.rail, a[0], a[1], b[0], b[1], 2.25, sampleLocal, SURFACE_LIFT_M.rail, 0);
-                        }
-                    }
-                }
-                addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame);
-                if (railType === 'tram' || railType === 'light_rail') {
+                    // Heavy-rail owns a gravel ballast bed in the planar ground partition.
+                    const ballastPolys = bufferPolylineToPolygons(line, 2.25);
+                    for (const bp of ballastPolys) rawGroundLayers.rail.push(bp);
+                    heavyRailLines.push({ line, gaugeM });
+                } else {
                     tramLines.push(line);
+                    tramTrackEntries.push({ line, gaugeM });
                     addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
                     placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80);
                 }
@@ -1864,9 +1744,42 @@ export function compileBakedCityTile({
         }
     }
 
-    // Emit curbs only on true road edges (skipping overlapping segments inside intersections).
-    for (let i = 0; i < asphaltRings.length; i += 1) {
-        addCurbRibbon(collectors.curb, asphaltRings[i].ring, sampleLocal, SURFACE_LIFT_M.asphalt, frame, asphaltRings, i);
+    // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
+    const partitioned = partitionGroundLayers(frame, rawGroundLayers, GROUND_PRIORITY_ORDER);
+
+    // 5. Emit every ground surface conformed to the adaptive terrain triangulation
+    emitConformingGroundSurface(collectors.terrain, partitioned.terrain, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.greenery, partitioned.greenery, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, { verticalOffsetM: 0 });
+    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, { verticalOffsetM: CARRIAGEWAY_RECESS_M });
+    emitConformingGroundSurface(collectors.water, partitioned.water, terrainField, { verticalOffsetM: WATER_RECESS_M, flatUpNormal: true });
+
+    // 6. Emit watertight physical 12 cm stone curbs on fused asphalt edges + 35 cm stone water banks
+    emitConformingBoundaryWall(collectors.curb, partitioned.asphalt, terrainField, frame, {
+        bottomOffsetM: CARRIAGEWAY_RECESS_M,
+        topOffsetM: 0,
+        bevelWidthM: CURB_WIDTH_M,
+        bevelLiftM: 0.008,
+    });
+    emitConformingBoundaryWall(collectors.curb, partitioned.water, terrainField, frame, {
+        bottomOffsetM: WATER_RECESS_M,
+        topOffsetM: 0,
+        bevelWidthM: 0,
+    });
+
+    // 7. Place steel rails directly on their exact owning surface (ballast, recessed asphalt, or flush stone plaza)
+    const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
+    const tramSurfaceHeightAt = (x, z) => (
+        sampleLocal(x, z) + (pointInIndexedPolygons(x, z, indexedAsphalt) ? CARRIAGEWAY_RECESS_M : 0)
+    );
+    for (const { line, gaugeM } of heavyRailLines) {
+        addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame, 0.008, 0.042);
+    }
+    for (const { line, gaugeM } of tramTrackEntries) {
+        addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.006, 0.024);
     }
 
     // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
@@ -1924,8 +1837,7 @@ export function compileBakedCityTile({
         addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, sampleLocal, frame);
     }
 
-    // Bake park footpaths & 3D hedges.
-    for (const seg of footpaths) addFootpathSegment(collectors.footpath, seg, sampleLocal, frame);
+    // Bake 3D hedges (park footpaths are already part of the exact planar ground partition above).
     for (const hedge of hedges) addHedgePolyline(collectors.hedge, hedge, sampleLocal, frame);
 
     // Bake transit stop platforms, tactile strips, and shelters.
@@ -1961,19 +1873,21 @@ export function compileBakedCityTile({
     const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
 
     const builtBuildings = mst1Buildings.length > 0
-        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages })
+        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal })
         : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal, { colorPolys, passages });
 
     emitPassageLinings(collectors.passage, passages);
     const carvedPassages = passages.filter(c => c.carvedCount > 0).length;
 
-    const surfaces = [terrainSurface];
+    const surfaces = [];
     for (const kind of [
-        'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
+        'terrain', 'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
         'rail', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
         'hedge', 'catenaryWire', 'passage', 'bridgeDeck', 'bridgeStructure',
     ]) {
-        const mesh = collectors[kind].finish(kind);
+        const mesh = collectors[kind].finish(kind, {
+            sharedTileBounds: SHARED_BOUNDS_SURFACE_KINDS.has(kind),
+        });
         if (mesh) surfaces.push(mesh);
     }
 
