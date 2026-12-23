@@ -110,15 +110,24 @@ function ringSignedArea(ring) {
 function createMeshCollector() {
     const positions = [];
     const normals = [];
+    const uvs = [];
     const indices = [];
     return {
         positions,
         normals,
+        uvs,
         indices,
         pushVertex(x, y, z, nx, ny, nz) {
             const idx = positions.length / 3;
             positions.push(x, y, z);
             normals.push(nx, ny, nz);
+            return idx;
+        },
+        pushVertexUv(x, y, z, nx, ny, nz, u, v) {
+            const idx = positions.length / 3;
+            positions.push(x, y, z);
+            normals.push(nx, ny, nz);
+            uvs.push(u, v);
             return idx;
         },
         pushTri(a, b, c) {
@@ -151,6 +160,7 @@ function createMeshCollector() {
                 sharedTileBounds,
                 positions: Float32Array.from(positions),
                 normals: Float32Array.from(normals),
+                uvs: uvs.length === (positions.length / 3) * 2 ? Float32Array.from(uvs) : null,
                 indices: Uint32Array.from(indices),
             };
         },
@@ -614,21 +624,129 @@ function emitPassageLinings(collector, passages) {
     }
 }
 
-function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLiftM, heightAt, frame) {
+function pointToPolylineDistM(px, pz, line) {
+    let bestSq = Infinity;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const lenSq = dx * dx + dz * dz;
+        const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / lenSq)) : 0;
+        const qx = a[0] + dx * t;
+        const qz = a[1] + dz * t;
+        const dSq = (px - qx) ** 2 + (pz - qz) ** 2;
+        if (dSq < bestSq) bestSq = dSq;
+    }
+    return Math.sqrt(bestSq);
+}
+
+function pointClearOfAsphalt(px, pz, indexedAsphalt, marginM = 1.2) {
+    if (!indexedAsphalt?.length) return true;
+    if (pointInIndexedPolygons(px, pz, indexedAsphalt)) return false;
+    if (marginM > 0) {
+        if (pointInIndexedPolygons(px + marginM, pz, indexedAsphalt)) return false;
+        if (pointInIndexedPolygons(px - marginM, pz, indexedAsphalt)) return false;
+        if (pointInIndexedPolygons(px, pz + marginM, indexedAsphalt)) return false;
+        if (pointInIndexedPolygons(px, pz - marginM, indexedAsphalt)) return false;
+    }
+    return true;
+}
+
+function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLiftM, heightAt, frame, {
+    indexedAsphalt = null,
+    skipStructure = false,
+} = {}) {
     const slabThicknessM = 0.65;
     const parapetH = 1.02;
     const parapetW = 0.24;
-    const pierSpacingM = 16;
-    const maxStep = 8;
-    let totalLen = 0;
+    const pierSpacingM = 18;
+    const maxStep = 6;
+    const cum = [0];
     for (let i = 0; i < line.length - 1; i += 1) {
-        totalLen += Math.hypot(line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]);
+        cum.push(cum[i] + Math.hypot(line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]));
     }
-    if (totalLen < 3) return;
-    let pierAccum = pierSpacingM * 0.5;
-    let accum = 0;
-    const elevAt = (x, z) => heightAt(x, z) + deckLiftM;
+    const totalLen = cum[cum.length - 1];
+    if (totalLen < 3) return null;
 
+    // Sample true abutment embankment elevations at both ends (plus 3 m approach behind ends)
+    const pStart = line[0];
+    const pStartNext = line[1];
+    const sDx = pStartNext[0] - pStart[0];
+    const sDz = pStartNext[1] - pStart[1];
+    const sLen = Math.hypot(sDx, sDz) || 1;
+    const yStart = Math.max(
+        heightAt(pStart[0], pStart[1]),
+        heightAt(pStart[0] - (sDx / sLen) * 3.0, pStart[1] - (sDz / sLen) * 3.0),
+    );
+    const pEnd = line[line.length - 1];
+    const pEndPrev = line[line.length - 2];
+    const eDx = pEnd[0] - pEndPrev[0];
+    const eDz = pEnd[1] - pEndPrev[1];
+    const eLen = Math.hypot(eDx, eDz) || 1;
+    const yEnd = Math.max(
+        heightAt(pEnd[0], pEnd[1]),
+        heightAt(pEnd[0] + (eDx / eLen) * 3.0, pEnd[1] + (eDz / eLen) * 3.0),
+    );
+
+    // Measure minimum ground elevation under the crossing span
+    let minUnderY = Infinity;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const steps = Math.max(1, Math.ceil((cum[i + 1] - cum[i]) / 4));
+        for (let s = 0; s <= steps; s += 1) {
+            const dist = cum[i] + (cum[i + 1] - cum[i]) * (s / steps);
+            const frac = dist / totalLen;
+            if (frac < 0.15 || frac > 0.85) continue;
+            const gy = heightAt(a[0] + (b[0] - a[0]) * (s / steps), a[1] + (b[1] - a[1]) * (s / steps));
+            if (gy < minUnderY) minUnderY = gy;
+        }
+    }
+    if (!Number.isFinite(minUnderY)) minUnderY = Math.min(yStart, yEnd);
+    const hasEmbankments = Math.min(yStart, yEnd) - minUnderY >= 2.6;
+    const minDeckY = minUnderY + Math.min(deckLiftM, 5.0);
+
+    // Smooth abutment-to-abutment deck profile (eliminates ski-jump wings over embankments!)
+    const deckAtDist = (dist) => {
+        const frac = Math.max(0, Math.min(1, dist / totalLen));
+        const linear = yStart + (yEnd - yStart) * frac;
+        if (hasEmbankments) {
+            // Spans straight across from embankment to embankment, ensuring clearance over dip
+            const bell = Math.sin(Math.PI * frac);
+            const needLift = Math.max(0, minDeckY - linear);
+            return linear + needLift * bell;
+        }
+        // Flat terrain overpass: smoothly arch from flush abutments up to clearance height
+        const ramp = Math.sin(Math.PI * frac);
+        return linear + Math.max(0, minDeckY - linear) * ramp;
+    };
+
+    const projectDist = (x, z) => {
+        let bestSq = Infinity;
+        let bestDist = 0;
+        for (let i = 0; i < line.length - 1; i += 1) {
+            const a = line[i];
+            const b = line[i + 1];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const lenSq = dx * dx + dz * dz;
+            const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / lenSq)) : 0;
+            const qx = a[0] + dx * t;
+            const qz = a[1] + dz * t;
+            const dSq = (x - qx) ** 2 + (z - qz) ** 2;
+            if (dSq < bestSq) {
+                bestSq = dSq;
+                bestDist = cum[i] + Math.sqrt(lenSq) * t;
+            }
+        }
+        return bestDist;
+    };
+    const elevAt = (x, z) => deckAtDist(projectDist(x, z));
+
+    if (skipStructure) return elevAt;
+
+    let pierAccum = pierSpacingM * 0.5;
     for (let i = 0; i < line.length - 1; i += 1) {
         const a = line[i];
         const b = line[i + 1];
@@ -658,7 +776,7 @@ function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLif
             emitRibbonQuad(structCollector, x0 - rx * pOff, z0 - rz * pOff, x1 - rx * pOff, z1 - rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
             emitRibbonQuad(structCollector, x0 + rx * pOff, z0 + rz * pOff, x1 + rx * pOff, z1 + rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
         }
-        // Vertical concrete bridge piers down to terrain every ~16 m
+        // Vertical concrete bridge piers ONLY outside drivable asphalt carriageways & embankment slopes
         let pos = 0;
         while (pos < segLen) {
             const need = pierSpacingM - pierAccum;
@@ -668,14 +786,18 @@ function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLif
             }
             pos += need;
             pierAccum = 0;
+            const spanDist = cum[i] + pos;
+            if (spanDist < 5.5 || spanDist > totalLen - 5.5) continue;
             const px = a[0] + ux * pos;
             const pz = a[1] + uz * pos;
             if (!insideTile(px, pz, frame, 1.0)) continue;
+            if (!pointClearOfAsphalt(px, pz, indexedAsphalt, 1.4)) continue;
             const gy = heightAt(px, pz) - 0.6;
-            const topY = heightAt(px, pz) + deckLiftM - slabThicknessM;
-            const pierH = Math.max(0.5, topY - gy);
-            const pierHalfW = Math.min(halfW * 0.65, 2.2);
-            const pierHalfLen = 0.55;
+            const topY = deckAtDist(spanDist) - slabThicknessM;
+            const pierH = topY - gy;
+            if (pierH < 1.8) continue;
+            const pierHalfW = Math.min(halfW * 0.58, 1.9);
+            const pierHalfLen = 0.52;
             emitRibbonQuad(
                 structCollector,
                 px - ux * pierHalfLen, pz - uz * pierHalfLen,
@@ -684,8 +806,8 @@ function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLif
                 () => gy, 0, pierH,
             );
         }
-        accum += segLen;
     }
+    return elevAt;
 }
 
 function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, features, sampleLocal, outWalls) {
@@ -1260,6 +1382,53 @@ function railGaugeMeters(props, railType) {
     return railType === 'tram' ? 1.0 : 1.435;
 }
 
+function addTramBedPavers(collector, line, gaugeM, heightAt, frame) {
+    const halfW = gaugeM * 0.5 + 0.55; // 1.05 m half-width (2.1 m total for 1.00 m gauge)
+    const maxStep = 6.0;
+    const liftM = 0.005;
+    let uAccum = 0;
+    for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i];
+        const b = line[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.1) continue;
+        const rx = (-dz / segLen) * halfW;
+        const rz = (dx / segLen) * halfW;
+        const steps = Math.max(1, Math.ceil(segLen / maxStep));
+        for (let s = 0; s < steps; s += 1) {
+            const t0 = s / steps;
+            const t1 = (s + 1) / steps;
+            const x0 = a[0] + dx * t0;
+            const z0 = a[1] + dz * t0;
+            const x1 = a[0] + dx * t1;
+            const z1 = a[1] + dz * t1;
+            const u0 = (uAccum + segLen * t0) % 120;
+            const u1 = u0 + segLen * (t1 - t0);
+            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.0)) continue;
+            const y0L = heightAt(x0 - rx, z0 - rz) + liftM;
+            const y0R = heightAt(x0 + rx, z0 + rz) + liftM;
+            const y1R = heightAt(x1 + rx, z1 + rz) + liftM;
+            const y1L = heightAt(x1 - rx, z1 - rz) + liftM;
+            const v0 = collector.pushVertexUv(x0 - rx, y0L, z0 - rz, 0, 1, 0, u0, -halfW);
+            const v1 = collector.pushVertexUv(x0 + rx, y0R, z0 + rz, 0, 1, 0, u0, halfW);
+            const v2 = collector.pushVertexUv(x1 + rx, y1R, z1 + rz, 0, 1, 0, u1, halfW);
+            const v3 = collector.pushVertexUv(x1 - rx, y1L, z1 - rz, 0, 1, 0, u1, -halfW);
+            const crossY = ((z0 + rz) - (z0 - rz)) * ((x1 + rx) - (x0 - rx))
+                - ((x0 + rx) - (x0 - rx)) * ((z1 + rz) - (z0 - rz));
+            if (crossY >= 0) {
+                collector.pushTri(v0, v1, v2);
+                collector.pushTri(v0, v2, v3);
+            } else {
+                collector.pushTri(v0, v2, v1);
+                collector.pushTri(v0, v3, v2);
+            }
+        }
+        uAccum += segLen;
+    }
+}
+
 function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.008, railHeightM = 0.032) {
     const halfGauge = gaugeM * 0.5;
     const railHalfW = 0.035;
@@ -1394,7 +1563,7 @@ function addTramCatenaryWires(collector, line, heightAt, frame) {
     }
 }
 
-function placeCatenaryMastsForTrack(line, heightAt, frame, mastGrid, outProps, maxMasts) {
+function placeCatenaryMastsForTrack(line, heightAt, frame, mastGrid, outProps, maxMasts, indexedAsphalt = null) {
     const spacingM = 34;
     const minDistM = 20;
     const cellM = 20;
@@ -1421,8 +1590,23 @@ function placeCatenaryMastsForTrack(line, heightAt, frame, mastGrid, outProps, m
             }
             pos += rem;
             accum = 0;
-            const mx = a[0] + ux * pos + rx * offsetM;
-            const mz = a[1] + uz * pos + rz * offsetM;
+            let mx = a[0] + ux * pos + rx * offsetM;
+            let mz = a[1] + uz * pos + rz * offsetM;
+            if (indexedAsphalt?.length && pointInIndexedPolygons(mx, mz, indexedAsphalt)) {
+                // Push mast onto the nearest sidewalk edge outside asphalt so poles never stand in lanes
+                let found = false;
+                for (let d = offsetM + 0.8; d <= 9.5; d += 0.8) {
+                    const tx = a[0] + ux * pos + rx * d;
+                    const tz = a[1] + uz * pos + rz * d;
+                    if (!pointInIndexedPolygons(tx, tz, indexedAsphalt)) {
+                        mx = tx + rx * 0.35;
+                        mz = tz + rz * 0.35;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) continue;
+            }
             if (mx < 1.5 || mx >= frame.spanX - 1.5 || mz < 1.5 || mz >= frame.spanZ - 1.5) continue;
             const cx = Math.floor(mx / cellM);
             const cz = Math.floor(mz / cellM);
@@ -1602,6 +1786,7 @@ export function compileBakedCityTile({
     trafficLights = [],
     fountains = [],
     stops = [],
+    customModels = [],
     facadeColorPolygons = [],
     mst1Buildings = [],
     geojsonBuildings = [],
@@ -1657,6 +1842,7 @@ export function compileBakedCityTile({
         hedge: createMeshCollector(),
         water: createMeshCollector(),
         rail: createMeshCollector(),
+        tramBed: createMeshCollector(),
         curb: createMeshCollector(),
         platform: createMeshCollector(),
         tactileStrip: createMeshCollector(),
@@ -1714,6 +1900,7 @@ export function compileBakedCityTile({
     const tramLines = [];
     const heavyRailLines = [];
     const tramTrackEntries = [];
+    const bridgeEntries = [];
     const roadCenterlines = [];
     const seenCenterlineIds = new Set();
 
@@ -1749,15 +1936,12 @@ export function compileBakedCityTile({
             bridgeCount += 1;
             const level = Number.isFinite(layerNum) && layerNum >= 1 ? Math.min(3, Math.round(layerNum)) : 1;
             const isPed = hwType === 'footway' || hwType === 'pedestrian' || hwType === 'steps' || hwType === 'path' || hwType === 'cycleway';
-            const deckLiftM = (isPed ? 3.8 : 5.2) * level;
+            const deckLiftM = (isPed ? 3.8 : 5.0) * level;
             const halfW = railType ? (railType === 'tram' ? 1.8 : 2.6) : (isPed ? 1.6 : roadHalfWidthM(props));
-            const bridgeHeightAt = (x, z) => sampleLocal(x, z) + deckLiftM;
+            const gaugeM = (railType === 'tram' || railType === 'rail' || railType === 'light_rail')
+                ? railGaugeMeters(props, railType) : 0;
             for (const line of lines) {
-                addBridgeStructure(collectors.bridgeDeck, collectors.bridgeStructure, line, halfW, deckLiftM, sampleLocal, frame);
-                if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
-                    const gaugeM = railGaugeMeters(props, railType);
-                    addSteelRails(collectors.railSteel, line, gaugeM, bridgeHeightAt, frame, 0.025, 0.035);
-                }
+                bridgeEntries.push({ line, halfW, deckLiftM, railType, gaugeM });
             }
             continue;
         }
@@ -1774,7 +1958,6 @@ export function compileBakedCityTile({
                     tramLines.push(line);
                     tramTrackEntries.push({ line, gaugeM });
                     addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
-                    placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80);
                 }
             }
         }
@@ -1842,7 +2025,7 @@ export function compileBakedCityTile({
         bevelWidthM: 0,
     });
 
-    // 7. Place steel rails directly on their exact owning surface (ballast, recessed asphalt, or flush stone plaza)
+    // 7. Place rail-aligned tram pavers & steel rails directly on their exact owning surface
     const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
     const tramSurfaceHeightAt = (x, z) => (
         sampleLocal(x, z) + (pointInIndexedPolygons(x, z, indexedAsphalt) ? CARRIAGEWAY_RECESS_M : 0)
@@ -1851,7 +2034,38 @@ export function compileBakedCityTile({
         addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame, 0.008, 0.042);
     }
     for (const { line, gaugeM } of tramTrackEntries) {
+        addTramBedPavers(collectors.tramBed, line, gaugeM, tramSurfaceHeightAt, frame);
         addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.006, 0.024);
+        placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80, indexedAsphalt);
+    }
+
+    // 8. Emit overpasses with embankment-matched decks, asphalt-clear piers, and custom-model deduplication
+    const localCustomModels = (customModels || []).map((m) => {
+        const pt = geoToTileLocal(m.lon, m.lat, frame);
+        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
+    });
+    for (const br of bridgeEntries) {
+        let coveredByCustomModel = false;
+        for (const cm of localCustomModels) {
+            const threshold = Math.max(10, Math.min(24, cm.radiusM * 0.78));
+            if (pointToPolylineDistM(cm.x, cm.z, br.line) <= threshold) {
+                coveredByCustomModel = true;
+                break;
+            }
+        }
+        const bridgeElevAt = addBridgeStructure(
+            collectors.bridgeDeck,
+            collectors.bridgeStructure,
+            br.line,
+            br.halfW,
+            br.deckLiftM,
+            sampleLocal,
+            frame,
+            { indexedAsphalt, skipStructure: coveredByCustomModel },
+        );
+        if (bridgeElevAt && br.gaugeM > 0) {
+            addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, 0.025, 0.035);
+        }
     }
 
     // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
@@ -1925,12 +2139,61 @@ export function compileBakedCityTile({
         const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
         packedProps.push(PROP_KINDS.BENCH, p.x, y, p.z, compassDegToYaw(item[2]), 1);
     }
+    // Snap traffic signals laterally off the asphalt carriageway onto the nearest sidewalk/curb edge
+    // (OSM maps highway=traffic_signals on road centerlines; poles must never stand in traffic lanes).
+    const placedTrafficLights = [];
     for (const item of trafficLights) {
         if (!Array.isArray(item) || item.length < 2) continue;
         const p = geoToTileLocal(item[1], item[0], frame);
-        if (p.x < 0.5 || p.x >= frame.spanX - 0.5 || p.z < 0.5 || p.z >= frame.spanZ - 0.5) continue;
-        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
-        packedProps.push(PROP_KINDS.TRAFFIC_LIGHT, p.x, y, p.z, compassDegToYaw(item[2]), 1);
+        if (p.x < -6 || p.x >= frame.spanX + 6 || p.z < -6 || p.z >= frame.spanZ + 6) continue;
+        let sx = p.x;
+        let sz = p.z;
+        let yaw = compassDegToYaw(item[2]);
+        if (pointInIndexedPolygons(sx, sz, indexedAsphalt)) {
+            const roadHit = nearestPointOnLines(sx, sz, roadCenterlines, 18);
+            let fx, fz;
+            if (roadHit) {
+                fx = roadHit.tx;
+                fz = roadHit.tz;
+            } else {
+                const rad = (Number(item[2]) || 0) * Math.PI / 180;
+                fx = Math.sin(rad);
+                fz = -Math.cos(rad);
+            }
+            // Right-hand curb normal (-fz, fx), fallback left-hand (fz, -fx)
+            let snapped = null;
+            for (const side of [1, -1]) {
+                const rx = -fz * side;
+                const rz = fx * side;
+                for (let d = 2.0; d <= 12.0; d += 0.75) {
+                    const cx = sx + rx * d;
+                    const cz = sz + rz * d;
+                    if (!pointInIndexedPolygons(cx, cz, indexedAsphalt)) {
+                        snapped = {
+                            x: cx + rx * 0.45,
+                            z: cz + rz * 0.45,
+                            yaw: Math.atan2(rz, -rx),
+                        };
+                        break;
+                    }
+                }
+                if (snapped) break;
+            }
+            if (!snapped) continue;
+            sx = snapped.x;
+            sz = snapped.z;
+            yaw = snapped.yaw;
+        }
+        if (sx < 0.5 || sx >= frame.spanX - 0.5 || sz < 0.5 || sz >= frame.spanZ - 0.5) continue;
+        if (pointInIndexedPolygons(sx, sz, indexedAsphalt)) continue;
+        let dup = false;
+        for (const prev of placedTrafficLights) {
+            if (Math.hypot(prev[0] - sx, prev[1] - sz) < 4.5) { dup = true; break; }
+        }
+        if (dup) continue;
+        placedTrafficLights.push([sx, sz]);
+        const y = sampleLocal(sx, sz) + SURFACE_LIFT_M.sidewalk;
+        packedProps.push(PROP_KINDS.TRAFFIC_LIGHT, sx, y, sz, yaw, 1);
     }
     for (const item of fountains) {
         if (!Array.isArray(item) || item.length < 2) continue;
@@ -1954,7 +2217,7 @@ export function compileBakedCityTile({
     const surfaces = [];
     for (const kind of [
         'terrain', 'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
-        'rail', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
+        'rail', 'tramBed', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
         'hedge', 'catenaryWire', 'passage', 'bridgeDeck', 'bridgeStructure',
     ]) {
         const mesh = collectors[kind].finish(kind, {

@@ -17,6 +17,7 @@ export const SURFACE_KINDS = Object.freeze([
     'hedge',
     'water',
     'rail',
+    'tramBed',
     'curb',
     'platform',
     'tactileStrip',
@@ -411,6 +412,14 @@ export function encodeBakedCityTile({
             : meshBoundsXZ(surface.positions, frame.spanX, frame.spanZ);
         const posRef = pushBytes(packQuantizedPositions(surface.positions, b.minX, b.spanX, b.minZ, b.spanZ, baseY));
         const normRef = pushBytes(packNormals(surface.normals));
+        let uvRef = null;
+        if (surface.uvs?.length === vertexCount * 2) {
+            const packedUv = new Int16Array(vertexCount * 2);
+            for (let u = 0; u < packedUv.length; u += 1) {
+                packedUv[u] = clampInt16(surface.uvs[u] * 100);
+            }
+            uvRef = pushBytes(packedUv);
+        }
         const indexBytes = vertexCount <= 65535 ? 2 : 4;
         const packedIdx = indexBytes === 2 ? Uint16Array.from(surface.indices) : Uint32Array.from(surface.indices);
         const idxRef = pushBytes(packedIdx);
@@ -425,6 +434,7 @@ export function encodeBakedCityTile({
             spanZ: b.spanZ,
             pos: posRef,
             norm: normRef,
+            uv: uvRef,
             idx: idxRef,
         });
     }
@@ -552,7 +562,13 @@ export function decodeBakedCityTile(input) {
         const indices = s.indexBytes === 2
             ? copyTyped(Uint16Array, s.idx)
             : copyTyped(Uint32Array, s.idx);
-        surfaces.push({ kind: s.kind, positions, normals, indices });
+        let uvs = null;
+        if (s.uv) {
+            const rawUv = copyTyped(Int16Array, s.uv);
+            uvs = new Float32Array(rawUv.length);
+            for (let u = 0; u < rawUv.length; u += 1) uvs[u] = rawUv[u] * 0.01;
+        }
+        surfaces.push({ kind: s.kind, positions, normals, uvs, indices });
     }
 
     let buildings = null;

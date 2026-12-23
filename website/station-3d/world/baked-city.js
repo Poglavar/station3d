@@ -365,6 +365,9 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(surface.positions, 3));
         geo.setAttribute('normal', new THREE.BufferAttribute(surface.normals, 3));
+        if (surface.uvs?.length) {
+            geo.setAttribute('uv', new THREE.BufferAttribute(surface.uvs, 2));
+        }
         geo.setIndex(new THREE.BufferAttribute(surface.indices, 1));
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
@@ -651,7 +654,7 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
     return active?.cityLife?.getVehicleRoofSupportAt?.(x, z, maxY) || null;
 }
 
-export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly = false } = {}) {
+export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
     const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
     const groundY = Number.isFinite(exactY)
@@ -672,9 +675,13 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly =
             if (Number.isFinite(lmRoofY) && lmRoofY > best && lmRoofY <= maxY) best = lmRoofY;
         }
     }
-    if (!drivableOnly) {
-        const vehRoof = active?.cityLife?.getVehicleRoofSupportAt?.(x, z, maxY);
-        if (vehRoof && Number.isFinite(vehRoof.y) && vehRoof.y > best && vehRoof.y <= maxY) {
+    if (!drivableOnly && Number.isFinite(walkerY)) {
+        // Require the walker's feet to already be within 0.55 m of a vehicle roof
+        // (via jetpack, jumping from an edge, or already riding on top) so passing
+        // street cars never scoop up or spawn-kidnap a standing pedestrian.
+        const roofMaxY = Math.min(maxY, walkerY + 0.55);
+        const vehRoof = active?.cityLife?.getVehicleRoofSupportAt?.(x, z, roofMaxY);
+        if (vehRoof && Number.isFinite(vehRoof.y) && vehRoof.y > best && vehRoof.y <= roofMaxY) {
             best = vehRoof.y;
         }
     }
@@ -1570,7 +1577,7 @@ function syncAtmosphere(state) {
             : hour > 19.5 ? Math.min(1, (hour - 19.5) / 1.5) : 0);
     u.uBakedNight.value = night;
     u.uBakedPhase.value = (Math.floor(hour * 60) % 60) * Math.PI / 30;
-    if (u.uBakedTime) u.uBakedTime.value = performance.now() * 0.001;
+    if (u.uBakedTime) u.uBakedTime.value = state.simTimeSec || 0;
     if (state.horizon?.uniforms?.uHorizonFogColor && scene.fog?.color) {
         state.horizon.uniforms.uHorizonFogColor.value.copy(scene.fog.color);
     }
@@ -1665,6 +1672,7 @@ export const bakedCityLayer = {
             totalBytesDownloaded: 0,
             initialRevealMs: null,
             lastCenterKey: '',
+            simTimeSec: 0,
         };
         active = state;
         ctx.terrain = createTerrainReferenceAdapter();
@@ -1759,9 +1767,11 @@ export const bakedCityLayer = {
         }
     },
 
-    onFrame(ctx, pose) {
+    onFrame(pose, local, dt) {
         const state = active;
         if (!state) return;
+        const simDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : null;
+        state.simTimeSec += simDt !== null ? simDt : 0.016;
         if (state.horizon && camera && camera.far < 18000) {
             if (state.prevCameraFar == null) state.prevCameraFar = camera.far;
             camera.far = 18000;
@@ -1789,10 +1799,10 @@ export const bakedCityLayer = {
 
         const lon = Number.isFinite(pose?.lon)
             ? pose.lon
-            : (Number.isFinite(pose?.x) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lon : state.anchorLon);
+            : (Number.isFinite(local?.x) ? localToGeo(local.x, local.z, state.anchorLon, state.anchorLat).lon : state.anchorLon);
         const lat = Number.isFinite(pose?.lat)
             ? pose.lat
-            : (Number.isFinite(pose?.z) ? localToGeo(pose.x, pose.z, state.anchorLon, state.anchorLat).lat : state.anchorLat);
+            : (Number.isFinite(local?.z) ? localToGeo(local.x, local.z, state.anchorLon, state.anchorLat).lat : state.anchorLat);
         const playerPos = geoToLocal(lon, lat, state.anchorLon, state.anchorLat);
         const center = lonLatToTile(lon, lat, state.zoom);
         const centerKey = tileKey(center.z, center.x, center.y);
@@ -1807,7 +1817,7 @@ export const bakedCityLayer = {
             pumpModels(state, playerPos.x, playerPos.z);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
-        state.cityLife?.update(playerPos.x, playerPos.z);
+        state.cityLife?.update(playerPos.x, playerPos.z, simDt);
     },
 
     endSession() {

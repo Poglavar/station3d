@@ -427,6 +427,17 @@ async function bakeOneTile(tile) {
         && s.lat >= queryBbox[1] && s.lat <= queryBbox[3]
     ));
 
+    const tileCustomModels = modelsToBake.filter(m => (
+        m.lon >= queryBbox[0] - 0.001 && m.lon <= queryBbox[2] + 0.001
+        && m.lat >= queryBbox[1] - 0.001 && m.lat <= queryBbox[3] + 0.001
+    )).map(m => ({
+        id: m.id,
+        lon: m.lon,
+        lat: m.lat,
+        radiusM: Number(m.radius_m) || 25,
+        groundM: Number(m.ground_z_m),
+    }));
+
     const elevationGrid = decodeTerrainResponse(terrainRes);
     const tileRoads = roadsRes?.features || [];
     if (tileRoads.length > 0) collectedRoadFeatures.push(...tileRoads);
@@ -443,6 +454,7 @@ async function bakeOneTile(tile) {
         trafficLights: Array.isArray(trafficLightsRes) ? trafficLightsRes : [],
         fountains: Array.isArray(fountainsRes) ? fountainsRes : [],
         stops: tileStops,
+        customModels: tileCustomModels,
         facadeColorPolygons,
         mst1Buildings,
         geojsonBuildings,

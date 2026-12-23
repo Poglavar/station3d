@@ -429,6 +429,45 @@ diffuseColor.rgb *= faceShade * (1.0 + grain - 0.16 * joint);`);
         return material;
     })();
 
+    const tramBedMat = (() => {
+        const material = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            side: THREE.FrontSide,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+        });
+        material.name = 'tramBed';
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vTrackUv;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTrackUv = uv;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying vec2 vTrackUv;`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+// Rail-aligned European cool-grey tramway pavers (u = metres along track, v = metres across)
+vec2 cellSize = vec2(0.32, 0.16);
+float rowIdx = floor(vTrackUv.y / cellSize.y);
+float stagger = mod(rowIdx, 2.0) * 0.5;
+vec2 pUv = vec2(vTrackUv.x / cellSize.x + stagger, vTrackUv.y / cellSize.y);
+vec2 pEdge = abs(fract(pUv) - 0.5);
+float px = max(length(fwidth(pUv)), 0.015);
+float detailFade = 1.0 - smoothstep(0.14, 0.45, px);
+float mortar = max(smoothstep(0.43, 0.49, pEdge.x), smoothstep(0.41, 0.49, pEdge.y)) * detailFade;
+float stoneSeed = surfHash(floor(pUv));
+float grain = (surfNoise(vTrackUv * 4.0) - 0.5) * 0.08 * detailFade;
+// Cool mid-grey worn granite/concrete tramway setts with darker mortar & rail-flange shadow
+vec3 paver = mix(vec3(0.24, 0.255, 0.275), vec3(0.34, 0.355, 0.375), stoneSeed);
+paver = mix(paver, vec3(0.13, 0.14, 0.155), mortar * 0.82);
+// Subtle longitudinal wear/flange darkening right beside each rail (+/-0.50 m)
+float railDist = min(abs(vTrackUv.y - 0.50), abs(vTrackUv.y + 0.50));
+float flangeShade = 1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.14, railDist));
+diffuseColor.rgb = paver * flangeShade * (1.0 + grain);`);
+        };
+        material.customProgramCacheKey = () => 'baked-city-trambed-v1';
+        return material;
+    })();
+
     const surfaces = {
         terrain: terrainMat,
         asphalt: createProceduralSurfaceMaterial(0x41444a, { grainScale: 0.9, grainStrength: 0.18, polygonOffset: 0, name: 'asphalt' }),
@@ -465,6 +504,7 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             return mat;
         })(),
         rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.8, grainStrength: 0.22, polygonOffset: 0, name: 'rail' }),
+        tramBed: tramBedMat,
         curb: curbMat,
         platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: 0, name: 'platform' }),
         tactileStrip: new THREE.MeshLambertMaterial({

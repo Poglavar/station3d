@@ -1341,7 +1341,7 @@ function isDrivingGtaVehicle(cabState) {
 let headerSyncedOnFoot = null;
 
 function isPlayerOnFoot(cabState) {
-    return !!cabState?.walkMode && !isDrivingGtaVehicle(cabState);
+    return !!cabState?.walkMode && !isDrivingGtaVehicle(cabState) && !cabState?.bakedTramDrive;
 }
 
 function toggleWeapon() {
@@ -1385,26 +1385,42 @@ function toggleWeapon() {
         setCabGameMode(cabState, 'simulation');
         showCabToast(t('weapon.peaceMode'), 2400);
     } else {
-        setCabGameMode(cabState, 'game');
-        // A gun on a car belongs ON the car. The callback is polled per frame
-        // and reads the live session, so it follows the vehicle and falls back
-        // to the first-person mounting the moment there is no vehicle.
-        setWeaponMount(() => {
-            const active = state.cabState;
-            if (!active || !isDrivingGtaVehicle(active)) return null;
-            // The session reports the top of the vehicle, so the turret sits on
-            // a van's roof and a sedan's roof alike rather than a fixed height
-            // that buries it in one and floats over the other.
-            return active.gtaSession?.getWeaponMountPoint?.() || null;
-        });
-        attachWeapon();
-        // Direct aim pulls the camera into the sights, which is right for a gun
-        // held at the eye and wrong for one bolted to a roof you can see.
-        setCameraLookDirectAim(!isWeaponMounted());
-        showFireButton();
-        updateAmmoCounter(getAmmo(), true);
-        syncHeaderActionButtons(cabState);
-        showCabToast(t('weapon.ready'), 2000);
+        const armVehicleWeapon = () => {
+            if (state.cabState !== cabState || isPlayerOnFoot(cabState)) return;
+            setCabGameMode(cabState, 'game');
+            // A gun on a car belongs ON the car. The callback is polled per frame
+            // and reads the live session, so it follows the vehicle and falls back
+            // to the first-person mounting the moment there is no vehicle.
+            setWeaponMount(() => {
+                const active = state.cabState;
+                if (!active || !isDrivingGtaVehicle(active)) return null;
+                // The session reports the top of the vehicle, so the turret sits on
+                // a van's roof and a sedan's roof alike rather than a fixed height
+                // that buries it in one and floats over the other.
+                return active.gtaSession?.getWeaponMountPoint?.() || null;
+            });
+            attachWeapon();
+            if (cabState.bakedTramDrive) {
+                cabState.cameraMode = cabState.bakedTramDrive.camera;
+                syncWeaponForCameraMode(cabState);
+            }
+            // Direct aim pulls the camera into the sights, which is right for a gun
+            // held at the eye and wrong for one bolted to a roof you can see.
+            setCameraLookDirectAim(!isWeaponMounted());
+            showFireButton();
+            updateAmmoCounter(getAmmo(), true);
+            syncHeaderActionButtons(cabState);
+            showCabToast(t('weapon.ready'), 2000);
+        };
+        armVehicleWeapon();
+        if (!isWeaponAttached() && !cabState.vehicleWeaponPending) {
+            cabState.vehicleWeaponPending = true;
+            preloadWeaponRuntime().then(() => {
+                if (state.cabState !== cabState || isPlayerOnFoot(cabState) || isWeaponAttached()) return;
+                armVehicleWeapon();
+            }).catch(error => console.warn('[cab] vehicle weapon load failed', error))
+                .finally(() => { cabState.vehicleWeaponPending = false; });
+        }
     }
 }
 
@@ -3029,6 +3045,13 @@ function bindKeyboard() {
         }
 
         if (cabState.bakedTramDrive) {
+            if (k === 'p' && !e.repeat) {
+                // Let P pause/resume the simulation normally while driving a tram
+                e.preventDefault();
+                e.stopPropagation();
+                setCabSimulationPaused(cabState, !cabState.simPaused);
+                return;
+            }
             if (k === 'e' && !e.repeat) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3057,7 +3080,25 @@ function bindKeyboard() {
                 if (res?.armedDir === 'right') showCabToast('Skretnica: DESNO', 1500);
                 return;
             }
-            if ((k === ' ' || e.code === 'Space' || k === 'b') && !e.repeat) {
+            if (k === 'g' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                toggleWeapon();
+                if (cabState.bakedTramDrive) {
+                    cabState.cameraMode = cabState.bakedTramDrive.camera;
+                    syncWeaponForCameraMode(cabState);
+                }
+                return;
+            }
+            if (k === ' ' || e.code === 'Space') {
+                e.preventDefault(); e.stopPropagation();
+                if (isWeaponAttached()) {
+                    setWeaponFiring(true);
+                } else if (!e.repeat) {
+                    bakedCitySetTramInput({ bell: true });
+                }
+                return;
+            }
+            if (k === 'b' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 bakedCitySetTramInput({ bell: true });
                 return;
@@ -3070,8 +3111,16 @@ function bindKeyboard() {
             }
             if (k === 'c' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
-                cabState.bakedTramDrive.camera = cabState.bakedTramDrive.camera === 'cab' ? 'chase' : 'cab';
-                showCabToast(cabState.bakedTramDrive.camera === 'cab' ? 'Kabina' : 'Vanjski pogled', 1400);
+                const order = ['front', 'rear', 'third'];
+                const curIdx = order.indexOf(cabState.bakedTramDrive.camera);
+                const nextCam = order[(curIdx + 1) % order.length];
+                cabState.bakedTramDrive.camera = nextCam;
+                cabState.cameraMode = nextCam;
+                syncWeaponForCameraMode(cabState);
+                const label = nextCam === 'front' ? 'Prednja kabina'
+                    : nextCam === 'rear' ? 'Stražnja kabina'
+                    : 'Vanjski pogled';
+                showCabToast(label, 1400);
                 return;
             }
             return;
@@ -3229,6 +3278,9 @@ function bindKeyboard() {
             } else if (k === 's' || k === 'arrowdown') {
                 e.preventDefault();
                 bakedCitySetTramInput({ brake: false });
+            } else if (k === ' ' || e.code === 'Space') {
+                e.preventDefault();
+                setWeaponFiring(false);
             }
             return;
         }
@@ -3377,7 +3429,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     if (isBakedCityActive()) {
         const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
         if (Number.isFinite(interiorY)) return interiorY;
-        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY });
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
         if (Number.isFinite(bakedY)) return bakedY;
     }
     if (_walkGroundPositionCache.has(positionKey)) {
@@ -3409,7 +3461,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // streaming formations below exist in this session, and consulting them
     // would reintroduce the invisible/stale-floor disagreement the pack removes.
     if (isBakedCityActive()) {
-        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY });
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
         if (Number.isFinite(bakedY)) {
             _walkGroundPositionCache.set(positionKey, bakedY);
             return bakedY;
@@ -5593,8 +5645,9 @@ function cabStep() {
             const speedKmh = Math.round(Math.abs(tramPose.speedMps) * 3.6);
             if (pose.status) pose.status.speedKmh = speedKmh;
             renderStatusOverlay(pose);
-            if (cabState.bakedTramDrive.camera === 'cab') {
-                // First-person tram driver cab view right behind front glass
+            const camMode = cabState.bakedTramDrive.camera;
+            if (camMode === 'front') {
+                // First-person front tram driver cab view right behind front glass
                 camera.position.set(
                     tramPose.x + tramPose.fwdX * 0.45,
                     tramPose.y + 2.35,
@@ -5605,8 +5658,20 @@ function cabStep() {
                     tramPose.y + 1.9,
                     tramPose.z + tramPose.fwdZ * 45,
                 );
+            } else if (camMode === 'rear') {
+                // First-person rear cab view looking back along the tracks
+                camera.position.set(
+                    tramPose.tailX - tramPose.fwdX * 0.45,
+                    tramPose.y + 2.35,
+                    tramPose.tailZ - tramPose.fwdZ * 0.45,
+                );
+                camera.lookAt(
+                    tramPose.tailX - tramPose.fwdX * 45,
+                    tramPose.y + 1.9,
+                    tramPose.tailZ - tramPose.fwdZ * 45,
+                );
             } else {
-                // Chase camera behind & above the articulated multi-section tram
+                // Third-person chase camera behind & above the articulated multi-section tram
                 camera.position.set(
                     tramPose.x - tramPose.fwdX * 16.5,
                     tramPose.y + 6.8,
@@ -5617,6 +5682,13 @@ function cabStep() {
                     tramPose.y + 2.2,
                     tramPose.z + tramPose.fwdZ * 4.0,
                 );
+            }
+            if (isWeaponAttached()) {
+                tickWeapon(dt, {
+                    position: camera.position,
+                    quaternion: camera.quaternion,
+                    velocity: { x: tramPose.fwdX * tramPose.speedMps, y: 0, z: tramPose.fwdZ * tramPose.speedMps },
+                });
             }
         }
     }
@@ -8126,6 +8198,7 @@ if (typeof window !== 'undefined'
 
 function exitBakedTramDrive(cab) {
     if (!cab?.bakedTramDrive) return false;
+    if (isWeaponAttached()) setCabGameMode(cab, 'simulation');
     const exitPose = bakedCityReleaseTram();
     cab.bakedTramDrive = null;
     if (exitPose && cab.walkMode) {
@@ -8137,6 +8210,7 @@ function exitBakedTramDrive(cab) {
             yaw: exitPose.yaw,
         });
     }
+    syncHeaderActionButtons(cab);
     showCabToast('Izašao iz tramvaja', 1800);
     return true;
 }
@@ -8310,8 +8384,11 @@ function interactWithWorld(cab) {
     clearWalkKeys();
     if (target.kind === 'baked-tram') {
         if (bakedCityClaimTram(target.tramId)) {
-            cab.bakedTramDrive = { tramId: target.tramId, camera: 'chase' };
-            showCabToast('W/S vožnja · A/D skretnica · Space zvono · O vrata · C pogled · E izlaz', 4500);
+            cab.bakedTramDrive = { tramId: target.tramId, camera: 'front' };
+            cab.cameraMode = 'front';
+            preloadWeaponRuntime();
+            syncHeaderActionButtons(cab);
+            showCabToast('W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz', 4800);
             return true;
         }
         return false;

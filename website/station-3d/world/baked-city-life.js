@@ -1582,10 +1582,13 @@ export function createBakedCityLife({
         ha[b] = hairColor.r; ha[b + 1] = hairColor.g; ha[b + 2] = hairColor.b;
     }
 
-    function update(playerX, playerZ) {
+    let simTimeAccumSec = 0;
+    function update(playerX, playerZ, simDt = null) {
         const now = performance.now();
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastTimeMs) * 0.001));
+        const wallDt = Math.min(0.05, Math.max(0.001, (now - lastTimeMs) * 0.001));
         lastTimeMs = now;
+        const dt = Number.isFinite(simDt) ? Math.max(0, Math.min(0.05, simDt)) : wallDt;
+        simTimeAccumSec += dt;
 
         if (!initializedAroundPlayer) {
             initializedAroundPlayer = true;
@@ -1654,7 +1657,7 @@ export function createBakedCityLife({
         }
 
         // Refresh cached traffic signals & park benches periodically as tiles stream in
-        const simSec = now * 0.001;
+        const simSec = simTimeAccumSec;
         if (getNearbyProps && (Math.hypot(playerX - lastPropQueryX, playerZ - lastPropQueryZ) > 25 || now - lastPropQueryMs > 3000)) {
             lastPropQueryX = playerX;
             lastPropQueryZ = playerZ;
@@ -3050,6 +3053,8 @@ export function createBakedCityLife({
             x: t.headX,
             y: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
             z: t.headZ,
+            tailX: Number.isFinite(t.tailX) ? t.tailX : (t.headX - t.fwdX * t.totalLength),
+            tailZ: Number.isFinite(t.tailZ) ? t.tailZ : (t.headZ - t.fwdZ * t.totalLength),
             fwdX: t.fwdX,
             fwdZ: t.fwdZ,
             speedMps: t.curSpeed,
