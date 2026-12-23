@@ -162,6 +162,7 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
     const style = new Uint8Array(vertexCount * 4);
     let columnScratch = new Float32Array(2048);
 
+    const roofsKnown = features.some(f => f.statusCode === 1 || f.statusCode === 5 || f.surveyed === true);
     for (const feature of features) {
         const first = feature.firstIndex;
         const end = first + feature.indexCount;
@@ -175,8 +176,13 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
         if (!(top >= base)) continue;
 
         const seed = seedOfId(feature.featureId);
-        const surveyed = feature.surveyed === true ? 1 : 0;
-        const measuredRoof = (feature.surveyed === true || feature.measuredRoof === true) ? 1 : 0;
+        const surveyed = feature.surveyed === true || feature.statusCode === 1 ? 1 : 0;
+        // Match /zgrade/3d ROOF codes: 0 = unknown, 1 = flat, 2 = pitched (statusCode 5)
+        const measuredRoof = feature.statusCode === 5
+            ? 2
+            : feature.statusCode != null
+                ? ((surveyed || (feature.statusCode === 2 && roofsKnown)) ? 1 : 0)
+                : ((surveyed || feature.measuredRoof === true) ? 1 : 0);
         let lowestWallTop = Infinity;
         const faces = new Map();
         const triCount = Math.floor((end - first) / 3);

@@ -961,7 +961,9 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
     const collector = createMeshCollector();
     const features = [];
     const seenIds = new Set();
-    for (const buf of mst1Buffers) {
+    for (const item of mst1Buffers) {
+        const buf = item?.bytes || item;
+        const filterToTile = item?.oversized === true;
         const mst = decodeMst1Payload(buf);
         const vCount = mst.positions.length / 3;
         const localPos = new Float32Array(vCount * 3);
@@ -985,10 +987,25 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
         for (const f of mst.features) {
             if (seenIds.has(f.featureId)) continue;
             if (hiddenFeatureIds?.has(f.featureId)) continue;
+            const end = f.firstIndex + f.indexCount;
+            if (filterToTile) {
+                let bMinX = Infinity, bMaxX = -Infinity, bMinZ = Infinity, bMaxZ = -Infinity;
+                for (let i = f.firstIndex; i < end; i += 1) {
+                    const t = mst.indices[i] * 3;
+                    const x = localPos[t];
+                    const z = localPos[t + 2];
+                    if (x < bMinX) bMinX = x;
+                    if (x > bMaxX) bMaxX = x;
+                    if (z < bMinZ) bMinZ = z;
+                    if (z > bMaxZ) bMaxZ = z;
+                }
+                const cx = (bMinX + bMaxX) * 0.5;
+                const cz = (bMinZ + bMaxZ) * 0.5;
+                if (cx < 0 || cx >= frame.spanX || cz < 0 || cz >= frame.spanZ) continue;
+            }
             seenIds.add(f.featureId);
             const firstIndex = collector.indices.length;
             const remap = new Map();
-            const end = f.firstIndex + f.indexCount;
             for (let i = f.firstIndex; i < end; i += 1) {
                 const srcIdx = mst.indices[i];
                 let dstIdx = remap.get(srcIdx);
@@ -1008,8 +1025,9 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
                     featureId: f.featureId,
                     firstIndex,
                     indexCount: count,
+                    statusCode: f.statusCode,
                     surveyed: f.statusCode === 1,
-                    measuredRoof: f.statusCode === 1 || f.statusCode === 2,
+                    measuredRoof: f.statusCode === 1 || f.statusCode === 2 || f.statusCode === 5,
                 });
             }
         }
@@ -1382,77 +1400,417 @@ function railGaugeMeters(props, railType) {
     return railType === 'tram' ? 1.0 : 1.435;
 }
 
-function addTramBedPavers(collector, line, gaugeM, heightAt, frame) {
-    const halfW = gaugeM * 0.5 + 0.55; // 1.05 m half-width (2.1 m total for 1.00 m gauge)
-    const maxStep = 6.0;
-    const liftM = 0.005;
-    let uAccum = 0;
+function tramNodeKey(pt) {
+    return `${Math.round(pt[0] * 10)}:${Math.round(pt[1] * 10)}`;
+}
+
+function makeMiterJoin(nx1, nz1, nx2, nz2, maxMiter = 1.45) {
+    const bx = nx1 + nx2;
+    const bz = nz1 + nz2;
+    const bLen = Math.hypot(bx, bz);
+    if (bLen < 1e-4) return [nx1, nz1];
+    const ux = bx / bLen;
+    const uz = bz / bLen;
+    const cosHalf = ux * nx1 + uz * nz1;
+    const scale = cosHalf > 0.35 ? Math.min(maxMiter, 1 / cosHalf) : 1;
+    return [ux * scale, uz * scale];
+}
+
+function computePolylineMiterJoins(line) {
+    const n = line.length;
+    const joins = new Array(n);
+    const segNorms = [];
+    for (let i = 0; i < n - 1; i += 1) {
+        const dx = line[i + 1][0] - line[i][0];
+        const dz = line[i + 1][1] - line[i][1];
+        const len = Math.hypot(dx, dz);
+        segNorms.push(len > 1e-5 ? [-dz / len, dx / len] : [0, 0]);
+    }
+    for (let i = 0; i < n; i += 1) {
+        const prev = i > 0 ? segNorms[i - 1] : null;
+        const next = i < n - 1 ? segNorms[i] : null;
+        const hasPrev = prev && (prev[0] !== 0 || prev[1] !== 0);
+        const hasNext = next && (next[0] !== 0 || next[1] !== 0);
+        if (hasPrev && hasNext) {
+            joins[i] = makeMiterJoin(prev[0], prev[1], next[0], next[1]);
+        } else if (hasNext) {
+            joins[i] = [next[0], next[1]];
+        } else if (hasPrev) {
+            joins[i] = [prev[0], prev[1]];
+        } else {
+            joins[i] = [1, 0];
+        }
+    }
+    return joins;
+}
+
+function subdividePolyline(line, maxStepM = 1.8) {
+    if (!line || line.length < 2) return line || [];
+    const out = [line[0]];
     for (let i = 0; i < line.length - 1; i += 1) {
         const a = line[i];
         const b = line[i + 1];
         const dx = b[0] - a[0];
         const dz = b[1] - a[1];
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.1) continue;
-        const rx = (-dz / segLen) * halfW;
-        const rz = (dx / segLen) * halfW;
-        const steps = Math.max(1, Math.ceil(segLen / maxStep));
-        for (let s = 0; s < steps; s += 1) {
-            const t0 = s / steps;
-            const t1 = (s + 1) / steps;
-            const x0 = a[0] + dx * t0;
-            const z0 = a[1] + dz * t0;
-            const x1 = a[0] + dx * t1;
-            const z1 = a[1] + dz * t1;
-            const u0 = (uAccum + segLen * t0) % 120;
-            const u1 = u0 + segLen * (t1 - t0);
-            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 1.0)) continue;
-            const y0L = heightAt(x0 - rx, z0 - rz) + liftM;
-            const y0R = heightAt(x0 + rx, z0 + rz) + liftM;
-            const y1R = heightAt(x1 + rx, z1 + rz) + liftM;
-            const y1L = heightAt(x1 - rx, z1 - rz) + liftM;
-            const v0 = collector.pushVertexUv(x0 - rx, y0L, z0 - rz, 0, 1, 0, u0, -halfW);
-            const v1 = collector.pushVertexUv(x0 + rx, y0R, z0 + rz, 0, 1, 0, u0, halfW);
-            const v2 = collector.pushVertexUv(x1 + rx, y1R, z1 + rz, 0, 1, 0, u1, halfW);
-            const v3 = collector.pushVertexUv(x1 - rx, y1L, z1 - rz, 0, 1, 0, u1, -halfW);
-            const crossY = ((z0 + rz) - (z0 - rz)) * ((x1 + rx) - (x0 - rx))
-                - ((x0 + rx) - (x0 - rx)) * ((z1 + rz) - (z0 - rz));
-            if (crossY >= 0) {
-                collector.pushTri(v0, v1, v2);
-                collector.pushTri(v0, v2, v3);
-            } else {
-                collector.pushTri(v0, v2, v1);
-                collector.pushTri(v0, v3, v2);
+        const len = Math.hypot(dx, dz);
+        if (len < 0.05) continue;
+        const steps = Math.max(1, Math.ceil(len / maxStepM));
+        for (let s = 1; s <= steps; s += 1) {
+            const t = s / steps;
+            out.push([a[0] + dx * t, a[1] + dz * t]);
+        }
+    }
+    return out;
+}
+
+// Direct port of classic Station3D track smoothing (core/track-smooth.js) plus
+// degree-2 way stitching, mitered continuous joins, and 3+ way switch-throat
+// junction detection so tram curves flow smoothly without V-openings or kinks.
+function prepareSmoothedTramTracks(rawEntries) {
+    if (!rawEntries || rawEntries.length === 0) {
+        return { tracks: [], junctions: [] };
+    }
+
+    // 1. Clean duplicate consecutive points
+    const cleaned = [];
+    for (const entry of rawEntries) {
+        const src = entry.line;
+        if (!Array.isArray(src) || src.length < 2) continue;
+        const pts = [src[0]];
+        for (let i = 1; i < src.length; i += 1) {
+            const prev = pts[pts.length - 1];
+            if (Math.hypot(src[i][0] - prev[0], src[i][1] - prev[1]) >= 0.08) {
+                pts.push(src[i]);
             }
         }
-        uAccum += segLen;
+        if (pts.length >= 2) cleaned.push({ line: pts, gaugeM: entry.gaugeM });
+    }
+
+    // 2. Stitch degree-2 split OSM ways that meet smoothly at a shared endpoint
+    //    so curves split across multiple OSM ways get a single continuous Bézier fillet.
+    const endpointCount = new Map();
+    for (const e of cleaned) {
+        const k0 = tramNodeKey(e.line[0]);
+        const k1 = tramNodeKey(e.line[e.line.length - 1]);
+        endpointCount.set(k0, (endpointCount.get(k0) || 0) + 1);
+        endpointCount.set(k1, (endpointCount.get(k1) || 0) + 1);
+        for (let i = 1; i < e.line.length - 1; i += 1) {
+            const ki = tramNodeKey(e.line[i]);
+            endpointCount.set(ki, (endpointCount.get(ki) || 0) + 2);
+        }
+    }
+    const merged = cleaned.map(e => ({ line: e.line.slice(), gaugeM: e.gaugeM, alive: true }));
+    let didMerge = true;
+    while (didMerge) {
+        didMerge = false;
+        for (let i = 0; i < merged.length; i += 1) {
+            const a = merged[i];
+            if (!a.alive) continue;
+            const endKey = tramNodeKey(a.line[a.line.length - 1]);
+            if (endpointCount.get(endKey) !== 2) continue;
+            const aPrev = a.line[a.line.length - 2];
+            const aEnd = a.line[a.line.length - 1];
+            const adx = aEnd[0] - aPrev[0];
+            const adz = aEnd[1] - aPrev[1];
+            const aLen = Math.hypot(adx, adz) || 1;
+            for (let j = 0; j < merged.length; j += 1) {
+                if (i === j) continue;
+                const b = merged[j];
+                if (!b.alive || Math.abs(a.gaugeM - b.gaugeM) > 0.02) continue;
+                const bStartKey = tramNodeKey(b.line[0]);
+                const bEndKey = tramNodeKey(b.line[b.line.length - 1]);
+                let cand = null;
+                if (bStartKey === endKey) {
+                    cand = b.line;
+                } else if (bEndKey === endKey) {
+                    cand = b.line.slice().reverse();
+                }
+                if (!cand) continue;
+                const bdx = cand[1][0] - cand[0][0];
+                const bdz = cand[1][1] - cand[0][1];
+                const bLen = Math.hypot(bdx, bdz) || 1;
+                const dot = (adx * bdx + adz * bdz) / (aLen * bLen);
+                if (dot < 0.55) continue; // only stitch smooth continuations (<= ~56 deg)
+                for (let k = 1; k < cand.length; k += 1) a.line.push(cand[k]);
+                b.alive = false;
+                didMerge = true;
+                break;
+            }
+        }
+    }
+    const stitched = merged.filter(m => m.alive);
+
+    // 3. Identify structural nodes (used more than once across stitched lines = switches/crossings)
+    const nodeUseCount = new Map();
+    const junctionAccum = new Map();
+    for (const e of stitched) {
+        const line = e.line;
+        for (let i = 0; i < line.length; i += 1) {
+            const k = tramNodeKey(line[i]);
+            nodeUseCount.set(k, (nodeUseCount.get(k) || 0) + 1);
+        }
+    }
+    for (const e of stitched) {
+        const line = e.line;
+        const halfW = e.gaugeM * 0.5 + 0.55;
+        for (let i = 0; i < line.length; i += 1) {
+            const k = tramNodeKey(line[i]);
+            const deg = (i > 0 ? 1 : 0) + (i < line.length - 1 ? 1 : 0);
+            let rec = junctionAccum.get(k);
+            if (!rec) junctionAccum.set(k, rec = { x: line[i][0], z: line[i][1], arms: 0, halfW });
+            rec.arms += deg;
+            if (halfW > rec.halfW) rec.halfW = halfW;
+        }
+    }
+
+    // 4. Quadratic Bézier corner fillets (exact classic parameters from core/track-smooth.js)
+    const MIN_TURN_DEG = 4;
+    const MAX_TURN_DEG = 55;
+    const MAX_FILLET_M = 8.0;
+    const ADJ_LEN_FRACTION = 0.48;
+    const MIN_ADJ_LEN_M = 2.0;
+    const CURVE_SAMPLE_SPACING_M = 0.75;
+
+    const smoothedTracks = [];
+    for (const e of stitched) {
+        const pts = e.line;
+        const isStruct = (idx) => idx <= 0 || idx >= pts.length - 1 || (nodeUseCount.get(tramNodeKey(pts[idx])) || 0) > 1;
+        const out = [pts[0]];
+        for (let i = 1; i < pts.length - 1; i += 1) {
+            const b = pts[i];
+            if (isStruct(i) || isStruct(i - 1) || isStruct(i + 1)) {
+                out.push(b);
+                continue;
+            }
+            const a = pts[i - 1];
+            const c = pts[i + 1];
+            const inx = b[0] - a[0];
+            const inz = b[1] - a[1];
+            const outx = c[0] - b[0];
+            const outz = c[1] - b[1];
+            const lin = Math.hypot(inx, inz);
+            const lout = Math.hypot(outx, outz);
+            if (lin < MIN_ADJ_LEN_M || lout < MIN_ADJ_LEN_M) {
+                out.push(b);
+                continue;
+            }
+            const dot = Math.max(-1, Math.min(1, (inx * outx + inz * outz) / (lin * lout)));
+            const turnDeg = Math.acos(dot) * (180 / Math.PI);
+            if (turnDeg < MIN_TURN_DEG || turnDeg > MAX_TURN_DEG) {
+                out.push(b);
+                continue;
+            }
+            const d = Math.min(MAX_FILLET_M, lin * ADJ_LEN_FRACTION, lout * ADJ_LEN_FRACTION);
+            const px = b[0] - (inx / lin) * d;
+            const pz = b[1] - (inz / lin) * d;
+            const qx = b[0] + (outx / lout) * d;
+            const qz = b[1] + (outz / lout) * d;
+            const samples = Math.max(4, Math.ceil((d * 2) / CURVE_SAMPLE_SPACING_M));
+            for (let s = 0; s <= samples; s += 1) {
+                const t = s / samples;
+                const omt = 1 - t;
+                const fx = omt * omt * px + 2 * omt * t * b[0] + t * t * qx;
+                const fz = omt * omt * pz + 2 * omt * t * b[1] + t * t * qz;
+                const prev = out[out.length - 1];
+                if (Math.hypot(fx - prev[0], fz - prev[1]) >= 0.05) {
+                    out.push([fx, fz]);
+                }
+            }
+        }
+        const last = pts[pts.length - 1];
+        const prev = out[out.length - 1];
+        if (Math.hypot(last[0] - prev[0], last[1] - prev[1]) >= 0.05) out.push(last);
+
+        // Subdivide remaining long chords to 1.8 m so trackbed conforms tightly to the 2.2 m terrain grid
+        const dense = subdividePolyline(out, 1.8);
+        const joins = computePolylineMiterJoins(dense);
+        smoothedTracks.push({ line: dense, joins, gaugeM: e.gaugeM });
+    }
+
+    // 5. Align shared miter joins at any remaining degree-2 shared endpoints across tracks
+    const endpointMap = new Map();
+    for (let ti = 0; ti < smoothedTracks.length; ti += 1) {
+        const tr = smoothedTracks[ti];
+        const n = tr.line.length;
+        if (n < 2) continue;
+        const addEnd = (idx, isStart) => {
+            const k = tramNodeKey(tr.line[idx]);
+            let list = endpointMap.get(k);
+            if (!list) endpointMap.set(k, list = []);
+            list.push({ ti, idx, isStart });
+        };
+        addEnd(0, true);
+        addEnd(n - 1, false);
+    }
+    for (const list of endpointMap.values()) {
+        if (list.length !== 2) continue;
+        const a = list[0];
+        const b = list[1];
+        const ja = smoothedTracks[a.ti].joins[a.idx];
+        const jb = smoothedTracks[b.ti].joins[b.idx];
+        // Flip jb if tracks run in opposite directions at the shared node
+        const dot = ja[0] * jb[0] + ja[1] * jb[1];
+        if (Math.abs(dot) < 0.35) continue;
+        const sgn = dot < 0 ? -1 : 1;
+        const shared = makeMiterJoin(ja[0], ja[1], jb[0] * sgn, jb[1] * sgn);
+        smoothedTracks[a.ti].joins[a.idx] = shared;
+        smoothedTracks[b.ti].joins[b.idx] = [shared[0] * sgn, shared[1] * sgn];
+    }
+
+    const junctions = [];
+    for (const rec of junctionAccum.values()) {
+        if (rec.arms >= 3) junctions.push(rec);
+    }
+    return { tracks: smoothedTracks, junctions };
+}
+
+function pushUpwardQuadUv(collector, a, b, c, d) {
+    const v0 = collector.pushVertexUv(a[0], a[1], a[2], 0, 1, 0, a[3], a[4]);
+    const v1 = collector.pushVertexUv(b[0], b[1], b[2], 0, 1, 0, b[3], b[4]);
+    const v2 = collector.pushVertexUv(c[0], c[1], c[2], 0, 1, 0, c[3], c[4]);
+    const v3 = collector.pushVertexUv(d[0], d[1], d[2], 0, 1, 0, d[3], d[4]);
+    const crossY = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+    if (crossY >= 0) {
+        collector.pushTri(v0, v1, v2);
+        collector.pushTri(v0, v2, v3);
+    } else {
+        collector.pushTri(v0, v2, v1);
+        collector.pushTri(v0, v3, v2);
     }
 }
 
-function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.008, railHeightM = 0.032) {
+function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, frame) {
+    if (!line || line.length < 2) return;
+    const halfW = gaugeM * 0.5 + 0.55; // 1.05 m half-width (2.1 m total for 1.00 m gauge)
+    // 2.5 cm lift clears 1 cm S3T1 Y-quantization cleanly above recessed asphalt with zero poke-through
+    const liftM = 0.025;
+    const sampleBedY = (cx, cz, yCenter, px, pz) => {
+        const yEdge = heightAt(px, pz);
+        if (Math.abs(yEdge - yCenter) <= 0.06) return yEdge + liftM;
+        return yCenter + (terrainAt(px, pz) - terrainAt(cx, cz)) + liftM;
+    };
+
+    // Precompute mitered left / center / right 3D stations along the smoothed curve
+    const n = line.length;
+    const stations = new Array(n);
+    let uAccum = 0;
+    for (let i = 0; i < n; i += 1) {
+        const [cx, cz] = line[i];
+        if (i > 0) {
+            uAccum += Math.hypot(cx - line[i - 1][0], cz - line[i - 1][1]);
+        }
+        const [jx, jz] = joins[i];
+        const lx = cx - jx * halfW;
+        const lz = cz - jz * halfW;
+        const rx = cx + jx * halfW;
+        const rz = cz + jz * halfW;
+        const yC = heightAt(cx, cz);
+        stations[i] = {
+            cx, cz,
+            yC: yC + liftM,
+            lx, lz, yL: sampleBedY(cx, cz, yC, lx, lz),
+            rx, rz, yR: sampleBedY(cx, cz, yC, rx, rz),
+            u: uAccum,
+        };
+    }
+
+    // Emit continuous 2-strip mitered ribbon (left [-halfW..0] and right [0..+halfW]):
+    // shares exact mitered edges across every curve vertex (zero V-openings) and follows road crowns.
+    for (let i = 0; i < n - 1; i += 1) {
+        const s0 = stations[i];
+        const s1 = stations[i + 1];
+        const segLen = s1.u - s0.u;
+        if (segLen < 0.02) continue;
+        if (!insideTile((s0.cx + s1.cx) * 0.5, (s0.cz + s1.cz) * 0.5, frame, 1.5)) continue;
+        // Wrap at 128 m = 80 * 1.6 m (exact integer multiple of both 1.6 m paver tile & 1.0 m curb)
+        const u0 = s0.u % 128;
+        const u1 = u0 + segLen;
+        pushUpwardQuadUv(
+            collector,
+            [s0.lx, s0.yL, s0.lz, u0, -halfW],
+            [s0.cx, s0.yC, s0.cz, u0, 0],
+            [s1.cx, s1.yC, s1.cz, u1, 0],
+            [s1.lx, s1.yL, s1.lz, u1, -halfW],
+        );
+        pushUpwardQuadUv(
+            collector,
+            [s0.cx, s0.yC, s0.cz, u0, 0],
+            [s0.rx, s0.yR, s0.rz, u0, halfW],
+            [s1.rx, s1.yR, s1.rz, u1, halfW],
+            [s1.cx, s1.yC, s1.cz, u1, 0],
+        );
+    }
+}
+
+function addTramJunctionPatches(collector, junctions, heightAt, frame) {
+    if (!junctions || junctions.length === 0) return;
+    const liftM = 0.024;
+    const segs = 16;
+    for (const j of junctions) {
+        if (!insideTile(j.x, j.z, frame, 1.5)) continue;
+        const r = j.halfW;
+        const yC = heightAt(j.x, j.z) + liftM;
+        const cIdx = collector.pushVertexUv(j.x, yC, j.z, 0, 1, 0, 0, 0);
+        const ring = [];
+        for (let s = 0; s < segs; s += 1) {
+            const ang = (s / segs) * Math.PI * 2;
+            const dx = Math.cos(ang) * r;
+            const dz = Math.sin(ang) * r;
+            const px = j.x + dx;
+            const pz = j.z + dz;
+            // Clamp v inside [-0.78, 0.78] so junction throat patches keep pure 10 cm cobbles without a curb ring
+            ring.push(collector.pushVertexUv(px, yC, pz, 0, 1, 0, dx, dz * 0.72));
+        }
+        for (let s = 0; s < segs; s += 1) {
+            const a = ring[s];
+            const b = ring[(s + 1) % segs];
+            collector.pushTri(cIdx, b, a);
+        }
+    }
+}
+
+function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.028, railHeightM = 0.032, joins = null) {
+    if (!line || line.length < 2) return;
+    const dense = joins ? line : subdividePolyline(line, 2.5);
+    const miter = joins || computePolylineMiterJoins(dense);
     const halfGauge = gaugeM * 0.5;
-    const railHalfW = 0.035;
-    const maxStep = 6.0;
-    for (let i = 0; i < line.length - 1; i += 1) {
-        const a = line[i];
-        const b = line[i + 1];
-        const dx = b[0] - a[0];
-        const dz = b[1] - a[1];
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.1) continue;
-        const rx = (-dz / segLen) * halfGauge;
-        const rz = (dx / segLen) * halfGauge;
-        const steps = Math.max(1, Math.ceil(segLen / maxStep));
-        for (let s = 0; s < steps; s += 1) {
-            const t0 = s / steps;
-            const t1 = (s + 1) / steps;
-            const x0 = a[0] + dx * t0;
-            const z0 = a[1] + dz * t0;
-            const x1 = a[0] + dx * t1;
-            const z1 = a[1] + dz * t1;
-            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 0.5)) continue;
-            emitRibbonQuad(collector, x0 - rx, z0 - rz, x1 - rx, z1 - rz, railHalfW, heightAt, railLiftM, railHeightM);
-            emitRibbonQuad(collector, x0 + rx, z0 + rz, x1 + rx, z1 + rz, railHalfW, heightAt, railLiftM, railHeightM);
+    const railHalfW = 0.036;
+    for (let i = 0; i < dense.length - 1; i += 1) {
+        const a = dense[i];
+        const b = dense[i + 1];
+        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 0.8)) continue;
+        const [jaX, jaZ] = miter[i];
+        const [jbX, jbZ] = miter[i + 1];
+        for (const side of [-1, 1]) {
+            const innerOff = side * halfGauge - railHalfW;
+            const outerOff = side * halfGauge + railHalfW;
+            const ax0 = a[0] + jaX * innerOff;
+            const az0 = a[1] + jaZ * innerOff;
+            const ax1 = a[0] + jaX * outerOff;
+            const az1 = a[1] + jaZ * outerOff;
+            const bx0 = b[0] + jbX * innerOff;
+            const bz0 = b[1] + jbZ * innerOff;
+            const bx1 = b[0] + jbX * outerOff;
+            const bz1 = b[1] + jbZ * outerOff;
+            const yA = heightAt(a[0] + jaX * side * halfGauge, a[1] + jaZ * side * halfGauge) + railLiftM;
+            const yB = heightAt(b[0] + jbX * side * halfGauge, b[1] + jbZ * side * halfGauge) + railLiftM;
+            const yATop = yA + railHeightM;
+            const yBTop = yB + railHeightM;
+            // Top head face (ensure upward normal)
+            const crossY = (az1 - az0) * (bx1 - ax0) - (ax1 - ax0) * (bz1 - az0);
+            if (crossY >= 0) {
+                collector.pushFlatTri(ax0, yATop, az0, ax1, yATop, az1, bx1, yBTop, bz1);
+                collector.pushFlatTri(ax0, yATop, az0, bx1, yBTop, bz1, bx0, yBTop, bz0);
+            } else {
+                collector.pushFlatTri(ax0, yATop, az0, bx1, yBTop, bz1, ax1, yATop, az1);
+                collector.pushFlatTri(ax0, yATop, az0, bx0, yBTop, bz0, bx1, yBTop, bz1);
+            }
+            if (railHeightM > 0.005) {
+                collector.pushFlatTri(ax0, yA, az0, bx0, yB, bz0, bx0, yBTop, bz0);
+                collector.pushFlatTri(ax0, yA, az0, bx0, yBTop, bz0, ax0, yATop, az0);
+                collector.pushFlatTri(ax1, yA, az1, ax1, yATop, az1, bx1, yBTop, bz1);
+                collector.pushFlatTri(ax1, yA, az1, bx1, yBTop, bz1, bx1, yB, bz1);
+            }
         }
     }
 }
@@ -1957,7 +2315,6 @@ export function compileBakedCityTile({
                 } else {
                     tramLines.push(line);
                     tramTrackEntries.push({ line, gaugeM });
-                    addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
                 }
             }
         }
@@ -2025,19 +2382,23 @@ export function compileBakedCityTile({
         bevelWidthM: 0,
     });
 
-    // 7. Place rail-aligned tram pavers & steel rails directly on their exact owning surface
+    // 7. Smooth tram curves (quadratic Bézier fillets + mitered joins), emit rail-aligned
+    //    classic 10 cm cobblestone/panel pavers, junction throat patches, and continuous steel rails
     const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
     const tramSurfaceHeightAt = (x, z) => (
         sampleLocal(x, z) + (pointInIndexedPolygons(x, z, indexedAsphalt) ? CARRIAGEWAY_RECESS_M : 0)
     );
     for (const { line, gaugeM } of heavyRailLines) {
-        addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame, 0.008, 0.042);
+        addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame, 0.020, 0.042);
     }
-    for (const { line, gaugeM } of tramTrackEntries) {
-        addTramBedPavers(collectors.tramBed, line, gaugeM, tramSurfaceHeightAt, frame);
-        addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.006, 0.024);
+    const { tracks: smoothedTramTracks, junctions: tramJunctions } = prepareSmoothedTramTracks(tramTrackEntries);
+    for (const { line, joins, gaugeM } of smoothedTramTracks) {
+        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, sampleLocal, frame);
+        addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.028, 0.032, joins);
+        addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
         placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80, indexedAsphalt);
     }
+    addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
 
     // 8. Emit overpasses with embankment-matched decks, asphalt-clear piers, and custom-model deduplication
     const localCustomModels = (customModels || []).map((m) => {

@@ -84,8 +84,8 @@ vec3 bakedCityFacade() {
 
     if (n.y > 0.35) {
         if (n.y > 0.985) {
-            float block = 1.0 - step(0.5, vBakedStyle.w);
-            float tiled = block * step(5.0, buildingHeight) * step(buildingHeight, 24.0) * step(fract(seed * 11.13), 0.72);
+            float guessed = step(5.0, buildingHeight) * step(buildingHeight, 24.0) * step(fract(seed * 11.13), 0.72);
+            float tiled = vBakedStyle.w > 1.5 ? 1.0 : vBakedStyle.w > 0.5 ? 0.0 : guessed;
             float roofTone = fract(seed * 9.7);
             vec3 bitumen = uBakedRoofFlat * vec3(0.62, 0.63, 0.66);
             vec3 gravel = uBakedRoofFlat * vec3(0.94, 0.91, 0.86);
@@ -99,8 +99,10 @@ vec3 bakedCityFacade() {
             float ballast = (bakedNoise(rp * 0.85) - 0.5) * 0.14 * (1.0 - smoothstep(0.6, 2.2, px));
             vec3 weatheredFlat = flatBase * (1.0 + stain + ballast);
             vec3 tileTone = mix(uBakedRoofTile, uBakedRoofTileDark, fract(seed * 5.37)) * (0.92 + 0.12 * roofTone);
-            return mix(weatheredFlat, tileTone, tiled * 0.78);
+            return mix(weatheredFlat, tileTone, tiled * (vBakedStyle.w > 1.5 ? 0.94 : 0.78));
         }
+        // Sloping steps and plinths near the ground are stone, not a roof.
+        if (height < 1.9) return uBakedWalls[2] * 0.82;
         float course = height / max(sqrt(max(0.0, 1.0 - n.y * n.y)), 0.2) / 0.36;
         float pixel = fwidth(course);
         float joint = smoothstep(0.36, 0.5, abs(fract(course) - 0.5));
@@ -379,6 +381,7 @@ diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint
         return material;
     })();
 
+    const grassTurfTex = createProceduralGrassTexture();
     const greeneryMat = (() => {
         const material = new THREE.MeshLambertMaterial({
             color: 0xffffff,
@@ -386,21 +389,26 @@ diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint
         });
         material.name = 'greenery';
         material.onBeforeCompile = (shader) => {
+            shader.uniforms.uGrassMap = { value: grassTurfTex };
             shader.vertexShader = shader.vertexShader
                 .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
                 .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
             shader.fragmentShader = shader.fragmentShader
-                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}`)
+                .replace('#include <common>', `#include <common>\nuniform sampler2D uGrassMap;\n${SURFACE_NOISE_SHADER}`)
                 .replace('#include <color_fragment>', `#include <color_fragment>
 float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
-float surfFade = 1.0 - smoothstep(0.5, 3.0, surfPx);
-float patchN = surfNoise(vSurfXZ * 0.09);
-float bladeN = (surfNoise(vSurfXZ * 1.4) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 4.2) - 0.5) * 0.4;
-vec3 meadowA = vec3(0.145, 0.255, 0.095);
-vec3 meadowB = vec3(0.205, 0.305, 0.115);
-diffuseColor.rgb = mix(meadowA, meadowB, patchN) * (1.0 + bladeN * 0.18 * surfFade);`);
+float detailFade = 1.0 - smoothstep(0.15, 2.2, surfPx);
+// Dual-scale world-space sampling breaks any visible repetition across big parks
+vec3 turfFine = texture2D(uGrassMap, vSurfXZ / 1.75).rgb;
+vec3 turfMid = texture2D(uGrassMap, vSurfXZ / 4.8 + vec2(0.37, 0.61)).rgb;
+vec3 turfCol = mix(turfMid, turfFine, 0.68 * detailFade + 0.18);
+// Macro park sunlight/moisture variation + soft micro blade contrast
+float patchN = surfNoise(vSurfXZ * 0.075);
+float microClump = (surfNoise(vSurfXZ * 2.1) - 0.5) * 0.14 * detailFade;
+vec3 parkTint = mix(vec3(0.86, 0.94, 0.84), vec3(1.12, 1.08, 0.92), patchN);
+diffuseColor.rgb = turfCol * parkTint * (1.0 + microClump);`);
         };
-        material.customProgramCacheKey = () => 'baked-city-greenery-v2';
+        material.customProgramCacheKey = () => 'baked-city-greenery-v3';
         return material;
     })();
 
@@ -429,13 +437,15 @@ diffuseColor.rgb *= faceShade * (1.0 + grain - 0.16 * joint);`);
         return material;
     })();
 
+    const tramBedTex = createProceduralTramBedTexture();
     const tramBedMat = (() => {
         const material = new THREE.MeshLambertMaterial({
             color: 0xffffff,
+            map: tramBedTex,
             side: THREE.FrontSide,
             polygonOffset: true,
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1,
+            polygonOffsetFactor: -3,
+            polygonOffsetUnits: -3,
         });
         material.name = 'tramBed';
         material.onBeforeCompile = (shader) => {
@@ -444,27 +454,26 @@ diffuseColor.rgb *= faceShade * (1.0 + grain - 0.16 * joint);`);
                 .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTrackUv = uv;');
             shader.fragmentShader = shader.fragmentShader
                 .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying vec2 vTrackUv;`)
-                .replace('#include <color_fragment>', `#include <color_fragment>
-// Rail-aligned European cool-grey tramway pavers (u = metres along track, v = metres across)
-vec2 cellSize = vec2(0.32, 0.16);
-float rowIdx = floor(vTrackUv.y / cellSize.y);
-float stagger = mod(rowIdx, 2.0) * 0.5;
-vec2 pUv = vec2(vTrackUv.x / cellSize.x + stagger, vTrackUv.y / cellSize.y);
-vec2 pEdge = abs(fract(pUv) - 0.5);
-float px = max(length(fwidth(pUv)), 0.015);
-float detailFade = 1.0 - smoothstep(0.14, 0.45, px);
-float mortar = max(smoothstep(0.43, 0.49, pEdge.x), smoothstep(0.41, 0.49, pEdge.y)) * detailFade;
-float stoneSeed = surfHash(floor(pUv));
-float grain = (surfNoise(vTrackUv * 4.0) - 0.5) * 0.08 * detailFade;
-// Cool mid-grey worn granite/concrete tramway setts with darker mortar & rail-flange shadow
-vec3 paver = mix(vec3(0.24, 0.255, 0.275), vec3(0.34, 0.355, 0.375), stoneSeed);
-paver = mix(paver, vec3(0.13, 0.14, 0.155), mortar * 0.82);
-// Subtle longitudinal wear/flange darkening right beside each rail (+/-0.50 m)
+                .replace('#include <map_fragment>', `#include <map_fragment>
+// Classic flush 16 cm concrete edge curb stones along the outer shoulders of the 2.1 m bed
+float absAcross = abs(vTrackUv.y);
+float curbBand = smoothstep(0.885, 0.905, absAcross);
+if (curbBand > 0.001) {
+    float curbPx = max(length(fwidth(vTrackUv)), 0.015);
+    float curbFade = 1.0 - smoothstep(0.18, 0.75, curbPx);
+    float curbJoint = smoothstep(0.47, 0.498, abs(fract(vTrackUv.x) - 0.5)) * curbFade;
+    float curbGrain = (surfNoise(vTrackUv * 6.0) - 0.5) * 0.08 * curbFade;
+    vec3 curbCol = vec3(0.44, 0.44, 0.425) * (1.0 + curbGrain - 0.24 * curbJoint);
+    // Crisp dark seam between the 10 cm paver bed and the flush outer concrete curb
+    float seam = 1.0 - 0.35 * smoothstep(0.03, 0.0, abs(absAcross - 0.895)) * curbFade;
+    diffuseColor.rgb = mix(diffuseColor.rgb, curbCol, curbBand) * seam;
+}
+// Subtle dark rail-flange shadow along each rail (+/-0.50 m for metre gauge)
 float railDist = min(abs(vTrackUv.y - 0.50), abs(vTrackUv.y + 0.50));
-float flangeShade = 1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.14, railDist));
-diffuseColor.rgb = paver * flangeShade * (1.0 + grain);`);
+float flangeShade = 1.0 - 0.20 * (1.0 - smoothstep(0.025, 0.11, railDist));
+diffuseColor.rgb *= flangeShade;`);
         };
-        material.customProgramCacheKey = () => 'baked-city-trambed-v1';
+        material.customProgramCacheKey = () => 'baked-city-trambed-v2';
         return material;
     })();
 
@@ -716,6 +725,8 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             treeBarkTex?.dispose();
             broadleafSprigTex?.dispose();
             coniferBoughTex?.dispose();
+            tramBedTex?.dispose();
+            grassTurfTex?.dispose();
             lampPole.dispose();
             lampBulb.dispose();
             lampHalo.dispose();
@@ -734,6 +745,197 @@ function makeSeededRng(seed) {
         s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
         return s / 4294967296;
     };
+}
+
+function createProceduralGrassTexture() {
+    if (typeof document === 'undefined') return null;
+    // Seamless 512x512 park-turf texture with layered soil/moss undertone, ~3600 crisp grass
+    // blades in 4 depth passes, occasional clover tufts, and dry straw flecks for close-up walks.
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const rng = makeSeededRng(271828);
+    // Deep shaded turf undertone
+    ctx.fillStyle = '#334d22';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle mossy / loamy soil mottling underneath the blades (tiled across edges)
+    for (let i = 0; i < 160; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const r = 12 + rng() * 34;
+        const shade = rng();
+        ctx.fillStyle = shade < 0.45
+            ? 'rgba(38, 58, 24, 0.24)'
+            : shade < 0.85
+                ? 'rgba(62, 92, 36, 0.22)'
+                : 'rgba(78, 72, 42, 0.14)';
+        for (const ox of [-size, 0, size]) {
+            for (const oy of [-size, 0, size]) {
+                if (x + ox + r < 0 || x + ox - r > size || y + oy + r < 0 || y + oy - r > size) continue;
+                ctx.beginPath();
+                ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+    }
+
+    // 4 depth passes of crisp overlapping grass blades (wrapped seamlessly across all 4 borders)
+    const passes = [
+        { count: 1050, lenMin: 8, lenMax: 18, wid: 2.1, r0: 42, g0: 68, b0: 26, r1: 58, g1: 90, b1: 32 },
+        { count: 1050, lenMin: 7, lenMax: 16, wid: 1.7, r0: 58, g0: 94, b0: 34, r1: 82, g1: 122, b1: 44 },
+        { count: 950, lenMin: 6, lenMax: 14, wid: 1.4, r0: 82, g0: 120, b0: 44, r1: 114, g1: 148, b1: 54 },
+        { count: 550, lenMin: 5, lenMax: 12, wid: 1.15, r0: 110, g0: 144, b0: 54, r1: 146, g1: 168, b1: 72 },
+    ];
+    ctx.lineCap = 'round';
+    for (const pass of passes) {
+        for (let i = 0; i < pass.count; i += 1) {
+            const x = rng() * size;
+            const y = rng() * size;
+            const ang = rng() * Math.PI * 2;
+            const len = pass.lenMin + rng() * (pass.lenMax - pass.lenMin);
+            const bend = (rng() - 0.5) * len * 0.42;
+            const t = rng();
+            const isStraw = pass.wid < 1.3 && rng() < 0.07;
+            const r = isStraw ? 154 : Math.round(pass.r0 + (pass.r1 - pass.r0) * t);
+            const g = isStraw ? 148 : Math.round(pass.g0 + (pass.g1 - pass.g0) * t);
+            const b = isStraw ? 86 : Math.round(pass.b0 + (pass.b1 - pass.b0) * t);
+            ctx.strokeStyle = `rgba(${r},${g},${b},${(0.68 + rng() * 0.28).toFixed(2)})`;
+            ctx.lineWidth = pass.wid * (0.75 + rng() * 0.45);
+            const ex = Math.cos(ang) * len;
+            const ey = Math.sin(ang) * len;
+            const mx = ex * 0.5 - Math.sin(ang) * bend;
+            const my = ey * 0.5 + Math.cos(ang) * bend;
+            for (const ox of [-size, 0, size]) {
+                for (const oy of [-size, 0, size]) {
+                    const sx = x + ox;
+                    const sy = y + oy;
+                    if (sx < -22 || sx > size + 22 || sy < -22 || sy > size + 22) continue;
+                    ctx.beginPath();
+                    ctx.moveTo(sx, sy);
+                    ctx.quadraticCurveTo(sx + mx, sy + my, sx + ex, sy + ey);
+                    ctx.stroke();
+                }
+            }
+        }
+    }
+
+    // Subtle micro clover leaves & tiny pale meadow specks
+    for (let i = 0; i < 65; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const isFlower = rng() < 0.14;
+        ctx.fillStyle = isFlower ? 'rgba(232, 232, 214, 0.55)' : 'rgba(92, 134, 52, 0.52)';
+        const rad = isFlower ? 1.8 : 2.6;
+        for (let leaf = 0; leaf < (isFlower ? 1 : 3); leaf += 1) {
+            const a = leaf * 2.094 + rng();
+            const lx = x + Math.cos(a) * rad * 0.85;
+            const ly = y + Math.sin(a) * rad * 0.85;
+            ctx.beginPath();
+            ctx.arc(lx, ly, rad, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+function createProceduralTramBedTexture() {
+    if (typeof document === 'undefined') return null;
+    // Exact classic Station3D tramway paver pattern (world/roads.js getTrackbedTexture):
+    // 256x256 px = 1.6 m x 1.6 m -> 16 px = 10 cm square pavers, 64 px = 4x4 (40 cm) panels,
+    // 1 px paver mortar lines, 2 px deeper panel-break grooves, and 3 light inset markers per panel.
+    const size = 256;
+    const paverPx = 16;
+    const panelPx = paverPx * 4;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const rng = makeSeededRng(314159);
+    ctx.fillStyle = 'rgb(132,134,132)';
+    ctx.fillRect(0, 0, size, size);
+
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+    for (let py = 0; py < size; py += paverPx) {
+        for (let px = 0; px < size; px += paverPx) {
+            const tint = Math.floor((rng() - 0.5) * 28);
+            for (let dy = 0; dy < paverPx; dy += 1) {
+                for (let dx = 0; dx < paverPx; dx += 1) {
+                    const idx = ((py + dy) * size + (px + dx)) * 4;
+                    const noise = Math.floor((rng() - 0.5) * 8);
+                    const v = Math.max(0, Math.min(255, data[idx] + tint + noise));
+                    data[idx] = v;
+                    data[idx + 1] = v;
+                    data[idx + 2] = v;
+                }
+            }
+        }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // 1 px mortar lines between every 10 cm paver
+    ctx.strokeStyle = 'rgba(64,66,66,0.85)';
+    ctx.lineWidth = 1;
+    for (let p = 0; p <= size; p += paverPx) {
+        ctx.beginPath();
+        ctx.moveTo(p + 0.5, 0);
+        ctx.lineTo(p + 0.5, size);
+        ctx.moveTo(0, p + 0.5);
+        ctx.lineTo(size, p + 0.5);
+        ctx.stroke();
+    }
+
+    // 2 px deeper panel-break grooves every 4 pavers (40 cm panels)
+    ctx.strokeStyle = 'rgba(40,42,42,0.95)';
+    ctx.lineWidth = 2;
+    for (let p = 0; p <= size; p += panelPx) {
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, size);
+        ctx.moveTo(0, p);
+        ctx.lineTo(size, p);
+        ctx.stroke();
+    }
+
+    // 3 light inset markers per 40 cm panel (oriented along the rail U axis)
+    ctx.fillStyle = 'rgba(202,202,196,0.82)';
+    for (let py = 0; py < size; py += panelPx) {
+        for (let px = 0; px < size; px += panelPx) {
+            ctx.fillRect(px + paverPx * 0.3, py + paverPx * 0.3, 5, 3);
+            ctx.fillRect(px + paverPx * 0.3, py + panelPx - paverPx * 0.6, 5, 3);
+            ctx.fillRect(px + panelPx - paverPx * 0.7, py + panelPx * 0.5, 5, 3);
+        }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    // Tile UVs are in metres (u along rail, v across rail); 256 px image covers 1.6 m.
+    tex.repeat.set(1 / 1.6, 1 / 1.6);
+    tex.needsUpdate = true;
+    return tex;
 }
 
 function createProceduralBarkTexture() {

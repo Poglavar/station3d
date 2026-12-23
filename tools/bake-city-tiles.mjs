@@ -31,6 +31,7 @@ if (args.includes('--help') || args.includes('-h') || !args.includes('--run')) {
   --zoom N               Slippy tile zoom (default 16, ~425 m tiles at mid-latitudes)
   --concurrency N        Parallel tile builds (default 4)
   --terrain-source KEY   Optional terrain source key (e.g. best-available or dgu-dtm-20m)
+  --massing-api URL      Optional separate base URL for MST1 massing tiles (defaults to --api)
   --massing-release ID   Optional MST1 release ID for surveyed roofs (falls back to Overture/LOD1)
   --buildings SOURCE     overture | lod1 | massing (default: auto)
   --routes-url URL       Optional GTFS-style routes endpoint (e.g. API/transit/routes) for stop platforms/shelters
@@ -52,6 +53,7 @@ const outDir = resolve(arg('--out', 'tmp/baked-city'));
 const zoom = Math.max(14, Math.min(17, Number(arg('--zoom', 16))));
 const concurrency = Math.max(1, Math.min(16, Number(arg('--concurrency', 4))));
 const terrainSource = arg('--terrain-source', 'best-available');
+const massingApiBase = String(arg('--massing-api', apiBase)).replace(/\/+$/, '');
 let massingRelease = arg('--massing-release', null);
 const buildingsMode = arg('--buildings', 'auto');
 const routesUrl = arg('--routes-url', null);
@@ -177,11 +179,22 @@ function parseTreeTile(body) {
 }
 
 if (!massingRelease && (buildingsMode === 'auto' || buildingsMode === 'massing')) {
-    const manifest = await fetchJson(`${apiBase}/massing/manifest?gup=2025`, { optional: true, timeoutMs: 4000 });
+    const manifest = await fetchJson(`${massingApiBase}/massing/manifest?gup=2025`, { optional: true, timeoutMs: 8000 });
     if (manifest?.release_id) {
         massingRelease = manifest.release_id;
         console.error(`[bake] discovered MST1 massing release: ${massingRelease}`);
     }
+}
+
+// Cache coarse z14 oversized-building MST1 tiles once per z14 square (same as /zgrade/3d)
+const oversizedMst1Cache = new Map();
+function fetchOversizedMst1(z14x, z14y) {
+    const key = `${z14x}/${z14y}`;
+    if (!oversizedMst1Cache.has(key)) {
+        const url = `${massingApiBase}/massing/releases/${encodeURIComponent(massingRelease)}/tiles/current/near/14/${z14x}/${z14y}`;
+        oversizedMst1Cache.set(key, fetchBytes(url, { optional: true, timeoutMs: 15000 }));
+    }
+    return oversizedMst1Cache.get(key);
 }
 
 const skipModels = args.includes('--no-models');
@@ -211,12 +224,14 @@ if (!skipModels && massingRelease) {
     }
     if (!reusedCatalog) {
         const modelCatalog = await fetchJson(
-            `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
-            { optional: true, timeoutMs: 25000, retries: 3 },
-        );
-        if (!modelCatalog) {
-            console.error('[bake] WARN: landmark-models catalog returned null (continuing without custom 3D models)');
-        }
+            `${massingApiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+            { optional: true, timeoutMs: 35000, retries: 3 },
+        ) || (massingApiBase !== apiBase
+            ? await fetchJson(
+                `${apiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+                { optional: true, timeoutMs: 35000, retries: 2 },
+            )
+            : null);
         if (Array.isArray(modelCatalog?.models)) {
             const margin = 0.004;
             modelsToBake = modelCatalog.models.filter((m) => (
@@ -228,6 +243,26 @@ if (!skipModels && massingRelease) {
                 for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
             }
             console.error(`[bake] ${modelsToBake.length} custom 3D models in bbox (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+        } else if (existsSync(existingManifestPath)) {
+            // Preserve previously baked 3D models if the catalog endpoint timed out transiently
+            try {
+                const prev = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
+                if (Array.isArray(prev?.models) && prev.models.length > 0) {
+                    modelsToBake = prev.models.map(m => ({
+                        id: m.id,
+                        version: m.version,
+                        lon: m.lon,
+                        lat: m.lat,
+                        radius_m: m.radiusM,
+                        ground_z_m: m.groundM,
+                        triangles: m.triangles,
+                        hides: [],
+                    }));
+                    console.error(`[bake] WARN: landmark-models catalog unavailable; preserved ${modelsToBake.length} cached 3D models`);
+                }
+            } catch {}
+        } else {
+            console.error('[bake] WARN: landmark-models catalog returned null (continuing without custom 3D models)');
         }
     }
 }
@@ -374,10 +409,16 @@ async function bakeOneTile(tile) {
             for (let dx = 0; dx < scale; dx += 1) {
                 const mx = tile.x * scale + dx;
                 const my = tile.y * scale + dy;
-                const url = `${apiBase}/massing/releases/${encodeURIComponent(massingRelease)}/tiles/current/near/17/${mx}/${my}`;
+                const url = `${massingApiBase}/massing/releases/${encodeURIComponent(massingRelease)}/tiles/current/near/17/${mx}/${my}`;
                 mst1Promises.push(fetchBytes(url, { optional: true }));
             }
         }
+        // Include oversized buildings stored on the z14 grid (matches /zgrade/3d view-tiles.js)
+        const shift14 = Math.max(0, tile.z - 14);
+        mst1Promises.push(
+            fetchOversizedMst1(tile.x >> shift14, tile.y >> shift14)
+                .then(bytes => (bytes ? { bytes, oversized: true } : null)),
+        );
     }
 
     const [

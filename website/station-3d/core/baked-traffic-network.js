@@ -587,7 +587,10 @@ export function buildBakedTrafficNetwork(roadFeatures, {
             || (Number.isFinite(layerNum) && layerNum <= -1)) {
             continue;
         }
-        if ((brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1)) {
+        // Keep heavy-rail bridges/overpasses connected so regional trains run continuously
+        // across viaducts instead of dead-ending at every street underpass.
+        if (railType !== 'rail'
+            && ((brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1))) {
             continue;
         }
 
@@ -627,8 +630,16 @@ export function buildBakedTrafficNetwork(roadFeatures, {
         } else if (railType === 'rail') {
             const service = String(props.service ?? tags.service ?? '').toLowerCase();
             if (service === 'yard' || service === 'siding' || service === 'spur') continue;
-            for (const coords of lines) {
-                if (coords.length >= 2) heavyRailSegs.push({ coords, meta: { oneway: false, groupKey: 'rail' } });
+            const prefDir = String(tags['railway:preferred_direction'] ?? props.oneway ?? tags.oneway ?? '').toLowerCase();
+            const isRev = prefDir === 'backward' || prefDir === '-1' || prefDir === 'reverse';
+            const isFwd = prefDir === 'forward' || prefDir === 'yes' || prefDir === 'true' || prefDir === '1';
+            for (const rawCoords of lines) {
+                if (rawCoords.length < 2) continue;
+                const coords = isRev ? rawCoords.slice().reverse() : rawCoords;
+                heavyRailSegs.push({
+                    coords,
+                    meta: { oneway: isFwd || isRev, groupKey: 'rail' },
+                });
             }
         } else if (DRIVABLE_TRAFFIC_HIGHWAYS.has(hwType) && !railType) {
             const ow = String(props.oneway ?? tags.oneway ?? '').toLowerCase();
@@ -706,13 +717,88 @@ export function buildBakedTrafficNetwork(roadFeatures, {
     }
     const roadGraph = buildDirectedRoadGraph(roads);
 
-    const trains = stitchPolylines(heavyRailSegs, {
-        maxGapM: 6.0,
-        minCosAngle: 0.75,
+    const stitchedTrains = stitchPolylines(heavyRailSegs, {
+        maxGapM: 12.0,
+        minCosAngle: 0.78,
         minLengthM: 120,
         allowReverse: true,
         maxPaths: 24,
-    }).map(p => ({ coords: p.coords, lengthM: p.lengthM }));
+    });
+    // Enforce realistic right-hand running direction on parallel double-track mainlines:
+    // if a parallel track sits 2.5–9.5 m laterally beside this corridor, orient the pair
+    // so each track runs on its own right-hand side (city-agnostic European standard).
+    const trainDescriptors = stitchedTrains.map((p) => {
+        const coords = p.coords;
+        const mid = coords[Math.floor(coords.length * 0.5)];
+        const p0 = coords[0];
+        const p1 = coords[coords.length - 1];
+        const cosLat = Math.cos(mid[1] * (Math.PI / 180));
+        const dx = (p1[0] - p0[0]) * 111320 * cosLat;
+        const dy = (p1[1] - p0[1]) * 111320;
+        const len = Math.hypot(dx, dy) || 1;
+        return {
+            coords,
+            lengthM: p.lengthM,
+            oneway: !!p.meta?.oneway,
+            midLon: mid[0],
+            midLat: mid[1],
+            tx: dx / len,
+            ty: dy / len,
+            cosLat,
+            paired: false,
+        };
+    });
+    for (let i = 0; i < trainDescriptors.length; i += 1) {
+        const a = trainDescriptors[i];
+        if (a.paired || a.oneway) continue;
+        let bestIdx = -1;
+        let bestLatAbs = Infinity;
+        let bestLatSigned = 0;
+        for (let j = i + 1; j < trainDescriptors.length; j += 1) {
+            const b = trainDescriptors[j];
+            if (b.paired) continue;
+            const align = a.tx * b.tx + a.ty * b.ty;
+            if (Math.abs(align) < 0.85) continue;
+            const dx = (b.midLon - a.midLon) * 111320 * a.cosLat;
+            const dy = (b.midLat - a.midLat) * 111320;
+            const along = Math.abs(dx * a.tx + dy * a.ty);
+            if (along > Math.max(a.lengthM, b.lengthM) * 0.65) continue;
+            // Right-hand lateral vector in (East=+x, North=+y) is (ty, -tx)
+            const latSigned = dx * a.ty - dy * a.tx;
+            const latAbs = Math.abs(latSigned);
+            if (latAbs >= 2.2 && latAbs <= 10.5 && latAbs < bestLatAbs) {
+                bestLatAbs = latAbs;
+                bestLatSigned = latSigned;
+                bestIdx = j;
+            }
+        }
+        if (bestIdx >= 0) {
+            const b = trainDescriptors[bestIdx];
+            // Put the right-hand track forward: if b is to a's right (bestLatSigned > 0),
+            // flip a so b is to a's left (a is on the right in its own travel direction).
+            if (bestLatSigned > 0) {
+                a.coords = a.coords.slice().reverse();
+                a.tx = -a.tx;
+                a.ty = -a.ty;
+            }
+            // Orient b opposite to a so the double-track pair carries opposing traffic cleanly.
+            const dot = a.tx * b.tx + a.ty * b.ty;
+            if (dot > 0) {
+                b.coords = b.coords.slice().reverse();
+                b.tx = -b.tx;
+                b.ty = -b.ty;
+            }
+            a.oneway = true;
+            b.oneway = true;
+            a.paired = true;
+            b.paired = true;
+        }
+    }
+    const trains = trainDescriptors.map(t => ({
+        coords: t.coords,
+        lengthM: t.lengthM,
+        oneway: t.oneway,
+    }));
 
     const walks = stitchPolylines(walkSegs, {
         maxGapM: 3.5,

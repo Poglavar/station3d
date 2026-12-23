@@ -32,6 +32,13 @@ import { preloadSirens, updateSirens } from '../ui/siren-sfx.js';
 import { playDoorClose, playDoorOpen, playTramBell, startTramSounds } from '../ui/tram-sounds.js';
 import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
 import {
+    createHz7022Mesh,
+    HZ_7022_CAR_COUNT,
+    HZ_7022_CAR_LENGTH_M,
+    HZ_7022_CAR_SPACING_M,
+    HZ_7022_HALF_WIDTH_M,
+} from '../models/vehicles/hz-7022.js';
+import {
     createDogCoatMaterial,
     createPedestrianAndDogAssets,
     createPedestrianStyleMaterial,
@@ -635,6 +642,7 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {
                 next: Array.isArray(item.next) ? item.next : [],
                 stops: Array.isArray(item.stops) ? item.stops : [],
                 hw: item.hw || 'residential',
+                oneway: item.oneway === true,
             });
         } else {
             out.push(null);
@@ -768,10 +776,12 @@ export function createBakedCityLife({
     root,
     facadeUniforms,
     sampleGroundY,
+    sampleRailY = null,
     getNearbyProps = null,
     signal = null,
 }) {
     if (!network) return null;
+    const sampleTrainRailY = typeof sampleRailY === 'function' ? sampleRailY : sampleGroundY;
 
     // Prefer v2 directed tramGraph / roadGraph; fall back gracefully to v1 polylines.
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
@@ -944,43 +954,27 @@ export function createBakedCityLife({
     const carLightsMesh = validRoadIndices.length
         ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS + MAX_PARKED_CARS) : null;
 
-    // 3-car regional commuter EMU train (2 instanced draw calls total: sleek body + night-glow windows/lights)
-    let trainBodyGeo = null, trainGlowGeo = null;
-    let trainBodyMesh = null, trainGlowMesh = null;
-    if (trainPaths.length) {
-        const bParts = [];
-        const gParts = [];
-        for (const cx of [21.0, 0.0, -21.0]) {
-            // Sleek white/royal-blue commuter EMU coach (19.6 m long x 2.85 m wide x 3.85 m tall)
-            bParts.push(
-                createColoredBox(19.6, 0.55, 2.82, cx, 0.65, 0, 0x262b32),
-                createColoredBox(19.6, 2.55, 2.86, cx, 2.15, 0, 0xeef1f5),
-                createColoredBox(19.65, 0.42, 2.89, cx, 1.15, 0, 0x0a4994),
-                createColoredBox(19.65, 0.16, 2.90, cx, 0.88, 0, 0xc82824),
-                createColoredBox(18.6, 0.34, 2.25, cx, 3.60, 0, 0xc8cdd4),
-            );
-            // Continuous panoramic window band glowing warmly at night
-            gParts.push(createColoredBox(17.8, 0.96, 2.90, cx, 2.38, 0, 0xfff0c8));
-        }
-        // Front (+X) headlights & rear (-X) taillights
-        gParts.push(
-            createColoredBox(0.14, 0.24, 0.42, 30.88, 1.35, -0.85, 0xfff8dc),
-            createColoredBox(0.14, 0.24, 0.42, 30.88, 1.35, 0.85, 0xfff8dc),
-            createColoredBox(0.14, 0.24, 0.42, -30.88, 1.35, -0.85, 0xf02420),
-            createColoredBox(0.14, 0.24, 0.42, -30.88, 1.35, 0.85, 0xf02420),
-        );
-        trainBodyGeo = mergeColoredParts(bParts);
-        trainGlowGeo = mergeColoredParts(gParts);
-        trainBodyMesh = new THREE.InstancedMesh(trainBodyGeo, tramBodyMat, MAX_TRAINS);
-        trainGlowMesh = new THREE.InstancedMesh(trainGlowGeo, lightsMat, MAX_TRAINS);
-        trainBodyMesh.name = 'BakedRegionalTrains';
-        trainGlowMesh.name = 'BakedRegionalTrainGlow';
-        for (const m of [trainBodyMesh, trainGlowMesh]) {
-            m.frustumCulled = false;
-            m.castShadow = false;
-            m.receiveShadow = true;
-            m.count = 0;
-            group.add(m);
+    // Elaborated 3-car articulated HŽ 7022 regional commuter train (3 GPU InstancedMeshes:
+    // rear cab, middle coach, lead cab — each car independently tracks curved rails & grades!)
+    const trainCarMeshes = [];
+    if (trainPaths.length && typeof document !== 'undefined') {
+        try {
+            const proto = createHz7022Mesh({ railY: 0, articulated: true });
+            const cars = proto?.userData?.cars || [];
+            for (let ci = 0; ci < HZ_7022_CAR_COUNT && ci < cars.length; ci += 1) {
+                const srcMesh = cars[ci]?.children?.find(c => c.isMesh);
+                if (!srcMesh?.geometry || !srcMesh?.material) continue;
+                const inst = new THREE.InstancedMesh(srcMesh.geometry, srcMesh.material, MAX_TRAINS);
+                inst.name = `BakedTrainCar:${ci}`;
+                inst.frustumCulled = false;
+                inst.castShadow = true;
+                inst.receiveShadow = true;
+                inst.count = 0;
+                group.add(inst);
+                trainCarMeshes.push(inst);
+            }
+        } catch (err) {
+            console.warn('[baked-city-life] failed to build elaborated train instancing:', err?.message || err);
         }
     }
 
@@ -1354,21 +1348,32 @@ export function createBakedCityLife({
         }
     }
 
-    // Heavy-rail regional commuter trains
+    // Heavy-rail articulated 3-car regional trains (follow track curves, grades & running direction)
     const trains = [];
     if (trainPaths.length) {
+        const perPathCount = new Map();
         for (let i = 0; i < MAX_TRAINS; i += 1) {
             const pathIdx = i % trainPaths.length;
+            const path = trainPaths[pathIdx];
+            const slotOnPath = perPathCount.get(pathIdx) || 0;
+            perPathCount.set(pathIdx, slotOnPath + 1);
+            // Space multiple trains evenly along the same corridor to avoid spawn overlap
+            const countOnPath = Math.ceil((MAX_TRAINS - pathIdx) / trainPaths.length);
+            const dist = ((slotOnPath + rng() * 0.35) / Math.max(1, countOnPath)) * path.total;
             trains.push({
                 id: i,
                 pathIdx,
-                dist: rng() * trainPaths[pathIdx].total,
-                dir: rng() < 0.5 ? 1 : -1,
-                speed: 16.5 + rng() * 5.5,
+                dist,
+                // Paired double-track corridors always run strictly forward (+1 right-hand running);
+                // isolated single-track lines can run in either direction.
+                dir: path.oneway ? 1 : (rng() < 0.5 ? 1 : -1),
+                speed: 17.0 + rng() * 5.0,
+                curSpeed: 17.0,
                 active: false,
                 x: 0, y: 0, z: 0,
                 heading: 0,
                 lastGroundY: NaN,
+                carBoxes: [],
             });
         }
     }
@@ -2329,41 +2334,128 @@ export function createBakedCityLife({
             }
         }
 
-        // ─── 1b. Heavy-Rail Regional Trains (2 instanced draws total) ───────
-        if (trainBodyMesh && trainGlowMesh && trains.length) {
+        // ─── 1b. Heavy-Rail Articulated 3-Car Trains (per-car bogie curve & grade tracking) ───
+        if (trainCarMeshes.length === HZ_7022_CAR_COUNT && trains.length) {
+            const TRAIN_BOGIE_HALF_M = 8.4;
+            const TRAIN_HEADWAY_M = 115.0;
+            const basisX = new THREE.Vector3();
+            const basisY = new THREE.Vector3();
+            const basisZ = new THREE.Vector3();
+            const sampleTrainPt = (path, d, out) => {
+                if (d < 0) {
+                    if (!sampleLocalPolyline(path, 0, out)) return false;
+                    out.x += out.tx * d;
+                    out.z += out.tz * d;
+                    return true;
+                }
+                if (d > path.total) {
+                    if (!sampleLocalPolyline(path, path.total, out)) return false;
+                    const extra = d - path.total;
+                    out.x += out.tx * extra;
+                    out.z += out.tz * extra;
+                    return true;
+                }
+                return sampleLocalPolyline(path, d, out);
+            };
             let drawnTrains = 0;
             for (let i = 0; i < trains.length; i += 1) {
                 const tr = trains[i];
                 const path = trainPaths[tr.pathIdx];
                 if (!path) continue;
-                tr.dist += tr.dir * tr.speed * dt;
-                if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
-                else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
-                if (!sampleLocalPolyline(path, tr.dist, sample)) { tr.active = false; continue; }
-                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 900 * 900) { tr.active = false; continue; }
-                const gy = sampleGroundY(sample.x, sample.z);
-                if (Number.isFinite(gy)) tr.lastGroundY = gy;
-                if (!Number.isFinite(tr.lastGroundY)) { tr.active = false; continue; }
-                const fx = sample.tx * tr.dir;
-                const fz = sample.tz * tr.dir;
+                // Maintain safe headway behind any train ahead on the same track & direction
+                let targetSpeed = tr.speed;
+                for (let j = 0; j < trains.length; j += 1) {
+                    if (i === j) continue;
+                    const other = trains[j];
+                    if (other.pathIdx !== tr.pathIdx || other.dir !== tr.dir) continue;
+                    const ahead = (other.dist - tr.dist) * tr.dir;
+                    if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
+                        targetSpeed = Math.min(targetSpeed, ahead < 82 ? 0 : other.curSpeed * 0.8);
+                    }
+                }
+                tr.curSpeed += (targetSpeed - tr.curSpeed) * Math.min(1, dt * 2.5);
+                tr.dist += tr.dir * tr.curSpeed * dt;
+                if (path.oneway) {
+                    // Right-hand double-track line: keep strictly forward and wrap cleanly off-corridor
+                    if (tr.dist > path.total + 45) {
+                        tr.dist = -45;
+                        tr.lastGroundY = NaN;
+                    }
+                } else {
+                    if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
+                    else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
+                }
+                if (!sampleTrainPt(path, tr.dist, sample)) { tr.active = false; tr.carBoxes.length = 0; continue; }
+                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 950 * 950) {
+                    tr.active = false;
+                    tr.carBoxes.length = 0;
+                    continue;
+                }
+                const centerRailY = sampleTrainRailY(sample.x, sample.z);
+                if (Number.isFinite(centerRailY)) {
+                    // Guard against sudden transient drops under unstreamed custom bridge models
+                    if (!Number.isFinite(tr.lastGroundY) || Math.abs(centerRailY - tr.lastGroundY) < 2.2) {
+                        tr.lastGroundY = centerRailY;
+                    } else {
+                        tr.lastGroundY += (centerRailY - tr.lastGroundY) * Math.min(1, dt * 4.0);
+                    }
+                }
+                if (!Number.isFinite(tr.lastGroundY)) { tr.active = false; tr.carBoxes.length = 0; continue; }
+
+                const baseFx = sample.tx * tr.dir;
+                const baseFz = sample.tz * tr.dir;
                 tr.x = sample.x;
                 tr.y = tr.lastGroundY + HEAVY_RAIL_TOP_LIFT_M;
                 tr.z = sample.z;
-                tr.heading = Math.atan2(fx, -fz);
+                tr.heading = Math.atan2(baseFx, -baseFz);
                 tr.active = true;
-                pos.set(tr.x, tr.y, tr.z);
-                quat.setFromAxisAngle(UP_AXIS, Math.atan2(-fz, fx));
-                scaleVec.set(1, 1, 1);
-                mat4.compose(pos, quat, scaleVec);
-                trainBodyMesh.setMatrixAt(drawnTrains, mat4);
-                trainGlowMesh.setMatrixAt(drawnTrains, mat4);
+                tr.carBoxes.length = 0;
+
+                // Position each of the 3 cars independently on its own front & rear bogies along the rail
+                // carIdx 2 = lead cab (+Z nose/headlights), 1 = middle coach, 0 = rear cab (-Z nose/taillights)
+                for (let ci = 0; ci < HZ_7022_CAR_COUNT; ci += 1) {
+                    const carDist = tr.dist + (ci - 1) * HZ_7022_CAR_SPACING_M * tr.dir;
+                    sampleTrainPt(path, carDist + TRAIN_BOGIE_HALF_M * tr.dir, bogieFront);
+                    sampleTrainPt(path, carDist - TRAIN_BOGIE_HALF_M * tr.dir, bogieRear);
+                    const cx = (bogieFront.x + bogieRear.x) * 0.5;
+                    const cz = (bogieFront.z + bogieRear.z) * 0.5;
+                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z);
+                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z);
+                    const validF = Number.isFinite(yF) && Math.abs(yF - tr.lastGroundY) < 3.5 ? yF : tr.lastGroundY;
+                    const validR = Number.isFinite(yR) && Math.abs(yR - tr.lastGroundY) < 3.5 ? yR : tr.lastGroundY;
+                    const cy = (validF + validR) * 0.5 + HEAVY_RAIL_TOP_LIFT_M;
+                    let fx = bogieFront.x - bogieRear.x;
+                    let fy = validF - validR;
+                    let fz = bogieFront.z - bogieRear.z;
+                    const fLen = Math.hypot(fx, fy, fz);
+                    if (fLen > 1e-3) {
+                        fx /= fLen; fy /= fLen; fz /= fLen;
+                    } else {
+                        fx = baseFx; fy = 0; fz = baseFz;
+                    }
+                    // Build right-handed basis with car +Z pointing along exact bogie-to-bogie forward vector
+                    basisZ.set(fx, fy, fz);
+                    basisX.crossVectors(UP_AXIS, basisZ);
+                    if (basisX.lengthSq() < 1e-6) basisX.set(1, 0, 0);
+                    else basisX.normalize();
+                    basisY.crossVectors(basisZ, basisX).normalize();
+                    mat4.makeBasis(basisX, basisY, basisZ);
+                    mat4.setPosition(cx, cy, cz);
+                    trainCarMeshes[ci].setMatrixAt(drawnTrains, mat4);
+
+                    const horizLen = Math.hypot(fx, fz) || 1;
+                    tr.carBoxes.push({
+                        cx, cz,
+                        fx: fx / horizLen,
+                        fz: fz / horizLen,
+                        roofY: cy + 3.85,
+                    });
+                }
                 drawnTrains += 1;
             }
-            trainBodyMesh.count = drawnTrains;
-            trainGlowMesh.count = drawnTrains;
-            if (drawnTrains > 0) {
-                trainBodyMesh.instanceMatrix.needsUpdate = true;
-                trainGlowMesh.instanceMatrix.needsUpdate = true;
+            for (let ci = 0; ci < trainCarMeshes.length; ci += 1) {
+                trainCarMeshes[ci].count = drawnTrains;
+                if (drawnTrains > 0) trainCarMeshes[ci].instanceMatrix.needsUpdate = true;
             }
         }
 
@@ -3135,19 +3227,31 @@ export function createBakedCityLife({
             );
         }
 
-        // 4. Heavy-rail 3-car regional trains
+        // 4. Heavy-rail articulated 3-car regional trains (per-car curved roof OBBs)
         for (let i = 0; i < trains.length; i += 1) {
             const tr = trains[i];
             if (!tr.active) continue;
-            const fx = Math.sin(tr.heading);
-            const fz = -Math.cos(tr.heading);
-            const spd = tr.speed * tr.dir;
-            considerObb(
-                tr.x, tr.z, fx, fz,
-                31.0, 1.52,
-                tr.y + 3.80,
-                fx * spd, fz * spd, 'train',
-            );
+            const spd = tr.curSpeed;
+            if (tr.carBoxes?.length) {
+                for (let ci = 0; ci < tr.carBoxes.length; ci += 1) {
+                    const cb = tr.carBoxes[ci];
+                    considerObb(
+                        cb.cx, cb.cz, cb.fx, cb.fz,
+                        HZ_7022_CAR_LENGTH_M * 0.5 + 0.35, HZ_7022_HALF_WIDTH_M + 0.08,
+                        cb.roofY,
+                        cb.fx * spd, cb.fz * spd, 'train',
+                    );
+                }
+            } else {
+                const fx = Math.sin(tr.heading);
+                const fz = -Math.cos(tr.heading);
+                considerObb(
+                    tr.x, tr.z, fx, fz,
+                    35.0, HZ_7022_HALF_WIDTH_M + 0.08,
+                    tr.y + 3.85,
+                    fx * spd, fz * spd, 'train',
+                );
+            }
         }
 
         return best;
@@ -3173,7 +3277,7 @@ export function createBakedCityLife({
                 trams: drawnTramTotal,
                 tramModels: articTramPools.length,
                 tramGaugeM: resolvedTramGaugeM,
-                trains: trainBodyMesh?.count || 0,
+                trains: trainCarMeshes[0]?.count || 0,
                 cars: drawnCarTotal,
                 carsDetailed: roadFleetSlots.reduce((s, slot) => s + slot.drawn, 0),
                 parkedCars: parkedCurbCars.filter(p => !p.hijacked).length,
@@ -3189,8 +3293,6 @@ export function createBakedCityLife({
             updateSirens([]);
             group.parent?.remove(group);
             geos.dispose();
-            trainBodyGeo?.dispose();
-            trainGlowGeo?.dispose();
             pedDogAssets?.dispose();
             for (const g of disposableClonedGeos) g.dispose();
             for (const model of decodedTrams) {

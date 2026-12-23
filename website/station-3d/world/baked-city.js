@@ -2227,6 +2227,25 @@ export const bakedCityLayer = {
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
+                        sampleRailY: (x, z) => {
+                            const g = bakedCityTerrainHeightAtLocal(x, z);
+                            const hit = findEntryAtLocal(active, x, z);
+                            let best = Number.isFinite(g) ? g : -Infinity;
+                            if (hit) {
+                                const brY = hit.entry.collision.roofYAt(x, z, Infinity, { bridgeOnly: true });
+                                if (Number.isFinite(brY) && brY > best) best = brY;
+                            }
+                            if (active?.models?.length && Number.isFinite(g)) {
+                                for (const m of active.models) {
+                                    if (!m.collision) continue;
+                                    const r = (m.radiusM || 40) + 6;
+                                    if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
+                                    const lmY = m.collision.roofYAt(x, z, g + 14);
+                                    if (Number.isFinite(lmY) && lmY > best && lmY <= g + 14) best = lmY;
+                                }
+                            }
+                            return best > -Infinity ? best : null;
+                        },
                         getNearbyProps: bakedCityPropsNear,
                         signal: state.lifeAbort.signal,
                     });
