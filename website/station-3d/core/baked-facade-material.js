@@ -539,10 +539,76 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
     surfaces.railSteel.name = 'BakedSurface:railSteel';
     surfaces.catenaryWire.name = 'BakedSurface:catenaryWire';
 
-    const treeTrunk = new THREE.MeshLambertMaterial({ color: 0x624835 });
+    const treeBarkTex = createProceduralBarkTexture();
+    const broadleafSprigTex = createProceduralBroadleafTexture();
+    const coniferBoughTex = createProceduralConiferTexture();
+
+    const treeTrunk = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        map: treeBarkTex,
+        vertexColors: true,
+    });
     treeTrunk.name = 'BakedCityTreeTrunk';
-    const treeCrown = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
-    treeCrown.name = 'BakedCityTreeCrown';
+
+    const makeFoliageMaterial = (name, map, alphaTest, swayAmp, cacheKey) => {
+        const mat = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            map,
+            vertexColors: true,
+            alphaTest,
+            side: THREE.DoubleSide,
+        });
+        mat.name = name;
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uBakedTime = facadeUniforms.uBakedTime;
+            shader.uniforms.uBakedSunDir = facadeUniforms.uBakedSunDir;
+            shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
+            shader.vertexShader = shader.vertexShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform float uBakedTime;\nvarying vec3 vLeafWorldPos;',
+                )
+                .replace(
+                    '#include <begin_vertex>',
+                    `#include <begin_vertex>
+                    vec3 instOrigin = vec3(0.0);
+                    #ifdef USE_INSTANCING
+                        instOrigin = instanceMatrix[3].xyz;
+                    #endif
+                    float windPhase = uBakedTime * 1.45 + instOrigin.x * 0.13 + instOrigin.z * 0.17 + position.x * 2.1 + position.z * 1.9;
+                    float crownFlex = clamp(position.y + 0.55, 0.0, 1.6);
+                    transformed.x += sin(windPhase) * ${swayAmp.toFixed(4)} * crownFlex;
+                    transformed.z += cos(windPhase * 0.83 + 1.1) * ${(swayAmp * 0.78).toFixed(4)} * crownFlex;`,
+                )
+                .replace(
+                    '#include <worldpos_vertex>',
+                    `#include <worldpos_vertex>
+                    vLeafWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+                    #ifdef USE_INSTANCING
+                        vLeafWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+                    #endif`,
+                );
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform vec3 uBakedSunDir;\nuniform float uBakedNight;\nvarying vec3 vLeafWorldPos;',
+                )
+                .replace(
+                    '#include <dithering_fragment>',
+                    `vec3 leafViewDir = normalize(cameraPosition - vLeafWorldPos);
+                    vec3 leafSun = normalize(uBakedSunDir);
+                    float sunElev = smoothstep(0.04, 0.35, leafSun.y) * (1.0 - uBakedNight);
+                    float backLit = pow(max(dot(-leafViewDir, leafSun), 0.0), 3.0) * sunElev;
+                    gl_FragColor.rgb += diffuseColor.rgb * vec3(0.46, 0.52, 0.14) * backLit * 0.55;
+                    #include <dithering_fragment>`,
+                );
+        };
+        mat.customProgramCacheKey = () => cacheKey;
+        return mat;
+    };
+
+    const treeCrown = makeFoliageMaterial('BakedCityTreeCrown', broadleafSprigTex, 0.42, 0.022, 'baked-tree-broadleaf-v1');
+    const treeConifer = makeFoliageMaterial('BakedCityTreeConifer', coniferBoughTex, 0.40, 0.014, 'baked-tree-conifer-v1');
 
     const lampPole = new THREE.MeshLambertMaterial({ color: 0x3a3f46 });
     lampPole.name = 'BakedLampPole';
@@ -633,6 +699,7 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
         surfaces,
         treeTrunk,
         treeCrown,
+        treeConifer,
         lampPole,
         lampBulb,
         lampHalo,
@@ -645,6 +712,10 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             building.dispose();
             treeTrunk.dispose();
             treeCrown.dispose();
+            treeConifer.dispose();
+            treeBarkTex?.dispose();
+            broadleafSprigTex?.dispose();
+            coniferBoughTex?.dispose();
             lampPole.dispose();
             lampBulb.dispose();
             lampHalo.dispose();
@@ -655,4 +726,303 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             for (const mat of Object.values(surfaces)) mat.dispose();
         },
     };
+}
+
+function makeSeededRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        return s / 4294967296;
+    };
+}
+
+function createProceduralBarkTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const rng = makeSeededRng(42019);
+    // Warm grey-brown neutral bark base (tinted per instance)
+    ctx.fillStyle = '#9a8978';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle vertical tonal bands
+    for (let i = 0; i < 42; i += 1) {
+        const x = rng() * size;
+        const w = 4 + rng() * 14;
+        const lum = 110 + Math.floor(rng() * 60);
+        ctx.fillStyle = `rgba(${lum}, ${Math.floor(lum * 0.88)}, ${Math.floor(lum * 0.76)}, 0.22)`;
+        ctx.fillRect(x, 0, w, size);
+        if (x + w > size) ctx.fillRect(x - size, 0, w, size);
+    }
+
+    // Interlocking vertical bark fissures + sunlit ridge edges (tileable vertically & horizontally)
+    for (let i = 0; i < 95; i += 1) {
+        const baseX = rng() * size;
+        const startY = rng() * size;
+        const len = 36 + rng() * 110;
+        const thick = 1.4 + rng() * 3.2;
+        const sway = (rng() - 0.5) * 10;
+        const drawCrack = (ox, oy) => {
+            ctx.beginPath();
+            ctx.moveTo(baseX + ox, startY + oy);
+            ctx.bezierCurveTo(
+                baseX + ox + sway * 0.6, startY + oy + len * 0.33,
+                baseX + ox - sway * 0.4, startY + oy + len * 0.68,
+                baseX + ox + sway * 0.2, startY + oy + len,
+            );
+            ctx.stroke();
+        };
+        // Dark deep furrow
+        ctx.strokeStyle = `rgba(34, 24, 17, ${(0.42 + rng() * 0.34).toFixed(2)})`;
+        ctx.lineWidth = thick;
+        ctx.lineCap = 'round';
+        for (const oy of [-size, 0, size]) {
+            for (const ox of [-size, 0, size]) drawCrack(ox, oy);
+        }
+        // Bright bark ridge beside the furrow
+        ctx.strokeStyle = `rgba(205, 190, 172, ${(0.22 + rng() * 0.20).toFixed(2)})`;
+        ctx.lineWidth = Math.max(1, thick * 0.6);
+        for (const oy of [-size, 0, size]) {
+            for (const ox of [-size, 0, size]) drawCrack(ox + thick * 0.85, oy);
+        }
+    }
+
+    // Horizontal lenticels / cross-cracks & subtle mossy lichen flecks
+    for (let i = 0; i < 140; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const w = 3 + rng() * 10;
+        ctx.fillStyle = rng() < 0.72
+            ? `rgba(42, 32, 24, ${(0.18 + rng() * 0.22).toFixed(2)})`
+            : `rgba(116, 134, 96, ${(0.14 + rng() * 0.16).toFixed(2)})`;
+        ctx.fillRect(x, y, w, 1.2 + rng() * 1.4);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+function createProceduralBroadleafTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, size, size);
+    const rng = makeSeededRng(88421);
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    // 1. Delicate woody twig skeleton radiating from center with side branchlets
+    ctx.strokeStyle = '#5c4938';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 12; i += 1) {
+        const a = (i / 12) * Math.PI * 2 + (rng() - 0.5) * 0.28;
+        const len = size * (0.28 + rng() * 0.14);
+        const mx = cx + Math.cos(a + 0.14) * len * 0.52;
+        const my = cy + Math.sin(a + 0.14) * len * 0.52;
+        const ex = cx + Math.cos(a) * len;
+        const ey = cy + Math.sin(a) * len;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.quadraticCurveTo(mx, my, ex, ey);
+        ctx.stroke();
+        // Fine forked side twig
+        const sideAng = a + (i % 2 === 0 ? 0.55 : -0.55);
+        ctx.lineWidth = 1.9;
+        ctx.beginPath();
+        ctx.moveTo(mx, my);
+        ctx.lineTo(mx + Math.cos(sideAng) * len * 0.42, my + Math.sin(sideAng) * len * 0.42);
+        ctx.stroke();
+    }
+
+    // 2. Draw ~210 realistic fine-scale overlapping ovate/pointed leaves in 3 depth layers
+    // Sized like real European linden/maple/plane foliage up close (not oversized leaves).
+    const drawLeaf = (x, y, angle, len, wid, fillA, fillB, veinCol) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+        // Fine petiole stem
+        ctx.strokeStyle = '#6c5a44';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(-len * 0.14, 0);
+        ctx.lineTo(len * 0.08, 0);
+        ctx.stroke();
+
+        // Pointed ovate leaf silhouette
+        const grad = ctx.createLinearGradient(0, -wid * 0.5, len, wid * 0.5);
+        grad.addColorStop(0, fillA);
+        grad.addColorStop(1, fillB);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(len * 0.24, -wid * 0.86, len * 0.72, -wid * 0.72, len, 0);
+        ctx.bezierCurveTo(len * 0.72, wid * 0.72, len * 0.24, wid * 0.86, 0, 0);
+        ctx.closePath();
+        ctx.fill();
+
+        // Subtle soft edge separation (avoids heavy cartoon outlines)
+        ctx.strokeStyle = 'rgba(42, 60, 38, 0.18)';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        // Crisp midrib + 2 delicate lateral vein pairs
+        ctx.strokeStyle = veinCol;
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.moveTo(len * 0.08, 0);
+        ctx.lineTo(len * 0.88, 0);
+        ctx.stroke();
+
+        ctx.lineWidth = 0.65;
+        for (let v = 1; v <= 2; v += 1) {
+            const vx = len * (0.28 + v * 0.22);
+            const vy = wid * (0.42 - v * 0.08);
+            ctx.beginPath();
+            ctx.moveTo(vx, 0);
+            ctx.lineTo(vx + len * 0.14, -vy);
+            ctx.moveTo(vx, 0);
+            ctx.lineTo(vx + len * 0.14, vy);
+            ctx.stroke();
+        }
+        ctx.restore();
+    };
+
+    const layers = [
+        { count: 74, rMin: 0.03, rMax: 0.39, lenMin: 30, lenMax: 48, a: '#7b8e73', b: '#96aa8a', vein: 'rgba(186, 208, 170, 0.32)' },
+        { count: 78, rMin: 0.05, rMax: 0.41, lenMin: 25, lenMax: 42, a: '#a2b895', b: '#c4d8b5', vein: 'rgba(220, 238, 200, 0.38)' },
+        { count: 64, rMin: 0.02, rMax: 0.38, lenMin: 21, lenMax: 36, a: '#c6dbb6', b: '#eaf5de', vein: 'rgba(246, 253, 236, 0.46)' },
+    ];
+    for (const layer of layers) {
+        for (let i = 0; i < layer.count; i += 1) {
+            const ang = (i / layer.count) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+            const rad = size * (layer.rMin + Math.pow(rng(), 0.72) * (layer.rMax - layer.rMin));
+            const x = cx + Math.cos(ang) * rad;
+            const y = cy + Math.sin(ang) * rad;
+            const leafAng = ang + (rng() - 0.5) * 1.25;
+            const len = layer.lenMin + rng() * (layer.lenMax - layer.lenMin);
+            const wid = len * (0.46 + rng() * 0.18);
+            const tipX = x + Math.cos(leafAng) * len;
+            const tipY = y + Math.sin(leafAng) * len;
+            if (tipX < 8 || tipX > size - 8 || tipY < 8 || tipY > size - 8) continue;
+            drawLeaf(x, y, leafAng, len, wid, layer.a, layer.b, layer.vein);
+        }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+function createProceduralConiferTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, size, size);
+    const rng = makeSeededRng(65317);
+
+    // Draw a spruce/pine bough rooted at bottom-center (uv.y=0 in Three.js -> canvas bottom)
+    // fanning upward toward the outer tip (canvas top).
+    const drawNeedleShoot = (x0, y0, x1, y1, needleLen, density, baseShade) => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const shootLen = Math.hypot(dx, dy);
+        if (shootLen < 4) return;
+        const ang = Math.atan2(dy, dx);
+
+        // Woody stem
+        ctx.strokeStyle = '#5a4330';
+        ctx.lineWidth = Math.max(2.2, needleLen * 0.11);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+
+        // Crisp needles radiating along both sides of the shoot
+        const steps = Math.max(8, Math.floor(shootLen / density));
+        for (let i = 0; i <= steps; i += 1) {
+            const t = i / steps;
+            const sx = x0 + dx * t;
+            const sy = y0 + dy * t;
+            const taper = 1.0 - t * 0.42;
+            const nLen = needleLen * taper * (0.78 + rng() * 0.36);
+            for (const side of [-1, 1]) {
+                const spread = side * (0.48 + rng() * 0.34);
+                const na = ang + spread;
+                const nx = sx + Math.cos(na) * nLen;
+                const ny = sy + Math.sin(na) * nLen;
+                const gVal = Math.min(242, Math.floor((baseShade + t * 38 + rng() * 24)));
+                const rVal = Math.floor(gVal * 0.78);
+                const bVal = Math.floor(gVal * 0.76);
+                ctx.strokeStyle = `rgb(${rVal},${gVal},${bVal})`;
+                ctx.lineWidth = 2.6 + rng() * 1.4;
+                ctx.beginPath();
+                ctx.moveTo(sx, sy);
+                ctx.lineTo(nx, ny);
+                ctx.stroke();
+            }
+        }
+    };
+
+    // Main central spine from bottom (256, 492) to top tip (256, 28)
+    const rootX = size * 0.5;
+    const rootY = size * 0.96;
+    const tipY = size * 0.06;
+
+    // 2 passes: deeper shaded back shoots + brighter front shoots
+    for (let pass = 0; pass < 2; pass += 1) {
+        const shade = pass === 0 ? 128 : 172;
+        const pairs = 7;
+        for (let i = 0; i < pairs; i += 1) {
+            const t = (i + 0.4) / pairs;
+            const sy = rootY - t * (rootY - tipY - 36);
+            const span = size * (0.40 * (1.0 - t * 0.72));
+            for (const side of [-1, 1]) {
+                const jitter = (rng() - 0.5) * 18;
+                const ex = rootX + side * span + jitter;
+                const ey = sy - span * (0.42 + rng() * 0.16);
+                drawNeedleShoot(rootX, sy, ex, ey, 34 * (1 - t * 0.35), 4.8, shade);
+                // Secondary sub-shoot off lower lateral branches
+                if (t < 0.65) {
+                    const mx = (rootX + ex) * 0.55;
+                    const my = (sy + ey) * 0.55;
+                    drawNeedleShoot(mx, my, mx + side * span * 0.32, my - span * 0.32, 24, 5.2, shade + 10);
+                }
+            }
+        }
+        drawNeedleShoot(rootX, rootY, rootX, tipY, 38, 4.4, shade + 14);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
 }
