@@ -76,11 +76,18 @@ import {
     bakedCityAudioObstaclesNear,
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
+    bakedCityClaimCar,
+    bakedCityClaimTram,
+    bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
     bakedCityHoldDog,
     bakedCityLayer,
+    bakedCityNearbyCar,
     bakedCityNearbyDog,
+    bakedCityNearbyTram,
     bakedCityPetDog,
+    bakedCityReleaseTram,
+    bakedCitySetTramInput,
     bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
@@ -2876,6 +2883,27 @@ function toggleGtaVehicle(cabState) {
         showCabToast(t('gta.tramStopping'), 2200);
         return true;
     }
+    if (!selected && isBakedCityActive() && roadProvider) {
+        const bakedCar = bakedCityNearbyCar(local.x, local.z, 5.4);
+        if (bakedCar && bakedCityClaimCar(bakedCar.id)) {
+            const geo = localToGeo(bakedCar.x, bakedCar.z, cabState.anchorLon, cabState.anchorLat);
+            const promotedId = `baked-hijack-${bakedCar.id}-${Date.now()}`;
+            ensureAuthoredParkedCars([{
+                id: promotedId,
+                lat: geo.lat,
+                lon: geo.lon,
+                heading: Math.atan2(bakedCar.fwdX, bakedCar.fwdZ),
+                type: bakedCar.gtaType,
+                color: bakedCar.colorHex,
+            }]);
+            const requested = roadProvider.requestBoarding(promotedId, local);
+            const changed = requested && !!roadProvider.claim(promotedId);
+            if (changed && cabState.gtaSession.isDriving()) {
+                activateClaimedGtaVehicle(cabState, 'vehicle-enter');
+                return true;
+            }
+        }
+    }
     if (!selected) {
         showCabToast(t('gta.noCarNearby'), 1800);
         return false;
@@ -2997,6 +3025,55 @@ function bindKeyboard() {
                 showCabToast(t(`proposals.buildings.${displayState}`), 1800);
                 return;
             }
+        }
+
+        if (cabState.bakedTramDrive) {
+            if (k === 'e' && !e.repeat) {
+                e.preventDefault();
+                e.stopPropagation();
+                exitBakedTramDrive(cabState);
+                return;
+            }
+            if (k === 'w' || k === 'arrowup') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetTramInput({ throttle: true });
+                return;
+            }
+            if (k === 's' || k === 'arrowdown') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetTramInput({ brake: true });
+                return;
+            }
+            if ((k === 'a' || k === 'arrowleft') && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                const res = bakedCitySetTramInput({ armSwitch: -1 });
+                if (res?.armedDir === 'left') showCabToast('Skretnica: LIJEVO', 1500);
+                return;
+            }
+            if ((k === 'd' || k === 'arrowright') && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                const res = bakedCitySetTramInput({ armSwitch: 1 });
+                if (res?.armedDir === 'right') showCabToast('Skretnica: DESNO', 1500);
+                return;
+            }
+            if ((k === ' ' || e.code === 'Space' || k === 'b') && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetTramInput({ bell: true });
+                return;
+            }
+            if (k === 'o' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                const res = bakedCitySetTramInput({ toggleDoors: true });
+                showCabToast(res?.doorsOpen ? 'Vrata otvorena' : 'Vrata zatvorena', 1500);
+                return;
+            }
+            if (k === 'c' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                cabState.bakedTramDrive.camera = cabState.bakedTramDrive.camera === 'cab' ? 'chase' : 'cab';
+                showCabToast(cabState.bakedTramDrive.camera === 'cab' ? 'Kabina' : 'Vanjski pogled', 1400);
+                return;
+            }
+            return;
         }
 
         if (k === 'e' && !e.repeat
@@ -3144,6 +3221,16 @@ function bindKeyboard() {
         const k = keyTokenFor(e);
         if (state.mode !== 'cab' || !state.cabState) return;
         const cabState = state.cabState;
+        if (cabState.bakedTramDrive) {
+            if (k === 'w' || k === 'arrowup') {
+                e.preventDefault();
+                bakedCitySetTramInput({ throttle: false });
+            } else if (k === 's' || k === 'arrowdown') {
+                e.preventDefault();
+                bakedCitySetTramInput({ brake: false });
+            }
+            return;
+        }
         const controllerId = cabState.controllerRouter?.activeId
             || (cabState.walkMode ? 'foot' : 'rail');
         const action = semanticActionForKey(k, controllerId);
@@ -4834,9 +4921,11 @@ function cabStep() {
     if (cabState.enteringBuilding && !cabState.enteringBuilding.isCurrent()) leaveBuildingInterior(cabState);
     if (cabState.buildingInterior) updateBuildingInterior(cabState, dt);
     const worldInteraction = nearbyWorldInteraction(cabState);
-    const gtaInteraction = worldInteraction ? { key: 'world.interactPrompt', label: t(worldInteraction.nameKey), vehicleId: worldInteraction.id } : hasEnterableVehicleCapability(cabState.sessionCapabilities)
-        ? getUnifiedGtaInteraction(cabState, local)
-        : null;
+    const gtaInteraction = worldInteraction
+        ? { key: 'world.interactPrompt', label: worldInteraction.label || t(worldInteraction.nameKey), vehicleId: worldInteraction.id }
+        : hasEnterableVehicleCapability(cabState.sessionCapabilities)
+            ? getUnifiedGtaInteraction(cabState, local)
+            : null;
     const interactionLabel = gtaInteraction?.label;
     status.gtaInteractionName = interactionLabel && typeof interactionLabel === 'object'
         ? String(interactionLabel[getLang()] || interactionLabel.hr || interactionLabel.en || '')
@@ -5462,6 +5551,51 @@ function cabStep() {
         const t0 = performance.now();
         layer.onFrame(pose, local, dt);
         recordLayerFrameMs(entry.name || 'unnamed', performance.now() - t0);
+    }
+    if (cabState.bakedTramDrive) {
+        const tramPose = bakedCityDrivenTramPose();
+        if (!tramPose) {
+            exitBakedTramDrive(cabState);
+        } else {
+            const w = cabState.walkMode;
+            const geo = localToGeo(tramPose.x, tramPose.z, cabState.anchorLon, cabState.anchorLat);
+            if (w) {
+                w.lon = geo.lon;
+                w.lat = geo.lat;
+                w.y = tramPose.y;
+                w.vy = 0;
+                w.airborne = false;
+                w.yaw = Math.atan2(tramPose.fwdX, -tramPose.fwdZ);
+            }
+            const speedKmh = Math.round(Math.abs(tramPose.speedMps) * 3.6);
+            if (pose.status) pose.status.speedKmh = speedKmh;
+            renderStatusOverlay(pose);
+            if (cabState.bakedTramDrive.camera === 'cab') {
+                // First-person tram driver cab view right behind front glass
+                camera.position.set(
+                    tramPose.x + tramPose.fwdX * 0.45,
+                    tramPose.y + 2.35,
+                    tramPose.z + tramPose.fwdZ * 0.45,
+                );
+                camera.lookAt(
+                    tramPose.x + tramPose.fwdX * 45,
+                    tramPose.y + 1.9,
+                    tramPose.z + tramPose.fwdZ * 45,
+                );
+            } else {
+                // Chase camera behind & above the articulated multi-section tram
+                camera.position.set(
+                    tramPose.x - tramPose.fwdX * 16.5,
+                    tramPose.y + 6.8,
+                    tramPose.z - tramPose.fwdZ * 16.5,
+                );
+                camera.lookAt(
+                    tramPose.x + tramPose.fwdX * 4.0,
+                    tramPose.y + 2.2,
+                    tramPose.z + tramPose.fwdZ * 4.0,
+                );
+            }
+        }
     }
     // Sample after the camera and fleet have moved. A glance to the side
     // must rotate the stereo field even while the player stands still.
@@ -7726,6 +7860,10 @@ export function closeCab() {
     const cabState = state.cabState;
     if (!cabState) return;
     cabState.passengerLiftRide?.cancel();
+    if (cabState.bakedTramDrive) {
+        bakedCityReleaseTram();
+        cabState.bakedTramDrive = null;
+    }
     leaveBuildingInterior(cabState);
     setRadioOn(false);
     endCampaignBakeStatus(cabState);
@@ -7963,11 +8101,50 @@ if (typeof window !== 'undefined'
     };
 }
 
+function exitBakedTramDrive(cab) {
+    if (!cab?.bakedTramDrive) return false;
+    const exitPose = bakedCityReleaseTram();
+    cab.bakedTramDrive = null;
+    if (exitPose && cab.walkMode) {
+        const geo = localToGeo(exitPose.x, exitPose.z, cab.anchorLon, cab.anchorLat);
+        Object.assign(cab.walkMode, geo, {
+            y: exitPose.y,
+            vy: 0,
+            airborne: false,
+            yaw: exitPose.yaw,
+        });
+    }
+    showCabToast('Izašao iz tramvaja', 1800);
+    return true;
+}
+
 function nearbyWorldInteraction(cab) {
-    if (!cab?.walkMode || cab.passengerLiftRide || worldChoicesOpen()
+    if (!cab?.walkMode || cab.passengerLiftRide || cab.bakedTramDrive || worldChoicesOpen()
         || (cab.controllerRouter?.activeId || 'foot') !== 'foot') return null;
     const w = cab.walkMode;
     const p = geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
+    if (isBakedCityActive()) {
+        const tram = bakedCityNearbyTram(p.x, p.z, 5.6);
+        if (tram) {
+            return {
+                id: `baked-tram:${tram.id}`,
+                tramId: tram.id,
+                kind: 'baked-tram',
+                label: getLang() === 'hr' ? 'Vozi tramvaj' : 'Drive tram',
+            };
+        }
+        if (hasEnterableVehicleCapability(cab.sessionCapabilities)) {
+            const car = bakedCityNearbyCar(p.x, p.z, 5.2);
+            if (car) {
+                return {
+                    id: `baked-car:${car.id}`,
+                    carId: car.id,
+                    kind: 'baked-car',
+                    label: getLang() === 'hr' ? 'Preuzmi vozilo' : 'Enter vehicle',
+                };
+            }
+        }
+    }
     const dog = isBakedCityActive() ? bakedCityNearbyDog(p.x, p.z, w.y) : getNearbyDog(p.x, p.z, w.y);
     if (dog) return { ...dog, kind: 'dog', nameKey: 'world.dog' };
     if (cab.campaignScene) return null;
@@ -8108,6 +8285,17 @@ function interactWithWorld(cab) {
     const target = nearbyWorldInteraction(cab);
     if (!target) return false;
     clearWalkKeys();
+    if (target.kind === 'baked-tram') {
+        if (bakedCityClaimTram(target.tramId)) {
+            cab.bakedTramDrive = { tramId: target.tramId, camera: 'chase' };
+            showCabToast('W/S vožnja · A/D skretnica · Space zvono · O vrata · C pogled · E izlaz', 4500);
+            return true;
+        }
+        return false;
+    }
+    if (target.kind === 'baked-car') {
+        return toggleGtaVehicle(cab);
+    }
     const title = t(target.nameKey);
     if (target.kind === 'dog') {
         const holdFn = isBakedCityActive() ? bakedCityHoldDog : holdDogInteraction;

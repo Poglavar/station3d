@@ -693,6 +693,34 @@ export function bakedCityHoldDog(id, held) {
     active?.cityLife?.holdDogInteraction?.(id, held);
 }
 
+export function bakedCityNearbyCar(x, z, maxDistM = 5.4) {
+    return active?.cityLife?.getNearbyCar?.(x, z, maxDistM) || null;
+}
+
+export function bakedCityClaimCar(id) {
+    return active?.cityLife?.claimCar?.(id) || false;
+}
+
+export function bakedCityNearbyTram(x, z, maxDistM = 5.6) {
+    return active?.cityLife?.getNearbyTram?.(x, z, maxDistM) || null;
+}
+
+export function bakedCityClaimTram(id) {
+    return active?.cityLife?.claimTram?.(id) || false;
+}
+
+export function bakedCityReleaseTram() {
+    return active?.cityLife?.releaseTram?.() || null;
+}
+
+export function bakedCitySetTramInput(input) {
+    return active?.cityLife?.setTramDriveInput?.(input) || null;
+}
+
+export function bakedCityDrivenTramPose() {
+    return active?.cityLife?.getDrivenTramPose?.() || null;
+}
+
 export function bakedCityAudioObstaclesNear(x, z, radiusM = 110) {
     if (!active?.cityLife?.getAudioObstaclesNear) return [];
     return active.cityLife.getAudioObstaclesNear(x, z, radiusM);

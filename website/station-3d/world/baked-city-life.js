@@ -1433,6 +1433,27 @@ export function createBakedCityLife({
     let lastPropQueryMs = 0;
     const activeSirens = [];
 
+    // Player-controlled baked tram state (on-demand boarding via E)
+    let controlledTramIdx = -1;
+    const tramInput = { throttle: false, brake: false, doorsOpen: false };
+
+    function selectPermittedSwitchBranch(edgeIdx, directionSign) {
+        const edge = tramEdges[edgeIdx];
+        if (!edge || edge.next.length < 2) return null;
+        const valid = edge.next.filter(idx => tramEdges[idx]);
+        if (valid.length < 2) return null;
+        const endSample = { x: 0, z: 0, tx: 1, tz: 0 };
+        const candSample = { x: 0, z: 0, tx: 1, tz: 0 };
+        if (!sampleLocalPolyline(edge, edge.total, endSample)) return null;
+        const scored = valid.map((idx) => {
+            sampleLocalPolyline(tramEdges[idx], 0, candSample);
+            // Cross product in XZ (+X east, +Z south): negative = left, positive = right
+            const cross = endSample.tx * candSample.tz - endSample.tz * candSample.tx;
+            return { idx, cross };
+        }).sort((a, b) => a.cross - b.cross);
+        return directionSign < 0 ? scored[0].idx : scored[scored.length - 1].idx;
+    }
+
     function signalStateForYaw(yaw, simSec) {
         // Poles facing roughly N-S vs E-W alternate by half a signal cycle
         const axisShift = Math.abs(Math.cos(yaw)) > Math.abs(Math.sin(yaw)) ? 0 : SIGNAL_CYCLE_S * 0.5;
@@ -1576,7 +1597,8 @@ export function createBakedCityLife({
                 if (!edge) continue;
 
                 // Only recycle trams far outside close view so nothing ever pops or vanishes.
-                if (!pathNearPoint(edge, playerX, playerZ, TRAM_ACTIVE_RADIUS_M)) {
+                const isDriven = i === controlledTramIdx;
+                if (!isDriven && !pathNearPoint(edge, playerX, playerZ, TRAM_ACTIVE_RADIUS_M)) {
                     const pick = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, TRAM_SPAWN_MIN_M, TRAM_ACTIVE_RADIUS_M * 0.92);
                     if (!pick) { t.active = false; continue; }
                     t.edgeIdx = pick.edgeIdx;
@@ -1589,34 +1611,37 @@ export function createBakedCityLife({
                 }
 
                 // Global 3D spatial tram-to-tram collision & crossing conflict avoidance
-                let targetSpeed = t.speed;
+                let targetSpeed = isDriven
+                    ? (tramInput.doorsOpen ? 0 : (tramInput.throttle ? 16.5 : tramInput.brake ? -3.0 : 0))
+                    : t.speed;
                 const probeDists = [4, 11, 19, 28];
                 let blockedByTram = false;
-                for (let pIdx = 0; pIdx < probeDists.length && !blockedByTram; pIdx += 1) {
-                    const pd = probeDists[pIdx];
-                    if (!sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, t.dist + pd, probePt)) continue;
-                    for (let j = 0; j < trams.length; j += 1) {
-                        if (i === j || !trams[j].active) continue;
-                        const o = trams[j];
-                        const distSq = pointToSegmentDistSqXZ(probePt.x, probePt.z, o.tailX, o.tailZ, o.headX, o.headZ);
-                        if (distSq < 3.6 * 3.6) {
-                            // Deterministic tie-breaker for symmetric crossings so trams never deadlock
-                            const otherDistToMe = (o.headX - t.headX) * o.fwdX + (o.headZ - t.headZ) * o.fwdZ;
-                            const sameDir = (o.fwdX * t.fwdX + o.fwdZ * t.fwdZ) > 0.35;
-                            if (sameDir || otherDistToMe < pd + 3.0 || t.id > o.id) {
-                                if (pd <= 11) {
-                                    targetSpeed = 0;
-                                    blockedByTram = true;
-                                } else {
-                                    targetSpeed = Math.min(targetSpeed, t.speed * ((pd - 10) / 22));
+                if (!isDriven || t.curSpeed > 0.1 || tramInput.throttle) {
+                    for (let pIdx = 0; pIdx < probeDists.length && !blockedByTram; pIdx += 1) {
+                        const pd = probeDists[pIdx];
+                        if (!sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, t.dist + pd, probePt)) continue;
+                        for (let j = 0; j < trams.length; j += 1) {
+                            if (i === j || !trams[j].active) continue;
+                            const o = trams[j];
+                            const distSq = pointToSegmentDistSqXZ(probePt.x, probePt.z, o.tailX, o.tailZ, o.headX, o.headZ);
+                            if (distSq < 3.6 * 3.6) {
+                                const otherDistToMe = (o.headX - t.headX) * o.fwdX + (o.headZ - t.headZ) * o.fwdZ;
+                                const sameDir = (o.fwdX * t.fwdX + o.fwdZ * t.fwdZ) > 0.35;
+                                if (sameDir || otherDistToMe < pd + 3.0 || t.id > o.id) {
+                                    if (pd <= 11) {
+                                        targetSpeed = Math.min(targetSpeed, 0);
+                                        blockedByTram = true;
+                                    } else {
+                                        targetSpeed = Math.min(targetSpeed, Math.max(t.speed, 10) * ((pd - 10) / 22));
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Real transit stops along edge (decelerate smoothly & dwell at real stops)
-                if (edge.stops.length > 0 && t.dwellLeft <= 0) {
+                // Real transit stops along edge (AI trams stop automatically; player controls manually)
+                if (!isDriven && edge.stops.length > 0 && t.dwellLeft <= 0) {
                     for (let sIdx = 0; sIdx < edge.stops.length; sIdx += 1) {
                         const stopD = edge.stops[sIdx];
                         if (Math.abs(stopD - t.lastStoppedDist) < 20) continue;
@@ -1637,7 +1662,7 @@ export function createBakedCityLife({
 
                 // Subtle bell when starting from a stop near the player
                 t.bellCooldown = Math.max(0, t.bellCooldown - dt);
-                if (t.dwellLeft > 0) {
+                if (!isDriven && t.dwellLeft > 0) {
                     t.dwellLeft -= dt;
                     targetSpeed = 0;
                     if (t.dwellLeft <= 0) {
@@ -1650,11 +1675,40 @@ export function createBakedCityLife({
                     }
                 }
 
-                // Smooth acceleration / service braking
-                const accel = targetSpeed < t.curSpeed ? 2.6 : 1.4;
-                if (t.curSpeed < targetSpeed) t.curSpeed = Math.min(targetSpeed, t.curSpeed + accel * dt);
-                else t.curSpeed = Math.max(targetSpeed, t.curSpeed - accel * dt);
+                // Smooth acceleration / coasting / service braking
+                if (isDriven) {
+                    if (tramInput.doorsOpen) {
+                        t.curSpeed = Math.max(0, t.curSpeed - 4.5 * dt);
+                    } else if (tramInput.throttle && !blockedByTram) {
+                        t.curSpeed = Math.min(targetSpeed, t.curSpeed + 3.4 * dt);
+                    } else if (tramInput.brake) {
+                        if (t.curSpeed > 0.05) t.curSpeed = Math.max(0, t.curSpeed - 5.2 * dt);
+                        else t.curSpeed = Math.max(-3.2, t.curSpeed - 2.2 * dt);
+                    } else {
+                        // Gentle rail coasting drag
+                        const drag = 0.75 * dt;
+                        if (Math.abs(t.curSpeed) <= drag) t.curSpeed = 0;
+                        else t.curSpeed -= Math.sign(t.curSpeed) * drag;
+                    }
+                    if (blockedByTram && t.curSpeed > 0) t.curSpeed = Math.max(0, t.curSpeed - 6.0 * dt);
+                } else {
+                    const accel = targetSpeed < t.curSpeed ? 2.6 : 1.4;
+                    if (t.curSpeed < targetSpeed) t.curSpeed = Math.min(targetSpeed, t.curSpeed + accel * dt);
+                    else t.curSpeed = Math.max(targetSpeed, t.curSpeed - accel * dt);
+                }
                 t.dist += t.curSpeed * dt;
+                if (t.dist < 0) {
+                    if (t.prevEdgeIdx >= 0 && tramEdges[t.prevEdgeIdx]) {
+                        t.nextEdgeIdx = t.edgeIdx;
+                        t.edgeIdx = t.prevEdgeIdx;
+                        t.prevEdgeIdx = -1;
+                        edge = tramEdges[t.edgeIdx];
+                        t.dist = Math.max(0, edge.total + t.dist);
+                    } else {
+                        t.dist = 0;
+                        if (t.curSpeed < 0) t.curSpeed = 0;
+                    }
+                }
 
                 // Transition across permitted switch junction
                 if (t.dist >= edge.total) {
@@ -1665,6 +1719,9 @@ export function createBakedCityLife({
                         t.nextEdgeIdx = pickNextTramEdge(t.edgeIdx);
                         t.lastStoppedDist = -999;
                         edge = tramEdges[t.edgeIdx];
+                    } else if (isDriven) {
+                        t.dist = edge.total;
+                        t.curSpeed = 0;
                     } else {
                         // Bbox perimeter dead-end: only recycle when comfortably far from player
                         const curDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
@@ -1807,6 +1864,7 @@ export function createBakedCityLife({
 
             for (let i = 0; i < cars.length; i += 1) {
                 const c = cars[i];
+                if (c.hijacked) { c.active = false; continue; }
                 let edge = roadEdges[c.edgeIdx];
                 if (!edge) continue;
 
@@ -2633,6 +2691,141 @@ export function createBakedCityLife({
         return false;
     }
 
+    function getNearbyCar(x, z, maxDistM = 5.4) {
+        const gtaTypeMap = {
+            sedan: 'sedan', hatchback: 'compact', suv: 'suv', van: 'van',
+            taxi: 'sedan', boxtruck: 'truck', citybus: 'bus',
+            police: 'police', ambulance: 'ambulance',
+        };
+        let best = null;
+        let bestDist = maxDistM;
+        for (let i = 0; i < cars.length; i += 1) {
+            const c = cars[i];
+            if (!c.active || c.hijacked) continue;
+            const d = Math.hypot(c.x - x, c.z - z) - Math.min(2.0, c.lengthM * 0.25);
+            if (d < bestDist) {
+                bestDist = d;
+                const spec = ROAD_FLEET_SPECS[c.specIdx];
+                best = {
+                    id: c.id,
+                    x: c.x,
+                    y: c.y,
+                    z: c.z,
+                    fwdX: c.fwdX,
+                    fwdZ: c.fwdZ,
+                    gtaType: gtaTypeMap[spec?.id] || 'sedan',
+                    colorHex: c.color.getHex(),
+                    distanceM: Math.max(0, d),
+                };
+            }
+        }
+        return best;
+    }
+
+    function claimCar(carId) {
+        const c = cars.find(item => item.id === carId);
+        if (!c || c.hijacked) return false;
+        c.hijacked = true;
+        c.active = false;
+        return true;
+    }
+
+    function getNearbyTram(x, z, maxDistM = 5.6) {
+        let best = null;
+        let bestDistSq = maxDistM * maxDistM;
+        for (let i = 0; i < trams.length; i += 1) {
+            const t = trams[i];
+            if (!t.active) continue;
+            const dSq = pointToSegmentDistSqXZ(x, z, t.tailX, t.tailZ, t.headX, t.headZ);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                best = {
+                    id: t.id,
+                    x: t.headX,
+                    y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + TRAM_RAIL_TOP_LIFT_M : 0,
+                    z: t.headZ,
+                    distanceM: Math.sqrt(dSq),
+                };
+            }
+        }
+        return best;
+    }
+
+    function claimTram(tramId) {
+        const idx = trams.findIndex(item => item.id === tramId && item.active);
+        if (idx < 0) return false;
+        controlledTramIdx = idx;
+        tramInput.throttle = false;
+        tramInput.brake = false;
+        tramInput.doorsOpen = false;
+        trams[idx].dwellLeft = 0;
+        return true;
+    }
+
+    function releaseTram() {
+        if (controlledTramIdx < 0) return null;
+        const t = trams[controlledTramIdx];
+        controlledTramIdx = -1;
+        tramInput.throttle = false;
+        tramInput.brake = false;
+        tramInput.doorsOpen = false;
+        if (!t) return null;
+        // Place exiting player 2.4 m to the right boarding side of the front section
+        const rx = -t.fwdZ;
+        const rz = t.fwdX;
+        const ex = t.headX - t.fwdX * 3.0 + rx * 2.4;
+        const ez = t.headZ - t.fwdZ * 3.0 + rz * 2.4;
+        const gy = sampleGroundY(ex, ez);
+        return {
+            x: ex,
+            y: (Number.isFinite(gy) ? gy : (t.lastGroundY || 0)) + 0.14,
+            z: ez,
+            yaw: Math.atan2(t.fwdX, -t.fwdZ),
+        };
+    }
+
+    function setTramDriveInput({ throttle, brake, armSwitch, toggleDoors, bell } = {}) {
+        if (controlledTramIdx < 0) return null;
+        const t = trams[controlledTramIdx];
+        if (throttle !== undefined) tramInput.throttle = !!throttle;
+        if (brake !== undefined) tramInput.brake = !!brake;
+        if (bell) playTramBell();
+        if (toggleDoors) {
+            tramInput.doorsOpen = !tramInput.doorsOpen;
+            if (tramInput.doorsOpen) playDoorOpen();
+            else playDoorClose();
+            return { doorsOpen: tramInput.doorsOpen };
+        }
+        if (armSwitch === -1 || armSwitch === 1) {
+            const chosen = selectPermittedSwitchBranch(t.edgeIdx, armSwitch);
+            if (chosen != null) {
+                t.nextEdgeIdx = chosen;
+                return { armedDir: armSwitch < 0 ? 'left' : 'right' };
+            }
+            return { armedDir: 'none' };
+        }
+        return null;
+    }
+
+    function getDrivenTramPose() {
+        if (controlledTramIdx < 0) return null;
+        const t = trams[controlledTramIdx];
+        if (!t || !t.active) return null;
+        const edge = tramEdges[t.edgeIdx];
+        return {
+            id: t.id,
+            x: t.headX,
+            y: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
+            z: t.headZ,
+            fwdX: t.fwdX,
+            fwdZ: t.fwdZ,
+            speedMps: t.curSpeed,
+            totalLength: t.totalLength,
+            doorsOpen: tramInput.doorsOpen,
+            hasBranch: (edge?.next?.length || 0) >= 2,
+        };
+    }
+
     return {
         update,
         getAudioObstaclesNear,
@@ -2640,6 +2833,13 @@ export function createBakedCityLife({
         getNearbyDog,
         holdDogInteraction,
         petNearbyDog,
+        getNearbyCar,
+        claimCar,
+        getNearbyTram,
+        claimTram,
+        releaseTram,
+        setTramDriveInput,
+        getDrivenTramPose,
         stats() {
             return {
                 trams: drawnTramTotal,
