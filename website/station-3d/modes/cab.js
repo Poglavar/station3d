@@ -5725,6 +5725,29 @@ function cabStep() {
         });
         if (mixed) recordLayerFrameMs('street-audio', performance.now() - started);
     }
+    // Keep the browser address bar in sync with free-roam walk/GTA position & camera
+    // (throttled to ~750 ms) so copying the URL directly matches the share-link icon.
+    if (cabState.walkMode
+        && !cabState.campaignScene
+        && !cabState.campaignWorldPack
+        && !cabState.buildingInterior
+        && typeof window !== 'undefined'
+        && typeof window.history?.replaceState === 'function'
+        && nowMs - (cabState.lastUrlSyncMs || 0) >= 750) {
+        cabState.lastUrlSyncMs = nowMs;
+        try {
+            const shareHref = currentPositionShareUrl(cabState, pose);
+            if (shareHref) {
+                const parsed = new URL(shareHref);
+                const nextUrl = `${window.location.pathname}${parsed.search}${window.location.hash || ''}`;
+                const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
+                if (nextUrl !== cabState.lastSyncedUrl && nextUrl !== curUrl) {
+                    cabState.lastSyncedUrl = nextUrl;
+                    window.history.replaceState(window.history.state, '', nextUrl);
+                }
+            }
+        } catch {}
+    }
     if (modelLoading && cabState.initialSourceLoadPending
         && cabState.pendingLayerEntries?.length === 0) {
         const startup = cabState.layerStartup.getSnapshot();

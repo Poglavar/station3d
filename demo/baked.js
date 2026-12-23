@@ -5,7 +5,7 @@ const walkButton = document.querySelector('#open-walk');
 const gtaButton = document.querySelector('#open-gta');
 const params = new URLSearchParams(location.search);
 const manifestUrl = params.get('manifest') || '/baked/manifest.json';
-const initialMode = String(params.get('mode') || 'walk').toLowerCase();
+const initialMode = String(params.get('mode') || params.get('st3d') || 'walk').toLowerCase();
 
 try {
     const [station3d, manifest] = await Promise.all([
@@ -22,6 +22,7 @@ try {
     const lat = Number(params.get('lat')) || defaultLat;
     const lon = Number(params.get('lon')) || defaultLon;
     const heading = params.has('heading') ? Number(params.get('heading')) : 90;
+    const pitch = params.has('pitch') ? Number(params.get('pitch')) : 0;
 
     station3d.configureWorld({
         id: 'baked-city-demo',
@@ -55,12 +56,14 @@ try {
     const openWalkNow = () => {
         station3d.openWalk(lat, lon, {
             initialHeadingDeg: heading,
+            initialLookPitchDeg: Number.isFinite(pitch) ? pitch : 0,
             freeRoam: true,
         });
     };
     const openGtaNow = () => {
         station3d.openGta(lat, lon, {
             initialHeadingDeg: heading,
+            initialLookPitchDeg: Number.isFinite(pitch) ? pitch : 0,
         });
     };
 

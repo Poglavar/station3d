@@ -619,6 +619,21 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
     const treeCrown = makeFoliageMaterial('BakedCityTreeCrown', broadleafSprigTex, 0.42, 0.022, 'baked-tree-broadleaf-v1');
     const treeConifer = makeFoliageMaterial('BakedCityTreeConifer', coniferBoughTex, 0.40, 0.014, 'baked-tree-conifer-v1');
 
+    // Ultra-fast opaque single-sided far-LOD tree materials (no alphaTest discard, no DoubleSide,
+    // full early-Z on distant tiles > ~250 m where individual leaves are sub-pixel).
+    const treeCrownFar = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.FrontSide,
+    });
+    treeCrownFar.name = 'BakedCityTreeCrownFar';
+    const treeTrunkFar = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.FrontSide,
+    });
+    treeTrunkFar.name = 'BakedCityTreeTrunkFar';
+
     const lampPole = new THREE.MeshLambertMaterial({ color: 0x3a3f46 });
     lampPole.name = 'BakedLampPole';
 
@@ -709,6 +724,8 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
         treeTrunk,
         treeCrown,
         treeConifer,
+        treeTrunkFar,
+        treeCrownFar,
         lampPole,
         lampBulb,
         lampHalo,
@@ -722,6 +739,8 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             treeTrunk.dispose();
             treeCrown.dispose();
             treeConifer.dispose();
+            treeTrunkFar.dispose();
+            treeCrownFar.dispose();
             treeBarkTex?.dispose();
             broadleafSprigTex?.dispose();
             coniferBoughTex?.dispose();

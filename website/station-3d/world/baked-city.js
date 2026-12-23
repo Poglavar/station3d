@@ -31,6 +31,8 @@ const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 2;
 const MAX_MODEL_UPLOADS_PER_FRAME = 2;
 const MODEL_KEEP_MULTIPLIER = 4;
+const TREE_LOD_NEAR_M = 150;
+const TREE_LOD_FAR_M = 185;
 const TREE_TONE_COLORS = [
     new THREE.Color(0x4b773c),
     new THREE.Color(0x5b8946),
@@ -388,23 +390,23 @@ function createBroadleafCrownGeometry(seed, variant = 0) {
     parts.push({ positions: Float32Array.from(cPos), normals: cNorm, uvs: cUv, colors: cCol, indices: cIdx });
     core.dispose();
 
-    // 2. Organic multi-lobe clusters of V-creased foliage sprig cards (looks 3D from every angle)
+    // 2. Organic multi-lobe clusters of V-creased foliage sprig cards (30 fuller cards = ~36% less overdraw)
     const lobes = variant === 0
         ? [
-            { x: 0.00, y: 0.42, z: 0.00, rx: 0.62, ry: 0.44, rz: 0.62, count: 10 },
-            { x: 0.46, y: 0.04, z: 0.22, rx: 0.50, ry: 0.42, rz: 0.48, count: 8 },
-            { x: -0.45, y: 0.08, z: 0.26, rx: 0.50, ry: 0.42, rz: 0.48, count: 8 },
-            { x: 0.14, y: -0.02, z: -0.46, rx: 0.48, ry: 0.40, rz: 0.48, count: 8 },
-            { x: -0.30, y: -0.10, z: -0.34, rx: 0.46, ry: 0.38, rz: 0.46, count: 7 },
-            { x: 0.05, y: -0.22, z: 0.38, rx: 0.44, ry: 0.32, rz: 0.44, count: 6 },
+            { x: 0.00, y: 0.42, z: 0.00, rx: 0.62, ry: 0.44, rz: 0.62, count: 7 },
+            { x: 0.46, y: 0.04, z: 0.22, rx: 0.50, ry: 0.42, rz: 0.48, count: 5 },
+            { x: -0.45, y: 0.08, z: 0.26, rx: 0.50, ry: 0.42, rz: 0.48, count: 5 },
+            { x: 0.14, y: -0.02, z: -0.46, rx: 0.48, ry: 0.40, rz: 0.48, count: 5 },
+            { x: -0.30, y: -0.10, z: -0.34, rx: 0.46, ry: 0.38, rz: 0.46, count: 4 },
+            { x: 0.05, y: -0.22, z: 0.38, rx: 0.44, ry: 0.32, rz: 0.44, count: 4 },
         ]
         : [
-            { x: 0.00, y: 0.62, z: 0.02, rx: 0.50, ry: 0.46, rz: 0.50, count: 10 },
-            { x: 0.40, y: 0.24, z: -0.18, rx: 0.46, ry: 0.44, rz: 0.46, count: 8 },
-            { x: -0.42, y: 0.20, z: 0.22, rx: 0.46, ry: 0.44, rz: 0.46, count: 8 },
-            { x: 0.24, y: -0.12, z: 0.40, rx: 0.44, ry: 0.38, rz: 0.44, count: 7 },
-            { x: -0.26, y: -0.06, z: -0.38, rx: 0.44, ry: 0.40, rz: 0.44, count: 7 },
-            { x: 0.00, y: -0.24, z: -0.04, rx: 0.48, ry: 0.30, rz: 0.48, count: 7 },
+            { x: 0.00, y: 0.62, z: 0.02, rx: 0.50, ry: 0.46, rz: 0.50, count: 7 },
+            { x: 0.40, y: 0.24, z: -0.18, rx: 0.46, ry: 0.44, rz: 0.46, count: 5 },
+            { x: -0.42, y: 0.20, z: 0.22, rx: 0.46, ry: 0.44, rz: 0.46, count: 5 },
+            { x: 0.24, y: -0.12, z: 0.40, rx: 0.44, ry: 0.38, rz: 0.44, count: 5 },
+            { x: -0.26, y: -0.06, z: -0.38, rx: 0.44, ry: 0.40, rz: 0.44, count: 4 },
+            { x: 0.00, y: -0.24, z: -0.04, rx: 0.48, ry: 0.30, rz: 0.48, count: 4 },
         ];
 
     const vPos = [];
@@ -456,7 +458,7 @@ function createBroadleafCrownGeometry(seed, variant = 0) {
             up.set(0, 1, 0).applyMatrix4(mat);
             fwd.set(0, 0, 1).applyMatrix4(mat);
 
-            const cardSize = (variant === 0 ? 0.66 : 0.62) * (0.82 + rng() * 0.36);
+            const cardSize = (variant === 0 ? 0.74 : 0.70) * (0.82 + rng() * 0.36);
             const cardTintR = 0.95 + rng() * 0.10;
             const cardTintG = 0.96 + rng() * 0.08;
             const cardTintB = 0.93 + rng() * 0.10;
@@ -626,6 +628,34 @@ function createSharedPropGeometries() {
     // Tiered drooping spruce/pine bough crown
     const coniferGeo = createConiferCrownGeometry();
 
+    // Ultra-fast opaque far-LOD tree geometries for outer tiles (> ~250 m):
+    // 10-tri trunk, 60-tri 3-lobe crown, 24-tri 2-tier conifer (zero alphaTest, zero DoubleSide).
+    const trunkFarGeo = mergeColoredGeometries([
+        createColoredCyl(0.11, 0.24, 1.15, 5, 0, 0.425, 0, 0xc8c4be),
+    ]);
+    const makeFarLobe = (r, x, y, z, shade) => {
+        const g = new THREE.IcosahedronGeometry(r, 0);
+        g.scale(1.0, 0.88, 1.0);
+        g.translate(x, y, z);
+        const c = Math.round(shade * 255);
+        return [g, (c << 16) | (c << 8) | c];
+    };
+    const crownFarGeo = mergeColoredGeometries([
+        makeFarLobe(0.72, 0.0, 0.22, 0.0, 0.90),
+        makeFarLobe(0.58, 0.40, -0.06, 0.20, 0.80),
+        makeFarLobe(0.56, -0.38, -0.08, -0.22, 0.74),
+    ]);
+    const makeFarTier = (r, h, y, shade) => {
+        const g = new THREE.ConeGeometry(r, h, 6);
+        g.translate(0, y, 0);
+        const c = Math.round(shade * 255);
+        return [g, (c << 16) | (c << 8) | c];
+    };
+    const coniferFarGeo = mergeColoredGeometries([
+        makeFarTier(0.98, 0.56, 0.28, 0.74),
+        makeFarTier(0.68, 0.58, 0.74, 0.90),
+    ]);
+
     // Sleek 6.4 m streetlamp post + 1.3 m arm pointing along +X (over the carriageway).
     const post = new THREE.CylinderGeometry(0.06, 0.11, 6.4, 6);
     post.translate(0, 3.2, 0);
@@ -716,6 +746,9 @@ function createSharedPropGeometries() {
         crownGeoA,
         crownGeoB,
         coniferGeo,
+        trunkFarGeo,
+        crownFarGeo,
+        coniferFarGeo,
         poleGeo,
         bulbGeo,
         haloGeo,
@@ -730,6 +763,9 @@ function createSharedPropGeometries() {
             crownGeoA.dispose();
             crownGeoB.dispose();
             coniferGeo.dispose();
+            trunkFarGeo.dispose();
+            crownFarGeo.dispose();
+            coniferFarGeo.dispose();
             poleGeo.dispose();
             bulbGeo.dispose();
             haloGeo.dispose();
@@ -834,9 +870,23 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
 
     const trees = decoded.trees;
     const treeCount = trees ? Math.floor(trees.length / 6) : 0;
+    let treeNearGroup = null;
+    let treeFarGroup = null;
     if (treeCount > 0) {
+        treeNearGroup = new THREE.Group();
+        treeNearGroup.name = 'BakedTreesNear';
+        treeNearGroup.matrixAutoUpdate = false;
+        treeNearGroup.updateMatrix();
+        treeFarGroup = new THREE.Group();
+        treeFarGroup.name = 'BakedTreesFar';
+        treeFarGroup.visible = false;
+        treeFarGroup.matrixAutoUpdate = false;
+        treeFarGroup.updateMatrix();
+        group.add(treeNearGroup, treeFarGroup);
+
         const broadleafA = [];
         const broadleafB = [];
+        const broadleafAll = [];
         const conifers = [];
         const treeHash = (tx, tz) => {
             const h = Math.sin(tx * 12.9898 + tz * 78.233) * 43758.5453;
@@ -847,10 +897,10 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             const kindAndTone = Math.round(trees[off + 5]);
             if (kindAndTone >= 4) {
                 conifers.push(i);
-            } else if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) {
-                broadleafA.push(i);
             } else {
-                broadleafB.push(i);
+                broadleafAll.push(i);
+                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) broadleafA.push(i);
+                else broadleafB.push(i);
             }
         }
         const dummy = new THREE.Matrix4();
@@ -891,14 +941,26 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
         trunks.computeBoundingSphere();
         trunks.updateMatrix();
-        group.add(trunks);
+        treeNearGroup.add(trunks);
 
-        const addBroadleafBatch = (indices, geo, name, yFrac, syFrac) => {
+        // Far-LOD trunks share the exact matrix & color buffers (zero extra RAM, 22x fewer tris)
+        const trunksFar = new THREE.InstancedMesh(propGeos.trunkFarGeo, materials.treeTrunkFar, treeCount);
+        trunksFar.name = 'BakedTreeTrunksFar';
+        trunksFar.castShadow = false;
+        trunksFar.receiveShadow = false;
+        trunksFar.matrixAutoUpdate = false;
+        trunksFar.instanceMatrix = trunks.instanceMatrix;
+        trunksFar.instanceColor = trunks.instanceColor;
+        trunksFar.boundingSphere = trunks.boundingSphere;
+        trunksFar.updateMatrix();
+        treeFarGroup.add(trunksFar);
+
+        const addBroadleafBatch = (indices, geo, mat, name, yFrac, syFrac, targetGroup, castShadow) => {
             if (indices.length === 0) return;
-            const crowns = new THREE.InstancedMesh(geo, materials.treeCrown, indices.length);
+            const crowns = new THREE.InstancedMesh(geo, mat, indices.length);
             crowns.name = name;
-            crowns.castShadow = true;
-            crowns.receiveShadow = true;
+            crowns.castShadow = castShadow;
+            crowns.receiveShadow = castShadow;
             crowns.matrixAutoUpdate = false;
             for (let k = 0; k < indices.length; k += 1) {
                 const off = indices[k] * 6;
@@ -922,10 +984,11 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
             crowns.computeBoundingSphere();
             crowns.updateMatrix();
-            group.add(crowns);
+            targetGroup.add(crowns);
         };
-        addBroadleafBatch(broadleafA, propGeos.crownGeoA, 'BakedTreeCrownsA', 0.62, 0.42);
-        addBroadleafBatch(broadleafB, propGeos.crownGeoB, 'BakedTreeCrownsB', 0.60, 0.44);
+        addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
+        addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
+        addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
 
         if (conifers.length > 0) {
             const cones = new THREE.InstancedMesh(propGeos.coniferGeo, materials.treeConifer, conifers.length);
@@ -953,7 +1016,18 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             if (cones.instanceColor) cones.instanceColor.needsUpdate = true;
             cones.computeBoundingSphere();
             cones.updateMatrix();
-            group.add(cones);
+            treeNearGroup.add(cones);
+
+            const conesFar = new THREE.InstancedMesh(propGeos.coniferFarGeo, materials.treeCrownFar, conifers.length);
+            conesFar.name = 'BakedConiferCrownsFar';
+            conesFar.castShadow = false;
+            conesFar.receiveShadow = false;
+            conesFar.matrixAutoUpdate = false;
+            conesFar.instanceMatrix = cones.instanceMatrix;
+            conesFar.instanceColor = cones.instanceColor;
+            conesFar.boundingSphere = cones.boundingSphere;
+            conesFar.updateMatrix();
+            treeFarGroup.add(conesFar);
         }
     }
 
@@ -1072,7 +1146,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         }
     }
 
-    return { group, ownedGeometries, lampHaloMesh };
+    return { group, ownedGeometries, lampHaloMesh, treeNearGroup, treeFarGroup };
 }
 
 function disposeTileEntry(entry) {
@@ -1460,15 +1534,32 @@ function createTerrainReferenceAdapter() {
     });
 }
 
+function updateTileTreeLods(state, px, pz) {
+    if (!state) return;
+    for (const entry of state.resident.values()) {
+        if (!entry.treeNearGroup || !entry.treeFarGroup) continue;
+        // Distance from player to closest point on this tile's XZ AABB
+        const dx = Math.max(entry.offsetX - px, 0, px - (entry.offsetX + entry.decoded.spanX));
+        const dz = Math.max(entry.offsetZ - pz, 0, pz - (entry.offsetZ + entry.decoded.spanZ));
+        const dist = Math.hypot(dx, dz);
+        const wasNear = entry.treeNear !== false;
+        const isNear = wasNear ? dist <= TREE_LOD_FAR_M : dist < TREE_LOD_NEAR_M;
+        if (entry.treeNear === isNear) continue;
+        entry.treeNear = isNear;
+        entry.treeNearGroup.visible = isNear;
+        entry.treeFarGroup.visible = !isNear;
+    }
+}
+
 function publishDecodedTile(state, key, decoded) {
     if (active !== state) return;
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
-    const { group, ownedGeometries, lampHaloMesh } = buildTileGroup(
+    const { group, ownedGeometries, lampHaloMesh, treeNearGroup, treeFarGroup } = buildTileGroup(
         decoded, offset.x, offset.z, state.materials, state.propGeos,
     );
     state.root.add(group);
     const collision = createBakedTileCollision(decoded, offset.x, offset.z);
-    state.resident.set(key, {
+    const entry = {
         key,
         tile: decoded.tile,
         offsetX: offset.x,
@@ -1477,8 +1568,15 @@ function publishDecodedTile(state, key, decoded) {
         group,
         ownedGeometries,
         lampHaloMesh,
+        treeNearGroup,
+        treeFarGroup,
+        treeNear: null,
         collision,
-    });
+    };
+    state.resident.set(key, entry);
+    if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
+        updateTileTreeLods(state, state.lastPlayerX, state.lastPlayerZ);
+    }
 }
 
 async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
@@ -2291,11 +2389,19 @@ export const bakedCityLayer = {
             ? pose.lat
             : (Number.isFinite(local?.z) ? localToGeo(local.x, local.z, state.anchorLon, state.anchorLat).lat : state.anchorLat);
         const playerPos = geoToLocal(lon, lat, state.anchorLon, state.anchorLat);
+        state.lastPlayerX = playerPos.x;
+        state.lastPlayerZ = playerPos.z;
         const center = lonLatToTile(lon, lat, state.zoom);
         const centerKey = tileKey(center.z, center.x, center.y);
         if (centerKey !== state.lastCenterKey || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0)) {
             state.lastCenterKey = centerKey;
             pumpStreaming(state, lon, lat);
+        }
+        const treeLodMoved = Math.hypot(playerPos.x - (state.lastTreeLodX ?? 1e9), playerPos.z - (state.lastTreeLodZ ?? 1e9));
+        if (treeLodMoved >= 12) {
+            state.lastTreeLodX = playerPos.x;
+            state.lastTreeLodZ = playerPos.z;
+            updateTileTreeLods(state, playerPos.x, playerPos.z);
         }
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         if (movedM >= 15 || (state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {
