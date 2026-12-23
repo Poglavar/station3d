@@ -1462,6 +1462,7 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
     const cRidge = new THREE.Color(0x526b4a);
     const tmp = new THREE.Color();
 
+    const insideInner = new Uint8Array(count);
     for (let row = 0; row < h; row += 1) {
         const v = row / (h - 1);
         const lat = b.north - v * (b.north - b.south);
@@ -1472,12 +1473,14 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
             const local = geoToLocal(lon, lat, anchorLon, anchorLat);
             let y = dm[idx] * 0.1;
             const relH = y - baseH;
-            // Depress inside the detailed S3T1 bbox so tiles always sit cleanly above with zero z-fighting.
-            if (inner && lon >= inner.west + 0.002 && lon <= inner.east - 0.002
-                && lat >= inner.south + 0.002 && lat <= inner.north - 0.002) {
-                y -= 4.5;
+            // Cut a clean hole across the detailed S3T1 bbox so coarse ~160 m horizon
+            // triangles can NEVER bridge across interior valleys or float over streets.
+            if (inner && lon >= inner.west && lon <= inner.east
+                && lat >= inner.south && lat <= inner.north) {
+                insideInner[idx] = 1;
+                y -= 45.0;
             } else {
-                y -= 1.2;
+                y -= 2.0;
             }
             positions[idx * 3] = local.x;
             positions[idx * 3 + 1] = y;
@@ -1491,18 +1494,19 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
         }
     }
 
-    const indices = new Uint32Array((w - 1) * (h - 1) * 6);
-    let ptr = 0;
+    const indexList = [];
     for (let row = 0; row < h - 1; row += 1) {
         for (let col = 0; col < w - 1; col += 1) {
             const a = row * w + col;
             const bIdx = a + 1;
             const c = a + w;
             const d = c + 1;
-            indices[ptr++] = a; indices[ptr++] = c; indices[ptr++] = bIdx;
-            indices[ptr++] = bIdx; indices[ptr++] = c; indices[ptr++] = d;
+            // Omit every quad wholly inside the detailed baked-tile footprint.
+            if (insideInner[a] && insideInner[bIdx] && insideInner[c] && insideInner[d]) continue;
+            indexList.push(a, c, bIdx, bIdx, c, d);
         }
     }
+    const indices = Uint32Array.from(indexList);
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
