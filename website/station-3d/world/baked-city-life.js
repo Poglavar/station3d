@@ -68,13 +68,13 @@ const SIGNAL_CYCLE_S = 35.0; // 0..15 green, 15..17.5 yellow, 17.5..35 red
 const FALLBACK_TRAM_BLUE_LINEAR = [0.0018, 0.0595, 0.2747];
 
 const ROAD_FLEET_SPECS = [
-    { id: 'sedan', study: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.26, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85 },
-    { id: 'hatchback', study: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.20, isBus: false, wheelBaseM: 2.55, maxYawRate: 1.95 },
-    { id: 'suv', study: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.16, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.75 },
-    { id: 'van', study: 'van', lengthM: 5.35, widthM: 2.02, weight: 0.10, isBus: false, wheelBaseM: 3.30, maxYawRate: 1.55 },
-    { id: 'taxi', study: 'taxi', lengthM: 4.65, widthM: 1.84, weight: 0.08, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85, livery: 'taxi' },
-    { id: 'boxtruck', study: 'boxtruck', lengthM: 7.40, widthM: 2.38, weight: 0.07, isBus: false, wheelBaseM: 4.40, maxYawRate: 1.25, livery: 'truck' },
-    { id: 'citybus', study: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.07, isBus: true, wheelBaseM: 6.50, maxYawRate: 1.05, livery: 'bus' },
+    { id: 'sedan', study: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.26, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85, roofH: 1.44 },
+    { id: 'hatchback', study: 'hatchback', lengthM: 4.10, widthM: 1.78, weight: 0.20, isBus: false, wheelBaseM: 2.55, maxYawRate: 1.95, roofH: 1.46 },
+    { id: 'suv', study: 'suv', lengthM: 4.70, widthM: 1.94, weight: 0.16, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.75, roofH: 1.72 },
+    { id: 'van', study: 'van', lengthM: 5.35, widthM: 2.02, weight: 0.10, isBus: false, wheelBaseM: 3.30, maxYawRate: 1.55, roofH: 2.18 },
+    { id: 'taxi', study: 'taxi', lengthM: 4.65, widthM: 1.84, weight: 0.08, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85, livery: 'taxi', roofH: 1.48 },
+    { id: 'boxtruck', study: 'boxtruck', lengthM: 7.40, widthM: 2.38, weight: 0.07, isBus: false, wheelBaseM: 4.40, maxYawRate: 1.25, livery: 'truck', roofH: 3.05 },
+    { id: 'citybus', study: 'citybus', lengthM: 12.0, widthM: 2.55, weight: 0.07, isBus: true, wheelBaseM: 6.50, maxYawRate: 1.05, livery: 'bus', roofH: 2.95 },
     { id: 'police', study: 'sedan', lengthM: 4.68, widthM: 1.84, weight: 0.03, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.95, livery: 'police', roofH: 1.50 },
     { id: 'ambulance', study: 'van', lengthM: 5.45, widthM: 2.04, weight: 0.03, isBus: false, wheelBaseM: 3.30, maxYawRate: 1.65, livery: 'ambulance', roofH: 2.24 },
 ];
@@ -908,6 +908,10 @@ export function createBakedCityLife({
     if (useArticulatedTrams) {
         for (const model of decodedTrams) {
             const sectionMeshes = model.sections.map((sec, sIdx) => {
+                sec.geometry.computeBoundingBox();
+                const bb = sec.geometry.boundingBox;
+                sec.roofH = bb ? Math.max(2.6, Math.min(3.8, bb.max.y)) : 3.25;
+                sec.halfW = bb ? Math.max(1.05, Math.min(1.35, Math.max(Math.abs(bb.min.z), Math.abs(bb.max.z)))) : 1.16;
                 const m = new THREE.InstancedMesh(sec.geometry, tramArticMat, MAX_TRAMS);
                 m.name = `BakedTram:${model.id}:s${sIdx}`;
                 m.frustumCulled = false;
@@ -1887,9 +1891,12 @@ export function createBakedCityLife({
                     let tailX = sample.x;
                     let tailZ = sample.z;
                     scaleVec.set(1, 1, 1);
+                    if (!t.roofSections) t.roofSections = [];
+                    t.roofSections.length = 0;
 
                     for (let sIdx = 0; sIdx < pool.sections.length; sIdx += 1) {
-                        const secLen = pool.sections[sIdx].lengthM;
+                        const sec = pool.sections[sIdx];
+                        const secLen = sec.lengthM;
                         const secCenter = cursor - secLen * 0.5;
                         const halfBogie = secLen * 0.34;
                         sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter + halfBogie, bogieFront);
@@ -1898,10 +1905,13 @@ export function createBakedCityLife({
                         let cz = (bogieFront.z + bogieRear.z) * 0.5;
                         let fx = bogieFront.x - bogieRear.x;
                         let fz = bogieFront.z - bogieRear.z;
-                        if (Math.hypot(fx, fz) < 0.05) {
+                        const fLen = Math.hypot(fx, fz);
+                        if (fLen < 0.05) {
                             sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter, probePt);
                             cx = probePt.x; cz = probePt.z;
                             fx = probePt.tx; fz = probePt.tz;
+                        } else {
+                            fx /= fLen; fz /= fLen;
                         }
                         const gy = sampleGroundY(cx, cz);
                         const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
@@ -1910,6 +1920,13 @@ export function createBakedCityLife({
                         quat.setFromAxisAngle(UP_AXIS, yaw);
                         mat4.compose(pos, quat, scaleVec);
                         pool.meshes[sIdx].setMatrixAt(idx, mat4);
+                        t.roofSections.push({
+                            cx, cz,
+                            roofY: y + (sec.roofH || 3.25),
+                            fx, fz,
+                            halfLen: secLen * 0.5 + 0.14,
+                            halfW: (sec.halfW || 1.16) + 0.08,
+                        });
                         tailX = bogieRear.x;
                         tailZ = bogieRear.z;
                         cursor -= (secLen + pool.couplingGapM);
@@ -3042,6 +3059,95 @@ export function createBakedCityLife({
         };
     }
 
+    // Walkable roof support for moving & parked trams, cars, buses, trucks, and trains.
+    // Returns highest vehicle roof <= maxY plus its horizontal velocity (vx, vz) so a
+    // walker standing on a moving tram or car roof rides smoothly along with it.
+    function getVehicleRoofSupportAt(x, z, maxY = Infinity) {
+        let best = null;
+        const considerObb = (cx, cz, fx, fz, halfLen, halfW, roofY, vx, vz, kind) => {
+            if (roofY > maxY || (best && roofY <= best.y)) return;
+            const dx = x - cx;
+            const dz = z - cz;
+            const along = dx * fx + dz * fz;
+            if (Math.abs(along) > halfLen) return;
+            const lateral = -dx * fz + dz * fx;
+            if (Math.abs(lateral) > halfW) return;
+            best = { y: roofY, vx, vz, kind };
+        };
+
+        // 1. Articulated & fallback trams
+        for (let i = 0; i < trams.length; i += 1) {
+            const t = trams[i];
+            if (!t.active) continue;
+            const spd = t.curSpeed || 0;
+            if (t.roofSections?.length) {
+                for (let s = 0; s < t.roofSections.length; s += 1) {
+                    const sec = t.roofSections[s];
+                    considerObb(
+                        sec.cx, sec.cz, sec.fx, sec.fz,
+                        sec.halfLen, sec.halfW, sec.roofY,
+                        sec.fx * spd, sec.fz * spd, 'tram',
+                    );
+                }
+            } else {
+                const mx = (t.headX + t.tailX) * 0.5;
+                const mz = (t.headZ + t.tailZ) * 0.5;
+                considerObb(
+                    mx, mz, t.fwdX, t.fwdZ,
+                    t.totalLength * 0.5 + 0.15, 1.22,
+                    (t.lastGroundY || 0) + TRAM_RAIL_TOP_LIFT_M + 3.25,
+                    t.fwdX * spd, t.fwdZ * spd, 'tram',
+                );
+            }
+        }
+
+        // 2. Moving road vehicles (cars, vans, taxis, trucks, buses, emergency vehicles)
+        for (let i = 0; i < cars.length; i += 1) {
+            const c = cars[i];
+            if (!c.active || c.hijacked) continue;
+            const spec = ROAD_FLEET_SPECS[c.specIdx];
+            const roofH = c.roofH || spec?.roofH || 1.48;
+            const spd = c.curSpeed || 0;
+            considerObb(
+                c.x, c.z, c.fwdX, c.fwdZ,
+                c.lengthM * 0.5 + 0.08, c.widthM * 0.5 + 0.08,
+                c.y + roofH,
+                c.fwdX * spd, c.fwdZ * spd, 'car',
+            );
+        }
+
+        // 3. Stationary curbside parked cars
+        for (let i = 0; i < parkedCurbCars.length; i += 1) {
+            const pc = parkedCurbCars[i];
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            const spec = ROAD_FLEET_SPECS[pc.specIdx];
+            const roofH = spec?.roofH || 1.48;
+            considerObb(
+                pc.x, pc.z, pc.fwdX, pc.fwdZ,
+                pc.lengthM * 0.5 + 0.08, pc.widthM * 0.5 + 0.08,
+                pc.lastGroundY + roofH,
+                0, 0, 'car',
+            );
+        }
+
+        // 4. Heavy-rail 3-car regional trains
+        for (let i = 0; i < trains.length; i += 1) {
+            const tr = trains[i];
+            if (!tr.active) continue;
+            const fx = Math.sin(tr.heading);
+            const fz = -Math.cos(tr.heading);
+            const spd = tr.speed * tr.dir;
+            considerObb(
+                tr.x, tr.z, fx, fz,
+                31.0, 1.52,
+                tr.y + 3.80,
+                fx * spd, fz * spd, 'train',
+            );
+        }
+
+        return best;
+    }
+
     return {
         update,
         getAudioObstaclesNear,
@@ -3056,6 +3162,7 @@ export function createBakedCityLife({
         releaseTram,
         setTramDriveInput,
         getDrivenTramPose,
+        getVehicleRoofSupportAt,
         stats() {
             return {
                 trams: drawnTramTotal,

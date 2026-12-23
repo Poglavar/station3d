@@ -91,6 +91,7 @@ import {
     bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
+    bakedCityVehicleRoofAtLocal,
     getBakedTilesConfig,
     isBakedCityActive,
 } from '../world/baked-city.js';
@@ -3372,6 +3373,13 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // A quantized point can straddle a stair, opening or stacked-level
     // ceiling. Reuse exact repeated queries; never reuse a neighbour's floor.
     const positionKey = localX + '|' + localZ + '|' + rayTopY;
+    // Baked city queries are O(1) and include live moving tram/car roofs, so skip the 500 ms static cache.
+    if (isBakedCityActive()) {
+        const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
+        if (Number.isFinite(interiorY)) return interiorY;
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY });
+        if (Number.isFinite(bakedY)) return bakedY;
+    }
     if (_walkGroundPositionCache.has(positionKey)) {
         return _walkGroundPositionCache.get(positionKey);
     }
@@ -4191,6 +4199,21 @@ function stepFootController(cabState, dt) {
         }
     };
     const walkStartedAt = performance.now();
+    // Carry walker along when standing on the roof of a moving baked tram, train, or car.
+    if (isBakedCityActive() && !cabState.passengerLiftRide && !worldChoicesOpen() && dt > 0 && cabState.walkMode) {
+        const curLocal = localXZ(cabState.walkMode.lat, cabState.walkMode.lon);
+        const vehRoof = bakedCityVehicleRoofAtLocal(curLocal.x, curLocal.z, (cabState.walkMode.y || 0) + 0.55);
+        if (vehRoof && Math.abs((cabState.walkMode.y || 0) - vehRoof.y) <= 0.45 && (vehRoof.vx !== 0 || vehRoof.vz !== 0)) {
+            const carried = localToGeo(
+                curLocal.x + vehRoof.vx * dt,
+                curLocal.z + vehRoof.vz * dt,
+                cabState.anchorLon,
+                cabState.anchorLat,
+            );
+            cabState.walkMode.lat = carried.lat;
+            cabState.walkMode.lon = carried.lon;
+        }
+    }
     const extras = cabState.passengerLiftRide?.step(dt) || stepWalk(
         cabState.walkMode,
         worldChoicesOpen() ? 0 : dt,

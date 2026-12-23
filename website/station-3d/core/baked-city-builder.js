@@ -688,8 +688,8 @@ function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLif
     }
 }
 
-function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal) {
-    if (!sampleLocal || !walls?.length) {
+function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, features, sampleLocal, outWalls) {
+    if (!sampleLocal || !features?.length) {
         return { positions, normals, indices, wall, style, color };
     }
     const extraPos = [];
@@ -701,49 +701,121 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
     const baseVertOffset = positions.length / 3;
     let addedVerts = 0;
 
-    for (let i = 0; i < walls.length; i += 8) {
-        const ax = walls[i];
-        const az = walls[i + 1];
-        const bx = walls[i + 2];
-        const bz = walls[i + 3];
-        const baseY = walls[i + 4];
-        const nx = walls[i + 6];
-        const nz = walls[i + 7];
-        const gA = sampleLocal(ax, az);
-        const gB = sampleLocal(bx, bz);
-        if (!finite(gA) || !finite(gB)) continue;
-        const needY = Math.min(gA, gB) - 0.85;
-        if (baseY <= Math.min(gA, gB) - 0.25) continue;
-        // Guard against adding skirts under upper-floor overhangs / balconies (> 3.2 m above ground)
-        if (baseY - Math.max(gA, gB) > 3.2) continue;
-
-        const v0 = baseVertOffset + addedVerts;
-        // Outward-facing vertical plinth quad matching wall normal (nx, 0, nz)
-        const dx = bx - ax;
-        const dz = bz - az;
-        // Cross((b-a), (0, -1, 0)) = (dz, 0, -dx). Align winding with (nx, nz).
-        const flip = (dz * nx - dx * nz) < 0;
-        const p0x = flip ? bx : ax;
-        const p0z = flip ? bz : az;
-        const p1x = flip ? ax : bx;
-        const p1z = flip ? az : bz;
-        const segLenCm = Math.min(65535, Math.round(Math.hypot(dx, dz) * 100));
-
-        extraPos.push(
-            p0x, needY, p0z,
-            p1x, needY, p1z,
-            p1x, baseY + 0.04, p1z,
-            p0x, baseY + 0.04, p0z,
-        );
-        for (let k = 0; k < 4; k += 1) {
-            extraNorm.push(nx, 0, nz);
-            // height = 0, windowTop = 0 -> renders as solid stone foundation plinth with contact-AO
-            extraWall.push(0, k === 1 || k === 2 ? segLenCm : 0, segLenCm, 0);
-            extraStyle.push(64, 20, 1, 1);
-            if (extraColor) extraColor.push(148, 143, 134, 255);
+    for (const f of features) {
+        const end = f.firstIndex + f.indexCount;
+        let featMinY = Infinity;
+        let sampleVert = -1;
+        for (let i = f.firstIndex; i < end; i += 1) {
+            const vi = indices[i];
+            const y = positions[vi * 3 + 1];
+            if (y < featMinY) featMinY = y;
+            if (sampleVert < 0) sampleVert = vi;
         }
-        extraIdx.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
-        addedVerts += 4;
+        if (!Number.isFinite(featMinY) || sampleVert < 0) continue;
+
+        const fSeed = style[sampleVert * 4];
+        const fHeightCode = style[sampleVert * 4 + 1];
+        const fSurveyed = style[sampleVert * 4 + 2];
+        const fMeasured = style[sampleVert * 4 + 3];
+        const fR = color ? color[sampleVert * 4] : 0;
+        const fG = color ? color[sampleVert * 4 + 1] : 0;
+        const fB = color ? color[sampleVert * 4 + 2] : 0;
+        const fA = color ? color[sampleVert * 4 + 3] : 0;
+
+        // Deduplicate bottom wall edges belonging to this building feature
+        const featEdges = new Map();
+        for (let i = f.firstIndex; i < end; i += 3) {
+            const ia = indices[i] * 3;
+            const ib = indices[i + 1] * 3;
+            const ic = indices[i + 2] * 3;
+            const ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
+            const bx = positions[ib], by = positions[ib + 1], bz = positions[ib + 2];
+            const cx = positions[ic], cy = positions[ic + 1], cz = positions[ic + 2];
+            const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 1e-6) || Math.abs(ny) / len >= 0.35) continue;
+            const baseY = Math.min(ay, by, cy);
+            const topY = Math.max(ay, by, cy);
+            if (topY - baseY < 1.2) continue;
+            const pts = [[ax, az], [bx, bz], [cx, cz]];
+            let best = null, bestLenSq = 0;
+            for (const [p, q] of [[pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]]) {
+                const lsq = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
+                if (lsq > bestLenSq) { bestLenSq = lsq; best = [p, q]; }
+            }
+            if (!best || bestLenSq < 0.25) continue;
+            const [p, q] = best;
+            const qx0 = Math.round(p[0] * 4), qz0 = Math.round(p[1] * 4);
+            const qx1 = Math.round(q[0] * 4), qz1 = Math.round(q[1] * 4);
+            const key = (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
+                ? `${qx0},${qz0}|${qx1},${qz1}`
+                : `${qx1},${qz1}|${qx0},${qz0}`;
+            const ex = featEdges.get(key);
+            const hLen = Math.hypot(nx, nz) || 1;
+            if (ex) {
+                if (baseY < ex.baseY) ex.baseY = baseY;
+                if (topY > ex.topY) ex.topY = topY;
+            } else {
+                featEdges.set(key, { ax: p[0], az: p[1], bx: q[0], bz: q[1], baseY, topY, nx: nx / hLen, nz: nz / hLen });
+            }
+        }
+
+        for (const e of featEdges.values()) {
+            // Only extend real building base walls (skip upper-floor overhangs / roof parapets)
+            if (e.baseY > featMinY + 0.65) continue;
+            if (e.topY - e.baseY < 2.6) continue;
+            const gA = sampleLocal(e.ax, e.az);
+            const gB = sampleLocal(e.bx, e.bz);
+            if (!finite(gA) || !finite(gB)) continue;
+            const minG = Math.min(gA, gB);
+            const maxG = Math.max(gA, gB);
+            const gap = e.baseY - minG;
+            if (gap <= 0.25) continue;
+            // Ground floating buildings on steep slopes / bad survey datums up to 18 m above downhill street
+            if (e.baseY - maxG > 18.0) continue;
+
+            const needY = minG - 0.85;
+            const extH = (e.baseY + 0.04) - needY;
+            const dx = e.bx - e.ax;
+            const dz = e.bz - e.az;
+            const flip = (dz * e.nx - dx * e.nz) < 0;
+            const p0x = flip ? e.bx : e.ax;
+            const p0z = flip ? e.bz : e.az;
+            const p1x = flip ? e.ax : e.bx;
+            const p1z = flip ? e.az : e.bz;
+            const segLenM = Math.hypot(dx, dz);
+            const segLenCm = Math.min(65535, Math.round(segLenM * 100));
+            const extHCm = Math.min(65535, Math.round(extH * 100));
+            // For tall floating gaps (>= 3.0 m on steep slopes), continue facade windows down to the street;
+            // for shorter slope skirts, draw a solid stone foundation plinth.
+            const showWindows = gap >= 3.0;
+            const winTopCm = showWindows ? extHCm : 0;
+            const v0 = baseVertOffset + addedVerts;
+
+            extraPos.push(
+                p0x, needY, p0z,
+                p1x, needY, p1z,
+                p1x, e.baseY + 0.04, p1z,
+                p0x, e.baseY + 0.04, p0z,
+            );
+            const hVals = [0, 0, extHCm, extHCm];
+            const alongVals = [0, segLenCm, segLenCm, 0];
+            for (let k = 0; k < 4; k += 1) {
+                extraNorm.push(e.nx, 0, e.nz);
+                extraWall.push(showWindows ? hVals[k] : 0, alongVals[k], segLenCm, winTopCm);
+                extraStyle.push(fSeed, Math.max(fHeightCode, 16), fSurveyed, fMeasured);
+                if (extraColor) {
+                    extraColor.push(fR, fG, fB, fA);
+                }
+            }
+            extraIdx.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
+            addedVerts += 4;
+            if (outWalls) {
+                outWalls.push(p0x, p0z, p1x, p1z, needY, e.baseY + 0.04, e.nx, e.nz);
+            }
+        }
     }
 
     if (addedVerts === 0) return { positions, normals, indices, wall, style, color };
@@ -838,7 +910,7 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
     );
     const walls = [];
     extractWallSegmentsFromTriangles(positions, indices, walls);
-    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal);
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, walls);
     return { buildings: grounded, walls, coloredBuildings };
 }
 
@@ -964,7 +1036,7 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
     );
     const walls = [];
     extractWallSegmentsFromTriangles(positions, indices, walls);
-    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, walls, sampleLocal);
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, walls);
     return { buildings: grounded, walls, coloredBuildings };
 }
 

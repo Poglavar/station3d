@@ -647,6 +647,10 @@ export function bakedCityTerrainHeightAtLocal(x, z) {
     return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
 }
 
+export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
+    return active?.cityLife?.getVehicleRoofSupportAt?.(x, z, maxY) || null;
+}
+
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
     const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
@@ -666,6 +670,12 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, drivableOnly =
             if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
             const lmRoofY = m.collision.roofYAt(x, z, maxY);
             if (Number.isFinite(lmRoofY) && lmRoofY > best && lmRoofY <= maxY) best = lmRoofY;
+        }
+    }
+    if (!drivableOnly) {
+        const vehRoof = active?.cityLife?.getVehicleRoofSupportAt?.(x, z, maxY);
+        if (vehRoof && Number.isFinite(vehRoof.y) && vehRoof.y > best && vehRoof.y <= maxY) {
+            best = vehRoof.y;
         }
     }
     return best > -Infinity ? best : null;

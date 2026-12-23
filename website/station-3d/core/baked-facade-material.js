@@ -140,14 +140,19 @@ vec3 bakedCityFacade() {
     float along = vBakedWall.y;
     float wallLength = vBakedWall.z;
     float wallTop = vBakedWall.w;
-    if (buildingHeight > 4.4 && wallLength > 2.2) {
+    bool useWorldAlong = wallLength <= 2.2 && wallTop > 2.6;
+    if (useWorldAlong) {
+        along = abs(n.x) > abs(n.z) ? vBakedPos.y : vBakedPos.x;
+        wallLength = 29.0;
+    }
+    if (buildingHeight > 2.9 && wallLength > 2.2) {
         float storey = buildingHeight > 30.0 ? 2.9 : 3.1;
         float level = height / storey;
         float row = floor(level);
         float aboveFloor = (level - row) * storey;
         float fits = step(0.0, row) * step((row + 0.9) * storey, wallTop + 0.05);
         float bays = max(1.0, floor(wallLength / 2.9 + 0.5));
-        float bayWidth = wallLength / bays;
+        float bayWidth = useWorldAlong ? 2.9 : (wallLength / bays);
         float bay = along / bayWidth;
         float fromCentre = (fract(bay) - 0.5) * bayWidth;
         float pixelAlong = fwidth(along);

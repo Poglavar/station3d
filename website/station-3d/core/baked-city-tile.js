@@ -40,8 +40,8 @@ const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
 const HALF_WORLD_M = EARTH_CIRCUMFERENCE_M / 2;
 const WALL_MAX_UP = 0.35;
 const LEVEL_M = 0.05;
-const ANGLE_BINS = 90;
-const PLANE_STEP_M = 0.25;
+const ANGLE_BINS = 45;
+const PLANE_STEP_M = 0.50;
 const COLUMN_M = 0.5;
 const CM_MAX = 65535;
 const INT16_MIN = -32768;
@@ -277,7 +277,7 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
                 const src = v * 3;
                 const dst = v * 4;
                 wall[dst] = centimetres(positions[src + 1] - base);
-                if (face) {
+                if (face && faceLength >= wall[dst + 2]) {
                     wall[dst + 1] = centimetres(face.tx * positions[src] + face.tz * positions[src + 2] - face.start);
                     wall[dst + 2] = faceLength;
                     wall[dst + 3] = windowTopCm;
