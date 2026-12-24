@@ -1181,3 +1181,27 @@ export function buildFarGroundLod(decoded, {
         triangles: triCount,
     };
 }
+
+// Pure session policy deciding when Station3D activates the baked S3T1 city
+// engine versus specialized classic modes (?photo Google 3D Tiles, dynamic
+// rail/tunnel proposals, authored Sloboda campaign packs, underground stations).
+export function shouldUseBakedCitySession({
+    bakedTilesConfig = null,
+    isPhotoWorld = false,
+    isUndergroundSession = false,
+    campaignWorldPack = null,
+    proposalIds = null,
+    customTrackCorridors = null,
+    hasNamedPlan = false,
+    elevationMode = false,
+} = {}) {
+    if (!bakedTilesConfig) return false;
+    if (isPhotoWorld) return false;
+    if (isUndergroundSession) return false;
+    if (campaignWorldPack) return false;
+    if (elevationMode) return false;
+    if (Array.isArray(proposalIds) && proposalIds.length > 0) return false;
+    if (Array.isArray(customTrackCorridors) && customTrackCorridors.length > 0) return false;
+    if (hasNamedPlan) return false;
+    return true;
+}

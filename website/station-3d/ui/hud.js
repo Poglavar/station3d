@@ -11,7 +11,7 @@ import { escapeHtml, formatCurrencyEur } from '../core/text.js';
 import { finiteOrNull } from '../core/math.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { campaignOwnsInteraction } from './walk-controls.js';
-import { routeOverlayTopPx } from '../core/navigation-guidance.js';
+import { routeOverlayTopPx, statusOverlayTopPx } from '../core/navigation-guidance.js';
 import {
     createUnlockedAudioContext,
     getAudioDestination,
@@ -47,6 +47,8 @@ let viewIndicatorMode = null;
 let lastStatusHTML = '';
 let lastRouteOverlayHTML = '';
 let statusOverlayHeightPx;
+let routeMeasuredHeightPx = 40;
+let cityCentreGuideLayout = { visible: false, topPx: 62, heightPx: 32 };
 let statusSizeObserver = null;
 
 // Force a re-render of the status + route overlays the next time they
@@ -111,6 +113,19 @@ export function setHudTopClearance(heightPx, routeHeightPx = routeOverlayHeightP
     syncCombatHudRowTop();
 }
 
+export function setHudCityCentreGuideLayout({ visible = false, topPx = 62, heightPx = 32 } = {}) {
+    const nextVisible = !!visible;
+    const nextTop = Number.isFinite(topPx) ? Math.max(0, topPx) : 62;
+    const nextHeight = Number.isFinite(heightPx) && heightPx > 0 ? heightPx : 32;
+    if (cityCentreGuideLayout.visible === nextVisible
+        && cityCentreGuideLayout.topPx === nextTop
+        && cityCentreGuideLayout.heightPx === nextHeight) {
+        return;
+    }
+    cityCentreGuideLayout = { visible: nextVisible, topPx: nextTop, heightPx: nextHeight };
+    syncRouteOverlayTop();
+}
+
 function getCombatHudRowTopPx() {
     // Snug under the top icon bar: the cab frame is thick, the counters and
     // status lines must not float over the windshield. Phones keep a notch
@@ -168,16 +183,25 @@ function ensureCombatHudRow() {
     // on the animation thread, even when the status pill was hidden (Sep 6 trace).
     // HUD elements live for the page lifetime and are reused across sessions.
     statusSizeObserver = new ResizeObserver((entries) => {
+        let changed = false;
         for (const entry of entries) {
-            if (entry.target !== statusOverlayEl) continue;
             const height = entry.borderBoxSize[0]?.blockSize;
             if (!Number.isFinite(height) || height < 0) continue;
-            statusOverlayHeightPx = height;
+            if (entry.target === statusOverlayEl && statusOverlayHeightPx !== height) {
+                statusOverlayHeightPx = height;
+                changed = true;
+            } else if (entry.target === routeOverlayEl && height > 0 && routeMeasuredHeightPx !== height) {
+                routeMeasuredHeightPx = height;
+                changed = true;
+            }
+        }
+        if (changed) {
             syncRouteOverlayTop();
             syncMinimapTopClearance();
         }
     });
     statusSizeObserver.observe(statusOverlayEl, { box: 'border-box' });
+    if (routeOverlayEl) statusSizeObserver.observe(routeOverlayEl, { box: 'border-box' });
 }
 
 // Tram health: persistent full-width combat HUD strip along the top edge
@@ -681,22 +705,38 @@ export function renderRouteOverlay(html) {
     routeOverlayEl.classList.remove('hidden');
 }
 
-// Keeps the readouts below the vehicle status pill, which is centred in the
-// combat HUD row at the very top. Without this the exit prompt is drawn over
-// the speed and chainage readouts in every vehicle.
+// Keeps the speed/route readout at a stable top position on desktop while
+// placing the interaction/status pill (e.g. "E · Enter vehicle") cleanly
+// underneath both the readout and the bearing guide so prompts never shift them.
 function syncRouteOverlayTop() {
     if (!routeOverlayEl) return;
-    const statusVisible = !!statusOverlayEl
-        && !statusOverlayEl.classList.contains('hidden')
-        && statusOverlayHeightPx !== 0;
+    const rowTopPx = getCombatHudRowTopPx();
+    const compact = COMPACT_HUD_MEDIA.matches;
     const topPx = routeOverlayTopPx({
-        statusVisible,
-        statusTopPx: getCombatHudRowTopPx(),
-        statusHeightPx: statusOverlayHeightPx,
-        stackedBandPx: COMPACT_HUD_MEDIA.matches ? STACKED_READOUT_BAND_PX : null,
+        statusTopPx: rowTopPx,
+        stackedBandPx: compact ? STACKED_READOUT_BAND_PX : null,
     });
     const top = `${topPx}px`;
     if (routeOverlayEl.style.top !== top) routeOverlayEl.style.top = top;
+
+    if (statusOverlayEl) {
+        if (compact) {
+            if (statusOverlayEl.style.top !== '') statusOverlayEl.style.top = '';
+        } else {
+            const routeVisible = !routeOverlayEl.classList.contains('hidden');
+            const targetTopPx = statusOverlayTopPx({
+                routeVisible,
+                routeTopPx: topPx,
+                routeHeightPx: routeMeasuredHeightPx,
+                guideVisible: cityCentreGuideLayout.visible,
+                guideTopPx: cityCentreGuideLayout.topPx,
+                guideHeightPx: cityCentreGuideLayout.heightPx,
+                baseTopPx: rowTopPx,
+            });
+            const relTop = `${Math.max(0, Math.round(targetTopPx - rowTopPx))}px`;
+            if (statusOverlayEl.style.top !== relTop) statusOverlayEl.style.top = relTop;
+        }
+    }
 }
 
 // Only resize/media/objective changes publish this layout reservation.

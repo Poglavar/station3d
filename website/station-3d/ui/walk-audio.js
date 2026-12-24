@@ -177,17 +177,31 @@ function startLoadingWaterBuffers() {
 }
 
 function ensureWaterLoopPlaying() {
-    if (!footCtx || !waterWadeLoopBuffer || waterLoopSource) return;
+    if (!footCtx || waterLoopSource) return;
+    const buf = waterWadeLoopBuffer || footNoiseBuffer;
+    if (!buf) return;
     if (!waterLoopGain) {
         waterLoopGain = footCtx.createGain();
         waterLoopGain.gain.value = 0;
         waterLoopGain.connect(getAudioDestination(footCtx));
     }
     const src = footCtx.createBufferSource();
-    src.buffer = waterWadeLoopBuffer;
+    src.buffer = buf;
     src.loop = true;
     src.playbackRate.value = waterLoopPlaybackRate;
-    src.connect(waterLoopGain);
+    if (waterWadeLoopBuffer) {
+        src.connect(waterLoopGain);
+    } else {
+        // Synthesised soft water-wade slosh fallback when optional MP3 clips are not hosted.
+        const bp = footCtx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 540;
+        bp.Q.value = 1.1;
+        const lp = footCtx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 1400;
+        src.connect(bp).connect(lp).connect(waterLoopGain);
+    }
     src.onended = () => {
         if (waterLoopSource === src) waterLoopSource = null;
     };
@@ -243,8 +257,76 @@ function updateWaterLoop(speedMps, dt) {
     }
 }
 
+function playSynthesisedWaterSplash(intensity = 1) {
+    if (!footCtx || !footNoiseBuffer) return;
+    const t = footCtx.currentTime;
+    const scale = clamp(intensity, 0.7, 1.3);
+    const dest = getAudioDestination(footCtx);
+    const pan = footCtx.createStereoPanner ? footCtx.createStereoPanner() : null;
+    if (pan) {
+        pan.pan.value = (Math.random() * 2 - 1) * 0.16;
+        pan.connect(dest);
+    }
+    const out = pan || dest;
+
+    // 1. Plunge cavity thump (180 -> 62 Hz bubble-collapse resonance)
+    const plunge = footCtx.createOscillator();
+    plunge.type = 'sine';
+    plunge.frequency.setValueAtTime(175 + Math.random() * 30, t);
+    plunge.frequency.exponentialRampToValueAtTime(58, t + 0.19);
+    const plungeGain = footCtx.createGain();
+    plungeGain.gain.setValueAtTime(0.0001, t);
+    plungeGain.gain.linearRampToValueAtTime(0.24 * scale, t + 0.012);
+    plungeGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    plunge.connect(plungeGain).connect(out);
+    plunge.start(t);
+    plunge.stop(t + 0.26);
+
+    // 2. Primary splash sheet (sweeping band-passed noise burst)
+    const splash = footCtx.createBufferSource();
+    splash.buffer = footNoiseBuffer;
+    splash.loop = true;
+    const bp = footCtx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1350, t);
+    bp.frequency.exponentialRampToValueAtTime(420, t + 0.42);
+    bp.Q.value = 0.75;
+    const splashGain = footCtx.createGain();
+    splashGain.gain.setValueAtTime(0.0001, t);
+    splashGain.gain.linearRampToValueAtTime(WATER_ENTRY_SPLASH_GAIN * 1.15 * scale, t + 0.018);
+    splashGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+    splash.connect(bp).connect(splashGain).connect(out);
+    splash.start(t, Math.random() * 0.2);
+    splash.stop(t + 0.50);
+
+    // 3. Secondary sparkling spray & droplet tail
+    const spray = footCtx.createBufferSource();
+    spray.buffer = footNoiseBuffer;
+    spray.loop = true;
+    const hp = footCtx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1800;
+    const lp = footCtx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(5200, t + 0.05);
+    lp.frequency.exponentialRampToValueAtTime(1400, t + 0.62);
+    const sprayGain = footCtx.createGain();
+    sprayGain.gain.setValueAtTime(0.0001, t);
+    sprayGain.gain.linearRampToValueAtTime(WATER_ENTRY_SPLASH_GAIN * 0.55 * scale, t + 0.055);
+    sprayGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.64);
+    spray.connect(hp).connect(lp).connect(sprayGain).connect(out);
+    spray.start(t, Math.random() * 0.2);
+    spray.stop(t + 0.66);
+}
+
 function playWaterEntrySplash(intensity = 1) {
-    if (!footCtx || !waterEntrySplashBuffer) return;
+    if (!footCtx) initFootAudio();
+    if (!footCtx) return;
+    resumeUnlockedAudioContext(footCtx);
+    if (!waterEntrySplashBuffer) {
+        playSynthesisedWaterSplash(intensity);
+        return;
+    }
     const src = footCtx.createBufferSource();
     src.buffer = waterEntrySplashBuffer;
     src.playbackRate.value = clamp(0.9 + Math.random() * 0.16, 0.9, 1.1);

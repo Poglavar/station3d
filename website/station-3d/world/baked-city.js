@@ -1283,6 +1283,11 @@ export function bakedCityTerrainHeightAtLocal(x, z) {
     return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
 }
 
+export function bakedCityWaterYAtLocal(x, z) {
+    const g = bakedCityGroundAtLocal(x, z);
+    return g?.kind === 'water' && Number.isFinite(g.y) ? g.y : null;
+}
+
 export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
     return active?.cityLife?.getVehicleRoofSupportAt?.(x, z, maxY) || null;
 }
@@ -1392,6 +1397,8 @@ export function bakedCityAudioObstaclesNear(x, z, radiusM = 110) {
 
 export function bakedCitySoundSurfaceAt(x, z) {
     if (!active) return { surface: 'asphalt', major: false };
+    const ground = bakedCityGroundAtLocal(x, z);
+    if (ground?.kind === 'water') return { surface: 'water', major: false };
     const roadOrTram = active.cityLife?.soundSurfaceAt?.(x, z);
     if (roadOrTram) return roadOrTram;
     // Detect park/green areas by nearby baked trees so park breeze & soft grass footsteps trigger.

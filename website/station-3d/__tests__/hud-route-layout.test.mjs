@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { routeOverlayTopPx } from '../core/navigation-guidance.js';
+import { routeOverlayTopPx, statusOverlayTopPx } from '../core/navigation-guidance.js';
 import { finiteOrNull } from '../core/math.js';
 import { escapeHtml, formatCurrencyEur } from '../core/text.js';
 import { formatAircraftInstruments } from '../core/aircraft-readout.js';
@@ -51,7 +51,7 @@ function fixture() {
             constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
             observe(target, options) { this.targets.push({ target, options }); }
         },
-        escapeHtml, formatCurrencyEur, finiteOrNull, routeOverlayTopPx,
+        escapeHtml, formatCurrencyEur, finiteOrNull, routeOverlayTopPx, statusOverlayTopPx,
         campaignOwnsInteraction: () => false,
         t: key => key, onLangChange: fn => languageListeners.push(fn),
         setShareToastHandler() {}, ensureDashboard() {}, adoptIntoDashboardLeft() {},
@@ -62,7 +62,7 @@ function fixture() {
     const code = readFileSync(new URL('../ui/hud.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
         .replace(/^export /gm, '');
-    vm.runInNewContext(code + '\nthis.api = { ensureHud, renderStatusOverlay };', scope);
+    vm.runInNewContext(code + '\nthis.api = { ensureHud, renderStatusOverlay, setHudCityCentreGuideLayout };', scope);
     scope.api.ensureHud();
     const route = container.children.find(el => el.classList.contains('station-3d-route-overlay'));
     return { ...scope.api, status, route, observers, topWrites: () => topWrites,
@@ -89,7 +89,7 @@ test('unchanged and changing per-frame status does not synchronously read layout
     assert.equal(hud.route.classList.contains('hidden'), true);
 });
 
-test('visible vehicle prompts preserve their spacing using the observed border-box height', () => {
+test('visible vehicle prompts appear below the speed and bearing pills without moving them', () => {
     const hud = fixture();
     hud.renderStatusOverlay({ speedKmh: 18, gtaMode: true, driving: true, vehicleHealth: 92,
         gtaInteractionKey: 'gta.exit' });
@@ -97,9 +97,11 @@ test('visible vehicle prompts preserve their spacing using the observed border-b
     assert.equal(hud.status.classList.contains('hidden'), false);
     assert.match(hud.status.innerHTML, /92%/);
     assert.match(hud.status.innerHTML, /gta.exit/);
-    assert.equal(hud.route.style.top, '52px');
-    hud.resize(48);
-    assert.equal(hud.route.style.top, '68px');
+    assert.equal(hud.route.style.top, '14px', 'readouts stay fixed when prompt appears');
+    assert.equal(hud.status.style.top, '50px', 'prompt sits below readout pill (62 - rowTop 12)');
+    hud.setHudCityCentreGuideLayout({ visible: true, topPx: 62, heightPx: 32 });
+    assert.equal(hud.route.style.top, '14px', 'readouts stay fixed with bearing guide');
+    assert.equal(hud.status.style.top, '90px', 'prompt sits below bearing guide (102 - rowTop 12)');
     const writes = hud.topWrites();
     hud.resize(48);
     assert.equal(hud.topWrites(), writes);
@@ -122,10 +124,11 @@ test('a phone keeps the stacked readouts at one top whatever the status pill doe
     hud.compact(false);
     hud.renderStatusOverlay(status);
     hud.resize(48);
-    assert.equal(hud.route.style.top, '68px', 'a desktop still stacks under the measured pill');
+    assert.equal(hud.route.style.top, '14px', 'desktop keeps readouts fixed at top');
+    assert.equal(hud.status.style.top, '50px', 'desktop places prompt below readouts');
 });
 
-test('hidden status ignores stale resize delivery and a later reveal receives its real height', () => {
+test('hidden status ignores stale resize delivery and a later reveal stays below readouts', () => {
     const hud = fixture();
     hud.renderStatusOverlay({ speedKmh: 18, gtaInteractionKey: 'gta.exit' });
     hud.resize(48);
@@ -135,7 +138,8 @@ test('hidden status ignores stale resize delivery and a later reveal receives it
     hud.resize(0);
     hud.renderStatusOverlay({ speedKmh: 18, gtaInteractionKey: 'gta.exit' });
     hud.resize(32);
-    assert.equal(hud.route.style.top, '52px');
+    assert.equal(hud.route.style.top, '14px');
+    assert.equal(hud.status.style.top, '50px');
 });
 
 test('HUD reuse installs one border-box observer, not a new observer per session/frame', () => {
@@ -143,7 +147,8 @@ test('HUD reuse installs one border-box observer, not a new observer per session
     hud.ensureHud();
     hud.ensureHud();
     assert.equal(hud.observers.length, 1);
-    assert.equal(hud.observers[0].targets.length, 1);
+    assert.equal(hud.observers[0].targets.length, 2);
     assert.equal(hud.observers[0].targets[0].target, hud.status);
+    assert.equal(hud.observers[0].targets[1].target, hud.route);
     assert.equal(hud.observers[0].targets[0].options.box, 'border-box');
 });

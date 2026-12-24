@@ -136,29 +136,49 @@ export function formatGuidanceDistance(distanceM) {
     return `${(distanceM / 1000).toFixed(distanceM < 9950 ? 1 : 0)} km`;
 }
 
-// The three centred pills form one column: the vehicle status row (health and
-// the exit prompt), then the instrument readouts, then the bearing to the
-// objective. Both stacking rules take the row above as a measured rectangle, so
-// a longer prompt or a taller readout pushes the rest down instead of colliding.
+// The three centred desktop pills form one stable column:
+//   1. Instrument readouts (speed / altitude / station) — fixed at top
+//   2. Bearing guide (city centre / objective) — directly below readouts
+//   3. Interaction / vehicle status prompt (e.g. "E · Enter vehicle") — below both,
+//      so prompts appearing or disappearing never jump the speed or bearing pills.
 export function routeOverlayTopPx({
-    statusVisible = false,
     statusTopPx = 12,
-    statusHeightPx = 32,
     basePx = 14,
-    gapPx = 8,
     // Phones stack the readouts in the top-right corner (see shell.css) and
     // reserve the whole status band above them whether or not a prompt is
-    // showing, so a prompt appearing never moves them. The band is the pill's
-    // tallest single line plus its gap.
+    // showing, so a prompt appearing never moves them.
     stackedBandPx = null,
 } = {}) {
     const base = Number.isFinite(basePx) ? Math.max(0, basePx) : 14;
     const top = Number.isFinite(statusTopPx) ? Math.max(0, statusTopPx) : 12;
     if (Number.isFinite(stackedBandPx) && stackedBandPx > 0) return top + stackedBandPx;
-    if (!statusVisible) return base;
-    const height = Number.isFinite(statusHeightPx) ? Math.max(0, statusHeightPx) : 32;
+    return base;
+}
+
+export function statusOverlayTopPx({
+    routeVisible = false,
+    routeTopPx = 14,
+    routeHeightPx = 40,
+    guideVisible = false,
+    guideTopPx = 62,
+    guideHeightPx = 32,
+    baseTopPx = 12,
+    gapPx = 8,
+} = {}) {
+    const base = Number.isFinite(baseTopPx) ? Math.max(0, baseTopPx) : 12;
     const gap = Number.isFinite(gapPx) ? Math.max(0, gapPx) : 8;
-    return Math.max(base, top + height + gap);
+    let bottom = base;
+    if (routeVisible) {
+        const rTop = Number.isFinite(routeTopPx) ? Math.max(0, routeTopPx) : 14;
+        const rHeight = Number.isFinite(routeHeightPx) ? Math.max(0, routeHeightPx) : 40;
+        bottom = Math.max(bottom, rTop + rHeight + gap);
+    }
+    if (guideVisible) {
+        const gTop = Number.isFinite(guideTopPx) ? Math.max(0, guideTopPx) : 62;
+        const gHeight = Number.isFinite(guideHeightPx) ? Math.max(0, guideHeightPx) : 32;
+        bottom = Math.max(bottom, gTop + gHeight + gap);
+    }
+    return bottom;
 }
 
 export function cityCentreGuideTopPx({

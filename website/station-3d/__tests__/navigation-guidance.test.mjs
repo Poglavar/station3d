@@ -5,6 +5,7 @@ import {
     CITY_CENTRE_POINTER_PATH,
     cityCentreGuideTopPx,
     routeOverlayTopPx,
+    statusOverlayTopPx,
     cityCentreGuidance,
     formatGuidanceDistance,
     minimapMarkerPlacement,
@@ -139,20 +140,31 @@ test('the guide pill stacks under a visible route overlay in a vehicle, not only
     assert.equal(cityCentreGuideTopPx({ walkMode: true, routeVisible: false, routeTopPx: 14, routeHeightPx: 40 }), 62);
 });
 
-// The three centred pills are one column: vehicle status, readouts, bearing.
-test('the readouts stack under the vehicle status pill and the bearing under them', () => {
+// The three centred desktop pills form one non-jumping column:
+// speed/readouts at top, bearing guide below them, and interaction/status prompt below both.
+test('the readouts and bearing stay fixed while the interaction prompt stacks below both', () => {
     assert.equal(routeOverlayTopPx({ statusVisible: false }), 14);
-    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32 }), 52);
-    // A taller prompt pushes the column down rather than colliding with it.
-    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 22, statusHeightPx: 48 }), 78);
-    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: Number.NaN, statusHeightPx: undefined }), 52);
+    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32 }), 14);
+    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 22, statusHeightPx: 48 }), 14);
     // A phone stacks the readouts under a reserved status band: the same top
     // with and without a prompt, whatever the prompt's height.
     assert.equal(routeOverlayTopPx({ statusVisible: false, statusTopPx: 22, stackedBandPx: 38 }), 60);
     assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 22, statusHeightPx: 48, stackedBandPx: 38 }), 60);
-    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32, stackedBandPx: 0 }), 52);
+    assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32, stackedBandPx: 0 }), 14);
     const routeTop = routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32 });
-    assert.ok(cityCentreGuideTopPx({ routeVisible: true, routeTopPx: routeTop, routeHeightPx: 40 }) > routeTop + 40);
+    const guideTop = cityCentreGuideTopPx({ routeVisible: true, routeTopPx: routeTop, routeHeightPx: 40 });
+    assert.ok(guideTop > routeTop + 40);
+    const statusTop = statusOverlayTopPx({
+        routeVisible: true, routeTopPx: routeTop, routeHeightPx: 40,
+        guideVisible: true, guideTopPx: guideTop, guideHeightPx: 32,
+    });
+    assert.equal(statusTop, guideTop + 32 + 8, 'E prompt sits cleanly below both readouts and bearing guide');
+    assert.equal(statusOverlayTopPx({
+        routeVisible: true, routeTopPx: 14, routeHeightPx: 40, guideVisible: false,
+    }), 62, 'without a bearing guide, prompt sits below the readout pill');
+    assert.equal(statusOverlayTopPx({
+        routeVisible: false, guideVisible: false, baseTopPx: 12,
+    }), 12, 'with neither above it, prompt uses the base row top');
 });
 
 

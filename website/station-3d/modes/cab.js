@@ -92,9 +92,12 @@ import {
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
     bakedCityVehicleRoofAtLocal,
+    bakedCityWaterYAtLocal,
     getBakedTilesConfig,
     isBakedCityActive,
 } from '../world/baked-city.js';
+import { shouldUseBakedCitySession } from '../core/baked-city-tile.js';
+import { parseEnsPlanParam } from '../core/ens-plan.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 import {
     horizontalFovDeg,
@@ -826,18 +829,28 @@ const BAKED_CITY_SKIPPED_LAYERS = new Set([
     'campaignTower', 'campaignFireworks', 'campaignMusic', 'gricTunnelLandmark', 'jetpackShop',
 ]);
 
-export function bakedCityLayerEntries(entries = surfaceLayerEntries, { includeGtaCars = false } = {}) {
-    return entries.filter(entry => !campaignPackReplacesLayer(entry?.name)
+export function bakedCityLayerEntries(entries = surfaceLayerEntries, {
+    includeGtaCars = false,
+    includePlannedBuildings = false,
+} = {}) {
+    return entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
+        || (includePlannedBuildings && entry?.name === 'proposals'))
         && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
             || (includeGtaCars && entry?.name === 'cars')));
 }
 
-function getSessionLayerEntries(isUndergroundSession, useCampaignWorldPack = false, useBakedCity = false, includeGtaCars = false) {
+function getSessionLayerEntries(
+    isUndergroundSession,
+    useCampaignWorldPack = false,
+    useBakedCity = false,
+    includeGtaCars = false,
+    includePlannedBuildings = false,
+) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
         ? campaignWorldPackLayerEntries()
         : useBakedCity
-            ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars })
+            ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars, includePlannedBuildings })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode()) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
@@ -5045,11 +5058,15 @@ function cabStep() {
         updateTramSounds(pose);
     }
     if (cabState.walkMode && !gtaDriving) {
+        const bakedWaterY = isBakedCityActive() ? bakedCityWaterYAtLocal(local.x, local.z) : null;
+        const inBakedWater = Number.isFinite(bakedWaterY)
+            && Number.isFinite(pose.y)
+            && Math.abs(pose.y - bakedWaterY) < 1.35;
         const isNearWaterLevel = (Number.isFinite(pose.y) ? pose.y : 0) < 0.6;
-        const inWater = isNearWaterLevel
+        const inWater = inBakedWater || (isNearWaterLevel
             && (isPointInDecorWater(local.x, local.z)
                 || isPointInProposalLake(pose.lat, pose.lon)
-                || isPointInMappedSea(local.x, local.z));
+                || isPointInMappedSea(local.x, local.z)));
         // Suppress footsteps while airborne (jetpack ascent or any free
         // fall) — you don't step on air. Cadence comes from horizontal
         // distance covered, so the sound naturally tracks walk speed.
@@ -6438,7 +6455,16 @@ export function openCab(train, line, poseFn, options) {
         campaignDefinition: (options && options.campaignDefinition) || null,
         campaignWorldEffects: (options && options.campaignWorldEffects) || {},
         campaignWorldPack: (options && options.campaignWorldPack) || null,
-        useBakedCity: !options?.campaignWorldPack && !!getBakedTilesConfig(),
+        useBakedCity: shouldUseBakedCitySession({
+            bakedTilesConfig: getBakedTilesConfig(),
+            isPhotoWorld: isPhotoWorld(),
+            isUndergroundSession,
+            campaignWorldPack: (options && options.campaignWorldPack) || null,
+            proposalIds: (options && options.proposalIds) || null,
+            customTrackCorridors,
+            hasNamedPlan: !!parseEnsPlanParam(),
+            elevationMode: isElevationMode(),
+        }),
         onCampaignRailVehicleReady: (vehicleId) => {
             const effect = options?.campaignRailResumeEffect;
             if (!effect || effect.vehicleId !== vehicleId) return;
@@ -6491,6 +6517,7 @@ export function openCab(train, line, poseFn, options) {
         !!ctx.campaignWorldPack,
         !!ctx.useBakedCity,
         hasEnterableVehicleCapability(cabState.sessionCapabilities),
+        !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,
@@ -7448,7 +7475,9 @@ function cabSessionFlightState(cabState, pose, controllingVehicle) {
     const lon = finiteOrNull(pose?.lon);
     if (lat != null && lon != null && !cabState.photoTrackFrame) {
         const local = geoToLocal(lon, lat, cabState.anchorLon, cabState.anchorLat);
-        surface = isPointInMappedSea(local.x, local.z) || isPointInDecorWater(local.x, local.z)
+        surface = isPointInMappedSea(local.x, local.z)
+            || isPointInDecorWater(local.x, local.z)
+            || (isBakedCityActive() && Number.isFinite(bakedCityWaterYAtLocal(local.x, local.z)))
             ? 'water'
             : 'land';
     }

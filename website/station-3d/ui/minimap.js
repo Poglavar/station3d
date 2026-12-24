@@ -11,6 +11,7 @@
 // panel's size instead of the whole viewport.
 
 import { containerEl, titleEl } from './modal.js';
+import { setHudCityCentreGuideLayout } from './hud.js';
 import { getWorldStatusDotEl, stopWorldStatusDot } from './world-status-dot.js';
 import { getSoundToggleEl, setSoundToggleVisible } from './sound-toggle.js';
 import { getRadioToggleEl, setRadioToggleVisible } from './radio.js';
@@ -109,10 +110,20 @@ const GUIDE_HOSTED_CSS = [
     'white-space:nowrap',
 ].join(';');
 
+function syncGuideHudLayout() {
+    const floatingVisible = Boolean(centreGuideEl && guideVisible && !guideHostEl);
+    const topPx = Number.isFinite(lastGuideTopPx) ? lastGuideTopPx : 62;
+    const heightPx = floatingVisible && Number.isFinite(centreGuideEl.offsetHeight) && centreGuideEl.offsetHeight > 0
+        ? centreGuideEl.offsetHeight
+        : 32;
+    setHudCityCentreGuideLayout({ visible: floatingVisible, topPx, heightPx });
+}
+
 function applyGuideVisibility() {
     if (!centreGuideEl) return;
     const display = guideVisible ? (guideHostEl ? 'inline-flex' : 'flex') : 'none';
     if (centreGuideEl.style.display !== display) centreGuideEl.style.display = display;
+    syncGuideHudLayout();
 }
 
 function applyGuidePlacement() {
@@ -674,6 +685,7 @@ export function updateMinimap(pose, viewHeadingDeg = pose?.headingDeg) {
                 if (guideTopPx !== lastGuideTopPx) {
                     centreGuideEl.style.top = `${guideTopPx}px`;
                     lastGuideTopPx = guideTopPx;
+                    syncGuideHudLayout();
                 }
             }
             const guide = cityCentreGuidance({
