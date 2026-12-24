@@ -384,9 +384,9 @@ function isPowerOfTwo(n) {
 // using a 0.14 m tolerance above 10 cm LiDAR quantization noise); steep hills,
 // embankments, and retaining walls refine down to 1x1 cell (~3.3 m at 0.055 m).
 export function buildAdaptiveTerrainField(terrain, spanX, spanZ, {
-    flatErrorM = 0.14,
-    slopeErrorM = 0.055,
-    slopeDropM = 1.1,
+    flatErrorM = 0.20,
+    slopeErrorM = 0.15,
+    slopeDropM = 1.6,
     maxLeafCells = 16,
 } = {}) {
     const { heights, gridSize, sampleNormal } = terrain;

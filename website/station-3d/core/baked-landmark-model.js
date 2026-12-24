@@ -7,7 +7,7 @@ import { createBakedTileCollision, seedOfId } from './baked-city-tile.js';
 
 export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
-export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_500_000;
+export const DEFAULT_MODEL_TRIANGLE_BUDGET = 320_000;
 
 const FALLBACK_GREY = 128;
 
@@ -254,9 +254,9 @@ export function planBakedModels({
     models,
     playerX,
     playerZ,
-    maxRangeM = 1200,
-    fineRangeM = 160,
-    coarseRangeM = 450,
+    maxRangeM = 1100,
+    fineRangeM = 120,
+    coarseRangeM = 380,
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
 }) {
     const candidates = [];

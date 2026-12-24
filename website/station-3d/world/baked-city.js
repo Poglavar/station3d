@@ -926,6 +926,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         group.add(groundFarMesh);
     }
 
+    let buildingMesh = null;
     if (decoded.buildings) {
         const b = decoded.buildings;
         const geo = new THREE.BufferGeometry();
@@ -941,13 +942,13 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
 
-        const mesh = new THREE.Mesh(geo, materials.building);
-        mesh.name = 'BakedBuildings';
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.matrixAutoUpdate = false;
-        mesh.updateMatrix();
-        group.add(mesh);
+        buildingMesh = new THREE.Mesh(geo, materials.building);
+        buildingMesh.name = 'BakedBuildings';
+        buildingMesh.castShadow = true;
+        buildingMesh.receiveShadow = true;
+        buildingMesh.matrixAutoUpdate = false;
+        buildingMesh.updateMatrix();
+        group.add(buildingMesh);
     }
 
     const trees = decoded.trees;
@@ -1232,6 +1233,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
 
     return {
         group,
+        buildingMesh,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -1301,13 +1303,10 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
     const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
-    const groundY = Number.isFinite(exactY)
-        ? exactY
-        : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
-    // Single authoritative ground surface: only accept surface ground when <= maxY so
-    // walkers & vehicles entering an underground tunnel ride the tunnel floor (bridgeDeck)
-    // instead of snapping up onto the hillside above the bore.
-    let best = (Number.isFinite(groundY) && groundY <= maxY) ? groundY : -Infinity;
+    // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
+    // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
+    // the walker or train upward onto the tunnel roof!
+    let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
     if (hit) {
         const roofY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: drivableOnly });
         if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
@@ -1331,7 +1330,15 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
             best = vehRoof.y;
         }
     }
-    if (best === -Infinity && Number.isFinite(groundY)) best = groundY;
+    if (best === -Infinity) {
+        const fallbackY = Number.isFinite(exactY)
+            ? exactY
+            : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
+        // Never teleport a walker upward through a tunnel ceiling onto a street > 1 m above maxY!
+        if (Number.isFinite(fallbackY) && (!Number.isFinite(walkerY) || fallbackY <= maxY + 1.0)) {
+            best = fallbackY;
+        }
+    }
     return best > -Infinity ? best : null;
 }
 
@@ -1716,6 +1723,14 @@ function updateTileLods(state, px, pz) {
                 entry.groundFarMesh.visible = !isNear;
             }
         }
+        if (entry.buildingMesh) {
+            // Only tiles near the directional shadow frustum cast shadows — avoids
+            // rendering distant tile building triangles a second time into the shadow map.
+            const shouldCast = dist <= 220;
+            if (entry.buildingMesh.castShadow !== shouldCast) {
+                entry.buildingMesh.castShadow = shouldCast;
+            }
+        }
     }
 }
 
@@ -1724,6 +1739,7 @@ function publishDecodedTile(state, key, decoded) {
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
     const {
         group,
+        buildingMesh,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -1745,6 +1761,7 @@ function publishDecodedTile(state, key, decoded) {
         offsetZ: offset.z,
         decoded,
         group,
+        buildingMesh,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -1944,6 +1961,10 @@ function pumpModels(state, playerX, playerZ) {
             }
         }
         setModelDrawnLevel(record, bestLoaded);
+        if (bestLoaded && record.levels[bestLoaded]?.mesh) {
+            const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
+            record.levels[bestLoaded].mesh.castShadow = distM <= 200;
+        }
         // Queue missing levels (far first across all models, then coarse, then fine)
         for (let r = 0; r <= targetRank; r += 1) {
             const lvl = MODEL_LEVELS[r];
@@ -2685,25 +2706,30 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
                         sampleRailY: (x, z, maxY = Infinity) => {
-                            const g = bakedCityTerrainHeightAtLocal(x, z);
                             const hit = findEntryAtLocal(active, x, z);
-                            // When a train/tram is already inside an underground tunnel (maxY finite and
-                            // mountain surface g > maxY), ride the underground bridgeDeck tunnel floor!
-                            let best = (Number.isFinite(g) && g <= maxY) ? g : -Infinity;
+                            const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
+                            // When exactY is null (carved tunnel mouth) or > maxY (underground bore),
+                            // follow the bridgeDeck tunnel floor instead of the uncarved hillside.
+                            let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
                             if (hit) {
                                 const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
                                 if (Number.isFinite(brY) && brY > best && brY <= maxY) best = brY;
                             }
-                            if (active?.models?.length && Number.isFinite(g) && g <= maxY) {
+                            if (active?.models?.length && Number.isFinite(exactY) && exactY <= maxY) {
                                 for (const m of active.models) {
                                     if (!m.collision) continue;
                                     const r = (m.radiusM || 40) + 6;
                                     if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
-                                    const lmY = m.collision.roofYAt(x, z, Math.min(maxY, g + 14));
-                                    if (Number.isFinite(lmY) && lmY > best && lmY <= Math.min(maxY, g + 14)) best = lmY;
+                                    const lmY = m.collision.roofYAt(x, z, Math.min(maxY, exactY + 14));
+                                    if (Number.isFinite(lmY) && lmY > best && lmY <= Math.min(maxY, exactY + 14)) best = lmY;
                                 }
                             }
-                            if (best === -Infinity && Number.isFinite(g)) best = g;
+                            if (best === -Infinity) {
+                                const fallbackY = Number.isFinite(exactY)
+                                    ? exactY
+                                    : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
+                                if (Number.isFinite(fallbackY)) best = fallbackY;
+                            }
                             return best > -Infinity ? best : null;
                         },
                         getNearbyProps: bakedCityPropsNear,

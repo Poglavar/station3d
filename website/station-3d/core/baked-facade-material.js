@@ -583,7 +583,7 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
         bridgeDeck: createProceduralSurfaceMaterial(0x4b4e54, { grainScale: 1.0, grainStrength: 0.15, polygonOffset: -2, name: 'bridgeDeck' }),
         bridgeStructure: createProceduralSurfaceMaterial(0xa8a39a, { grainScale: 1.1, grainStrength: 0.14, polygonOffset: 0, name: 'bridgeStructure' }),
     };
-    surfaces.passage.side = THREE.DoubleSide;
+    surfaces.passage.side = THREE.FrontSide;
     surfaces.tactileStrip.name = 'BakedSurface:tactileStrip';
     surfaces.roadMarking.name = 'BakedSurface:roadMarking';
     surfaces.railSteel.name = 'BakedSurface:railSteel';
