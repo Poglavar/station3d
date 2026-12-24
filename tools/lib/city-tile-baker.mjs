@@ -286,27 +286,29 @@ export function createCityTileBaker({
             if (!addedAny) break;
         }
 
-        // Identify true open endpoints (not shared with another tunnel segment) that lie outside queryBbox
+        // Identify true open endpoints (not shared with another tunnel segment) and resolve
+        // their canonical cutting-aware approach elevations through one shared cache so all
+        // tiles sharing a tunnel match floorY to 0.00 m and never inflate portal heights on
+        // coarse DTMs bridging narrow hillside cuttings.
         const degCounts = new Map();
         const endpointMeta = [];
         for (const f of allMap.values()) {
+            const rt = String(f?.properties?.railway_type || f?.properties?.railway || '').toLowerCase();
+            const isRail = rt === 'rail' || rt === 'tram' || rt === 'light_rail';
             for (const line of getLines(f)) {
                 const a = line[0]; const aNext = line[1];
                 const b = line[line.length - 1]; const bPrev = line[line.length - 2];
                 for (const [pt, inward] of [[a, aNext], [b, bPrev]]) {
                     const k = coordKey(pt);
                     degCounts.set(k, (degCounts.get(k) || 0) + 1);
-                    endpointMeta.push({ pt, inward, k });
+                    endpointMeta.push({ pt, inward, k, isRail });
                 }
             }
         }
-        // Resolve canonical approach elevations for ALL open tunnel endpoints (both inside
-        // and outside queryBbox) through one shared cache so adjacent tiles sharing a tunnel
-        // always agree on yStart and yEnd to 0.00 m with zero cross-tile floor steps.
         const seenElev = new Set();
         const externalPortalElevations = [];
         const openPortals = endpointMeta.filter(m => (degCounts.get(m.k) || 0) === 1);
-        await Promise.all(openPortals.slice(0, 12).map(async ({ pt, inward, k }) => {
+        await Promise.all(openPortals.slice(0, 12).map(async ({ pt, inward, k, isRail }) => {
             if (seenElev.has(k)) return;
             seenElev.add(k);
             let y = portalApproachElevCache.get(k);
@@ -319,23 +321,31 @@ export function createCityTileBaker({
                 const len = Math.hypot(dxM, dyM) || 1;
                 const ox = dxM / len; // points OUTWARD from tunnel into open-air cutting
                 const oy = dyM / len;
-                const cLon = pt[0] + (ox * 11.0) / mPerLon;
-                const cLat = pt[1] + (oy * 11.0) / mPerLat;
-                const dLon = 24.0 / mPerLon;
-                const dLat = 24.0 / mPerLat;
+                // Sample up to 52 m along the open-air approach so narrow cuttings bridged by
+                // 20 m DTMs recover their true rail/road grade instead of hilltop elevation!
+                const cLon = pt[0] + (ox * 26.0) / mPerLon;
+                const cLat = pt[1] + (oy * 26.0) / mPerLat;
+                const dLon = 36.0 / mPerLon;
+                const dLat = 36.0 / mPerLat;
                 const url = terrainGridApiUrl(cleanApiBase, {
                     bbox: [cLon - dLon, cLat - dLat, cLon + dLon, cLat + dLat],
-                    resolutionDeg: dLat / 8,
+                    resolutionDeg: dLat / 10,
                     source: terrainSource,
                 });
                 const tRes = await fetchJson(url, { optional: true, timeoutMs: 12000, retries: 1 });
                 const grid = decodeTerrainResponse(tRes);
                 if (grid) {
-                    const samples = [6.0, 11.0, 16.0]
-                        .map(d => sampleElevationGrid(grid, pt[0] + (ox * d) / mPerLon, pt[1] + (oy * d) / mPerLat))
-                        .filter(Number.isFinite);
-                    if (samples.length) {
-                        y = Math.min(...samples);
+                    const maxApproachGrade = isRail ? 0.025 : 0.08;
+                    const probeDists = [6.0, 12.0, 20.0, 32.0, 48.0];
+                    const candidates = [];
+                    for (const d of probeDists) {
+                        const h = sampleElevationGrid(grid, pt[0] + (ox * d) / mPerLon, pt[1] + (oy * d) / mPerLat);
+                        if (!Number.isFinite(h)) continue;
+                        // Portal cannot sit steeper than maxApproachGrade above the open-air cutting at distance d
+                        candidates.push(d <= 16.0 ? h : (h + maxApproachGrade * d));
+                    }
+                    if (candidates.length) {
+                        y = Math.min(...candidates);
                         portalApproachElevCache.set(k, y);
                     }
                 }

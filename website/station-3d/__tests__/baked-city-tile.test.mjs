@@ -1245,3 +1245,76 @@ test('curving double-track tunnel emits 100% upward floor triangles with zero co
     }
     assert.ok(hits >= 5);
 });
+
+test('portal straddling tile boundary grades neighbor tile cleanly without sky holes or steep approach slope', () => {
+    const tile = { z: 16, x: 35761, y: 23956 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const lonSpan = bounds.east - bounds.west;
+    const latSpan = bounds.north - bounds.south;
+    const pt = (fx, fy) => [bounds.west + lonSpan * fx, bounds.north - latSpan * fy];
+    // Steep hillside sloping up from 2.5 m at south edge to 14 m north of the portal,
+    // with a portal sitting 2 m OUTSIDE the south tile border (fy = 1.005).
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            heights[r * w + c] = r >= 14 ? 4.8 : (14.0 - r * 0.65);
+        }
+    }
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        externalPortalElevations: [{ lon: pt(0.50, 1.005)[0], lat: pt(0.50, 1.005)[1], y: 2.5 }],
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 2101,
+                    railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [pt(0.20, 1.005), pt(0.50, 1.005)] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 2102,
+                    railway_type: 'rail',
+                    tunnel: 'yes',
+                    layer: -1,
+                    centerline_geometry: { type: 'LineString', coordinates: [pt(0.50, 1.005), pt(0.85, 1.005)] },
+                },
+            },
+            // Parallel open-air track 3 m north (inside this tile!) leaving the same double-track portal
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 2103,
+                    railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [pt(0.20, 0.992), pt(0.50, 0.992)] },
+                },
+            },
+        ],
+        gridSize: 17,
+    });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const col = createBakedTileCollision(dec, 0, 0);
+    // Just outside portal on the neighbor tile (fx=0.45..0.49, fy=0.992):
+    // 1. Open-air rail ground MUST exist (no sky hole!)
+    // 2. Ground MUST be graded near portal floorY=2.5 m (NOT stuck at raw 4.8 m cliff!)
+    // 3. Longitudinal grade leaving the portal MUST respect <= 2.5% + small grid tolerance
+    let prevY = null;
+    for (const fx of [0.49, 0.45, 0.40, 0.35]) {
+        const g = col.groundAt(dec.spanX * fx, dec.spanZ * 0.992);
+        assert.ok(g && Number.isFinite(g.y), `expected intact open-air ground at fx=${fx}, got NULL sky hole`);
+        if (fx === 0.49) {
+            assert.ok(Math.abs(g.y - 2.5) < 0.45, `expected neighbor-tile portal approach near 2.5 m, got ${g.y.toFixed(2)} m`);
+        }
+        if (prevY !== null) {
+            const distM = 0.05 * dec.spanX;
+            const grade = Math.abs(g.y - prevY) / distM;
+            assert.ok(grade <= 0.035, `expected rail approach grade <= 3.5%, got ${(grade * 100).toFixed(2)}%`);
+        }
+        prevY = g.y;
+    }
+});

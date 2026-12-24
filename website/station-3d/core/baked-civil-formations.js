@@ -20,7 +20,7 @@ const GRID_CELL_M = 16.0;
 const JUNCTION_SNAP_M = 0.75;
 const JUNCTION_MAX_VERT_DIFF_M = 2.6;
 const JUNCTION_BLEND_DIST_M = 14.0;
-const PORTAL_PIN_DIST_M = 22.0;
+const PORTAL_PIN_DIST_M = 6.5;
 const SIDEWALK_FULL_LOCK_MARGIN_M = 2.4;
 const SIDEWALK_EASE_END_MARGIN_M = 6.5;
 
@@ -166,19 +166,54 @@ function localLinearGaussianSmooth(dists, rawY, radiusM, sigmaM) {
     return out;
 }
 
-// Enforces a symmetric longitudinal grade limit |dy/ds| <= maxGrade by iterative
-// bidirectional relaxation while preserving the corridor's mean vertical datum.
+// Enforces a symmetric longitudinal grade limit |dy/ds| <= maxGrade using exact
+// O(n) pinned-anchor Lipschitz cones followed by bidirectional relaxation until
+// convergence so rail approaches leaving tunnel portals strictly obey <= 2.5% grade.
 function enforceMaxGrade(dists, ys, maxGrade, pinned = null) {
     const n = ys.length;
     if (n < 2) return ys;
     const out = Float64Array.from(ys);
-    for (let iter = 0; iter < 12; iter += 1) {
+
+    // Exact O(n) hard envelope from all pinned anchors (tunnel portals / bridge abutments)
+    const lo = new Float64Array(n).fill(-Infinity);
+    const hi = new Float64Array(n).fill(Infinity);
+    let hasPinned = false;
+    if (pinned) {
+        for (let i = 0; i < n; i += 1) {
+            if (pinned[i]) {
+                lo[i] = out[i];
+                hi[i] = out[i];
+                hasPinned = true;
+            }
+        }
+        if (hasPinned) {
+            for (let i = 1; i < n; i += 1) {
+                const maxDy = Math.max(0.05, dists[i] - dists[i - 1]) * maxGrade;
+                if (lo[i - 1] - maxDy > lo[i]) lo[i] = lo[i - 1] - maxDy;
+                if (hi[i - 1] + maxDy < hi[i]) hi[i] = hi[i - 1] + maxDy;
+            }
+            for (let i = n - 2; i >= 0; i -= 1) {
+                const maxDy = Math.max(0.05, dists[i + 1] - dists[i]) * maxGrade;
+                if (lo[i + 1] - maxDy > lo[i]) lo[i] = lo[i + 1] - maxDy;
+                if (hi[i + 1] + maxDy < hi[i]) hi[i] = hi[i + 1] + maxDy;
+            }
+            for (let i = 0; i < n; i += 1) {
+                if (lo[i] <= hi[i]) {
+                    if (out[i] < lo[i]) out[i] = lo[i];
+                    else if (out[i] > hi[i]) out[i] = hi[i];
+                }
+            }
+        }
+    }
+
+    const maxIters = Math.min(256, Math.max(48, n * 2));
+    for (let iter = 0; iter < maxIters; iter += 1) {
         let changed = false;
         for (let i = 1; i < n; i += 1) {
             const ds = Math.max(0.05, dists[i] - dists[i - 1]);
             const maxDy = ds * maxGrade;
             const diff = out[i] - out[i - 1];
-            if (Math.abs(diff) > maxDy) {
+            if (Math.abs(diff) > maxDy + 1e-4) {
                 const excess = (Math.abs(diff) - maxDy) * Math.sign(diff);
                 const p0 = pinned?.[i - 1];
                 const p1 = pinned?.[i];
@@ -197,7 +232,7 @@ function enforceMaxGrade(dists, ys, maxGrade, pinned = null) {
             const ds = Math.max(0.05, dists[i + 1] - dists[i]);
             const maxDy = ds * maxGrade;
             const diff = out[i + 1] - out[i];
-            if (Math.abs(diff) > maxDy) {
+            if (Math.abs(diff) > maxDy + 1e-4) {
                 const excess = (Math.abs(diff) - maxDy) * Math.sign(diff);
                 const p0 = pinned?.[i];
                 const p1 = pinned?.[i + 1];
@@ -210,6 +245,14 @@ function enforceMaxGrade(dists, ys, maxGrade, pinned = null) {
                     out[i + 1] -= excess * 0.5;
                 }
                 changed = true;
+            }
+        }
+        if (hasPinned) {
+            for (let i = 0; i < n; i += 1) {
+                if (!pinned[i] && lo[i] <= hi[i]) {
+                    if (out[i] < lo[i]) out[i] = lo[i];
+                    else if (out[i] > hi[i]) out[i] = hi[i];
+                }
             }
         }
         if (!changed) break;
@@ -363,7 +406,7 @@ export function planCivilFormations({
                     const dz = pz - p.z;
                     const u = dx * p.ux + dz * p.uz;
                     const r = Math.abs(dx * p.rx + dz * p.rz);
-                    if (u >= -PORTAL_PIN_DIST_M && u <= 3.0 && r <= p.clearHalfW + 1.5) {
+                    if (u >= -PORTAL_PIN_DIST_M && u <= 4.0 && r <= p.clearHalfW + 3.5) {
                         y = p.floorY;
                         pinned[i] = 1;
                         break;
