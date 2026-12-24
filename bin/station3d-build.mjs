@@ -105,6 +105,7 @@ const result = await build({
         'render-compiler-worker': resolve(stationRoot, 'workers/render-compiler-worker.js'),
         'building-mesh-worker': resolve(stationRoot, 'workers/building-mesh-worker.js'),
         'baked-world-shadow-worker': resolve(stationRoot, 'core/baked-world-shadow-worker.js'),
+        'baked-city-worker': resolve(stationRoot, 'workers/baked-city-worker.js'),
     },
     outdir,
     bundle: true,

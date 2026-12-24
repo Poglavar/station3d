@@ -55,7 +55,7 @@ test('content build manifest resolves output paths from the installed package, n
     for (const entry of [
         'lazy-entry.js', 'debug.js', 'host.js', 'inspection.js', 'planning.js',
         'workers/render-compiler-worker.js', 'core/baked-world-shadow-worker.js',
-        'workers/building-mesh-worker.js',
+        'workers/building-mesh-worker.js', 'workers/baked-city-worker.js',
     ]) {
         await mkdir(dirname(resolve(stationRoot, entry)), { recursive: true });
         await writeFile(resolve(stationRoot, entry), 'export const fixture = true;\n');
@@ -74,7 +74,7 @@ test('content build manifest resolves output paths from the installed package, n
     ], { cwd: consumer, stdio: 'pipe' });
     const manifest = JSON.parse(await readFile(resolve(outdir, 'build-manifest.json'), 'utf8'));
     assert.deepEqual(manifest.outputs.map(output => output.file).sort(), [
-        'baked-world-shadow-worker.js', 'building-mesh-worker.js', 'debug.js', 'host.js', 'index.js', 'inspection.js',
+        'baked-city-worker.js', 'baked-world-shadow-worker.js', 'building-mesh-worker.js', 'debug.js', 'host.js', 'index.js', 'inspection.js',
         'planning.js', 'render-compiler-worker.js',
     ]);
     for (const output of manifest.outputs) {

@@ -2404,7 +2404,20 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        const startupJobs = initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true }));
+        const reportProgress = (done, total) => {
+            ctx.onBakedCityProgress?.({
+                done,
+                total,
+                mb: state.totalBytesDownloaded / 1048576,
+            });
+        };
+        let doneStartup = 0;
+        const startupJobs = initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true })
+            .finally(() => {
+                doneStartup += 1;
+                reportProgress(doneStartup, initialTiles.length);
+            }));
+        reportProgress(0, initialTiles.length);
         if (state.modelUrlTemplate && state.models.length > 0) {
             const nearbyModels = planBakedModels({
                 models: state.models,
@@ -2420,6 +2433,9 @@ export const bakedCityLayer = {
         }
         await Promise.all(startupJobs);
         if (active !== state) return;
+        if (state.resident.size === 0) {
+            throw new Error(`No baked city tiles available near ${ctx.anchorLat.toFixed(4)}, ${ctx.anchorLon.toFixed(4)}`);
+        }
         state.initialRevealMs = Math.round(performance.now() - startedAt);
         syncAtmosphere(state);
         state.streetSigns?.update(0, 0, true);
@@ -2436,6 +2452,11 @@ export const bakedCityLayer = {
                 .then(r => (r.ok ? r.json() : null))
                 .then((payload) => {
                     if (!payload || active !== state) return;
+                    const hb = payload.bounds;
+                    if (hb && (state.anchorLon < hb.west - 0.5 || state.anchorLon > hb.east + 0.5
+                        || state.anchorLat < hb.south - 0.5 || state.anchorLat > hb.north + 0.5)) {
+                        return;
+                    }
                     const built = buildDistantHorizonMesh(payload, state.anchorLon, state.anchorLat, {
                         onDemandTiles: state.onDemandTiles,
                     });

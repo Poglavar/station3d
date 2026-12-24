@@ -555,7 +555,11 @@ import {
     setWorldLoadTelemetry,
     recordWorldLoadDurations,
 } from '../ui/dashboard.js';
-import { dropLoadingCurtain } from '../ui/loading-curtain.js';
+import {
+    dropLoadingCurtain,
+    raiseLoadingCurtain,
+    setLoadingCurtainDetails,
+} from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
@@ -1050,6 +1054,20 @@ async function startSessionLayers(cabState, ctx, entries) {
             }
         });
     }
+    if (useBakedCity && !cabState.campaignScene) {
+        // Adopt any host-raised curtain (e.g. Sloboda's branded screen) or raise
+        // the shared Station3D curtain for Prijevoz/direct launches while initial
+        // baked tiles stream or compile on demand.
+        raiseLoadingCurtain({ label: t('hud.loadingWorld') });
+        setLoadingCurtainDetails({ tasks: '', activity: '' });
+        ctx.onBakedCityProgress = ({ done = 0, total = 0, mb = 0 } = {}) => {
+            if (state.cabState !== cabState) return;
+            const parts = [];
+            if (total > 0) parts.push(`${done}/${total}`);
+            if (mb >= 0.1) parts.push(t('loading.loaded', { mb: mb.toFixed(1) }));
+            setLoadingCurtainDetails({ activity: parts.join(' · ') });
+        };
+    }
     cabState.activeLayers = [];
     cabState.pendingLayerEntries = [];
     cabState.pendingLayerFrame = null;
@@ -1112,6 +1130,13 @@ async function startSessionLayers(cabState, ctx, entries) {
             throw cabState.layerStartup.getState(entry)?.error
                 || new Error('The baked campaign world failed to publish.');
         }
+        if (!started && entry.name === 'bakedCity') {
+            if (!cabState.campaignScene) {
+                cabState.worldBuildFailed = true;
+                showWorldBuildFailure();
+            }
+            return;
+        }
     }
     settleCampaignPackWalkSpawn(cabState, ctx);
     startupTrace.milestone('blocking-ready');   // terrain built → first frame can render
@@ -1139,8 +1164,22 @@ async function startSessionLayers(cabState, ctx, entries) {
     if (!useLoadingHold && state.cabState === cabState) {
         cabState.pendingCampaignReadyReason = 'layers-published';
         // No model build hold here. A photo world keeps the loading screen until
-        // its tiles reveal (cabStep); an underground session has nothing to wait for.
-        if (!cabState.campaignScene && !isPhotoWorld()) dropLoadingCurtain();
+        // its tiles reveal (cabStep); baked city drops the curtain after one
+        // rendered frame so shaders compile behind the curtain with zero flash.
+        if (!cabState.campaignScene && !isPhotoWorld()) {
+            if (useBakedCity) {
+                setLoadingCurtainDetails({ tasks: '', activity: '' });
+                requestAnimationFrame(() => {
+                    if (state.cabState !== cabState || cabState.worldBuildFailed) return;
+                    requestAnimationFrame(() => {
+                        if (state.cabState !== cabState || cabState.worldBuildFailed) return;
+                        dropLoadingCurtain();
+                    });
+                });
+            } else {
+                dropLoadingCurtain();
+            }
+        }
     }
 }
 
