@@ -959,3 +959,49 @@ test('enforceRightHandDoubleTrack orients parallel rail corridors for right-hand
     // Verify tunnelFlags reversed along with west track geometry
     assert.deepEqual([...west.tunnelFlags], [1, 1, 0]);
 });
+
+test('coastal sea water compiles to a strictly flat horizontal plane at y=0 despite bumpy shore LiDAR', () => {
+    const tile = { z: 16, x: 35761, y: 23955 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    // Noisy LiDAR along shore: 0.0 m .. 2.4 m bumps across the harbor basin
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            heights[r * w + c] = r < 5 ? 3.5 : ((c % 3) * 0.7 + (r % 2) * 0.5);
+        }
+    }
+    const midLat = bounds.south + (bounds.north - bounds.south) * 0.65;
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        water: [
+            {
+                type: 'Feature',
+                properties: { osm_id: 777, natural: 'water' },
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[
+                        [bounds.west, bounds.south],
+                        [bounds.east, bounds.south],
+                        [bounds.east, midLat],
+                        [bounds.west, midLat],
+                        [bounds.west, bounds.south],
+                    ]],
+                },
+            },
+        ],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const waterMesh = decoded.surfaces.find(s => s.kind === 'water');
+    assert.ok(waterMesh && waterMesh.positions.length > 0, 'expected flat water mesh');
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 1; i < waterMesh.positions.length; i += 3) {
+        minY = Math.min(minY, waterMesh.positions[i]);
+        maxY = Math.max(maxY, waterMesh.positions[i]);
+    }
+    assert.ok(Math.abs(minY) < 0.02 && Math.abs(maxY) < 0.02, `expected flat sea level y=0, got ${minY}..${maxY}`);
+});

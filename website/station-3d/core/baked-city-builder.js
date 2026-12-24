@@ -2778,6 +2778,159 @@ function compassDegToYaw(deg) {
 }
 
 // Compiles one complete S3T1 binary tile from provider data.
+// Compiles every water polygon as a true engineered horizontal water plane:
+//   - Sea / harbor / coastal basins (low quantile <= 1.2 m) lock to exact sea level (y = 0.0 m)
+//     so every coastal tile joins seamlessly with zero LiDAR wave/pier bumps.
+//   - Inland lakes & ponds (relief <= 2.0 m) lock to one flat constant basin elevation.
+//   - Flowing rivers (> 2.0 m longitudinal drop) fit a smooth planar gradient (flat bank-to-bank).
+function pointInRingXZ(px, pz, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = ring[i][0]; const zi = ring[i][1];
+        const xj = ring[j][0]; const zj = ring[j][1];
+        if (((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / ((zj - zi) || 1e-12) + xi)) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+function pointInWaterPoly(px, pz, poly) {
+    if (!pointInRingXZ(px, pz, poly.outer)) return false;
+    for (const hole of poly.holes || []) {
+        if (pointInRingXZ(px, pz, hole)) return false;
+    }
+    return true;
+}
+
+function buildFlatWaterEvaluator(waterPolys, sampleLocal) {
+    if (!waterPolys || !waterPolys.length) {
+        return { polyEvaluators: [], waterYAt: null };
+    }
+    const entries = [];
+    for (const poly of waterPolys) {
+        const outer = poly?.outer;
+        if (!outer || outer.length < 3) continue;
+        let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+        const pts = [];
+        const samples = [];
+        for (const p of outer) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minZ) minZ = p[1];
+            if (p[1] > maxZ) maxZ = p[1];
+            const h = sampleLocal(p[0], p[1]);
+            if (Number.isFinite(h)) {
+                samples.push(h);
+                pts.push([p[0], p[1], h]);
+            }
+        }
+        // Also probe a sparse interior grid so large sea/lake polygons capture true water floor level
+        const spanX = Math.max(1, maxX - minX);
+        const spanZ = Math.max(1, maxZ - minZ);
+        const steps = 4;
+        for (let r = 1; r < steps; r += 1) {
+            for (let c = 1; c < steps; c += 1) {
+                const px = minX + (spanX * c) / steps;
+                const pz = minZ + (spanZ * r) / steps;
+                if (!pointInWaterPoly(px, pz, poly)) continue;
+                const h = sampleLocal(px, pz);
+                if (Number.isFinite(h)) {
+                    samples.push(h);
+                    pts.push([px, pz, h]);
+                }
+            }
+        }
+        if (!samples.length) continue;
+        samples.sort((a, b) => a - b);
+        const p15 = samples[Math.floor((samples.length - 1) * 0.15)];
+        const p85 = samples[Math.floor((samples.length - 1) * 0.85)];
+        let evalY;
+        if (p15 <= 1.2) {
+            // Sea / coastal harbor: strictly flat horizontal plane at exact sea level y = 0.0 m
+            const seaY = 0.0;
+            evalY = () => seaY;
+        } else if (p85 - p15 <= 2.0 || pts.length < 4) {
+            // Inland lake / pond / basin: strictly flat horizontal plane cleanly below shoreline
+            const lakeY = Math.round((p15 - 0.15) * 10) / 10;
+            evalY = () => lakeY;
+        } else {
+            // Flowing river: smooth least-squares plane so cross-sections stay flat bank-to-bank
+            let sx = 0; let sz = 0; let sh = 0;
+            for (const [x, z, h] of pts) { sx += x; sz += z; sh += h; }
+            const n = pts.length;
+            const mx = sx / n; const mz = sz / n; const mh = sh / n;
+            let sxx = 0; let szz = 0; let sxz = 0; let sxh = 0; let szh = 0;
+            for (const [x, z, h] of pts) {
+                const dx = x - mx; const dz = z - mz; const dh = h - mh;
+                sxx += dx * dx; szz += dz * dz; sxz += dx * dz;
+                sxh += dx * dh; szh += dz * dh;
+            }
+            const det = sxx * szz - sxz * sxz;
+            let a = 0; let b = 0;
+            if (Math.abs(det) > 1e-3) {
+                a = Math.max(-0.04, Math.min(0.04, (szz * sxh - sxz * szh) / det));
+                b = Math.max(-0.04, Math.min(0.04, (sxx * szh - sxz * sxh) / det));
+            }
+            const c = mh + WATER_RECESS_M;
+            evalY = (x, z) => c + a * (x - mx) + b * (z - mz);
+        }
+        entries.push({ poly, minX, maxX, minZ, maxZ, evalY });
+    }
+    const waterYAt = (x, z) => {
+        for (let i = 0; i < entries.length; i += 1) {
+            const e = entries[i];
+            if (x < e.minX - 0.25 || x > e.maxX + 0.25 || z < e.minZ - 0.25 || z > e.maxZ + 0.25) continue;
+            if (pointInWaterPoly(x, z, e.poly)) return e.evalY(x, z);
+        }
+        return null;
+    };
+    return { polyEvaluators: entries, waterYAt };
+}
+
+function emitFlatWaterSurface(collector, waterEntries) {
+    for (const { poly, evalY } of waterEntries) {
+        const outer = poly?.outer;
+        if (!outer || outer.length < 3) continue;
+        const flat = [];
+        const holeIndices = [];
+        for (let i = 0; i < outer.length; i += 1) {
+            flat.push(outer[i][0], outer[i][1]);
+        }
+        for (const hole of poly.holes || []) {
+            if (!hole || hole.length < 3) continue;
+            holeIndices.push(flat.length / 2);
+            for (let i = 0; i < hole.length; i += 1) {
+                flat.push(hole[i][0], hole[i][1]);
+            }
+        }
+        if (flat.length < 6) continue;
+        const tris = earcut(flat, holeIndices.length ? holeIndices : undefined, 2);
+        if (!tris || tris.length < 3) continue;
+        const baseIdx = collector.positions.length / 3;
+        for (let i = 0; i < flat.length; i += 2) {
+            const x = flat[i];
+            const z = flat[i + 1];
+            collector.pushVertex(x, evalY(x, z), z, 0, 1, 0);
+        }
+        for (let t = 0; t < tris.length; t += 3) {
+            const ia = tris[t];
+            const ib = tris[t + 1];
+            const ic = tris[t + 2];
+            const ax = flat[ia * 2]; const az = flat[ia * 2 + 1];
+            const bx = flat[ib * 2]; const bz = flat[ib * 2 + 1];
+            const cx = flat[ic * 2]; const cz = flat[ic * 2 + 1];
+            // Right-handed +Y upward normal in XZ (+X east, +Z south): (b-a) x (c-a) has Y = (bz-az)*(cx-ax)-(bx-ax)*(cz-az)
+            const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            if (crossY >= 0) {
+                collector.pushTri(baseIdx + ia, baseIdx + ib, baseIdx + ic);
+            } else {
+                collector.pushTri(baseIdx + ia, baseIdx + ic, baseIdx + ib);
+            }
+        }
+    }
+}
+
 export function compileBakedCityTile({
     tile,
     elevationGrid,
@@ -3113,7 +3266,8 @@ export function compileBakedCityTile({
         fixedHeightAt: roadFormationAsphaltAt,
         fixedNormalAt: roadFormationNormalAt,
     });
-    emitConformingGroundSurface(collectors.water, partitioned.water, terrainField, { verticalOffsetM: WATER_RECESS_M, flatUpNormal: true });
+    const { polyEvaluators: waterEntries, waterYAt } = buildFlatWaterEvaluator(partitioned.water, sampleLocal);
+    emitFlatWaterSurface(collectors.water, waterEntries);
 
     // 6. Emit watertight physical stone curbs on at-grade streets AND solid concrete/stone
     //    retaining walls + coping caps wherever engineered formations cut or rise above terrain.
@@ -3128,9 +3282,25 @@ export function compileBakedCityTile({
         if (pointInIndexedPolygons(x, z, indexedAsphalt)) return roadFormationAsphaltAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedCycleway)) return sidewalkFormationHeightAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedSidewalk)) return sidewalkFormationHeightAt(x, z);
-        if (pointInIndexedPolygons(x, z, indexedWater)) return sampleLocal(x, z) + WATER_RECESS_M;
+        if (pointInIndexedPolygons(x, z, indexedWater)) {
+            const wy = waterYAt ? waterYAt(x, z) : null;
+            return Number.isFinite(wy) ? wy : (sampleLocal(x, z) + WATER_RECESS_M);
+        }
         return sampleLocal(x, z);
     };
+    // Seal shoreline / quay drops where promenade, sidewalk, or terrain meets the flat water plane
+    if (waterEntries.length) {
+        emitConformingBoundaryWall(collectors.curb, partitioned.water, terrainField, {
+            innerHeightAt: (x, z) => {
+                const wy = waterYAt ? waterYAt(x, z) : null;
+                return Number.isFinite(wy) ? wy - 0.15 : (sampleLocal(x, z) + WATER_RECESS_M);
+            },
+            outerHeightAt: (x, z, nx, nz) => exactPartitionSurfaceYAt(x + nx * 0.22, z + nz * 0.22),
+            minDropM: 0.08,
+            bevelWidthM: 0,
+            topOffsetM: 0,
+        });
+    }
     const outerLayerHeightAt = (px, pz, outNx, outNz) => exactPartitionSurfaceYAt(px + outNx * 0.14, pz + outNz * 0.14);
     const emittedCivilEdges = new Set();
     const civilWalls = [];

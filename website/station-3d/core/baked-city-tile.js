@@ -1094,11 +1094,13 @@ export function buildFarGroundLod(decoded, {
     }
 
     // Rasterize partitioned ground surfaces into the albedo map so distant parks, roads,
-    // sidewalks, and rivers read accurately from rooftops and hills.
+    // sidewalks, and rivers read accurately from rooftops and hills. Track water coverage so
+    // far-LOD terrain vertices underneath water sink cleanly below the live seamless water mesh.
     const surfaceByKind = new Map();
     for (const s of decoded.surfaces || []) {
         if (s?.positions?.length && s?.indices?.length) surfaceByKind.set(s.kind, s);
     }
+    const waterMask = new Uint8Array(mapSize * mapSize);
     const sx = mapSize / spanX;
     const sz = mapSize / spanZ;
     const maxPix = mapSize - 1;
@@ -1106,6 +1108,7 @@ export function buildFarGroundLod(decoded, {
     for (const [kind, cr, cg, cb] of FAR_GROUND_SURFACE_COLORS) {
         const surf = surfaceByKind.get(kind);
         if (!surf) continue;
+        const isWater = kind === 'water';
         const pos = surf.positions;
         const idx = surf.indices;
         for (let i = 0; i < idx.length; i += 3) {
@@ -1124,10 +1127,12 @@ export function buildFarGroundLod(decoded, {
                 const mx = Math.floor((ax + bx + cx) / 3);
                 const mz = Math.floor((az + bz + cz) / 3);
                 if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
-                    const out = (mz * mapSize + mx) * 4;
+                    const pIdx = mz * mapSize + mx;
+                    const out = pIdx * 4;
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
+                    if (isWater) waterMask[pIdx] = 1;
                 }
                 continue;
             }
@@ -1157,10 +1162,12 @@ export function buildFarGroundLod(decoded, {
                     if (w1 < -0.001) continue;
                     const w2 = e2x * (sampleZ - cz) - e2z * (sampleX - cx);
                     if (w2 < -0.001) continue;
-                    const out = (rowOff + px) * 4;
+                    const pIdx = rowOff + px;
+                    const out = pIdx * 4;
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
+                    if (isWater) waterMask[pIdx] = 1;
                     hitAny = true;
                 }
             }
@@ -1168,10 +1175,27 @@ export function buildFarGroundLod(decoded, {
                 const mx = Math.floor((ax + bx + cx) / 3);
                 const mz = Math.floor((az + bz + cz) / 3);
                 if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
-                    const out = (mz * mapSize + mx) * 4;
+                    const pIdx = mz * mapSize + mx;
+                    const out = pIdx * 4;
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
+                    if (isWater) waterMask[pIdx] = 1;
+                }
+            }
+        }
+    }
+
+    // Recess far-LOD terrain vertices lying inside water cells so the real seamless
+    // animated `surfaces.water` mesh always renders on top with zero square seams.
+    if (surfaceByKind.has('water')) {
+        for (let rr = 0; rr < dim; rr += 1) {
+            const py = Math.max(0, Math.min(maxPix, Math.round((cols[rr] / intervals) * maxPix)));
+            for (let cc = 0; cc < dim; cc += 1) {
+                const px = Math.max(0, Math.min(maxPix, Math.round((cols[cc] / intervals) * maxPix)));
+                if (waterMask[py * mapSize + px]) {
+                    const vi = rr * dim + cc;
+                    positions[vi * 3 + 1] -= 1.2;
                 }
             }
         }

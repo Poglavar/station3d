@@ -76,18 +76,23 @@ import {
     bakedCityAudioObstaclesNear,
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
+    bakedCityClaimBoat,
     bakedCityClaimCar,
     bakedCityClaimTram,
+    bakedCityDrivenBoatPose,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
     bakedCityExteriorSpawnAtLocal,
     bakedCityHoldDog,
     bakedCityLayer,
+    bakedCityNearbyBoat,
     bakedCityNearbyCar,
     bakedCityNearbyDog,
     bakedCityNearbyTram,
     bakedCityPetDog,
+    bakedCityReleaseBoat,
     bakedCityReleaseTram,
+    bakedCitySetBoatInput,
     bakedCitySetTramInput,
     bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
@@ -1417,7 +1422,7 @@ function isDrivingGtaVehicle(cabState) {
 let headerSyncedOnFoot = null;
 
 function isPlayerOnFoot(cabState) {
-    return !!cabState?.walkMode && !isDrivingGtaVehicle(cabState) && !cabState?.bakedTramDrive;
+    return !!cabState?.walkMode && !isDrivingGtaVehicle(cabState) && !cabState?.bakedTramDrive && !cabState?.bakedBoatDrive;
 }
 
 function toggleWeapon() {
@@ -3159,6 +3164,47 @@ function bindKeyboard() {
             }
         }
 
+        if (cabState.bakedBoatDrive) {
+            if (k === 'p' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                setCabSimulationPaused(cabState, !cabState.simPaused);
+                return;
+            }
+            if (k === 'e' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                exitBakedBoatDrive(cabState);
+                return;
+            }
+            if (k === 'w' || k === 'arrowup') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetBoatInput({ throttle: true });
+                return;
+            }
+            if (k === 's' || k === 'arrowdown') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetBoatInput({ reverse: true });
+                return;
+            }
+            if (k === 'a' || k === 'arrowleft') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetBoatInput({ left: true });
+                return;
+            }
+            if (k === 'd' || k === 'arrowright') {
+                e.preventDefault(); e.stopPropagation();
+                bakedCitySetBoatInput({ right: true });
+                return;
+            }
+            if (k === 'c' && !e.repeat) {
+                e.preventDefault(); e.stopPropagation();
+                const nextCam = cabState.bakedBoatDrive.camera === 'chase' ? 'helm' : 'chase';
+                cabState.bakedBoatDrive.camera = nextCam;
+                showCabToast(nextCam === 'helm' ? (getLang() === 'hr' ? 'Kormilo' : 'Helm view') : (getLang() === 'hr' ? 'Vanjski pogled' : 'Chase view'), 1400);
+                return;
+            }
+            return;
+        }
+
         if (cabState.bakedTramDrive) {
             if (k === 'p' && !e.repeat) {
                 // Let P pause/resume the simulation normally while driving a tram
@@ -3387,6 +3433,13 @@ function bindKeyboard() {
         const k = keyTokenFor(e);
         if (state.mode !== 'cab' || !state.cabState) return;
         const cabState = state.cabState;
+        if (cabState.bakedBoatDrive) {
+            if (k === 'w' || k === 'arrowup') { e.preventDefault(); bakedCitySetBoatInput({ throttle: false }); }
+            else if (k === 's' || k === 'arrowdown') { e.preventDefault(); bakedCitySetBoatInput({ reverse: false }); }
+            else if (k === 'a' || k === 'arrowleft') { e.preventDefault(); bakedCitySetBoatInput({ left: false }); }
+            else if (k === 'd' || k === 'arrowright') { e.preventDefault(); bakedCitySetBoatInput({ right: false }); }
+            return;
+        }
         if (cabState.bakedTramDrive) {
             if (k === 'w' || k === 'arrowup') {
                 e.preventDefault();
@@ -5758,6 +5811,58 @@ function cabStep() {
         const t0 = performance.now();
         layer.onFrame(pose, local, dt);
         recordLayerFrameMs(entry.name || 'unnamed', performance.now() - t0);
+    }
+    if (cabState.bakedBoatDrive) {
+        const boatPose = bakedCityDrivenBoatPose();
+        if (!boatPose) {
+            exitBakedBoatDrive(cabState);
+        } else {
+            const w = cabState.walkMode;
+            const geo = localToGeo(boatPose.x, boatPose.z, cabState.anchorLon, cabState.anchorLat);
+            const headingYaw = Math.atan2(boatPose.fwdX, -boatPose.fwdZ);
+            if (w) {
+                w.lon = geo.lon;
+                w.lat = geo.lat;
+                w.y = boatPose.y + 0.6;
+                w.vy = 0;
+                w.airborne = false;
+                w.yaw = headingYaw;
+            }
+            const speedKmh = Math.round(Math.abs(boatPose.speedMps) * 3.6);
+            if (pose.status) {
+                pose.status.speedKmh = speedKmh;
+                pose.status.vehicleKind = 'boat';
+            }
+            renderStatusOverlay(pose);
+            const boatLook = getCameraLook();
+            if (cabState.bakedBoatDrive.camera === 'helm') {
+                const viewYaw = headingYaw + (boatLook?.yaw || 0);
+                const vFx = Math.sin(viewYaw);
+                const vFz = -Math.cos(viewYaw);
+                const pitchLookY = Math.tan(boatLook?.pitch || 0) * 45;
+                const hx = boatPose.x - boatPose.fwdX * 0.6;
+                const hy = boatPose.y + 1.95;
+                const hz = boatPose.z - boatPose.fwdZ * 0.6;
+                camera.position.set(hx, hy, hz);
+                camera.lookAt(hx + vFx * 45, hy - 0.15 + pitchLookY, hz + vFz * 45);
+            } else {
+                const orbitYaw = headingYaw + (boatLook?.yaw || 0);
+                const oFx = Math.sin(orbitYaw);
+                const oFz = -Math.cos(orbitYaw);
+                camera.position.set(
+                    boatPose.x - oFx * 12.5,
+                    boatPose.y + 4.8,
+                    boatPose.z - oFz * 12.5,
+                );
+                camera.lookAt(
+                    boatPose.x + oFx * 6.0,
+                    boatPose.y + 1.2,
+                    boatPose.z + oFz * 6.0,
+                );
+            }
+            const boatHeadingDeg = (((headingYaw * 180) / Math.PI) % 360 + 360) % 360;
+            updateMinimap({ lat: geo.lat, lon: geo.lon, headingDeg: boatHeadingDeg, status: pose.status }, boatHeadingDeg);
+        }
     }
     if (cabState.bakedTramDrive) {
         const tramPose = bakedCityDrivenTramPose();
@@ -8202,6 +8307,10 @@ export function closeCab() {
     const cabState = state.cabState;
     if (!cabState) return;
     cabState.passengerLiftRide?.cancel();
+    if (cabState.bakedBoatDrive) {
+        bakedCityReleaseBoat();
+        cabState.bakedBoatDrive = null;
+    }
     if (cabState.bakedTramDrive) {
         bakedCityReleaseTram();
         cabState.bakedTramDrive = null;
@@ -8451,6 +8560,25 @@ if (typeof window !== 'undefined'
     };
 }
 
+function exitBakedBoatDrive(cab) {
+    if (!cab?.bakedBoatDrive) return false;
+    const exitPose = bakedCityReleaseBoat();
+    cab.bakedBoatDrive = null;
+    showWalkControls();
+    if (exitPose && cab.walkMode) {
+        const geo = localToGeo(exitPose.x, exitPose.z, cab.anchorLon, cab.anchorLat);
+        Object.assign(cab.walkMode, geo, {
+            y: exitPose.y,
+            vy: 0,
+            airborne: false,
+            yaw: exitPose.yaw,
+        });
+    }
+    syncHeaderActionButtons(cab);
+    showCabToast(getLang() === 'hr' ? 'Izašao iz broda' : 'Left boat', 1800);
+    return true;
+}
+
 function exitBakedTramDrive(cab) {
     if (!cab?.bakedTramDrive) return false;
     const wasTrain = Boolean(cab.bakedTramDrive.isTrain);
@@ -8483,11 +8611,20 @@ function exitBakedTramDrive(cab) {
 }
 
 function nearbyWorldInteraction(cab) {
-    if (!cab?.walkMode || cab.passengerLiftRide || cab.bakedTramDrive || worldChoicesOpen()
+    if (!cab?.walkMode || cab.passengerLiftRide || cab.bakedTramDrive || cab.bakedBoatDrive || worldChoicesOpen()
         || (cab.controllerRouter?.activeId || 'foot') !== 'foot') return null;
     const w = cab.walkMode;
     const p = geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
     if (isBakedCityActive()) {
+        const boat = bakedCityNearbyBoat(p.x, p.z, 11.5);
+        if (boat) {
+            return {
+                id: `baked-boat:${boat.id}`,
+                boatId: boat.id,
+                kind: 'baked-boat',
+                label: getLang() === 'hr' ? 'Vozi brod' : 'Drive boat',
+            };
+        }
         const tram = bakedCityNearbyTram(p.x, p.z, 5.6);
         if (tram) {
             return {
@@ -8652,6 +8789,17 @@ function interactWithWorld(cab) {
     const target = nearbyWorldInteraction(cab);
     if (!target) return false;
     clearWalkKeys();
+    if (target.kind === 'baked-boat') {
+        if (bakedCityClaimBoat(target.boatId)) {
+            cab.bakedBoatDrive = { boatId: target.boatId, camera: 'chase' };
+            resetCameraLook();
+            hideWalkControls();
+            syncHeaderActionButtons(cab);
+            showCabToast(getLang() === 'hr' ? 'W/S plovidba · A/D kormilo · C pogled · E izlaz' : 'W/S throttle · A/D steer · C view · E exit', 4200);
+            return true;
+        }
+        return false;
+    }
     if (target.kind === 'baked-tram') {
         if (bakedCityClaimTram(target.tramId)) {
             cab.bakedTramDrive = { tramId: target.tramId, isTrain: Boolean(target.isTrain), camera: 'front', throttleInput: 0, speedMps: 0 };

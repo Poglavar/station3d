@@ -537,12 +537,12 @@ diffuseColor.rgb *= flangeShade;`);
         water: (() => {
             const sea = WATER_MATERIAL_PROFILES.sea;
             const mat = new THREE.MeshStandardMaterial({
-                color: sea.color,
-                roughness: sea.roughness,
-                metalness: sea.metalness,
+                color: 0xffffff,
+                roughness: 0.24,
+                metalness: 0.08,
                 emissive: sea.emissive,
                 emissiveIntensity: sea.emissiveIntensity,
-                envMapIntensity: sea.envMapIntensity,
+                envMapIntensity: 0.35,
             });
             mat.name = 'water';
             mat.onBeforeCompile = (shader) => {
@@ -553,8 +553,8 @@ diffuseColor.rgb *= flangeShade;`);
                 shader.uniforms.uWaterNormalMap = { value: classicWaterMaps?.normalTex || null };
                 shader.uniforms.uWaterTileM = { value: WATER_TILE_M };
                 shader.vertexShader = shader.vertexShader
-                    .replace('#include <common>', '#include <common>\nvarying vec2 vWaterXZ;\nvarying vec3 vWaterWorldPos;')
-                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterXZ = position.xz;\nvWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+                    .replace('#include <common>', '#include <common>\nvarying vec2 vWaterWorldXZ;\nvarying vec3 vWaterWorldPos;')
+                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvec4 wPos4 = modelMatrix * vec4(transformed, 1.0);\nvWaterWorldPos = wPos4.xyz;\nvWaterWorldXZ = wPos4.xz;');
                 shader.fragmentShader = shader.fragmentShader
                     .replace('#include <common>', `#include <common>
 uniform float uBakedTime;
@@ -563,31 +563,36 @@ uniform vec3 uBakedSunDir;
 uniform sampler2D uWaterColorMap;
 uniform sampler2D uWaterNormalMap;
 uniform float uWaterTileM;
-varying vec2 vWaterXZ;
+varying vec2 vWaterWorldXZ;
 varying vec3 vWaterWorldPos;`)
                     .replace('#include <color_fragment>', `#include <color_fragment>
-// Seamless 48 m classic Adriatic wave pattern with gentle dual-layer drift (zero repeating dots)
-vec2 uvA = vWaterXZ / uWaterTileM + vec2(uBakedTime * 0.0055, uBakedTime * 0.0032);
-vec2 uvB = vWaterXZ / (uWaterTileM * 0.43) + vec2(-uBakedTime * 0.0042, uBakedTime * 0.0061);
+// Seamless world-space animated standing water (sea, harbors, lakes, rivers):
+// dual drifting swell octaves + distance-attenuated normals + Schlick Fresnel sky reflection.
+vec3 toCam = cameraPosition - vWaterWorldPos;
+float viewDist = length(toCam);
+vec3 viewDir = toCam / max(viewDist, 0.001);
+float nearRipple = 1.0 - smoothstep(35.0, 420.0, viewDist);
+vec2 uvA = vWaterWorldXZ / uWaterTileM + vec2(uBakedTime * 0.0115, uBakedTime * 0.0068);
+vec2 uvB = vWaterWorldXZ / (uWaterTileM * 0.41) + vec2(-uBakedTime * 0.0082, uBakedTime * 0.0124);
 vec3 seaTexA = texture2D(uWaterColorMap, uvA).rgb;
 vec3 seaTexB = texture2D(uWaterColorMap, uvB).rgb;
 vec3 waveNA = texture2D(uWaterNormalMap, uvA).xyz * 2.0 - 1.0;
 vec3 waveNB = texture2D(uWaterNormalMap, uvB).xyz * 2.0 - 1.0;
-vec3 waveN = normalize(vec3((waveNA.xy + waveNB.xy * 0.65) * 0.34, 1.0));
-vec3 worldWaveN = normalize(vec3(waveN.x, 1.0, waveN.y));
-vec3 viewDir = normalize(cameraPosition - vWaterWorldPos);
-float fresnel = pow(1.0 - clamp(dot(worldWaveN, viewDir), 0.0, 1.0), 3.6);
-vec3 deepSea = diffuseColor.rgb * mix(seaTexA, seaTexB, 0.35);
-vec3 skyReflect = mix(vec3(0.42, 0.66, 0.84), vec3(0.06, 0.11, 0.20), uBakedNight);
-// Crisp micro sun glint on rippled wave facets
+float normalAmp = 0.045 + 0.165 * nearRipple;
+vec3 worldWaveN = normalize(vec3((waveNA.x + waveNB.x * 0.65) * normalAmp, 1.0, (waveNA.y + waveNB.y * 0.65) * normalAmp));
+// Physical Schlick Fresnel: rich deep azure looking down, silky sky reflection toward horizon
+float ndv = clamp(dot(worldWaveN, viewDir), 0.0, 1.0);
+float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.2);
+vec3 waterBody = vec3(0.065, 0.255, 0.405) * mix(vec3(0.84, 0.94, 0.98), mix(seaTexA, seaTexB, 0.42), 0.35 + 0.45 * nearRipple);
+vec3 skyHorizon = mix(vec3(0.46, 0.67, 0.85), vec3(0.05, 0.09, 0.17), uBakedNight);
 vec3 sunDir = normalize(uBakedSunDir);
 vec3 halfVec = normalize(sunDir + viewDir);
-float sunSpec = pow(max(dot(worldWaveN, halfVec), 0.0), 96.0) * (1.0 - uBakedNight * 0.85);
-diffuseColor.rgb = mix(deepSea, skyReflect, fresnel * 0.58);
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.38, uBakedNight * 0.65);
-diffuseColor.rgb += vec3(0.95, 0.92, 0.84) * sunSpec * 0.65;`);
+float sunSpec = pow(max(dot(worldWaveN, halfVec), 0.0), 140.0) * (0.25 + 0.75 * nearRipple) * (1.0 - uBakedNight * 0.88);
+diffuseColor.rgb = mix(waterBody, skyHorizon, clamp(fresnel * 0.76, 0.0, 0.82));
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.34, uBakedNight * 0.68);
+diffuseColor.rgb += vec3(0.98, 0.94, 0.86) * sunSpec * 0.55;`);
             };
-            mat.customProgramCacheKey = () => 'baked-city-water-v2';
+            mat.customProgramCacheKey = () => 'baked-city-water-v3';
             return mat;
         })(),
         rail: (() => {

@@ -1005,19 +1005,20 @@ export function createBakedCityLife({
     const dogBreedPools = [];
     let leashMesh = null;
 
+    const PED_POOL_CAP = MAX_PEDS + MAX_BENCH_SITTERS + 32;
     if (pedDogAssets) {
         for (const arch of pedDogAssets.archetypes) {
-            const built = createInstancedStyleMesh(arch.bodyGeo, pedStyleMat, MAX_PEDS, `BakedPed:${arch.id}`);
+            const built = createInstancedStyleMesh(arch.bodyGeo, pedStyleMat, PED_POOL_CAP, `BakedPed:${arch.id}`);
             group.add(built.mesh);
             disposableClonedGeos.push(built.geo);
             pedArchetypeMeshes.push({ ...built, skirtLegs: arch.skirtLegs, isChild: arch.isChild, drawn: 0 });
         }
-        pedLegA = createInstancedStyleMesh(pedDogAssets.legAGeo, pedStyleMat, MAX_PEDS, 'BakedPedLegsA');
-        pedLegB = createInstancedStyleMesh(pedDogAssets.legBGeo, pedStyleMat, MAX_PEDS, 'BakedPedLegsB');
-        pedSkirtLegA = createInstancedStyleMesh(pedDogAssets.skirtLegAGeo, pedStyleMat, MAX_PEDS, 'BakedPedSkirtLegsA');
-        pedSkirtLegB = createInstancedStyleMesh(pedDogAssets.skirtLegBGeo, pedStyleMat, MAX_PEDS, 'BakedPedSkirtLegsB');
-        pedArmA = createInstancedStyleMesh(pedDogAssets.armAGeo, pedStyleMat, MAX_PEDS, 'BakedPedArmsA');
-        pedArmB = createInstancedStyleMesh(pedDogAssets.armBGeo, pedStyleMat, MAX_PEDS, 'BakedPedArmsB');
+        pedLegA = createInstancedStyleMesh(pedDogAssets.legAGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedLegsA');
+        pedLegB = createInstancedStyleMesh(pedDogAssets.legBGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedLegsB');
+        pedSkirtLegA = createInstancedStyleMesh(pedDogAssets.skirtLegAGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedSkirtLegsA');
+        pedSkirtLegB = createInstancedStyleMesh(pedDogAssets.skirtLegBGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedSkirtLegsB');
+        pedArmA = createInstancedStyleMesh(pedDogAssets.armAGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedArmsA');
+        pedArmB = createInstancedStyleMesh(pedDogAssets.armBGeo, pedStyleMat, PED_POOL_CAP, 'BakedPedArmsB');
         for (const slot of [pedLegA, pedLegB, pedSkirtLegA, pedSkirtLegB, pedArmA, pedArmB]) {
             group.add(slot.mesh);
             disposableClonedGeos.push(slot.geo);
@@ -2865,23 +2866,14 @@ export function createBakedCityLife({
                     pos.set(sx, sy - 0.34 * s, sz);
                     mat4.compose(pos, quat, scaleVec);
                     const am = pedArchetypeMeshes[sitter.archIdx];
-                    if (am.drawn < MAX_PEDS) {
+                    if (am.drawn < PED_POOL_CAP) {
                         writeStyleSlot(am, am.drawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
                         am.drawn += 1;
                     }
-                    // Seated bent legs grounded at bench.y
+                    // Seated bent legs + sculpted resting arms grounded at bench.y
                     pos.set(sx, sy, sz);
                     mat4.compose(pos, quat, scaleVec);
                     writeStyleSlot(pedSeatedLegs, drawnBenchSitters, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
-                    // Relaxed resting arms
-                    pos.set(sx, sy + (1.34 - 0.34) * s, sz);
-                    limbQuat.setFromAxisAngle(Z_AXIS, 0.32).premultiply(quat);
-                    mat4.compose(pos, limbQuat, scaleVec);
-                    if (armsDrawn < MAX_PEDS) {
-                        writeStyleSlot(pedArmA, armsDrawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
-                        writeStyleSlot(pedArmB, armsDrawn, mat4, sitter.color, sitter.skinColor, sitter.hairColor);
-                        armsDrawn += 1;
-                    }
                     drawnBenchSitters += 1;
                     drawnPedTotal += 1;
                 }
@@ -3013,8 +3005,12 @@ export function createBakedCityLife({
     // Coastal & river boat fleet: automatically discovers open water & quay moorings
     // around the player in any waterfront city (0 hardcoded coordinates, <= 8 lightweight boats).
     const BOAT_MAX_COUNT = 8;
+    const BOAT_ID_OFFSET = 20000;
     const BOAT_LIVERIES = ['blue', 'red-brown'];
     const waterBoats = [];
+    let nextBoatId = 1;
+    let controlledBoatIdx = -1;
+    const boatInput = { throttle: false, reverse: false, left: false, right: false };
     let nextBoatScanAtS = 0.8;
     let lastBoatScanX = Infinity;
     let lastBoatScanZ = Infinity;
@@ -3034,8 +3030,9 @@ export function createBakedCityLife({
 
     const spawnWaterBoatsNear = (playerX, playerZ) => {
         if (typeof sampleWaterY !== 'function') return;
-        // Recycle any boat that drifted > 480 m away from the player
+        // Recycle any uncontrolled boat that drifted > 480 m away from the player
         for (let i = waterBoats.length - 1; i >= 0; i -= 1) {
+            if (i === controlledBoatIdx) continue;
             const b = waterBoats[i];
             if (Math.hypot(b.x - playerX, b.z - playerZ) > 480) {
                 group.remove(b.mesh);
@@ -3047,10 +3044,11 @@ export function createBakedCityLife({
                     }
                 });
                 waterBoats.splice(i, 1);
+                if (controlledBoatIdx > i) controlledBoatIdx -= 1;
             }
         }
         if (waterBoats.length >= BOAT_MAX_COUNT) return;
-        const radii = [55, 110, 175, 245, 320];
+        const radii = [24, 52, 95, 165, 240, 320];
         for (const r of radii) {
             if (waterBoats.length >= BOAT_MAX_COUNT) break;
             const steps = 16;
@@ -3059,11 +3057,12 @@ export function createBakedCityLife({
                 const ang = offset + (s / steps) * Math.PI * 2;
                 const cx = playerX + Math.cos(ang) * r;
                 const cz = playerZ + Math.sin(ang) * r;
-                const y = isClearWater(cx, cz, 9.0);
+                const clearR = r < 40 ? 5.5 : 9.0;
+                const y = isClearWater(cx, cz, clearR);
                 if (!Number.isFinite(y)) continue;
                 let tooClose = false;
                 for (const other of waterBoats) {
-                    if (Math.hypot(other.x - cx, other.z - cz) < 34) { tooClose = true; break; }
+                    if (Math.hypot(other.x - cx, other.z - cz) < 28) { tooClose = true; break; }
                 }
                 if (tooClose) continue;
                 const openWater = Number.isFinite(isClearWater(cx, cz, 32.0));
@@ -3077,6 +3076,7 @@ export function createBakedCityLife({
                 if (mesh.userData.wake) mesh.userData.wake.visible = openWater;
                 group.add(mesh);
                 waterBoats.push({
+                    id: BOAT_ID_OFFSET + (nextBoatId++),
                     mesh,
                     x: cx,
                     y,
@@ -3086,6 +3086,7 @@ export function createBakedCityLife({
                     cruising: openWater,
                     turnBias: rng() > 0.5 ? 1 : -1,
                     bobPhase: rng() * Math.PI * 2,
+                    heel: 0,
                 });
             }
         }
@@ -3102,12 +3103,43 @@ export function createBakedCityLife({
         }
         for (let i = 0; i < waterBoats.length; i += 1) {
             const b = waterBoats[i];
-            if (b.cruising) {
+            const isDrivenBoat = i === controlledBoatIdx;
+            if (isDrivenBoat) {
+                const steerInput = (boatInput.left ? 1 : 0) - (boatInput.right ? 1 : 0);
+                if (boatInput.throttle) {
+                    b.speed = Math.min(13.5, b.speed + 4.8 * dt);
+                } else if (boatInput.reverse) {
+                    b.speed = Math.max(-3.5, b.speed - 5.2 * dt);
+                } else {
+                    const drag = 1.65 * dt;
+                    if (Math.abs(b.speed) <= drag) b.speed = 0;
+                    else b.speed -= Math.sign(b.speed) * drag;
+                }
+                const turnRate = (0.48 + Math.min(0.65, Math.abs(b.speed) * 0.08)) * (b.speed < -0.2 ? -1 : 1);
+                b.heading += steerInput * turnRate * dt;
+                const targetHeel = -steerInput * Math.min(1, Math.abs(b.speed) / 8.0) * 0.14;
+                b.heel = (b.heel || 0) + (targetHeel - (b.heel || 0)) * Math.min(1, dt * 5);
+                const fwdX = Math.sin(b.heading);
+                const fwdZ = Math.cos(b.heading);
+                const nx = b.x + fwdX * b.speed * dt;
+                const nz = b.z + fwdZ * b.speed * dt;
+                const probeDist = b.speed >= 0 ? 4.8 : -4.2;
+                const bowWaterY = sampleWaterY(nx + fwdX * probeDist, nz + fwdZ * probeDist);
+                const centerWaterY = sampleWaterY(nx, nz);
+                if (Number.isFinite(centerWaterY) && Number.isFinite(bowWaterY)) {
+                    b.x = nx;
+                    b.z = nz;
+                    b.y = centerWaterY;
+                } else {
+                    // Gently bump off quays/shoreline without getting stuck on land
+                    b.speed *= -0.18;
+                }
+                if (b.mesh.userData.wake) b.mesh.userData.wake.visible = Math.abs(b.speed) > 0.7;
+            } else if (b.cruising) {
                 const fwdX = Math.sin(b.heading);
                 const fwdZ = Math.cos(b.heading);
                 const aheadY = isClearWater(b.x + fwdX * 26, b.z + fwdZ * 26, 8.0);
                 if (!Number.isFinite(aheadY)) {
-                    // Gently steer back toward open water before nearing a quay or shore
                     b.heading += b.turnBias * 0.78 * dt;
                 } else {
                     b.heading += Math.sin(simTimeAccumSec * 0.14 + b.bobPhase) * 0.06 * dt;
@@ -3122,14 +3154,97 @@ export function createBakedCityLife({
                         b.heading += b.turnBias * 1.2 * dt;
                     }
                 }
+                if (b.mesh.userData.wake) b.mesh.userData.wake.visible = true;
             }
-            const bob = Math.sin(simTimeAccumSec * 1.65 + b.bobPhase) * 0.06;
-            const roll = Math.sin(simTimeAccumSec * 1.25 + b.bobPhase * 1.3) * 0.032;
-            const pitch = Math.cos(simTimeAccumSec * 1.4 + b.bobPhase) * 0.02 + (b.cruising ? -0.025 : 0);
+            const bob = Math.sin(simTimeAccumSec * 1.65 + b.bobPhase) * 0.05;
+            const roll = Math.sin(simTimeAccumSec * 1.25 + b.bobPhase * 1.3) * 0.025 + (b.heel || 0);
+            const speedPitch = isDrivenBoat ? (-Math.max(0, b.speed) * 0.0065) : (b.cruising ? -0.02 : 0);
+            const pitch = Math.cos(simTimeAccumSec * 1.4 + b.bobPhase) * 0.016 + speedPitch;
             b.mesh.position.set(b.x, b.y + bob, b.z);
             b.mesh.rotation.set(pitch, b.heading, roll, 'YXZ');
         }
     };
+
+    function getNearbyBoat(x, z, maxDistM = 11.5) {
+        let best = null;
+        let bestD2 = maxDistM * maxDistM;
+        for (let i = 0; i < waterBoats.length; i += 1) {
+            const b = waterBoats[i];
+            const d2 = (b.x - x) ** 2 + (b.z - z) ** 2;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = { id: b.id, x: b.x, y: b.y, z: b.z, distanceM: Math.sqrt(d2) };
+            }
+        }
+        return best;
+    }
+
+    function claimBoat(boatId) {
+        const idx = waterBoats.findIndex(b => b.id === boatId);
+        if (idx < 0) return false;
+        controlledBoatIdx = idx;
+        waterBoats[idx].cruising = false;
+        boatInput.throttle = false;
+        boatInput.reverse = false;
+        boatInput.left = false;
+        boatInput.right = false;
+        return true;
+    }
+
+    function releaseBoat() {
+        if (controlledBoatIdx < 0) return null;
+        const b = waterBoats[controlledBoatIdx];
+        controlledBoatIdx = -1;
+        boatInput.throttle = false;
+        boatInput.reverse = false;
+        boatInput.left = false;
+        boatInput.right = false;
+        if (!b) return null;
+        b.speed = 0;
+        b.heel = 0;
+        // Look for nearby dry quay/shore within 12 m so exiting near a pier lands cleanly on shore
+        for (const r of [4.5, 7.5, 11.0]) {
+            for (let a = 0; a < 12; a += 1) {
+                const ang = (a / 12) * Math.PI * 2;
+                const ex = b.x + Math.cos(ang) * r;
+                const ez = b.z + Math.sin(ang) * r;
+                if (sampleWaterY && Number.isFinite(sampleWaterY(ex, ez))) continue;
+                const gy = sampleGroundY(ex, ez);
+                if (Number.isFinite(gy) && gy >= b.y - 0.5 && gy <= b.y + 3.0) {
+                    return { x: ex, y: gy, z: ez, yaw: Math.atan2(Math.sin(b.heading), -Math.cos(b.heading)) };
+                }
+            }
+        }
+        return {
+            x: b.x + Math.cos(b.heading) * 3.0,
+            y: b.y,
+            z: b.z - Math.sin(b.heading) * 3.0,
+            yaw: Math.atan2(Math.sin(b.heading), -Math.cos(b.heading)),
+        };
+    }
+
+    function setBoatDriveInput({ throttle, reverse, left, right } = {}) {
+        if (throttle !== undefined) boatInput.throttle = !!throttle;
+        if (reverse !== undefined) boatInput.reverse = !!reverse;
+        if (left !== undefined) boatInput.left = !!left;
+        if (right !== undefined) boatInput.right = !!right;
+    }
+
+    function getDrivenBoatPose() {
+        if (controlledBoatIdx < 0) return null;
+        const b = waterBoats[controlledBoatIdx];
+        if (!b) return null;
+        return {
+            id: b.id,
+            x: b.x,
+            y: b.y,
+            z: b.z,
+            fwdX: Math.sin(b.heading),
+            fwdZ: Math.cos(b.heading),
+            heading: b.heading,
+            speedMps: b.speed,
+        };
+    }
 
     // Exposes nearby moving trams and road vehicles to Station3D's stereo street-audio mixer.
     function getAudioObstaclesNear(x, z, radiusM = 110) {
@@ -3632,6 +3747,11 @@ export function createBakedCityLife({
         releaseTram,
         setTramDriveInput,
         getDrivenTramPose,
+        getNearbyBoat,
+        claimBoat,
+        releaseBoat,
+        setBoatDriveInput,
+        getDrivenBoatPose,
         getVehicleRoofSupportAt,
         stats() {
             return {

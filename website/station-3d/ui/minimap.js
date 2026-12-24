@@ -19,6 +19,11 @@ import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { MINIMAP_LAYOUT_EVENT } from '../core/hud-overlay-layout.js';
 import { navigationMapContext } from '../core/navigation-map-context.js';
 import {
+    bakedCityMinimapRevision,
+    drawBakedCityMinimap,
+    isBakedCityActive,
+} from '../world/baked-city.js';
+import {
     CITY_CENTRE_POINTER_PATH,
     advanceNavigationWaypoint,
     rejoinNavigationRoute,
@@ -380,36 +385,41 @@ function renderSessionBackground(currentSession, viewport = null) {
     if (!backgroundCtx) return null;
     backgroundCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
     const map = navigationMapContext.snapshot();
+    const drewBakedBase = isBakedCityActive()
+        ? drawBakedCityMinimap(backgroundCtx, currentSession.toScreen, viewport)
+        : false;
     // The water mask and road graph are already published in this anchor's
     // metric frame. Cache their 2D drawing; the live player needs no 3D pass.
-    backgroundCtx.fillStyle = '#15394b';
-    backgroundCtx.strokeStyle = '#71a4ad';
-    backgroundCtx.lineWidth = 1;
-    for (const feature of map.water?.features || []) {
-        backgroundCtx.beginPath();
-        for (const ring of feature.rings || []) {
-            for (let i = 0; i < ring.length; i++) {
-                const point = currentSession.toScreen(ring[i][0], ring[i][1]);
-                if (i === 0) backgroundCtx.moveTo(point.sx, point.sy);
-                else backgroundCtx.lineTo(point.sx, point.sy);
+    if (!drewBakedBase) {
+        backgroundCtx.fillStyle = '#15394b';
+        backgroundCtx.strokeStyle = '#71a4ad';
+        backgroundCtx.lineWidth = 1;
+        for (const feature of map.water?.features || []) {
+            backgroundCtx.beginPath();
+            for (const ring of feature.rings || []) {
+                for (let i = 0; i < ring.length; i++) {
+                    const point = currentSession.toScreen(ring[i][0], ring[i][1]);
+                    if (i === 0) backgroundCtx.moveTo(point.sx, point.sy);
+                    else backgroundCtx.lineTo(point.sx, point.sy);
+                }
+                backgroundCtx.closePath();
             }
-            backgroundCtx.closePath();
+            backgroundCtx.fill('evenodd');
+            backgroundCtx.stroke();
         }
-        backgroundCtx.fill('evenodd');
+        backgroundCtx.strokeStyle = '#78858f';
+        backgroundCtx.lineWidth = 2.2;
+        backgroundCtx.lineCap = 'round';
+        backgroundCtx.beginPath();
+        for (const road of map.roads.values()) {
+            if (!segmentTouchesViewport([road.x0, road.z0, road.x1, road.z1], viewport)) continue;
+            const a = currentSession.toScreen(road.x0, road.z0);
+            const b = currentSession.toScreen(road.x1, road.z1);
+            backgroundCtx.moveTo(a.sx, a.sy);
+            backgroundCtx.lineTo(b.sx, b.sy);
+        }
         backgroundCtx.stroke();
     }
-    backgroundCtx.strokeStyle = '#78858f';
-    backgroundCtx.lineWidth = 2.2;
-    backgroundCtx.lineCap = 'round';
-    backgroundCtx.beginPath();
-    for (const road of map.roads.values()) {
-        if (!segmentTouchesViewport([road.x0, road.z0, road.x1, road.z1], viewport)) continue;
-        const a = currentSession.toScreen(road.x0, road.z0);
-        const b = currentSession.toScreen(road.x1, road.z1);
-        backgroundCtx.moveTo(a.sx, a.sy);
-        backgroundCtx.lineTo(b.sx, b.sy);
-    }
-    backgroundCtx.stroke();
     backgroundCtx.strokeStyle = '#f4b94f';
     backgroundCtx.lineWidth = 2;
     backgroundCtx.setLineDash([4, 3]);
@@ -600,6 +610,7 @@ export function beginMinimapSession(opts) {
         rejoinRoute,
         previousPlayer: null,
         contextRevision: navigationMapContext.snapshot().revision,
+        bakedRevision: bakedCityMinimapRevision(),
         nextContextRefreshMs: 0,
         viewport: null,
         backgroundDirty: false,
@@ -758,9 +769,13 @@ export function updateMinimap(pose, viewHeadingDeg = pose?.headingDeg) {
     }
     const nowMs = performance.now();
     const contextRevision = navigationMapContext.snapshot().revision;
-    if (session.backgroundDirty || (contextRevision !== session.contextRevision && nowMs >= session.nextContextRefreshMs)) {
+    const bakedRevision = bakedCityMinimapRevision();
+    if (session.backgroundDirty
+        || ((contextRevision !== session.contextRevision || bakedRevision !== session.bakedRevision)
+            && nowMs >= session.nextContextRefreshMs)) {
         session.background = renderSessionBackground(session, session.viewport);
         session.contextRevision = contextRevision;
+        session.bakedRevision = bakedRevision;
         session.nextContextRefreshMs = nowMs + CONTEXT_REFRESH_MS;
         session.backgroundDirty = false;
     }

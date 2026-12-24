@@ -47,7 +47,7 @@ const GROUND_LOD_NEAR_M = 240;
 const GROUND_LOD_FAR_M = 290;
 const GROUND_LOD_SURFACE_KINDS = new Set([
     'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
-    'greenery', 'water', 'rail',
+    'greenery', 'rail',
 ]);
 const DETAIL_LOD_SURFACE_KINDS = new Set([
     'curb', 'roadMarking', 'railSteel', 'railSleepers', 'tramBed', 'catenaryWire',
@@ -1422,6 +1422,135 @@ export function bakedCityDrivenTramPose() {
     return active?.cityLife?.getDrivenTramPose?.() || null;
 }
 
+export function bakedCityNearbyBoat(x, z, maxDistM = 11.5) {
+    return active?.cityLife?.getNearbyBoat?.(x, z, maxDistM) || null;
+}
+
+export function bakedCityClaimBoat(id) {
+    return active?.cityLife?.claimBoat?.(id) || false;
+}
+
+export function bakedCityReleaseBoat() {
+    return active?.cityLife?.releaseBoat?.() || null;
+}
+
+export function bakedCitySetBoatInput(input) {
+    active?.cityLife?.setBoatDriveInput?.(input);
+}
+
+export function bakedCityDrivenBoatPose() {
+    return active?.cityLife?.getDrivenBoatPose?.() || null;
+}
+
+// Lazily renders a crisp 128x128 dark-themed top-down map tile from a resident baked
+// tile's decoded water, parks, roads, rails, and buildings for O(1) minimap blitting.
+function getTileMinimapCanvas(entry) {
+    if (entry.minimapCanvas) return entry.minimapCanvas;
+    if (typeof document === 'undefined' || !entry?.decoded) return null;
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const mctx = canvas.getContext('2d');
+    if (!mctx) return null;
+    const dec = entry.decoded;
+    const spanX = Math.max(1, dec.spanX || 400);
+    const spanZ = Math.max(1, dec.spanZ || 400);
+    const sx = size / spanX;
+    const sz = size / spanZ;
+
+    mctx.fillStyle = '#232a34';
+    mctx.fillRect(0, 0, size, size);
+
+    const drawTris = (positions, indices, fill) => {
+        if (!positions?.length || !indices?.length) return;
+        mctx.fillStyle = fill;
+        mctx.beginPath();
+        for (let i = 0; i < indices.length; i += 3) {
+            const ia = indices[i] * 3;
+            const ib = indices[i + 1] * 3;
+            const ic = indices[i + 2] * 3;
+            mctx.moveTo(positions[ia] * sx, positions[ia + 2] * sz);
+            mctx.lineTo(positions[ib] * sx, positions[ib + 2] * sz);
+            mctx.lineTo(positions[ic] * sx, positions[ic + 2] * sz);
+            mctx.closePath();
+        }
+        mctx.fill();
+    };
+
+    const byKind = new Map();
+    for (const s of dec.surfaces || []) {
+        if (s?.positions?.length && s?.indices?.length) byKind.set(s.kind, s);
+    }
+    const order = [
+        ['greenery', '#1d3b2b'],
+        ['sidewalk', '#333d4b'],
+        ['footpath', '#3a4554'],
+        ['water', '#143c5c'],
+        ['asphalt', '#68778a'],
+        ['bridgeDeck', '#78889c'],
+        ['rail', '#5898d8'],
+    ];
+    for (const [kind, fill] of order) {
+        const surf = byKind.get(kind);
+        if (surf) drawTris(surf.positions, surf.indices, fill);
+    }
+
+    // Subtle crisp building footprints from upward-facing roof triangles
+    const b = dec.buildings;
+    if (b?.positions?.length && b?.normals?.length && b?.indices?.length) {
+        mctx.fillStyle = '#3c4757';
+        mctx.beginPath();
+        const pos = b.positions;
+        const norm = b.normals;
+        const idx = b.indices;
+        for (let i = 0; i < idx.length; i += 3) {
+            const ia = idx[i] * 3;
+            if (norm[ia + 1] < 0.45) continue;
+            const ib = idx[i + 1] * 3;
+            const ic = idx[i + 2] * 3;
+            mctx.moveTo(pos[ia] * sx, pos[ia + 2] * sz);
+            mctx.lineTo(pos[ib] * sx, pos[ib + 2] * sz);
+            mctx.lineTo(pos[ic] * sx, pos[ic + 2] * sz);
+            mctx.closePath();
+        }
+        mctx.fill();
+    }
+
+    entry.minimapCanvas = canvas;
+    return canvas;
+}
+
+export function bakedCityMinimapRevision() {
+    return active ? (active.minimapRevision || 0) : 0;
+}
+
+export function drawBakedCityMinimap(targetCtx, toScreen, viewport = null) {
+    if (!active || !targetCtx || typeof toScreen !== 'function') return false;
+    let drew = false;
+    for (const entry of active.resident.values()) {
+        const dec = entry.decoded;
+        if (!dec) continue;
+        const x0 = entry.offsetX;
+        const z0 = entry.offsetZ;
+        const x1 = x0 + dec.spanX;
+        const z1 = z0 + dec.spanZ;
+        if (viewport && (x1 < viewport.minX || x0 > viewport.maxX || z1 < viewport.minZ || z0 > viewport.maxZ)) {
+            continue;
+        }
+        const tileCanvas = getTileMinimapCanvas(entry);
+        if (!tileCanvas) continue;
+        const p0 = toScreen(x0, z0);
+        const p1 = toScreen(x1, z1);
+        const w = p1.sx - p0.sx;
+        const h = p1.sy - p0.sy;
+        if (w <= 0.5 || h <= 0.5) continue;
+        targetCtx.drawImage(tileCanvas, p0.sx, p0.sy, w + 0.6, h + 0.6);
+        drew = true;
+    }
+    return drew;
+}
+
 export function bakedCityAudioObstaclesNear(x, z, radiusM = 110) {
     if (!active?.cityLife?.getAudioObstaclesNear) return [];
     return active.cityLife.getAudioObstaclesNear(x, z, radiusM);
@@ -1795,6 +1924,7 @@ function publishDecodedTile(state, key, decoded) {
         collision,
     };
     state.resident.set(key, entry);
+    state.minimapRevision = (state.minimapRevision || 0) + 1;
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
     }
@@ -2020,6 +2150,7 @@ function pumpStreaming(state, lon, lat) {
         if (dx > keepRadius || dy > keepRadius) {
             disposeTileEntry(entry);
             state.resident.delete(key);
+            state.minimapRevision = (state.minimapRevision || 0) + 1;
         }
     }
 

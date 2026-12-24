@@ -233,7 +233,10 @@ function buildChildBodyGeo() {
     ]);
 }
 
-// Bent seated legs + shoes for bench-sitting pedestrians (origin at ground y=0, hip at y=0.48).
+// Bent seated legs + shoes + relaxed resting arms for bench-sitting pedestrians
+// (origin at ground y=0, hip at y=0.48, shoulders at y=1.00). Embedding the arms
+// directly in the seated geometry guarantees every bench sitter always has arms
+// regardless of walking-pedestrian pool capacity and costs 0 extra draw calls.
 function buildSeatedLegsGeo() {
     return mergeTaggedParts([
         // Thighs extending forward (+X)
@@ -245,6 +248,16 @@ function buildSeatedLegsGeo() {
         // Shoes resting flat on ground
         partBox(0.22, 0.08, 0.10, 0.41, 0.04, -0.105, 0x222428, PART_FIXED),
         partBox(0.22, 0.08, 0.10, 0.41, 0.04, 0.105, 0x222428, PART_FIXED),
+        // Shoulders & upper arms descending naturally along torso sides (outfit sleeves)
+        partSphere(0.055, 8, 6, 0.01, 0.99, -0.215, 0xf2f2f2, PART_OUTFIT),
+        partSphere(0.055, 8, 6, 0.01, 0.99, 0.215, 0xf2f2f2, PART_OUTFIT),
+        partCyl(0.048, 0.042, 0.29, 8, 0.04, 0.85, -0.22, 0xf2f2f2, PART_OUTFIT, 1, 1, 1, -0.16),
+        partCyl(0.048, 0.042, 0.29, 8, 0.04, 0.85, 0.22, 0xf2f2f2, PART_OUTFIT, 1, 1, 1, -0.16),
+        // Forearms & hands resting forward on lap/thighs
+        partCyl(0.040, 0.032, 0.27, 8, 0.17, 0.66, -0.17, 0xffffff, PART_SKIN, 1, 1, 1, -1.18),
+        partCyl(0.040, 0.032, 0.27, 8, 0.17, 0.66, 0.17, 0xffffff, PART_SKIN, 1, 1, 1, -1.18),
+        partSphere(0.038, 6, 5, 0.28, 0.60, -0.13, 0xffffff, PART_SKIN),
+        partSphere(0.038, 6, 5, 0.28, 0.60, 0.13, 0xffffff, PART_SKIN),
     ]);
 }
 
