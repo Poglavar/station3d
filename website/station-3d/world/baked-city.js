@@ -1715,6 +1715,8 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         state.missing.add(key);
         return;
     }
+    const retryAt = state.retryAfter?.get(key) || 0;
+    if (!immediate && retryAt > performance.now()) return;
     const controller = new AbortController();
     state.inFlight.set(key, controller);
     try {
@@ -1727,6 +1729,7 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
         const buffer = await res.arrayBuffer();
         state.totalBytesDownloaded += buffer.byteLength;
+        state.retryAfter?.delete(key);
         const decoded = await state.decoder.decode(buffer, controller.signal);
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -1736,6 +1739,7 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         }
     } catch (error) {
         if (error?.name !== 'AbortError') {
+            state.retryAfter?.set(key, performance.now() + 8000);
             console.warn(`[baked-city] failed tile ${key}:`, error?.message || error);
         }
     } finally {
@@ -1924,6 +1928,7 @@ function pumpStreaming(state, lon, lat) {
     }
 
     // Build sorted wanted list (nearest first)
+    const now = performance.now();
     const wanted = [];
     for (let dy = -radius; dy <= radius; dy += 1) {
         for (let dx = -radius; dx <= radius; dx += 1) {
@@ -1932,6 +1937,8 @@ function pumpStreaming(state, lon, lat) {
             const key = tileKey(state.zoom, x, y);
             if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) continue;
             if (state.availableKeys && !state.availableKeys.has(key)) continue;
+            const retryAt = state.retryAfter?.get(key) || 0;
+            if (retryAt > now) continue;
             wanted.push({ z: state.zoom, x, y, distSq: dx * dx + dy * dy });
         }
     }
@@ -2149,7 +2156,7 @@ function createBakedStreetSigns(rawLabels, anchorLon, anchorLat, root) {
     };
 }
 
-function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
+function buildDistantHorizonMesh(payload, anchorLon, anchorLat, { onDemandTiles = false } = {}) {
     if (!payload?.heightsDmBase64 || !payload?.bounds || !(payload.width >= 4) || !(payload.height >= 4)) return null;
     const rawStr = atob(payload.heightsDmBase64);
     const bytes = new Uint8Array(rawStr.length);
@@ -2192,7 +2199,7 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat) {
                 insideInner[idx] = 1;
                 y -= 45.0;
             } else {
-                y -= 2.0;
+                y -= onDemandTiles ? 4.5 : 2.0;
             }
             positions[idx * 3] = local.x;
             positions[idx * 3 + 1] = y;
@@ -2333,6 +2340,7 @@ export const bakedCityLayer = {
             };
         });
 
+        const onDemandTiles = Boolean(cfg.onDemandTiles || manifest.onDemandTiles);
         const state = {
             anchorLat: ctx.anchorLat,
             anchorLon: ctx.anchorLon,
@@ -2342,7 +2350,8 @@ export const bakedCityLayer = {
             manifestBaseUrl: new URL('./', manifestUrl).href,
             tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
             modelUrlTemplate: cfg.modelUrlTemplate || manifest.modelUrlTemplate || null,
-            availableKeys: Array.isArray(manifest.tiles) ? new Set(manifest.tiles) : null,
+            onDemandTiles,
+            availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
             modelGroup,
             materials,
@@ -2355,6 +2364,7 @@ export const bakedCityLayer = {
             resident: new Map(),
             inFlight: new Map(),
             missing: new Set(),
+            retryAfter: new Map(),
             uploadQueue: [],
             models,
             modelBudgetTriangles: Number(cfg.modelBudgetTriangles) || DEFAULT_MODEL_TRIANGLE_BUDGET,
@@ -2419,7 +2429,9 @@ export const bakedCityLayer = {
                 .then(r => (r.ok ? r.json() : null))
                 .then((payload) => {
                     if (!payload || active !== state) return;
-                    const built = buildDistantHorizonMesh(payload, state.anchorLon, state.anchorLat);
+                    const built = buildDistantHorizonMesh(payload, state.anchorLon, state.anchorLat, {
+                        onDemandTiles: state.onDemandTiles,
+                    });
                     if (!built) return;
                     state.horizon = built;
                     state.root.add(built.mesh);

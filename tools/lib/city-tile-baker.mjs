@@ -1,0 +1,555 @@
+// Shared single-tile and landmark-model baker for Station3D baked cities (S3T1 / LMD1).
+// Used both by the offline CLI baker and the on-demand tile server. 100% city-agnostic.
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
+import { createHash } from 'node:crypto';
+import {
+    decodeBakedCityTile,
+    tileBoundsGeo,
+} from '../../website/station-3d/core/baked-city-tile.js';
+import {
+    decodeBakedLandmarkModel,
+    MODEL_LEVELS,
+} from '../../website/station-3d/core/baked-landmark-model.js';
+import { compileBakedCityTile } from '../../website/station-3d/core/baked-city-builder.js';
+import { terrainGridApiUrl } from '../../website/station-3d/core/terrain-api-grid.js';
+
+export function sha256(bytes) {
+    return createHash('sha256').update(bytes).digest('hex');
+}
+
+export async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 3 } = {}) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404 && optional) return null;
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return await res.json();
+        } catch (error) {
+            if (attempt < retries) {
+                await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+                continue;
+            }
+            if (optional) return null;
+            throw error;
+        }
+    }
+    return null;
+}
+
+export async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 3 } = {}) {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404 && optional) return null;
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+            return new Uint8Array(await res.arrayBuffer());
+        } catch (error) {
+            if (attempt < retries) {
+                await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+                continue;
+            }
+            if (optional) return null;
+            throw error;
+        }
+    }
+    return null;
+}
+
+export function decodeTerrainResponse(payload) {
+    if (!payload?.dataBase64 || !payload?.grid) return null;
+    const raw = Buffer.from(payload.dataBase64, 'base64');
+    const enc = payload.encoding || {};
+    const type = String(enc.type || 'float32-le').toLowerCase();
+    const count = payload.grid.width * payload.grid.height;
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const heights = new Float32Array(count);
+    if (type === 'uint16-le' || type === 'uint16') {
+        const scale = Number.isFinite(Number(enc.scaleM)) ? Number(enc.scaleM) : 0.1;
+        const offset = Number.isFinite(Number(enc.offsetM)) ? Number(enc.offsetM) : 0;
+        const nodata = Number.isFinite(Number(enc.noDataValue)) ? Number(enc.noDataValue) : 65535;
+        for (let i = 0; i < count; i += 1) {
+            const v = view.getUint16(i * 2, true);
+            heights[i] = v === nodata ? Number.NaN : offset + v * scale;
+        }
+    } else if (type === 'int16-le' || type === 'int16') {
+        const scale = Number.isFinite(Number(enc.scaleM)) ? Number(enc.scaleM) : 0.1;
+        const offset = Number.isFinite(Number(enc.offsetM)) ? Number(enc.offsetM) : 0;
+        const nodata = Number.isFinite(Number(enc.noDataValue)) ? Number(enc.noDataValue) : -32768;
+        for (let i = 0; i < count; i += 1) {
+            const v = view.getInt16(i * 2, true);
+            heights[i] = v === nodata ? Number.NaN : offset + v * scale;
+        }
+    } else {
+        for (let i = 0; i < count; i += 1) {
+            heights[i] = view.getFloat32(i * 4, true);
+        }
+    }
+    return {
+        width: payload.grid.width,
+        height: payload.grid.height,
+        bounds: payload.grid.bounds,
+        heights,
+    };
+}
+
+export function parseTreeTile(body) {
+    if (!body) return [];
+    const trees = [];
+    const heightMap = (cls) => {
+        const m = String(cls || '').match(/(\d+)/);
+        return m ? Math.max(4, Number(m[1]) + 2) : 8.5;
+    };
+    const crownMap = (cls) => {
+        const m = String(cls || '').match(/(\d+)/);
+        return m ? Math.max(1.5, Number(m[1]) * 0.5 + 1) : 3.0;
+    };
+    const species = Array.isArray(body.species) ? body.species : [];
+    const hCls = Array.isArray(body.heightClasses) ? body.heightClasses : [];
+    const cCls = Array.isArray(body.crownClasses) ? body.crownClasses : [];
+    const isConifer = (s) => /pinus|picea|abies|cedrus|thuja|cupressus|taxus|larix|smreka|bor|jela|čemp/i.test(String(s || ''));
+    for (const row of body.register || []) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        trees.push({
+            lon: row[0],
+            lat: row[1],
+            conifer: isConifer(species[row[2]]),
+            heightM: heightMap(hCls[row[3]]),
+            crownRadiusM: crownMap(cCls[row[4]]),
+        });
+    }
+    for (const row of body.osm || []) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const h = Number(row[2]) || 8;
+        trees.push({ lon: row[0], lat: row[1], conifer: false, heightM: h, crownRadiusM: h * 0.34 });
+    }
+    for (const row of body.forest || []) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const h = Number(row[2]) || 12;
+        trees.push({ lon: row[0], lat: row[1], conifer: row[3] === 1, heightM: h, crownRadiusM: h * 0.32 });
+    }
+    return trees;
+}
+
+function createSemaphore(maxConcurrent) {
+    let active = 0;
+    const queue = [];
+    return {
+        async run(fn) {
+            if (active >= maxConcurrent) {
+                await new Promise(res => queue.push(res));
+            }
+            active += 1;
+            try {
+                return await fn();
+            } finally {
+                active -= 1;
+                const next = queue.shift();
+                if (next) next();
+            }
+        },
+    };
+}
+
+function atomicWrite(filePath, data) {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    writeFileSync(tmp, data);
+    renameSync(tmp, filePath);
+}
+
+export function createCityTileBaker({
+    apiBase,
+    massingApiBase = null,
+    massingRelease: initialMassingRelease = null,
+    buildingsMode = 'auto',
+    terrainSource = 'best-available',
+    outDir,
+    routesUrl = null,
+    skipModels = false,
+    maxConcurrency = 3,
+    logger = console.error,
+}) {
+    const cleanApiBase = String(apiBase).replace(/\/+$/, '');
+    const cleanMassingBase = String(massingApiBase || cleanApiBase).replace(/\/+$/, '');
+    const cacheDir = resolve(outDir);
+    const sem = createSemaphore(Math.max(1, Math.min(8, Number(maxConcurrency) || 3)));
+
+    let massingRelease = initialMassingRelease || null;
+    let facadeColorsMap = null;
+    let allStops = [];
+    let catalogModels = [];
+    const hiddenFeatureIds = new Set();
+    const oversizedMst1Cache = new Map();
+    const tileInFlight = new Map();
+    const modelInFlight = new Map();
+    let initPromise = null;
+
+    function fetchOversizedMst1(z14x, z14y) {
+        if (!massingRelease) return Promise.resolve(null);
+        const key = `${z14x}/${z14y}`;
+        if (!oversizedMst1Cache.has(key)) {
+            const url = `${cleanMassingBase}/massing/releases/${encodeURIComponent(massingRelease)}/tiles/current/near/14/${z14x}/${z14y}`;
+            oversizedMst1Cache.set(key, fetchBytes(url, { optional: true, timeoutMs: 15000 }));
+        }
+        return oversizedMst1Cache.get(key);
+    }
+
+    async function initialize() {
+        mkdirSync(cacheDir, { recursive: true });
+
+        if (!massingRelease && (buildingsMode === 'auto' || buildingsMode === 'massing')) {
+            const manifest = await fetchJson(`${cleanMassingBase}/massing/manifest?gup=2025`, {
+                optional: true,
+                timeoutMs: 8000,
+                retries: 2,
+            });
+            if (manifest?.release_id) {
+                massingRelease = manifest.release_id;
+                logger(`[baker] massing release: ${massingRelease}`);
+            }
+        }
+
+        const [fcRes, modelCatalog] = await Promise.all([
+            fetchJson(`${cleanApiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000, retries: 1 }),
+            (!skipModels && massingRelease)
+                ? fetchJson(
+                    `${cleanMassingBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+                    { optional: true, timeoutMs: 25000, retries: 1 },
+                ).then(res => res || (cleanMassingBase !== cleanApiBase
+                    ? fetchJson(
+                        `${cleanApiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+                        { optional: true, timeoutMs: 25000, retries: 1 },
+                    )
+                    : null))
+                : Promise.resolve(null),
+        ]);
+
+        if (fcRes?.colors && typeof fcRes.colors === 'object' && Object.keys(fcRes.colors).length > 0) {
+            facadeColorsMap = fcRes.colors;
+            logger(`[baker] loaded ${Object.keys(facadeColorsMap).length} measured facade colours`);
+        }
+
+        if (Array.isArray(modelCatalog?.models)) {
+            catalogModels = modelCatalog.models.filter(m => Number.isFinite(m.lon) && Number.isFinite(m.lat));
+            for (const m of catalogModels) {
+                for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
+            }
+            logger(`[baker] loaded ${catalogModels.length} landmark models (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+        } else {
+            const existingManifestPath = join(cacheDir, 'manifest.json');
+            if (existsSync(existingManifestPath)) {
+                try {
+                    const prev = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
+                    if (Array.isArray(prev?.models)) {
+                        catalogModels = prev.models.map(m => ({
+                            id: m.id,
+                            version: m.version || '',
+                            lon: m.lon,
+                            lat: m.lat,
+                            radius_m: m.radiusM,
+                            ground_z_m: m.groundM,
+                            triangles: m.triangles,
+                            hides: [],
+                        }));
+                    }
+                } catch {}
+            }
+        }
+
+        if (routesUrl) {
+            const routesRes = await fetchJson(routesUrl, { optional: true, timeoutMs: 10000, retries: 1 });
+            const routes = Array.isArray(routesRes) ? routesRes : (routesRes?.routes || []);
+            const tramRoutes = routes.filter(r => r.route_type === 0 || String(r.type || '').toLowerCase() === 'tram');
+            const targetRoutes = tramRoutes.length > 0 ? tramRoutes : routes.slice(0, 30);
+            const base = routesUrl.replace(/\/+$/, '');
+            const stopLists = await Promise.all(
+                targetRoutes.map(r => fetchJson(`${base}/${encodeURIComponent(r.route_id || r.id)}/stops`, { optional: true, timeoutMs: 10000, retries: 1 })),
+            );
+            const deduped = [];
+            for (let i = 0; i < targetRoutes.length; i += 1) {
+                const list = Array.isArray(stopLists[i]) ? stopLists[i] : (stopLists[i]?.stops || []);
+                const mode = (targetRoutes[i].route_type === 0 || String(targetRoutes[i].type || '').toLowerCase() === 'tram') ? 'tram' : 'bus';
+                for (const s of list) {
+                    const lon = Number(s.stop_lon ?? s.lon ?? s.lng);
+                    const lat = Number(s.stop_lat ?? s.lat);
+                    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+                    let dup = false;
+                    for (const prev of deduped) {
+                        const dLat = (prev.lat - lat) * 111320;
+                        const dLon = (prev.lon - lon) * 111320 * Math.cos(lat * Math.PI / 180);
+                        if (Math.hypot(dLon, dLat) < 14) { dup = true; break; }
+                    }
+                    if (!dup) deduped.push({ lon, lat, name: s.stop_name || s.name || '', mode });
+                }
+            }
+            allStops = deduped;
+            if (allStops.length > 0) logger(`[baker] loaded ${allStops.length} transit stops`);
+        }
+    }
+
+    function ensureInitialized() {
+        if (!initPromise) {
+            initPromise = initialize().catch((error) => {
+                initPromise = null;
+                throw error;
+            });
+        }
+        return initPromise;
+    }
+
+    async function bakeTile({ z, x, y, force = false }) {
+        const key = `${z}/${x}/${y}`;
+        const relPath = `tiles/${z}/${x}/${y}.s3t1`;
+        const filePath = join(cacheDir, relPath);
+        const brPath = `${filePath}.br`;
+        const metaPath = `${filePath}.json`;
+
+        if (!force && existsSync(filePath) && existsSync(brPath)) {
+            let meta = null;
+            if (existsSync(metaPath)) {
+                try { meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch {}
+            }
+            return { filePath, brPath, meta, cached: true, elapsedMs: 0 };
+        }
+
+        if (tileInFlight.has(key)) return tileInFlight.get(key);
+
+        const job = sem.run(async () => {
+            if (!force && existsSync(filePath) && existsSync(brPath)) {
+                return { filePath, brPath, meta: null, cached: true, elapsedMs: 0 };
+            }
+            const startedAt = Date.now();
+            await ensureInitialized();
+
+            const tile = { z, x, y };
+            const bounds = tileBoundsGeo(z, x, y);
+            const padLon = (bounds.east - bounds.west) * 0.08;
+            const padLat = (bounds.north - bounds.south) * 0.08;
+            const queryBbox = [
+                bounds.west - padLon,
+                bounds.south - padLat,
+                bounds.east + padLon,
+                bounds.north + padLat,
+            ];
+            const bboxStr = queryBbox.map(v => v.toFixed(6)).join(',');
+
+            const terrainResDeg = (bounds.north - bounds.south) / 192;
+            const terrainUrl = terrainGridApiUrl(cleanApiBase, {
+                bbox: queryBbox,
+                resolutionDeg: terrainResDeg,
+                source: terrainSource,
+            });
+
+            const mst1Promises = [];
+            if (massingRelease && buildingsMode !== 'overture' && buildingsMode !== 'lod1') {
+                const scale = 2 ** Math.max(0, 17 - z);
+                for (let dy = 0; dy < scale; dy += 1) {
+                    for (let dx = 0; dx < scale; dx += 1) {
+                        const mx = x * scale + dx;
+                        const my = y * scale + dy;
+                        const url = `${cleanMassingBase}/massing/releases/${encodeURIComponent(massingRelease)}/tiles/current/near/17/${mx}/${my}`;
+                        mst1Promises.push(fetchBytes(url, { optional: true }));
+                    }
+                }
+                const shift14 = Math.max(0, z - 14);
+                mst1Promises.push(
+                    fetchOversizedMst1(x >> shift14, y >> shift14)
+                        .then(bytes => (bytes ? { bytes, oversized: true } : null)),
+                );
+            }
+
+            const [
+                terrainRes, roadsRes, decorRes, waterRes, treesRes,
+                footpathsRes, hedgesRes, crossingsRes, benchesRes, trafficLightsRes, fountainsRes,
+                lod1ColorRes,
+                ...mst1Parts
+            ] = await Promise.all([
+                fetchJson(terrainUrl, { optional: false, timeoutMs: 20000 }),
+                fetchJson(`${cleanApiBase}/roads/cab?bbox=${bboxStr}`, { optional: false, timeoutMs: 20000 }),
+                fetchJson(`${cleanApiBase}/decor?kind=greenery&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/water?bbox=${bboxStr}`, { optional: true }),
+                z === 16 ? fetchJson(`${cleanApiBase}/trees/tiles/16/${x}/${y}`, { optional: true }) : Promise.resolve(null),
+                fetchJson(`${cleanApiBase}/decor?kind=footpaths&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/decor?kind=hedges&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/decor?kind=crossings&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/decor?kind=benches&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/decor?kind=traffic_lights&bbox=${bboxStr}`, { optional: true }),
+                fetchJson(`${cleanApiBase}/decor?kind=fountains&bbox=${bboxStr}`, { optional: true }),
+                facadeColorsMap ? fetchJson(`${cleanApiBase}/buildings-lod1?bbox=${bboxStr}`, { optional: true }) : Promise.resolve(null),
+                ...mst1Promises,
+            ]);
+
+            const facadeColorPolygons = [];
+            if (facadeColorsMap && Array.isArray(lod1ColorRes?.features)) {
+                for (const f of lod1ColorRes.features) {
+                    const oid = f?.properties?.object_id ?? f?.properties?.id;
+                    const hit = oid != null ? facadeColorsMap[String(oid)] : null;
+                    if (hit && typeof hit[0] === 'string') {
+                        facadeColorPolygons.push({ hex: hit[0], geometry: f.geometry });
+                    }
+                }
+            }
+
+            const mst1Buildings = mst1Parts.filter(Boolean);
+            let geojsonBuildings = [];
+            if (mst1Buildings.length === 0) {
+                const endpoint = buildingsMode === 'lod1' ? 'buildings-lod1' : 'buildings-overture';
+                const bRes = endpoint === 'buildings-lod1' && lod1ColorRes
+                    ? lod1ColorRes
+                    : await fetchJson(`${cleanApiBase}/${endpoint}?bbox=${bboxStr}`, { optional: true });
+                geojsonBuildings = bRes?.features || [];
+            }
+
+            const tileStops = allStops.filter(s => (
+                s.lon >= queryBbox[0] && s.lon <= queryBbox[2]
+                && s.lat >= queryBbox[1] && s.lat <= queryBbox[3]
+            ));
+            const tileCustomModels = catalogModels.filter(m => (
+                m.lon >= queryBbox[0] - 0.001 && m.lon <= queryBbox[2] + 0.001
+                && m.lat >= queryBbox[1] - 0.001 && m.lat <= queryBbox[3] + 0.001
+            )).map(m => ({
+                id: m.id,
+                lon: m.lon,
+                lat: m.lat,
+                radiusM: Number(m.radius_m) || 25,
+                groundM: Number(m.ground_z_m),
+            }));
+
+            const elevationGrid = decodeTerrainResponse(terrainRes);
+            const compiled = compileBakedCityTile({
+                tile,
+                elevationGrid,
+                roads: roadsRes?.features || [],
+                decor: decorRes?.features || [],
+                water: waterRes?.features || [],
+                footpaths: Array.isArray(footpathsRes) ? footpathsRes : [],
+                hedges: Array.isArray(hedgesRes) ? hedgesRes : [],
+                crossings: Array.isArray(crossingsRes) ? crossingsRes : [],
+                benches: Array.isArray(benchesRes) ? benchesRes : [],
+                trafficLights: Array.isArray(trafficLightsRes) ? trafficLightsRes : [],
+                fountains: Array.isArray(fountainsRes) ? fountainsRes : [],
+                stops: tileStops,
+                customModels: tileCustomModels,
+                facadeColorPolygons,
+                mst1Buildings,
+                geojsonBuildings,
+                hiddenFeatureIds,
+                trees: parseTreeTile(treesRes),
+            });
+
+            // Verify round-trip decode before caching on disk.
+            decodeBakedCityTile(compiled.bytes);
+
+            const brBytes = brotliCompressSync(compiled.bytes, {
+                params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+            });
+            const meta = {
+                key,
+                z,
+                x,
+                y,
+                path: relPath,
+                sha256: sha256(compiled.bytes),
+                rawBytes: compiled.bytes.byteLength,
+                brBytes: brBytes.byteLength,
+                triangles: compiled.stats.triangles,
+                buildingTriangles: compiled.stats.buildingTriangles,
+                trees: compiled.stats.trees,
+                lamps: compiled.stats.lamps,
+                props: compiled.stats.props,
+                coloredBuildings: compiled.stats.coloredBuildings,
+                passages: compiled.stats.passages,
+                bridges: compiled.stats.bridges,
+                walls: compiled.stats.walls,
+            };
+
+            atomicWrite(filePath, compiled.bytes);
+            atomicWrite(brPath, brBytes);
+            atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+
+            const elapsedMs = Date.now() - startedAt;
+            logger(`[on-demand] baked ${key} in ${(elapsedMs / 1000).toFixed(2)}s · ${(meta.brBytes / 1024).toFixed(0)} KB br · ${meta.triangles} tris · ${meta.trees} trees`);
+            return { filePath, brPath, meta, cached: false, elapsedMs };
+        }).finally(() => {
+            tileInFlight.delete(key);
+        });
+
+        tileInFlight.set(key, job);
+        return job;
+    }
+
+    async function bakeModelLevel(id, level) {
+        if (!MODEL_LEVELS.includes(level)) return null;
+        if (!/^[a-zA-Z0-9._-]+$/.test(id)) return null;
+        const relPath = `models/${id}/${level}.lmd1`;
+        const filePath = join(cacheDir, relPath);
+        const brPath = `${filePath}.br`;
+        const metaPath = `${filePath}.json`;
+        if (existsSync(filePath) && existsSync(brPath)) {
+            return { filePath, brPath, cached: true };
+        }
+        const key = `${id}/${level}`;
+        if (modelInFlight.has(key)) return modelInFlight.get(key);
+
+        const job = sem.run(async () => {
+            if (existsSync(filePath) && existsSync(brPath)) {
+                return { filePath, brPath, cached: true };
+            }
+            const url = `${cleanMassingBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`;
+            let bytes = await fetchBytes(url, { optional: true, timeoutMs: 25000, retries: 1 });
+            if (!bytes && cleanMassingBase !== cleanApiBase) {
+                bytes = await fetchBytes(
+                    `${cleanApiBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`,
+                    { optional: true, timeoutMs: 25000, retries: 1 },
+                );
+            }
+            if (!bytes) return null;
+            const decoded = decodeBakedLandmarkModel(bytes);
+            const brBytes = brotliCompressSync(bytes, {
+                params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+            });
+            const meta = {
+                id,
+                level,
+                sha256: sha256(bytes),
+                rawBytes: bytes.byteLength,
+                brBytes: brBytes.byteLength,
+                triangles: decoded.triangleCount,
+            };
+            atomicWrite(filePath, bytes);
+            atomicWrite(brPath, brBytes);
+            atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+            logger(`[on-demand] cached model ${key} (${(brBytes.byteLength / 1024).toFixed(0)} KB br, ${decoded.triangleCount} tris)`);
+            return { filePath, brPath, cached: false };
+        }).finally(() => {
+            modelInFlight.delete(key);
+        });
+
+        modelInFlight.set(key, job);
+        return job;
+    }
+
+    function getManifestModels() {
+        return catalogModels.map(m => ({
+            id: m.id,
+            version: m.version || '',
+            lon: m.lon,
+            lat: m.lat,
+            radiusM: Number(m.radius_m) || 25,
+            groundM: Number.isFinite(Number(m.ground_z_m)) ? Number(m.ground_z_m) : null,
+            triangles: Number(m.triangles) || 1000,
+            levelTriangles: m.levelTriangles || {},
+            levelBytes: m.levelBytes || {},
+        }));
+    }
+
+    return {
+        ensureInitialized,
+        bakeTile,
+        bakeModelLevel,
+        getManifestModels,
+    };
+}

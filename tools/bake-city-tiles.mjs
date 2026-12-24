@@ -6,7 +6,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import {
+    decodeTerrainResponse,
+    fetchBytes,
+    fetchJson,
+    parseTreeTile,
+    sha256,
+} from './lib/city-tile-baker.mjs';
 import {
     decodeBakedCityTile,
     lonLatToTile,
@@ -62,121 +68,6 @@ const switchRulesFile = arg('--switch-rules', null);
 const force = args.includes('--force');
 const forceTiles = force || args.includes('--force-tiles');
 const forceNetwork = force || forceTiles || args.includes('--force-network');
-
-const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-async function fetchJson(url, { optional = false, timeoutMs = 15000, retries = 4 } = {}) {
-    for (let attempt = 0; attempt <= retries; attempt += 1) {
-        try {
-            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-            if (res.status === 404 && optional) return null;
-            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-            return await res.json();
-        } catch (error) {
-            if (attempt < retries) {
-                await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
-                continue;
-            }
-            if (optional) return null;
-            throw error;
-        }
-    }
-    return null;
-}
-
-async function fetchBytes(url, { optional = false, timeoutMs = 15000, retries = 4 } = {}) {
-    for (let attempt = 0; attempt <= retries; attempt += 1) {
-        try {
-            const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-            if (res.status === 404 && optional) return null;
-            if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-            return new Uint8Array(await res.arrayBuffer());
-        } catch (error) {
-            if (attempt < retries) {
-                await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
-                continue;
-            }
-            if (optional) return null;
-            throw error;
-        }
-    }
-    return null;
-}
-
-function decodeTerrainResponse(payload) {
-    if (!payload?.dataBase64 || !payload?.grid) return null;
-    const raw = Buffer.from(payload.dataBase64, 'base64');
-    const enc = payload.encoding || {};
-    const type = String(enc.type || 'float32-le').toLowerCase();
-    const count = payload.grid.width * payload.grid.height;
-    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-    const heights = new Float32Array(count);
-    if (type === 'uint16-le' || type === 'uint16') {
-        const scale = Number.isFinite(Number(enc.scaleM)) ? Number(enc.scaleM) : 0.1;
-        const offset = Number.isFinite(Number(enc.offsetM)) ? Number(enc.offsetM) : 0;
-        const nodata = Number.isFinite(Number(enc.noDataValue)) ? Number(enc.noDataValue) : 65535;
-        for (let i = 0; i < count; i += 1) {
-            const v = view.getUint16(i * 2, true);
-            heights[i] = v === nodata ? Number.NaN : offset + v * scale;
-        }
-    } else if (type === 'int16-le' || type === 'int16') {
-        const scale = Number.isFinite(Number(enc.scaleM)) ? Number(enc.scaleM) : 0.1;
-        const offset = Number.isFinite(Number(enc.offsetM)) ? Number(enc.offsetM) : 0;
-        const nodata = Number.isFinite(Number(enc.noDataValue)) ? Number(enc.noDataValue) : -32768;
-        for (let i = 0; i < count; i += 1) {
-            const v = view.getInt16(i * 2, true);
-            heights[i] = v === nodata ? Number.NaN : offset + v * scale;
-        }
-    } else {
-        for (let i = 0; i < count; i += 1) {
-            heights[i] = view.getFloat32(i * 4, true);
-        }
-    }
-    return {
-        width: payload.grid.width,
-        height: payload.grid.height,
-        bounds: payload.grid.bounds,
-        heights,
-    };
-}
-
-function parseTreeTile(body) {
-    if (!body) return [];
-    const trees = [];
-    const heightMap = (cls) => {
-        const m = String(cls || '').match(/(\d+)/);
-        return m ? Math.max(4, Number(m[1]) + 2) : 8.5;
-    };
-    const crownMap = (cls) => {
-        const m = String(cls || '').match(/(\d+)/);
-        return m ? Math.max(1.5, Number(m[1]) * 0.5 + 1) : 3.0;
-    };
-    const species = Array.isArray(body.species) ? body.species : [];
-    const hCls = Array.isArray(body.heightClasses) ? body.heightClasses : [];
-    const cCls = Array.isArray(body.crownClasses) ? body.crownClasses : [];
-    const isConifer = (s) => /pinus|picea|abies|cedrus|thuja|cupressus|taxus|larix|smreka|bor|jela|čemp/i.test(String(s || ''));
-    for (const row of body.register || []) {
-        if (!Array.isArray(row) || row.length < 2) continue;
-        trees.push({
-            lon: row[0],
-            lat: row[1],
-            conifer: isConifer(species[row[2]]),
-            heightM: heightMap(hCls[row[3]]),
-            crownRadiusM: crownMap(cCls[row[4]]),
-        });
-    }
-    for (const row of body.osm || []) {
-        if (!Array.isArray(row) || row.length < 2) continue;
-        const h = Number(row[2]) || 8;
-        trees.push({ lon: row[0], lat: row[1], conifer: false, heightM: h, crownRadiusM: h * 0.34 });
-    }
-    for (const row of body.forest || []) {
-        if (!Array.isArray(row) || row.length < 2) continue;
-        const h = Number(row[2]) || 12;
-        trees.push({ lon: row[0], lat: row[1], conifer: row[3] === 1, heightM: h, crownRadiusM: h * 0.32 });
-    }
-    return trees;
-}
 
 if (!massingRelease && (buildingsMode === 'auto' || buildingsMode === 'massing')) {
     const manifest = await fetchJson(`${massingApiBase}/massing/manifest?gup=2025`, { optional: true, timeoutMs: 8000 });
