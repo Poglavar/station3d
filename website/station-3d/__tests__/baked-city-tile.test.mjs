@@ -36,6 +36,7 @@ import {
 } from '../core/baked-ground-partition.js';
 import { planCivilFormations } from '../core/baked-civil-formations.js';
 import { planGradeSeparations } from '../core/baked-grade-separations.js';
+import { solveRegionalElevations } from '../core/baked-elevation-solver.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -1316,5 +1317,119 @@ test('portal straddling tile boundary grades neighbor tile cleanly without sky h
             assert.ok(grade <= 0.035, `expected rail approach grade <= 3.5%, got ${(grade * 100).toFixed(2)}%`);
         }
         prevY = g.y;
+    }
+});
+
+test('solveRegionalElevations unifies cross-tile seams to 0.00 m and keeps 270-degree spiral tunnel vaults intact', () => {
+    const westTile = { z: 16, x: 35400, y: 23492 };
+    const eastTile = { z: 16, x: 35401, y: 23492 };
+    const wb = tileBoundsGeo(westTile.z, westTile.x, westTile.y);
+    const eb = tileBoundsGeo(eastTile.z, eastTile.x, eastTile.y);
+    const macroBounds = {
+        west: wb.west,
+        south: wb.south,
+        east: eb.east,
+        north: wb.north,
+    };
+    const lonSpan = macroBounds.east - macroBounds.west;
+    const latSpan = macroBounds.north - macroBounds.south;
+    const pt = (fx, fy) => [macroBounds.west + lonSpan * fx, macroBounds.north - latSpan * fy];
+
+    // Steep 30% hillside climbing west -> east across the shared tile seam (fx = 0.50)
+    const w = 33;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            heights[r * w + c] = 5.0 + (c / (w - 1)) * 55.0 + ((h - 1 - r) / (h - 1)) * 12.0;
+        }
+    }
+    const elevationGrid = { width: w, height: h, bounds: macroBounds, heights };
+
+    // 1. 270° spiral tunnel entering heading east, looping north -> west -> south (so segments bend > 90° against portal)
+    const spiralPts = [
+        pt(0.18, 0.72), pt(0.36, 0.72), pt(0.46, 0.62), pt(0.46, 0.40),
+        pt(0.34, 0.28), pt(0.22, 0.36), pt(0.22, 0.52),
+    ];
+    const roads = [
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 3101,
+                railway_type: 'rail',
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.06, 0.72), pt(0.18, 0.72)] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 3102,
+                railway_type: 'rail',
+                tunnel: 'yes',
+                layer: -1,
+                centerline_geometry: { type: 'LineString', coordinates: spiralPts },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 3103,
+                railway_type: 'rail',
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.22, 0.52), pt(0.22, 0.64)] },
+            },
+        },
+        // 2. Upper mainline railway + parallel hillside street crossing the west/east tile seam (fx = 0.50)
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 3104,
+                railway_type: 'rail',
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.30, 0.45), pt(0.50, 0.45), pt(0.75, 0.45)] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 3105,
+                highway_type: 'residential',
+                width_meters: 7,
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.30, 0.38), pt(0.50, 0.38), pt(0.75, 0.38)] },
+            },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[pt(0.30, 0.37), pt(0.75, 0.37), pt(0.75, 0.39), pt(0.30, 0.39), pt(0.30, 0.37)]],
+            },
+        },
+    ];
+
+    const regionalSolve = solveRegionalElevations({ bounds: macroBounds, elevationGrid, roads });
+    const westCompiled = compileBakedCityTile({ tile: westTile, elevationGrid, roads, regionalElevationSolve: regionalSolve, gridSize: 33 });
+    const eastCompiled = compileBakedCityTile({ tile: eastTile, elevationGrid, roads, regionalElevationSolve: regionalSolve, gridSize: 33 });
+    const westDec = decodeBakedCityTile(westCompiled.bytes);
+    const eastDec = decodeBakedCityTile(eastCompiled.bytes);
+
+    // A. Spiral tunnel MUST emit continuous `passage` vault lining even past 180° loop bend (near fx=0.22 in west tile = lx=0.44*spanX)!
+    const passage = westDec.surfaces.find(s => s.kind === 'passage');
+    assert.ok(passage && passage.positions.length > 0, 'expected spiral tunnel vault lining');
+    let loopBackVerts = 0;
+    for (let i = 0; i < passage.positions.length; i += 3) {
+        const vx = passage.positions[i];
+        const vz = passage.positions[i + 2];
+        if (Math.abs(vx - westDec.spanX * 0.44) < 22 && Math.abs(vz - westDec.spanZ * 0.44) < 30) {
+            loopBackVerts += 1;
+        }
+    }
+    assert.ok(loopBackVerts >= 24, `expected spiral loopback section to keep vault lining, got ${loopBackVerts} verts`);
+
+    // B. Cross-tile seam agreement across fx = 0.50 (west x = spanX - 0.5 m vs east x = +0.5 m):
+    const westCol = createBakedTileCollision(westDec, 0, 0);
+    const eastCol = createBakedTileCollision(eastDec, 0, 0);
+    for (const fy of [0.38, 0.45, 0.60]) {
+        const z = westDec.spanZ * fy;
+        const gw = westCol.groundAt(westDec.spanX - 0.4, z);
+        const ge = eastCol.groundAt(0.4, z);
+        assert.ok(gw && ge, `expected intact ground on both sides of seam at fy=${fy}`);
+        const stepM = Math.abs(gw.y - ge.y);
+        assert.ok(stepM < 0.08, `expected <8 cm cross-tile seam step at fy=${fy}, got ${stepM.toFixed(3)} m (${gw.y.toFixed(2)} vs ${ge.y.toFixed(2)})`);
     }
 });

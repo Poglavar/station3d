@@ -29,6 +29,7 @@ import { planEngineeredTunnels } from './baked-tunnel-engineering.js';
 import { planCivilFormations } from './baked-civil-formations.js';
 import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separations.js';
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
+import { solveRegionalElevations } from './baked-elevation-solver.js';
 
 export { sampleElevationGrid };
 
@@ -2801,6 +2802,7 @@ export function compileBakedCityTile({
     geojsonBuildings = [],
     hiddenFeatureIds = null,
     externalPortalElevations = [],
+    regionalElevationSolve = null,
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
@@ -2900,10 +2902,36 @@ export function compileBakedCityTile({
         const h = sampleElevationGrid(elevationGrid, lon, lat);
         return finite(h) ? h : 0;
     };
-    const localExternalPortals = (externalPortalElevations || []).map((ep) => {
+
+    // Unified Stage-1 regional elevation solve: consumes pre-solved z=14 macro-block graph
+    // from city-tile-baker (guaranteeing 0.00 m cross-tile seam agreement), or runs the exact
+    // same solver inline for standalone single-tile callers and unit tests.
+    const activeRegionalSolve = regionalElevationSolve || solveRegionalElevations({
+        bounds: elevationGrid?.bounds || frame.bounds,
+        elevationGrid,
+        roads,
+        water,
+        anchors: (externalPortalElevations || []).map(ep => ({
+            lon: ep.lon,
+            lat: ep.lat,
+            y: Number(ep.y),
+            category: ep.category || null,
+            matchPortal: true,
+            forcePortalPin: true,
+            radiusM: 6.5,
+        })),
+    });
+    const preSolvedTile = activeRegionalSolve.projectSolvedForTile(frame, geoToTileLocal, 44.0);
+
+    const mergedExternalPortals = [
+        ...(externalPortalElevations || []),
+        ...(preSolvedTile.portalsGeo || []),
+    ];
+    const localExternalPortals = mergedExternalPortals.map((ep) => {
         const pt = geoToTileLocal(ep.lon, ep.lat, frame);
         return { x: pt.x, z: pt.z, y: Number(ep.y) };
     }).filter(ep => Number.isFinite(ep.y));
+
     const tunnelPlan = planEngineeredTunnels({
         tunnelEntries,
         surfaceEndpoints,
@@ -2911,6 +2939,7 @@ export function compileBakedCityTile({
         frame,
         localCustomModels,
         externalPortalElevations: localExternalPortals,
+        querySolvedTunnelY: preSolvedTile.queryTunnelY,
     });
     const civilFormations = planCivilFormations({
         railEntries: railFormationEntries,
@@ -2918,11 +2947,14 @@ export function compileBakedCityTile({
         tunnelPortals: tunnelPlan.portals,
         sampleRawElevation,
         frame,
+        preSolvedRailCorridors: preSolvedTile.railCorridors,
+        preSolvedRoadCorridors: preSolvedTile.roadCorridors,
     });
     const bridgePlan = planGradeSeparations({
         bridgeEntries,
         civilFormations,
         sampleTerrainY: sampleRawElevation,
+        querySolvedBridgeY: preSolvedTile.queryBridgeY,
         frame,
     });
     if (bridgePlan.abutmentPins.length > 0) {
@@ -3153,6 +3185,7 @@ export function compileBakedCityTile({
     const indexedRail = buildIndexedPolygons(partitioned.rail);
     const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
     const indexedSidewalk = buildIndexedPolygons(partitioned.sidewalk);
+    const indexedFootpath = buildIndexedPolygons(partitioned.footpath);
     const indexedCycleway = buildIndexedPolygons(partitioned.cycleway);
     const indexedWater = buildIndexedPolygons(partitioned.water);
 
@@ -3161,6 +3194,7 @@ export function compileBakedCityTile({
         if (pointInIndexedPolygons(x, z, indexedAsphalt)) return roadFormationAsphaltAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedCycleway)) return sidewalkFormationHeightAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedSidewalk)) return sidewalkFormationHeightAt(x, z);
+        if (pointInIndexedPolygons(x, z, indexedFootpath)) return sidewalkFormationHeightAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedWater)) {
             const wy = waterYAt ? waterYAt(x, z) : null;
             return Number.isFinite(wy) ? wy : (sampleLocal(x, z) + WATER_RECESS_M);
@@ -3197,6 +3231,7 @@ export function compileBakedCityTile({
         innerHeightAt: roadFormationAsphaltAt,
         outerHeightAt: outerLayerHeightAt,
         allowCurb: true,
+        allowGuardrail: true,
         bevelWidthM: CURB_WIDTH_M,
         bevelLiftM: 0.008,
         excludePolygon: excludePortalMouth,
@@ -3213,6 +3248,7 @@ export function compileBakedCityTile({
         innerHeightAt: railFormationHeightAt,
         outerHeightAt: outerLayerHeightAt,
         allowCurb: false,
+        allowGuardrail: true,
         excludePolygon: excludePortalMouth,
         tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
@@ -3227,6 +3263,37 @@ export function compileBakedCityTile({
         innerHeightAt: sidewalkFormationHeightAt,
         outerHeightAt: outerLayerHeightAt,
         allowCurb: false,
+        allowGuardrail: true,
+        excludePolygon: excludePortalMouth,
+        tunnelCeilingAt,
+        emittedEdgeKeys: emittedCivilEdges,
+        outWalls: civilWalls,
+    });
+    emitCivilFormationBoundaryWalls({
+        curbCollector: collectors.curb,
+        wallCollector: collectors.bridgeStructure,
+        polygons: partitioned.footpath,
+        terrainField,
+        frame,
+        innerHeightAt: sidewalkFormationHeightAt,
+        outerHeightAt: outerLayerHeightAt,
+        allowCurb: false,
+        allowGuardrail: true,
+        excludePolygon: excludePortalMouth,
+        tunnelCeilingAt,
+        emittedEdgeKeys: emittedCivilEdges,
+        outWalls: civilWalls,
+    });
+    emitCivilFormationBoundaryWalls({
+        curbCollector: collectors.curb,
+        wallCollector: collectors.bridgeStructure,
+        polygons: partitioned.cycleway,
+        terrainField,
+        frame,
+        innerHeightAt: sidewalkFormationHeightAt,
+        outerHeightAt: outerLayerHeightAt,
+        allowCurb: false,
+        allowGuardrail: true,
         excludePolygon: excludePortalMouth,
         tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,

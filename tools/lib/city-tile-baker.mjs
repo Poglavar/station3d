@@ -15,6 +15,7 @@ import {
     MODEL_LEVELS,
 } from '../../website/station-3d/core/baked-landmark-model.js';
 import { compileBakedCityTile, sampleElevationGrid } from '../../website/station-3d/core/baked-city-builder.js';
+import { solveRegionalElevations } from '../../website/station-3d/core/baked-elevation-solver.js';
 import { terrainGridApiUrl } from '../../website/station-3d/core/terrain-api-grid.js';
 
 const BAKER_THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,8 @@ export const BAKER_VERSION = (() => {
         '../../website/station-3d/core/baked-ground-partition.js',
         '../../website/station-3d/core/baked-tunnel-engineering.js',
         '../../website/station-3d/core/baked-civil-formations.js',
+        '../../website/station-3d/core/baked-grade-separations.js',
+        '../../website/station-3d/core/baked-elevation-solver.js',
     ]) {
         const p = resolve(BAKER_THIS_DIR, rel);
         if (existsSync(p)) hash.update(readFileSync(p));
@@ -351,7 +354,7 @@ export function createCityTileBaker({
                 }
             }
             if (Number.isFinite(y)) {
-                externalPortalElevations.push({ lon: pt[0], lat: pt[1], y });
+                externalPortalElevations.push({ lon: pt[0], lat: pt[1], y, category: isRail ? 'rail' : 'road' });
             }
         }));
 
@@ -366,6 +369,110 @@ export function createCityTileBaker({
             oversizedMst1Cache.set(key, fetchBytes(url, { optional: true, timeoutMs: 15000 }));
         }
         return oversizedMst1Cache.get(key);
+    }
+
+    // Unified z=14 macro-block elevation solver cache (~1.7 km x 1.7 km + 240 m overlap,
+    // covering 16 z=16 tiles in one seamless solve so internal tile seams match to 0.00 m).
+    const macroElevationCache = new Map();
+    const macroBoundaryAnchors = [];
+    const seenMacroAnchorKeys = new Set();
+
+    function fetchMacroElevationSolve(z, x, y) {
+        const shift14 = Math.max(0, z - 14);
+        const mx = x >> shift14;
+        const my = y >> shift14;
+        const key = `${mx}/${my}`;
+        if (macroElevationCache.has(key)) return macroElevationCache.get(key);
+
+        const promise = (async () => {
+            const macroBounds = tileBoundsGeo(14, mx, my);
+            const padLon = (macroBounds.east - macroBounds.west) * 0.14;
+            const padLat = (macroBounds.north - macroBounds.south) * 0.14;
+            const qBox = [
+                macroBounds.west - padLon,
+                macroBounds.south - padLat,
+                macroBounds.east + padLon,
+                macroBounds.north + padLat,
+            ];
+            const qStr = qBox.map(v => v.toFixed(6)).join(',');
+            const [mRoadsRes, mWaterRes] = await Promise.all([
+                fetchJson(`${cleanApiBase}/roads/cab?bbox=${qStr}`, { optional: false, timeoutMs: 25000 }),
+                fetchJson(`${cleanApiBase}/water?bbox=${qStr}`, { optional: true, timeoutMs: 15000 }),
+            ]);
+            const mRoads = mRoadsRes?.features || [];
+            const { extraFeatures, externalPortalElevations } = await resolveExternalTunnelContext(mRoads, qBox);
+            const allMacroRoads = extraFeatures.length ? [...mRoads, ...extraFeatures] : mRoads;
+
+            // Expand DEM bbox to cover any multi-hop tunnel extensions (capped to +-0.012 deg ~1.3 km)
+            // so long spiral tunnels straddling a z=14 seam get full DEM coverage in both blocks!
+            const demBox = qBox.slice();
+            for (const ef of extraFeatures) {
+                const g = ef?.properties?.centerline_geometry || ef?.geometry;
+                const lines = g?.type === 'LineString' ? [g.coordinates] : (g?.type === 'MultiLineString' ? g.coordinates : []);
+                for (const ln of lines || []) {
+                    for (const pt of ln || []) {
+                        if (!Array.isArray(pt) || pt.length < 2) continue;
+                        if (pt[0] < demBox[0]) demBox[0] = Math.max(qBox[0] - 0.012, pt[0] - 0.0005);
+                        if (pt[1] < demBox[1]) demBox[1] = Math.max(qBox[1] - 0.012, pt[1] - 0.0005);
+                        if (pt[0] > demBox[2]) demBox[2] = Math.min(qBox[2] + 0.012, pt[0] + 0.0005);
+                        if (pt[1] > demBox[3]) demBox[3] = Math.min(qBox[3] + 0.012, pt[1] + 0.0005);
+                    }
+                }
+            }
+            const solvedBounds = {
+                west: demBox[0],
+                south: demBox[1],
+                east: demBox[2],
+                north: demBox[3],
+            };
+            const macroResDeg = (solvedBounds.north - solvedBounds.south) / 192;
+            const macroTerrainUrl = terrainGridApiUrl(cleanApiBase, {
+                bbox: demBox,
+                resolutionDeg: macroResDeg,
+                source: terrainSource,
+            });
+            const mTerrainRes = await fetchJson(macroTerrainUrl, { optional: false, timeoutMs: 25000 });
+            const mGrid = decodeTerrainResponse(mTerrainRes);
+
+            const activeAnchors = macroBoundaryAnchors.filter(a => (
+                a.lon >= demBox[0] && a.lon <= demBox[2] && a.lat >= demBox[1] && a.lat <= demBox[3]
+            ));
+            for (const ep of externalPortalElevations) {
+                activeAnchors.push({
+                    lon: ep.lon,
+                    lat: ep.lat,
+                    y: Number(ep.y),
+                    category: ep.category || null,
+                    matchPortal: true,
+                    radiusM: 6.5,
+                });
+            }
+
+            const t0 = Date.now();
+            const regionalSolve = solveRegionalElevations({
+                bounds: solvedBounds,
+                elevationGrid: mGrid,
+                roads: allMacroRoads,
+                water: mWaterRes?.features || [],
+                anchors: activeAnchors,
+            });
+            // Export exact z=14 perimeter node altitudes (keyed by category, regime & layer)
+            for (const anc of regionalSolve.extractBoundaryAnchors(macroBounds, 10.0)) {
+                const ak = `${anc.category || 'x'}:${anc.regime || 'x'}:${anc.layer}:${anc.lon.toFixed(4)}:${anc.lat.toFixed(4)}`;
+                if (!seenMacroAnchorKeys.has(ak)) {
+                    seenMacroAnchorKeys.add(ak);
+                    macroBoundaryAnchors.push(anc);
+                }
+            }
+            logger(`[macro-solve] 14/${key} solved ${regionalSolve.solvedRailChains.length} rail chains & ${regionalSolve.solvedRoads.length} road ways in ${Date.now() - t0}ms`);
+            return { regionalSolve, extraFeatures, externalPortalElevations };
+        })().catch((err) => {
+            macroElevationCache.delete(key);
+            throw err;
+        });
+
+        macroElevationCache.set(key, promise);
+        return promise;
     }
 
     async function initialize() {
@@ -626,11 +733,26 @@ export function createCityTileBaker({
 
             const elevationGrid = decodeTerrainResponse(terrainRes);
             const rawRoads = roadsRes?.features || [];
-            const { extraFeatures: tunnelExtras, externalPortalElevations } = await resolveExternalTunnelContext(rawRoads, queryBbox);
+            const [macroCtx, localTunnelCtx] = await Promise.all([
+                fetchMacroElevationSolve(z, x, y),
+                resolveExternalTunnelContext(rawRoads, queryBbox),
+            ]);
+            const seenExtraIds = new Set(rawRoads.map(f => String(f?.properties?.osm_id ?? '')));
+            const mergedRoads = [...rawRoads];
+            for (const ef of [...(localTunnelCtx.extraFeatures || []), ...(macroCtx.extraFeatures || [])]) {
+                const id = String(ef?.properties?.osm_id ?? '');
+                if (id && seenExtraIds.has(id)) continue;
+                if (id) seenExtraIds.add(id);
+                mergedRoads.push(ef);
+            }
+            const mergedPortals = [
+                ...(localTunnelCtx.externalPortalElevations || []),
+                ...(macroCtx.externalPortalElevations || []),
+            ];
             const compiled = compileBakedCityTile({
                 tile,
                 elevationGrid,
-                roads: tunnelExtras.length ? [...rawRoads, ...tunnelExtras] : rawRoads,
+                roads: mergedRoads,
                 decor: decorRes?.features || [],
                 water: waterRes?.features || [],
                 footpaths: Array.isArray(footpathsRes) ? footpathsRes : [],
@@ -645,7 +767,8 @@ export function createCityTileBaker({
                 mst1Buildings,
                 geojsonBuildings,
                 hiddenFeatureIds,
-                externalPortalElevations,
+                externalPortalElevations: mergedPortals,
+                regionalElevationSolve: macroCtx.regionalSolve,
                 trees: parseTreeTile(treesRes),
             });
 

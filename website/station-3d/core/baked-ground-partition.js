@@ -520,7 +520,32 @@ export function buildAdaptiveTerrainField(terrain, spanX, spanZ, {
                 }
             }
             const tol = (maxH - minH) >= slopeDropM ? slopeErrorM : flatErrorM;
-            return maxErr > tol;
+            if (maxErr > tol) return true;
+            // Deterministic shared tile-border guard (1.5 cm): both adjacent tiles test the
+            // exact same 1D border profile and split identically, eliminating T-junction seam cracks
+            // on steep hillsides while keeping flat tile borders coarse!
+            const borderTol = 0.015;
+            if (r0 === 0) {
+                for (let dc = 1; dc < s; dc += 1) {
+                    if (Math.abs(hAt(c0 + dc, 0) - (yTL + (yTR - yTL) * (dc / s))) > borderTol) return true;
+                }
+            }
+            if (r0 + s === N) {
+                for (let dc = 1; dc < s; dc += 1) {
+                    if (Math.abs(hAt(c0 + dc, N) - (yBL + (yBR - yBL) * (dc / s))) > borderTol) return true;
+                }
+            }
+            if (c0 === 0) {
+                for (let dr = 1; dr < s; dr += 1) {
+                    if (Math.abs(hAt(0, r0 + dr) - (yTL + (yBL - yTL) * (dr / s))) > borderTol) return true;
+                }
+            }
+            if (c0 + s === N) {
+                for (let dr = 1; dr < s; dr += 1) {
+                    if (Math.abs(hAt(N, r0 + dr) - (yTR + (yBR - yTR) * (dr / s))) > borderTol) return true;
+                }
+            }
+            return false;
         };
 
         // Quadtree stored as flat leaf list + cell-level map (size of leaf covering each cell)
@@ -1268,33 +1293,33 @@ export function emitConformingBoundaryWall(collector, polygons, terrainField, fr
     }
 }
 
-function pushOrientedCivilQuad(collector, a, b, c, d, targetNx, targetNy, targetNz) {
+function pushOrientedCivilTri(collector, a, b, c, fnx, fny, fnz) {
     const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
     const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
-    const dot = nx * targetNx + ny * targetNy + nz * targetNz;
-    const nLen = Math.hypot(targetNx, targetNy, targetNz) || 1;
-    const fnx = targetNx / nLen; const fny = targetNy / nLen; const fnz = targetNz / nLen;
+    const dot = nx * fnx + ny * fny + nz * fnz;
     const va = collector.pushVertex(a[0], a[1], a[2], fnx, fny, fnz);
     const vb = collector.pushVertex(b[0], b[1], b[2], fnx, fny, fnz);
     const vc = collector.pushVertex(c[0], c[1], c[2], fnx, fny, fnz);
-    const vd = collector.pushVertex(d[0], d[1], d[2], fnx, fny, fnz);
-    if (dot >= 0) {
-        collector.pushTri(va, vb, vc);
-        collector.pushTri(va, vc, vd);
-    } else {
-        collector.pushTri(va, vc, vb);
-        collector.pushTri(va, vd, vc);
-    }
+    if (dot >= 0) collector.pushTri(va, vb, vc);
+    else collector.pushTri(va, vc, vb);
+}
+
+function pushOrientedCivilQuad(collector, a, b, c, d, targetNx, targetNy, targetNz) {
+    const nLen = Math.hypot(targetNx, targetNy, targetNz) || 1;
+    const fnx = targetNx / nLen; const fny = targetNy / nLen; const fnz = targetNz / nLen;
+    pushOrientedCivilTri(collector, a, b, c, fnx, fny, fnz);
+    pushOrientedCivilTri(collector, a, c, d, fnx, fny, fnz);
 }
 
 // Emits watertight boundary transitions along engineered civil formations (roads,
-// railways, roadside sidewalks):
+// railways, roadside sidewalks, footpaths, cycleways):
 //   - At-grade street edges (|delta| <= 0.28 m) get crisp 12 cm stone curbs
-//   - Embankments (yIn > yOut + 0.18 m) get solid outward concrete/stone retaining walls + coping
-//   - Cuttings (yOut > yIn + 0.28 m) get solid inward concrete/stone retaining walls + coping
+//   - Embankments (yIn > yOut) get solid outward concrete/stone retaining walls + coping + guardrails
+//   - Cuttings (yOut > yIn) get solid inward concrete/stone retaining walls + coping
+//   - Zero dead-zones: EVERY shared boundary edge with |delta| > 0.02 m is sealed watertight.
 export function emitCivilFormationBoundaryWalls({
     curbCollector,
     wallCollector,
@@ -1304,6 +1329,7 @@ export function emitCivilFormationBoundaryWalls({
     innerHeightAt,
     outerHeightAt,
     allowCurb = true,
+    allowGuardrail = false,
     bevelWidthM = 0.16,
     bevelLiftM = 0.008,
     excludePolygon = null,
@@ -1381,11 +1407,11 @@ export function emitCivilFormationBoundaryWalls({
                 const maxPos = Math.max(d0, d1); // formation ABOVE adjacent (embankment / fill)
                 const maxNeg = Math.max(-d0, -d1); // formation BELOW adjacent (curb or cut)
 
-                if (maxPos <= 0.02 && maxNeg <= 0.025) continue;
+                if (maxPos <= 0.018 && maxNeg <= 0.018) continue;
                 if (ek) emittedEdgeKeys.add(ek);
 
-                // Case 1: Standard at-grade road curb (sidewalk/ground is 3..28 cm above asphalt)
-                if (allowCurb && maxPos <= 0.06 && maxNeg >= 0.03 && maxNeg <= 0.28) {
+                // Case 1: Standard at-grade road curb (sidewalk/ground is 2.5..28 cm above asphalt)
+                if (allowCurb && maxPos <= 0.06 && maxNeg >= 0.025 && maxNeg <= 0.28) {
                     const vb0 = curbCollector.pushVertex(p0[0], Math.min(yIn0, yOut0 - 0.02), p0[1], -outNx, 0, -outNz);
                     const vb1 = curbCollector.pushVertex(p1[0], Math.min(yIn1, yOut1 - 0.02), p1[1], -outNx, 0, -outNz);
                     const vt1 = curbCollector.pushVertex(p1[0], yOut1, p1[1], -outNx, 0, -outNz);
@@ -1419,17 +1445,18 @@ export function emitCivilFormationBoundaryWalls({
                 }
 
                 // Case 2: Engineered Embankment / Fill Retaining Wall (formation higher than adjacent ground)
-                if (maxPos > 0.16 && maxPos >= maxNeg) {
-                    const top0 = yIn0 + 0.04;
-                    const top1 = yIn1 + 0.04;
-                    let bot0 = Math.min(yOut0, yIn0 - 0.25) - 0.55;
-                    let bot1 = Math.min(yOut1, yIn1 - 0.25) - 0.55;
+                // Zero dead-zone: covers any positive step > 1.8 cm!
+                if (maxPos >= maxNeg) {
+                    const top0 = Math.max(yIn0, yOut0) + 0.04;
+                    const top1 = Math.max(yIn1, yOut1) + 0.04;
+                    let bot0 = Math.min(yOut0, yIn0 - 0.18) - 0.45;
+                    let bot1 = Math.min(yOut1, yIn1 - 0.18) - 0.45;
                     if (tunnelCeilingAt) {
                         const tc0 = tunnelCeilingAt(p0[0], p0[1]);
                         const tc1 = tunnelCeilingAt(p1[0], p1[1]);
                         if (finite(tc0)) bot0 = Math.max(bot0, tc0);
                         if (finite(tc1)) bot1 = Math.max(bot1, tc1);
-                        if (top0 <= bot0 + 0.05 && top1 <= bot1 + 0.05) continue;
+                        if (top0 <= bot0 + 0.04 && top1 <= bot1 + 0.04) continue;
                     }
                     pushOrientedCivilQuad(
                         wallCollector,
@@ -1439,28 +1466,59 @@ export function emitCivilFormationBoundaryWalls({
                         [p0[0], top0, p0[1]],
                         outNx, 0, outNz,
                     );
+                    if (d0 * d1 < 0) {
+                        // Cut-to-fill transition segment: seal inward face too so neither side backfaces
+                        pushOrientedCivilQuad(
+                            wallCollector,
+                            [p0[0], bot0, p0[1]],
+                            [p1[0], bot1, p1[1]],
+                            [p1[0], top1, p1[1]],
+                            [p0[0], top0, p0[1]],
+                            -outNx, 0, -outNz,
+                        );
+                    }
                     if (maxPos >= 0.55) {
-                        // Crisp parapet coping beam along the elevated embankment edge
                         emitCopingBeam(wallCollector, p0, p1, top0, top1, outNx, outNz, 0.26, 0.20);
                     }
+                    // Embankment safety guardrail along high drops (>= 1.5 m)
+                    if (allowGuardrail && maxPos >= 1.5) {
+                        const railH = 0.92;
+                        const railThick = 0.09;
+                        const rxOff = -outNx * 0.12;
+                        const rzOff = -outNz * 0.12;
+                        const q0 = [p0[0] + rxOff, p0[1] + rzOff];
+                        const q1 = [p1[0] + rxOff, p1[1] + rzOff];
+                        // Continuous horizontal guardrail beam (both faces + top cap)
+                        emitCopingBeam(wallCollector, q0, q1, top0 + railH - railThick, top1 + railH - railThick, outNx, outNz, 0.08, railThick);
+                        // Vertical post at start of sub-segment when spaced >= 1.8 m
+                        if (s === 0 || (s % 2 === 0 && Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 1.2)) {
+                            const pw = 0.06;
+                            const tx = (p1[0] - p0[0]) / (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1);
+                            const tz = (p1[1] - p0[1]) / (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1);
+                            const aP = [q0[0] - tx * pw, q0[1] - tz * pw];
+                            const bP = [q0[0] + tx * pw, q0[1] + tz * pw];
+                            emitCopingBeam(wallCollector, aP, bP, top0, top0, outNx, outNz, 0.08, railH - railThick);
+                        }
+                    }
                     if (outWalls && maxPos >= 1.1) {
-                        outWalls.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1), outNx, outNz);
+                        outWalls.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1) + (allowGuardrail && maxPos >= 1.5 ? 0.92 : 0), outNx, outNz);
                     }
                     continue;
                 }
 
                 // Case 3: Engineered Cutting Retaining Wall (adjacent ground higher than formation)
-                if (maxNeg > (allowCurb ? 0.28 : 0.18)) {
-                    let bot0 = Math.min(yIn0, yOut0 - 0.25) - 0.45;
-                    let bot1 = Math.min(yIn1, yOut1 - 0.25) - 0.45;
-                    const top0 = yOut0 + 0.10;
-                    const top1 = yOut1 + 0.10;
+                // Zero dead-zone: covers any negative step not handled by Case 1 curb!
+                {
+                    let bot0 = Math.min(yIn0, yOut0 - 0.18) - 0.40;
+                    let bot1 = Math.min(yIn1, yOut1 - 0.18) - 0.40;
+                    const top0 = Math.max(yIn0, yOut0) + 0.08;
+                    const top1 = Math.max(yIn1, yOut1) + 0.08;
                     if (tunnelCeilingAt) {
                         const tc0 = tunnelCeilingAt(p0[0], p0[1]);
                         const tc1 = tunnelCeilingAt(p1[0], p1[1]);
                         if (finite(tc0)) bot0 = Math.max(bot0, tc0);
                         if (finite(tc1)) bot1 = Math.max(bot1, tc1);
-                        if (top0 <= bot0 + 0.05 && top1 <= bot1 + 0.05) continue;
+                        if (top0 <= bot0 + 0.04 && top1 <= bot1 + 0.04) continue;
                     }
                     pushOrientedCivilQuad(
                         wallCollector,
@@ -1470,6 +1528,16 @@ export function emitCivilFormationBoundaryWalls({
                         [p0[0], top0, p0[1]],
                         -outNx, 0, -outNz,
                     );
+                    if (d0 * d1 < 0) {
+                        pushOrientedCivilQuad(
+                            wallCollector,
+                            [p0[0], bot0, p0[1]],
+                            [p1[0], bot1, p1[1]],
+                            [p1[0], top1, p1[1]],
+                            [p0[0], top0, p0[1]],
+                            outNx, 0, outNz,
+                        );
+                    }
                     if (maxNeg >= 0.65) {
                         emitCopingBeam(wallCollector, p0, p1, top0, top1, -outNx, -outNz, 0.28, 0.18);
                     }

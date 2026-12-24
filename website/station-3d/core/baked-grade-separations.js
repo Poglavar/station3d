@@ -552,6 +552,7 @@ export function planGradeSeparations({
     civilFormations = null,
     sampleTerrainY,
     waterYAt = null,
+    querySolvedBridgeY = null,
     frame,
 }) {
     const stitched = stitchBridgeSpans(bridgeEntries);
@@ -566,9 +567,15 @@ export function planGradeSeparations({
         const n = pts.length;
         const lowerBridges = solvedClusters.filter(lb => lb.layer < cl.layer);
 
-        // 1. Measure natural approach elevations behind both abutments
-        let yStart = sampleAbutmentApproachY(pts[0][0], pts[0][1], -ux[0], -uz[0], category, civilFormations, sampleTerrainY);
-        let yEnd = sampleAbutmentApproachY(pts[n - 1][0], pts[n - 1][1], ux[n - 1], uz[n - 1], category, civilFormations, sampleTerrainY);
+        // 1. Measure natural approach elevations behind both abutments (preferring unified regional solve)
+        const preY0 = typeof querySolvedBridgeY === 'function' ? querySolvedBridgeY(pts[0][0], pts[0][1], cl.layer) : null;
+        const preY1 = typeof querySolvedBridgeY === 'function' ? querySolvedBridgeY(pts[n - 1][0], pts[n - 1][1], cl.layer) : null;
+        let yStart = finite(preY0)
+            ? preY0
+            : sampleAbutmentApproachY(pts[0][0], pts[0][1], -ux[0], -uz[0], category, civilFormations, sampleTerrainY);
+        let yEnd = finite(preY1)
+            ? preY1
+            : sampleAbutmentApproachY(pts[n - 1][0], pts[n - 1][1], ux[n - 1], uz[n - 1], category, civilFormations, sampleTerrainY);
 
         // 2. Scan every spine station (center + left/right deck edges) for lower crossings
         const minDeckY = new Float64Array(n).fill(-Infinity);

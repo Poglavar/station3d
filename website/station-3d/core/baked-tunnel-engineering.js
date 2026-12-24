@@ -174,7 +174,7 @@ function emitSlopedRetainingWall(col, startX, startZ, ux, uz, baseY, startTopY, 
 //   - Deep arched concrete soffit (`u = uFront .. uBack`) matching the tunnel lining vertex-for-vertex
 //   - Projecting cornice coping cap across the full headwall
 //   - Outer cut-and-cover concrete hood sealing back into the rising hillside (`u = uBack .. hoodEndU`)
-function emitArchedPortalHeadwall(col, portal) {
+function emitArchedPortalHeadwall(col, portal, sampleLocal = null) {
     const { x, z, ux, uz, rx, rz, floorY, hillY, clearHalfW, clearH, parapetTopY, hoodEndU } = portal;
     const pierW = 3.8;
     const uFront = -1.2;
@@ -288,20 +288,29 @@ function emitArchedPortalHeadwall(col, portal) {
         );
     }
 
-    // 5. Smooth sloped concrete wing retaining walls framing the open-air cutting approach
-    //    with solid outward shoulder backing so steep hillside terrain seats 100% snugly.
-    const wingLen = 18.0;
-    const flareRad = 0.22; // ~13° outward flare
+    // 5. Smooth sloped concrete wing retaining walls framing the open-air cutting approach.
+    //    Adapts cleanly between deep hillside cuttings (short low-flare transition into the
+    //    cutting retaining walls without poking buried corners through upper grass banks)
+    //    and shallow/embankment portals (flared retaining wings framing the toe slope).
     for (const side of [-1, 1]) {
+        const probeX = x - ux * 10.0 + rx * (side * (clearHalfW + 1.8));
+        const probeZ = z - uz * 10.0 + rz * (side * (clearHalfW + 1.8));
+        const sideGroundY = typeof sampleLocal === 'function' ? sampleLocal(probeX, probeZ) : (floorY + 1.6);
+        const isDeepCuttingSide = Number.isFinite(sideGroundY) && sideGroundY > floorY + 2.8;
+        const wingLen = isDeepCuttingSide ? 8.5 : 14.5;
+        const flareRad = isDeepCuttingSide ? 0.03 : 0.12;
         const cosA = Math.cos(flareRad);
         const sinA = Math.sin(flareRad) * side;
         const wux = -ux * cosA + rx * sinA;
         const wuz = -uz * cosA + rz * sinA;
-        const startX = x + ux * (uFront + 0.25) + rx * (side * (clearHalfW + pierW * 0.42));
-        const startZ = z + uz * (uFront + 0.25) + rz * (side * (clearHalfW + pierW * 0.42));
-        const startTopY = Math.min(parapetTopY - 0.25, Math.max(floorY + clearH + 1.2, hillY - 0.1));
-        const endTopY = floorY + 1.65;
-        emitSlopedRetainingWall(col, startX, startZ, wux, wuz, baseY, startTopY, endTopY, wingLen, 0.72);
+        const rStart = clearHalfW + (isDeepCuttingSide ? 0.28 : pierW * 0.34);
+        const startX = x + ux * (uFront + 0.22) + rx * (side * rStart);
+        const startZ = z + uz * (uFront + 0.22) + rz * (side * rStart);
+        const startTopY = Math.min(parapetTopY - 0.28, Math.max(floorY + clearH * 0.85, hillY - 0.15));
+        const endTopY = isDeepCuttingSide
+            ? Math.min(startTopY - 0.4, Math.max(floorY + 1.35, sideGroundY - 0.30))
+            : (floorY + 1.55);
+        emitSlopedRetainingWall(col, startX, startZ, wux, wuz, baseY, startTopY, endTopY, wingLen, 0.36);
     }
 }
 
@@ -385,6 +394,7 @@ export function planEngineeredTunnels({
     frame,
     localCustomModels = [],
     externalPortalElevations = [],
+    querySolvedTunnelY = null,
 }) {
     const stitched = stitchTunnelSegments(tunnelEntries);
     if (!stitched.length) {
@@ -511,9 +521,14 @@ export function planEngineeredTunnels({
         const clearHalfW = Math.max(3.0, Math.min(8.2, 0.5 * (maxLat - minLat) + WALKWAY_WIDTH_M));
         const clearH = p.category === 'rail' ? RAIL_CLEAR_H_M : ROAD_CLEAR_H_M;
 
-        // Prefer shared canonical portal elevation when provided by the tile baker so
-        // adjacent tiles sharing a multi-tile tunnel match floorY to 0.00 m across seams.
-        const extPortalY = resolveCanonicalPortalY(px, pz, 15.0);
+        // Prefer unified regional solver elevation first, then shared canonical portal elevation,
+        // so adjacent tiles sharing a multi-tile tunnel match floorY to 0.00 m across seams.
+        const solvedPortalY = typeof querySolvedTunnelY === 'function'
+            ? querySolvedTunnelY(px, pz, p.category)
+            : null;
+        const extPortalY = Number.isFinite(solvedPortalY)
+            ? solvedPortalY
+            : resolveCanonicalPortalY(px, pz, 15.0);
         // Sample open-air cutting approach cleanly OUTSIDE the rising hillside slope,
         // applying a realistic civil grade cap (2.5% rail, 8% road) so coarse DTMs bridging
         // narrow hillside cuttings never inflate portal elevation above the approach track.
@@ -810,8 +825,32 @@ export function planEngineeredTunnels({
                 const frac = Math.max(0, Math.min(1, (s - sStart) / innerSpan));
                 const inPortalZone = (startPortal && s <= sStart + 26.0)
                     || (endPortal && (sEnd - s) <= 26.0);
+                const solvedY = typeof querySolvedTunnelY === 'function'
+                    ? querySolvedTunnelY(px, pz, grp.category)
+                    : null;
 
-                if (Number.isFinite(yStart) && Number.isFinite(yEnd)) {
+                if (Number.isFinite(solvedY)) {
+                    // Continuous regional DP tunnel solve (exact across multi-tile spiral bores!),
+                    // clamped safely below surface terrain deep inside the mountain so shallow DEM dips
+                    // mid-hillside can never poke a tunnel crown through a park or street above.
+                    if (startPortal && s <= sStart + 0.05) {
+                        floorYs[i] = startPortal.floorY;
+                    } else if (endPortal && s >= sEnd - 0.05) {
+                        floorYs[i] = endPortal.floorY;
+                    } else {
+                        const dS = startPortal ? (s - sStart) : 999;
+                        const dE = endPortal ? (sEnd - s) : 999;
+                        const minPortalD = Math.min(dS, dE);
+                        if (minPortalD > 18.0) {
+                            const safeCeilFloorY = sampleLocal(px, pz) - clearH - 0.55;
+                            const blend = Math.min(1.0, (minPortalD - 18.0) / 18.0);
+                            const clamped = Math.min(solvedY, safeCeilFloorY);
+                            floorYs[i] = solvedY * (1 - blend) + clamped * blend;
+                        } else {
+                            floorYs[i] = solvedY;
+                        }
+                    }
+                } else if (Number.isFinite(yStart) && Number.isFinite(yEnd)) {
                     // Canonical straight portal-to-portal rail/road grade: identical across
                     // every tile the tunnel traverses (never warped by tile-border DTM clamping!).
                     floorYs[i] = yStart + (yEnd - yStart) * frac;
@@ -946,12 +985,16 @@ export function planEngineeredTunnels({
             for (const b of bores) {
                 if (cx < b.bbox.minX || cx > b.bbox.maxX || cz < b.bbox.minZ || cz > b.bbox.maxZ) continue;
                 for (let i = 0; i < b.pts.length - 1; i += 1) {
+                    const sMid = (b.cumDist[i] + b.cumDist[i + 1]) * 0.5;
+                    const dStart = b.startPortal ? (sMid - b.sStart) : Infinity;
+                    const dEnd = b.endPortal ? (b.sEnd - sMid) : Infinity;
+                    // Strictly carve intentional portal throat openings only (0 <= d <= hoodEndU + 2.5 m):
+                    // never punch open sinkholes into parks or streets mid-mountain over deep bores!
+                    const inStartMouth = b.startPortal && dStart >= 0.0 && dStart <= b.startPortal.hoodEndU + 2.5;
+                    const inEndMouth = b.endPortal && dEnd >= 0.0 && dEnd <= b.endPortal.hoodEndU + 2.5;
+                    if (!inStartMouth && !inEndMouth) continue;
                     const ax = b.pts[i][0]; const az = b.pts[i][1];
                     const bx = b.pts[i + 1][0]; const bz = b.pts[i + 1][1];
-                    const mx = (ax + bx) * 0.5; const mz = (az + bz) * 0.5;
-                    // Never carve open-air ground outside portal mouths (the u < 0 floor skirt!)
-                    if (b.startPortal && ((mx - b.startPortal.x) * b.startPortal.ux + (mz - b.startPortal.z) * b.startPortal.uz) < 0.0) continue;
-                    if (b.endPortal && ((mx - b.endPortal.x) * b.endPortal.ux + (mz - b.endPortal.z) * b.endPortal.uz) < 0.0) continue;
                     const dx = bx - ax; const dz = bz - az;
                     const lenSq = dx * dx + dz * dz;
                     if (lenSq < 1e-6) continue;
@@ -1082,7 +1125,7 @@ export function planEngineeredTunnels({
         //    (owned strictly by the single tile [0..spanX, 0..spanZ) containing the portal mouth)
         for (const p of portals) {
             if (p.x >= 0 && p.x < frame.spanX && p.z >= 0 && p.z < frame.spanZ) {
-                emitArchedPortalHeadwall(structCollector, p);
+                emitArchedPortalHeadwall(structCollector, p, sampleLocal);
             }
         }
 
@@ -1113,10 +1156,16 @@ export function planEngineeredTunnels({
 
                 const r0 = rings[i];
                 const r1 = rings[i + 1];
-                const f0L = r0[0];
-                const f0R = r0[r0.length - 1];
-                const f1L = r1[0];
-                const f1R = r1[r1.length - 1];
+                const sMid = (cumDist[i] + cumDist[i + 1]) * 0.5;
+                const dFromStart = startPortal ? (sMid - b.sStart) : 9999;
+                const dFromEnd = endPortal ? (b.sEnd - sMid) : 9999;
+                // Slightly recess the external threshold apron (-1.5 cm) so open-air ballast & sleepers
+                // outside u < 0 never Z-fight the concrete threshold while keeping 0-gap support.
+                const apronDrop = (dFromStart < 0.0 || dFromEnd < 0.0) ? -0.015 : 0.0;
+                const f0L = apronDrop ? [r0[0][0], r0[0][1] + apronDrop, r0[0][2]] : r0[0];
+                const f0R = apronDrop ? [r0[r0.length - 1][0], r0[r0.length - 1][1] + apronDrop, r0[r0.length - 1][2]] : r0[r0.length - 1];
+                const f1L = apronDrop ? [r1[0][0], r1[0][1] + apronDrop, r1[0][2]] : r1[0];
+                const f1R = apronDrop ? [r1[r1.length - 1][0], r1[r1.length - 1][1] + apronDrop, r1[r1.length - 1][2]] : r1[r1.length - 1];
                 const my = (floorYs[i] + floorYs[i + 1]) * 0.5;
                 const rx0 = rights[i][0]; const rz0 = rights[i][1];
                 const rx1 = rights[i + 1][0]; const rz1 = rights[i + 1][1];
@@ -1124,10 +1173,9 @@ export function planEngineeredTunnels({
                 // Walkable/drivable tunnel floor slab (+Y upward normal)
                 pushOrientedQuad(floorCollector, f0L, f1L, f1R, f0R, 0, 1, 0);
 
-                // Strictly start the interior arch vault & ribs at the back of the portal headwall (u >= 0.0)
-                const startU = startPortal ? ((mx - startPortal.x) * startPortal.ux + (mz - startPortal.z) * startPortal.uz) : 999;
-                const endU = endPortal ? ((mx - endPortal.x) * endPortal.ux + (mz - endPortal.z) * endPortal.uz) : 999;
-                if (startU < 0.0 || endU < 0.0) continue;
+                // Strictly start the interior arch vault & ribs at the portal headwall using
+                // arc-length chainage (100% invariant on 270° spiral and loop tunnels!).
+                if (dFromStart < -0.05 || dFromEnd < -0.05) continue;
 
                 // Continuous raised concrete safety walkways (banquettes) along both tunnel walls
                 const ww = Math.min(WALKWAY_WIDTH_M, Math.min(hw0, hw1) * 0.25);
@@ -1192,7 +1240,7 @@ export function planEngineeredTunnels({
                 }
 
                 // Periodic structural concrete arch ribs + warm recessed tunnel luminaires every 18 m
-                if (cumDist[i + 1] >= nextRibDist && startU >= 5.0 && endU >= 5.0) {
+                if (cumDist[i + 1] >= nextRibDist && dFromStart >= 5.0 && dFromEnd >= 5.0) {
                     const segDx = pts[i + 1][0] - pts[i][0];
                     const segDz = pts[i + 1][1] - pts[i][1];
                     const segLen = Math.hypot(segDx, segDz) || 1;
@@ -1278,10 +1326,10 @@ export function planEngineeredTunnels({
                     if (!st) continue;
                     // Strictly own markers inside [0..spanX, 0..spanZ) so neighbor tiles never duplicate
                     if (st.x < 0 || st.x >= frame.spanX || st.z < 0 || st.z >= frame.spanZ) continue;
-                    // Skip markers too close to a portal mouth headwall
-                    const startU = startPortal ? ((st.x - startPortal.x) * startPortal.ux + (st.z - startPortal.z) * startPortal.uz) : 999;
-                    const endU = endPortal ? ((st.x - endPortal.x) * endPortal.ux + (st.z - endPortal.z) * endPortal.uz) : 999;
-                    if (startU < 12.0 || endU < 12.0) continue;
+                    // Skip markers too close to a portal mouth headwall (chainage-based, spiral-safe)
+                    const dStartM = startPortal ? m.chainageM : 9999;
+                    const dEndM = endPortal ? (tunnelSpanM - m.chainageM) : 9999;
+                    if (dStartM < 12.0 || dEndM < 12.0) continue;
                     // Inset 0.24 m inside the arch lining so the 3 m tall painted glyph clears the haunch curve
                     const wallR = Math.max(2.0, st.hw - 0.24);
                     const plateY = st.y + TUNNEL_MARKER_CENTRE_ABOVE_FLOOR_M;

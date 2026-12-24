@@ -381,9 +381,38 @@ export function planCivilFormations({
     tunnelPortals = [],
     sampleRawElevation,
     frame,
+    preSolvedRailCorridors = null,
+    preSolvedRoadCorridors = null,
 }) {
-    const stitchedRail = stitchCorridors(railEntries);
-    const stitchedRoad = stitchCorridors(roadEntries);
+    const hydratePreSolved = (list) => (list || [])
+        .filter(c => Array.isArray(c?.pts) && c.pts.length >= 2 && c.ys?.length === c.pts.length)
+        .map((c) => {
+            const n = c.pts.length;
+            const dists = new Float64Array(n);
+            const pinned = new Uint8Array(n);
+            for (let i = 1; i < n; i += 1) {
+                dists[i] = dists[i - 1] + Math.hypot(c.pts[i][0] - c.pts[i - 1][0], c.pts[i][1] - c.pts[i - 1][1]);
+            }
+            // Pin vertices outside or within 4 m of the tile boundary so per-tile abutment
+            // micro-ramps can never shift shared cross-tile seam elevations!
+            for (let i = 0; i < n; i += 1) {
+                const [px, pz] = c.pts[i];
+                if (px <= 4.0 || px >= frame.spanX - 4.0 || pz <= 4.0 || pz >= frame.spanZ - 4.0) {
+                    pinned[i] = 1;
+                }
+            }
+            return {
+                kind: c.kind,
+                halfW: c.halfW,
+                pts: c.pts,
+                dists,
+                ys: Float64Array.from(c.ys),
+                pinned,
+            };
+        });
+
+    const stitchedRail = preSolvedRailCorridors ? null : stitchCorridors(railEntries);
+    const stitchedRoad = preSolvedRoadCorridors ? null : stitchCorridors(roadEntries);
 
     const solveGroup = (stitched, isRail) => {
         const solved = [];
@@ -442,12 +471,16 @@ export function planCivilFormations({
         return solved;
     };
 
-    const railCorridors = solveGroup(stitchedRail, true);
-    const roadCorridors = solveGroup(stitchedRoad, false);
+    const railCorridors = preSolvedRailCorridors
+        ? hydratePreSolved(preSolvedRailCorridors)
+        : solveGroup(stitchedRail, true);
+    const roadCorridors = preSolvedRoadCorridors
+        ? hydratePreSolved(preSolvedRoadCorridors)
+        : solveGroup(stitchedRoad, false);
 
-    // Junction-lock intersecting road corridors so every at-grade street intersection
-    // shares ONE canonical elevation across all incident arms.
-    if (roadCorridors.length > 1) {
+    // Junction-lock intersecting road corridors when solved locally (pre-solved regional
+    // corridors already share exact unified junction nodes across the macro-block).
+    if (!preSolvedRoadCorridors && roadCorridors.length > 1) {
         const nodeBuckets = new Map();
         const addNode = (corIdx, ptIdx, pt, y) => {
             const gx = Math.round(pt[0] / JUNCTION_SNAP_M);
