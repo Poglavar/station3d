@@ -856,7 +856,7 @@ function getSessionLayerEntries(
         : useBakedCity
             ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars, includePlannedBuildings })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
-    if (!isElevationMode()) return entries;
+    if (!isElevationMode() || useBakedCity) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
 }
 
@@ -6502,7 +6502,6 @@ export function openCab(train, line, poseFn, options) {
             proposalIds: (options && options.proposalIds) || null,
             customTrackCorridors,
             hasNamedPlan: !!parseEnsPlanParam(),
-            elevationMode: isElevationMode(),
         }),
         onCampaignRailVehicleReady: (vehicleId) => {
             const effect = options?.campaignRailResumeEffect;
