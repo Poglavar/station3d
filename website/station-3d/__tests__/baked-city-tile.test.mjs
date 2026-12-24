@@ -728,3 +728,69 @@ test('3D LiDAR mesh buildings (geometry_kind=mesh) preserve pitched roof geometr
     }
     assert.ok(maxY >= 22.5, `expected pitched LiDAR roof ridge >= 22.5 m (got ${maxY.toFixed(2)})`);
 });
+
+test('civil formations keep hillside roads level transversely and emit cut/fill retaining walls', () => {
+    const tile = lonLatToTile(16.442, 43.506, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.012; // ~5.3 m half-width
+    const dLat = (bounds.north - bounds.south) * 0.25;
+    // Steep 35% east-west hillside cross-slope across the tile (west = 0 m, east = 150 m)
+    const w = 33;
+    const h = 33;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            heights[r * w + c] = (c / (w - 1)) * 140.0;
+        }
+    }
+    // North-south road cutting along midLon across the steep east-west hillside
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 501,
+                    highway_type: 'primary',
+                    width_meters: 10,
+                    centerline_geometry: {
+                        type: 'LineString',
+                        coordinates: [[midLon, midLat - dLat], [midLon, midLat + dLat]],
+                    },
+                },
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[
+                        [midLon - dLon, midLat - dLat],
+                        [midLon + dLon, midLat - dLat],
+                        [midLon + dLon, midLat + dLat],
+                        [midLon - dLon, midLat + dLat],
+                        [midLon - dLon, midLat - dLat],
+                    ]],
+                },
+            },
+        ],
+        gridSize: 33,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const asphalt = decoded.surfaces.find(s => s.kind === 'asphalt');
+    const walls = decoded.surfaces.find(s => s.kind === 'bridgeStructure');
+    assert.ok(asphalt && asphalt.positions.length > 0, 'expected asphalt road surface');
+    assert.ok(walls && walls.indices.length >= 24, 'expected engineered cut/fill retaining walls on steep hillside');
+
+    // Verify zero sideways tilt across the 10 m carriageway (raw terrain drops ~3.5 m across the road!)
+    let minAsphY = Infinity;
+    let maxAsphY = -Infinity;
+    for (let i = 1; i < asphalt.positions.length; i += 3) {
+        const y = asphalt.positions[i];
+        if (y < minAsphY) minAsphY = y;
+        if (y > maxAsphY) maxAsphY = y;
+    }
+    assert.ok(
+        maxAsphY - minAsphY < 0.25,
+        `expected transversely level road across 35% hillside (spread=${(maxAsphY - minAsphY).toFixed(2)} m)`,
+    );
+});

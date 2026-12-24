@@ -19,12 +19,14 @@ import {
     buildAdaptiveTerrainField,
     bufferPolylineToPolygons,
     conditionTerrainGrid,
+    emitCivilFormationBoundaryWalls,
     emitConformingBoundaryWall,
     emitConformingGroundSurface,
     partitionGroundLayers,
     sampleElevationGrid,
 } from './baked-ground-partition.js';
 import { planEngineeredTunnels } from './baked-tunnel-engineering.js';
+import { planCivilFormations } from './baked-civil-formations.js';
 
 export { sampleElevationGrid };
 
@@ -2683,8 +2685,9 @@ export function compileBakedCityTile({
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
 
     // 1. Pre-scan ground-level road/rail corridors, underground tunnels, surface endpoints,
-    //    and custom models so engineered tunnel approaches grade cleanly BEFORE terrain meshing.
-    const gradingCorridors = [];
+    //    and custom models so civil formations & tunnel approaches solve BEFORE terrain meshing.
+    const railFormationEntries = [];
+    const roadFormationEntries = [];
     const tunnelEntries = [];
     const surfaceEndpoints = [];
     const localCustomModels = (customModels || []).map((m) => {
@@ -2727,7 +2730,8 @@ export function compileBakedCityTile({
         const halfW = isRail ? (railType === 'rail' ? 2.4 : 1.8) : roadHalfWidthM(props);
         const epCat = isRail ? 'rail' : 'road';
         for (const line of lines) {
-            gradingCorridors.push({ line, halfW, isRail });
+            if (isRail) railFormationEntries.push({ kind: railType, halfW, line });
+            else roadFormationEntries.push({ kind: hwType, halfW, line });
             surfaceEndpoints.push(
                 { x: line[0][0], z: line[0][1], category: epCat },
                 { x: line[line.length - 1][0], z: line[line.length - 1][1], category: epCat },
@@ -2750,12 +2754,20 @@ export function compileBakedCityTile({
         frame,
         localCustomModels,
     });
-    for (const cor of tunnelPlan.approachGradingCorridors) {
-        gradingCorridors.push(cor);
-    }
+    const civilFormations = planCivilFormations({
+        railEntries: railFormationEntries,
+        roadEntries: roadFormationEntries,
+        tunnelPortals: tunnelPlan.portals,
+        sampleRawElevation,
+        frame,
+    });
+    const gradingCorridors = [
+        ...civilFormations.terrainGradingCorridors,
+        ...tunnelPlan.approachGradingCorridors,
+    ];
 
     // 2. Condition high-res LiDAR heightfield + build watertight 2:1 adaptive terrain triangulation
-    const terrain = conditionTerrainGrid(frame, elevationGrid, gradingCorridors, { gridSize });
+    const terrain = conditionTerrainGrid(frame, elevationGrid, gradingCorridors, { gridSize, cliffGuardM: 1.25 });
     const { baseY, heightGrid } = terrain;
     const terrainField = buildAdaptiveTerrainField(terrain, frame.spanX, frame.spanZ, {
         flatErrorM: 0.22,
@@ -2764,6 +2776,13 @@ export function compileBakedCityTile({
         maxLeafCells: 16,
     });
     const sampleLocal = (x, z) => terrainField.heightAt(x, z);
+    const railFormationHeightAt = (x, z) => civilFormations.sampleRailAt(x, z, sampleLocal(x, z)).y;
+    const railFormationNormalAt = (x, z) => civilFormations.sampleRailAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
+    const roadFormationTopAt = (x, z) => civilFormations.sampleRoadAt(x, z, sampleLocal(x, z)).y;
+    const roadFormationAsphaltAt = (x, z) => roadFormationTopAt(x, z) + CARRIAGEWAY_RECESS_M;
+    const roadFormationNormalAt = (x, z) => civilFormations.sampleRoadAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
+    const sidewalkFormationHeightAt = (x, z) => civilFormations.sampleSidewalkAt(x, z, sampleLocal(x, z)).y;
+    const sidewalkFormationNormalAt = (x, z) => civilFormations.sampleSidewalkAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
 
     const collectors = {
         terrain: createMeshCollector(),
@@ -2844,6 +2863,7 @@ export function compileBakedCityTile({
     const tramTrackEntries = [];
     const bridgeEntries = [];
     const roadCenterlines = [];
+    const lampRoads = [];
     const seenCenterlineIds = new Set();
 
     let bridgeCount = 0;
@@ -2935,7 +2955,7 @@ export function compileBakedCityTile({
         if (LAMP_HIGHWAYS.has(hwType) && !railType) {
             const halfW = roadHalfWidthM(props);
             for (const line of lines) {
-                placeStreetLampsForRoad(line, halfW, sampleLocal, frame, lampGrid, packedLampCoords, 160);
+                lampRoads.push({ line, halfW });
             }
         }
     }
@@ -2947,22 +2967,93 @@ export function compileBakedCityTile({
     // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
     const partitioned = partitionGroundLayers(frame, rawGroundLayers, GROUND_PRIORITY_ORDER);
 
-    // 5. Emit every ground surface conformed to the adaptive terrain triangulation
+    // 5. Emit every ground surface conformed to the adaptive terrain triangulation, with
+    //    rail, road, and roadside sidewalks evaluated on their level engineered civil formations.
     emitConformingGroundSurface(collectors.terrain, partitioned.terrain, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
     emitConformingGroundSurface(collectors.greenery, partitioned.greenery, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, {
+        fixedHeightAt: sidewalkFormationHeightAt,
+        fixedNormalAt: sidewalkFormationNormalAt,
+        excludePolygon: excludePortalMouth,
+    });
     emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, { verticalOffsetM: CARRIAGEWAY_RECESS_M, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, {
+        fixedHeightAt: sidewalkFormationHeightAt,
+        fixedNormalAt: sidewalkFormationNormalAt,
+        excludePolygon: excludePortalMouth,
+    });
+    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, {
+        fixedHeightAt: railFormationHeightAt,
+        fixedNormalAt: railFormationNormalAt,
+        excludePolygon: excludePortalMouth,
+    });
+    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, {
+        fixedHeightAt: roadFormationAsphaltAt,
+        fixedNormalAt: roadFormationNormalAt,
+        excludePolygon: excludePortalMouth,
+    });
     emitConformingGroundSurface(collectors.water, partitioned.water, terrainField, { verticalOffsetM: WATER_RECESS_M, flatUpNormal: true });
 
-    // 6. Emit watertight physical 12 cm stone curbs on fused asphalt edges + 35 cm stone water banks
-    emitConformingBoundaryWall(collectors.curb, partitioned.asphalt, terrainField, frame, {
-        bottomOffsetM: CARRIAGEWAY_RECESS_M,
-        topOffsetM: 0,
+    // 6. Emit watertight physical stone curbs on at-grade streets AND solid concrete/stone
+    //    retaining walls + coping caps wherever engineered formations cut or rise above terrain.
+    const indexedRail = buildIndexedPolygons(partitioned.rail);
+    const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
+    const indexedSidewalk = buildIndexedPolygons(partitioned.sidewalk);
+    const indexedCycleway = buildIndexedPolygons(partitioned.cycleway);
+    const indexedWater = buildIndexedPolygons(partitioned.water);
+
+    const exactPartitionSurfaceYAt = (x, z) => {
+        if (pointInIndexedPolygons(x, z, indexedRail)) return railFormationHeightAt(x, z);
+        if (pointInIndexedPolygons(x, z, indexedAsphalt)) return roadFormationAsphaltAt(x, z);
+        if (pointInIndexedPolygons(x, z, indexedCycleway)) return sidewalkFormationHeightAt(x, z);
+        if (pointInIndexedPolygons(x, z, indexedSidewalk)) return sidewalkFormationHeightAt(x, z);
+        if (pointInIndexedPolygons(x, z, indexedWater)) return sampleLocal(x, z) + WATER_RECESS_M;
+        return sampleLocal(x, z);
+    };
+    const outerLayerHeightAt = (px, pz, outNx, outNz) => exactPartitionSurfaceYAt(px + outNx * 0.14, pz + outNz * 0.14);
+    const emittedCivilEdges = new Set();
+    const civilWalls = [];
+
+    emitCivilFormationBoundaryWalls({
+        curbCollector: collectors.curb,
+        wallCollector: collectors.bridgeStructure,
+        polygons: partitioned.asphalt,
+        terrainField,
+        frame,
+        innerHeightAt: roadFormationAsphaltAt,
+        outerHeightAt: outerLayerHeightAt,
+        allowCurb: true,
         bevelWidthM: CURB_WIDTH_M,
         bevelLiftM: 0.008,
+        excludePolygon: excludePortalMouth,
+        emittedEdgeKeys: emittedCivilEdges,
+        outWalls: civilWalls,
+    });
+    emitCivilFormationBoundaryWalls({
+        curbCollector: collectors.curb,
+        wallCollector: collectors.bridgeStructure,
+        polygons: partitioned.rail,
+        terrainField,
+        frame,
+        innerHeightAt: railFormationHeightAt,
+        outerHeightAt: outerLayerHeightAt,
+        allowCurb: false,
+        excludePolygon: excludePortalMouth,
+        emittedEdgeKeys: emittedCivilEdges,
+        outWalls: civilWalls,
+    });
+    emitCivilFormationBoundaryWalls({
+        curbCollector: collectors.curb,
+        wallCollector: collectors.bridgeStructure,
+        polygons: partitioned.sidewalk,
+        terrainField,
+        frame,
+        innerHeightAt: sidewalkFormationHeightAt,
+        outerHeightAt: outerLayerHeightAt,
+        allowCurb: false,
+        excludePolygon: excludePortalMouth,
+        emittedEdgeKeys: emittedCivilEdges,
+        outWalls: civilWalls,
     });
     emitConformingBoundaryWall(collectors.curb, partitioned.water, terrainField, frame, {
         bottomOffsetM: WATER_RECESS_M,
@@ -2970,21 +3061,26 @@ export function compileBakedCityTile({
         bevelWidthM: 0,
     });
 
+    for (const lr of lampRoads) {
+        placeStreetLampsForRoad(lr.line, lr.halfW, exactPartitionSurfaceYAt, frame, lampGrid, packedLampCoords, 160);
+    }
+
     // 7. Smooth tram curves (quadratic Bézier fillets + mitered joins), emit rail-aligned
     //    classic 10 cm cobblestone/panel pavers, junction throat patches, and continuous steel rails
-    const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
     const tramSurfaceHeightAt = (x, z) => (
-        sampleLocal(x, z) + (pointInIndexedPolygons(x, z, indexedAsphalt) ? CARRIAGEWAY_RECESS_M : 0)
+        pointInIndexedPolygons(x, z, indexedAsphalt)
+            ? roadFormationAsphaltAt(x, z)
+            : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z))
     );
     for (const { line, gaugeM } of heavyRailLines) {
-        addSteelRails(collectors.railSteel, line, gaugeM, sampleLocal, frame, 0.020, 0.042);
+        addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, 0.020, 0.042);
     }
     const { tracks: smoothedTramTracks, junctions: tramJunctions } = prepareSmoothedTramTracks(tramTrackEntries);
     for (const { line, joins, gaugeM } of smoothedTramTracks) {
-        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, sampleLocal, frame);
+        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, exactPartitionSurfaceYAt, frame);
         addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.028, 0.032, joins);
-        addTramCatenaryWires(collectors.catenaryWire, line, sampleLocal, frame);
-        placeCatenaryMastsForTrack(line, sampleLocal, frame, mastGrid, packedProps, 80, indexedAsphalt);
+        addTramCatenaryWires(collectors.catenaryWire, line, tramSurfaceHeightAt, frame);
+        placeCatenaryMastsForTrack(line, exactPartitionSurfaceYAt, frame, mastGrid, packedProps, 80, indexedAsphalt);
     }
     addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
 
@@ -3060,14 +3156,14 @@ export function compileBakedCityTile({
                 arm.dx,
                 arm.dz,
                 arm.halfW,
-                sampleLocal,
+                roadFormationTopAt,
                 frame,
             );
         }
     }
 
     for (const road of drivableRoads) {
-        addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, sampleLocal, frame, clearZones);
+        addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadFormationTopAt, frame, clearZones);
     }
 
     // Procedural European parking stall lines on OSM parking bays & surface lots
@@ -3086,15 +3182,15 @@ export function compileBakedCityTile({
         if (dup) continue;
         placedZebras.push([p.x, p.z]);
         const rad = (Number(item[2]) || 0) * Math.PI / 180;
-        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, sampleLocal, frame);
+        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, roadFormationTopAt, frame);
     }
 
     // Bake 3D hedges (park footpaths are already part of the exact planar ground partition above).
-    for (const hedge of hedges) addHedgePolyline(collectors.hedge, hedge, sampleLocal, frame);
+    for (const hedge of hedges) addHedgePolyline(collectors.hedge, hedge, exactPartitionSurfaceYAt, frame);
 
     // Bake transit stop platforms, tactile strips, and shelters.
     for (const stop of stops) {
-        addTransitStop(collectors.platform, collectors.tactileStrip, stop, tramLines, roadCenterlines, sampleLocal, frame, packedProps);
+        addTransitStop(collectors.platform, collectors.tactileStrip, stop, tramLines, roadCenterlines, exactPartitionSurfaceYAt, frame, packedProps);
     }
 
     // Bake instanced street furniture props (benches, traffic lights, fountains).
@@ -3102,7 +3198,7 @@ export function compileBakedCityTile({
         if (!Array.isArray(item) || item.length < 2) continue;
         const p = geoToTileLocal(item[1], item[0], frame);
         if (p.x < 0.5 || p.x >= frame.spanX - 0.5 || p.z < 0.5 || p.z >= frame.spanZ - 0.5) continue;
-        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        const y = exactPartitionSurfaceYAt(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
         packedProps.push(PROP_KINDS.BENCH, p.x, y, p.z, compassDegToYaw(item[2]), 1);
     }
     // Snap traffic signals laterally off the asphalt carriageway onto the nearest sidewalk/curb edge
@@ -3159,7 +3255,7 @@ export function compileBakedCityTile({
         }
         if (dup) continue;
         placedTrafficLights.push([sx, sz]);
-        const y = sampleLocal(sx, sz) + SURFACE_LIFT_M.sidewalk;
+        const y = exactPartitionSurfaceYAt(sx, sz) + SURFACE_LIFT_M.sidewalk;
         packedProps.push(PROP_KINDS.TRAFFIC_LIGHT, sx, y, sz, yaw, 1);
     }
     for (const item of fountains) {
@@ -3167,11 +3263,11 @@ export function compileBakedCityTile({
         const p = geoToTileLocal(item[1], item[0], frame);
         if (p.x < 1 || p.x >= frame.spanX - 1 || p.z < 1 || p.z >= frame.spanZ - 1) continue;
         const radius = finite(item[2]) ? Math.max(1.1, Math.min(5.5, item[2])) : 1.8;
-        const y = sampleLocal(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        const y = exactPartitionSurfaceYAt(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
         packedProps.push(PROP_KINDS.FOUNTAIN, p.x, y, p.z, 0, radius);
     }
 
-    const passages = buildPassageCorridors(roads, frame, sampleLocal);
+    const passages = buildPassageCorridors(roads, frame, exactPartitionSurfaceYAt);
     const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
     const tunnelClearanceBoxes = tunnelPlan.getClearanceCorridors(sampleLocal);
     const tunnelCeilingAt = tunnelClearanceBoxes.length
@@ -3179,8 +3275,8 @@ export function compileBakedCityTile({
         : null;
 
     const builtBuildings = mst1Buildings.length > 0
-        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal, tunnelClearanceBoxes, tunnelCeilingAt })
-        : buildBuildingsFromGeoJson(geojsonBuildings, frame, sampleLocal, { colorPolys, passages, tunnelClearanceBoxes, tunnelCeilingAt });
+        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal: exactPartitionSurfaceYAt, tunnelClearanceBoxes, tunnelCeilingAt })
+        : buildBuildingsFromGeoJson(geojsonBuildings, frame, exactPartitionSurfaceYAt, { colorPolys, passages, tunnelClearanceBoxes, tunnelCeilingAt });
 
     emitPassageLinings(collectors.passage, passages);
     const carvedPassages = passages.filter(c => c.carvedCount > 0).length;
@@ -3197,15 +3293,15 @@ export function compileBakedCityTile({
         if (mesh) surfaces.push(mesh);
     }
 
-    const packedTrees = packTrees(trees, frame, sampleLocal, tunnelPlan.isInPortalCutout2D);
+    const packedTrees = packTrees(trees, frame, exactPartitionSurfaceYAt, tunnelPlan.isInPortalCutout2D);
     const filteredLampCoords = [];
-    for (let i = 0; i < packedLampCoords.length; i += 3) {
+    for (let i = 0; i < packedLampCoords.length; i += 4) {
         if (tunnelPlan.isInPortalCutout2D(packedLampCoords[i], packedLampCoords[i + 2])) continue;
-        filteredLampCoords.push(packedLampCoords[i], packedLampCoords[i + 1], packedLampCoords[i + 2]);
+        filteredLampCoords.push(packedLampCoords[i], packedLampCoords[i + 1], packedLampCoords[i + 2], packedLampCoords[i + 3]);
     }
     const packedLamps = Float32Array.from(filteredLampCoords);
     const packedPropsArr = Float32Array.from(packedProps);
-    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls]);
+    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...civilWalls]);
 
     const bytes = encodeBakedCityTile({
         tile,

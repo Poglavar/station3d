@@ -151,40 +151,48 @@ export function conditionTerrainGrid(frame, elevationGrid, corridors = [], {
             const baseBlend = cor.isRail ? 0.90 : 0.84;
             const influenceR = halfW + shoulderM;
 
-            // Densify centerline to ~2.5 m spacing for smooth longitudinal profiling
-            const pts = [];
-            for (let i = 0; i < line.length - 1; i += 1) {
-                const a = line[i];
-                const b = line[i + 1];
-                const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-                if (len < 0.05) continue;
-                const steps = Math.max(1, Math.ceil(len / 2.5));
-                for (let s = 0; s < steps; s += 1) {
-                    const t = s / steps;
-                    pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            let pts;
+            let smoothProf;
+            if (Array.isArray(cor.profileYs) || cor.profileYs instanceof Float64Array || cor.profileYs instanceof Float32Array) {
+                pts = line;
+                smoothProf = cor.profileYs;
+            } else {
+                // Densify centerline to ~2.5 m spacing for smooth longitudinal profiling
+                pts = [];
+                for (let i = 0; i < line.length - 1; i += 1) {
+                    const a = line[i];
+                    const b = line[i + 1];
+                    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+                    if (len < 0.05) continue;
+                    const steps = Math.max(1, Math.ceil(len / 2.5));
+                    for (let s = 0; s < steps; s += 1) {
+                        const t = s / steps;
+                        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                    }
                 }
-            }
-            pts.push(line[line.length - 1]);
-            if (pts.length < 2) continue;
+                pts.push(line[line.length - 1]);
+                if (pts.length < 2) continue;
 
-            // Sample denoised elevation and smooth longitudinally (~±5 m window)
-            const rawProf = new Float32Array(pts.length);
-            for (let i = 0; i < pts.length; i += 1) {
-                rawProf[i] = sampleExt(pts[i][0], pts[i][1]);
-            }
-            const smoothProf = new Float32Array(pts.length);
-            const win = 2; // ±2 samples (~±5 m)
-            for (let i = 0; i < pts.length; i += 1) {
-                let sh = 0;
-                let sw = 0;
-                for (let k = -win; k <= win; k += 1) {
-                    const j = Math.max(0, Math.min(pts.length - 1, i + k));
-                    const w = win + 1 - Math.abs(k);
-                    sh += rawProf[j] * w;
-                    sw += w;
+                // Sample denoised elevation and smooth longitudinally (~±5 m window)
+                const rawProf = new Float32Array(pts.length);
+                for (let i = 0; i < pts.length; i += 1) {
+                    rawProf[i] = sampleExt(pts[i][0], pts[i][1]);
                 }
-                smoothProf[i] = sh / sw;
+                smoothProf = new Float32Array(pts.length);
+                const win = 2; // ±2 samples (~±5 m)
+                for (let i = 0; i < pts.length; i += 1) {
+                    let sh = 0;
+                    let sw = 0;
+                    for (let k = -win; k <= win; k += 1) {
+                        const j = Math.max(0, Math.min(pts.length - 1, i + k));
+                        const w = win + 1 - Math.abs(k);
+                        sh += rawProf[j] * w;
+                        sw += w;
+                    }
+                    smoothProf[i] = sh / sw;
+                }
             }
+            if (pts.length < 2) continue;
 
             // Stamp segments onto the padded grid
             for (let i = 0; i < pts.length - 1; i += 1) {
@@ -991,6 +999,7 @@ function clipTriangleToTerrainTri(p0, p1, p2, tri) {
 export function emitConformingGroundSurface(collector, polygons, terrainField, {
     verticalOffsetM = 0,
     fixedHeightAt = null,
+    fixedNormalAt = null,
     flatUpNormal = false,
     excludePolygon = null,
 } = {}) {
@@ -1076,6 +1085,9 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
                         : (t.heightAt(vx, vz) + verticalOffsetM);
                     if (flatUpNormal) {
                         vertIndices[m] = getOrPushVertex(vx, vy, vz, 0, 1, 0);
+                    } else if (fixedNormalAt) {
+                        const n = fixedNormalAt(vx, vz, t);
+                        vertIndices[m] = getOrPushVertex(vx, vy, vz, n[0], n[1], n[2]);
                     } else {
                         const n = terrainField.sampleNormal(vx, vz);
                         vertIndices[m] = getOrPushVertex(vx, vy, vz, n[0], n[1], n[2]);
@@ -1236,6 +1248,210 @@ export function emitConformingBoundaryWall(collector, polygons, terrainField, fr
                     } else {
                         collector.pushTri(c0, c2, c1);
                         collector.pushTri(c0, c3, c2);
+                    }
+                }
+            }
+        }
+    };
+
+    for (const poly of polygons) {
+        emitRing(poly.outer, false);
+        for (const h of poly.holes || []) emitRing(h, true);
+    }
+}
+
+function pushOrientedCivilQuad(collector, a, b, c, d, targetNx, targetNy, targetNz) {
+    const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
+    const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const dot = nx * targetNx + ny * targetNy + nz * targetNz;
+    const nLen = Math.hypot(targetNx, targetNy, targetNz) || 1;
+    const fnx = targetNx / nLen; const fny = targetNy / nLen; const fnz = targetNz / nLen;
+    const va = collector.pushVertex(a[0], a[1], a[2], fnx, fny, fnz);
+    const vb = collector.pushVertex(b[0], b[1], b[2], fnx, fny, fnz);
+    const vc = collector.pushVertex(c[0], c[1], c[2], fnx, fny, fnz);
+    const vd = collector.pushVertex(d[0], d[1], d[2], fnx, fny, fnz);
+    if (dot >= 0) {
+        collector.pushTri(va, vb, vc);
+        collector.pushTri(va, vc, vd);
+    } else {
+        collector.pushTri(va, vc, vb);
+        collector.pushTri(va, vd, vc);
+    }
+}
+
+// Emits watertight boundary transitions along engineered civil formations (roads,
+// railways, roadside sidewalks):
+//   - At-grade street edges (|delta| <= 0.28 m) get crisp 12 cm stone curbs
+//   - Embankments (yIn > yOut + 0.18 m) get solid outward concrete/stone retaining walls + coping
+//   - Cuttings (yOut > yIn + 0.28 m) get solid inward concrete/stone retaining walls + coping
+export function emitCivilFormationBoundaryWalls({
+    curbCollector,
+    wallCollector,
+    polygons,
+    terrainField,
+    frame,
+    innerHeightAt,
+    outerHeightAt,
+    allowCurb = true,
+    bevelWidthM = 0.16,
+    bevelLiftM = 0.008,
+    excludePolygon = null,
+    emittedEdgeKeys = null,
+    outWalls = null,
+}) {
+    if (!polygons?.length) return;
+    const candidates = [];
+
+    const edgeKey = (ax, az, bx, bz) => {
+        const qx0 = Math.round(ax * 5); const qz0 = Math.round(az * 5);
+        const qx1 = Math.round(bx * 5); const qz1 = Math.round(bz * 5);
+        return (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
+            ? `${qx0},${qz0}|${qx1},${qz1}`
+            : `${qx1},${qz1}|${qx0},${qz0}`;
+    };
+
+    const emitCopingBeam = (col, p0, p1, top0, top1, faceNx, faceNz, capW, capH) => {
+        // Place coping straddling the retaining wall edge (extending capW toward the higher side)
+        const f0B = [p0[0], top0 - 0.04, p0[1]];
+        const f1B = [p1[0], top1 - 0.04, p1[1]];
+        const f0T = [p0[0], top0 + capH, p0[1]];
+        const f1T = [p1[0], top1 + capH, p1[1]];
+        const b0B = [p0[0] - faceNx * capW, top0 - 0.04, p0[1] - faceNz * capW];
+        const b1B = [p1[0] - faceNx * capW, top1 - 0.04, p1[1] - faceNz * capW];
+        const b0T = [p0[0] - faceNx * capW, top0 + capH, p0[1] - faceNz * capW];
+        const b1T = [p1[0] - faceNx * capW, top1 + capH, p1[1] - faceNz * capW];
+        pushOrientedCivilQuad(col, f0T, f1T, b1T, b0T, 0, 1, 0);
+        pushOrientedCivilQuad(col, f0B, f1B, f1T, f0T, faceNx, 0, faceNz);
+        pushOrientedCivilQuad(col, b1B, b0B, b0T, b1T, -faceNx, 0, -faceNz);
+    };
+
+    const emitRing = (ring, isHole) => {
+        if (!ring || ring.length < 3) return;
+        let area2 = 0;
+        for (let i = 0; i < ring.length; i += 1) {
+            const a = ring[i];
+            const b = ring[(i + 1) % ring.length];
+            area2 += a[0] * b[1] - b[0] * a[1];
+        }
+        const sign = isHole ? (area2 <= 0 ? 1 : -1) : (area2 >= 0 ? 1 : -1);
+
+        for (let i = 0; i < ring.length; i += 1) {
+            const a = ring[i];
+            const b = ring[(i + 1) % ring.length];
+            if (isTileBorderEdge(a[0], a[1], b[0], b[1], frame.spanX, frame.spanZ)) continue;
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const segLen = Math.hypot(dx, dz);
+            if (segLen < 0.08) continue;
+            const outNx = (sign * dz) / segLen;
+            const outNz = (sign * -dx) / segLen;
+
+            const pts = subdivideSegmentAlongTerrain(a[0], a[1], b[0], b[1], terrainField, candidates);
+            for (let s = 0; s < pts.length - 1; s += 1) {
+                const p0 = pts[s];
+                const p1 = pts[s + 1];
+                if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 0.05) continue;
+
+                const ek = emittedEdgeKeys ? edgeKey(p0[0], p0[1], p1[0], p1[1]) : null;
+                if (ek && emittedEdgeKeys.has(ek)) continue;
+
+                const yIn0 = innerHeightAt(p0[0], p0[1]);
+                const yIn1 = innerHeightAt(p1[0], p1[1]);
+                const yOut0 = outerHeightAt(p0[0], p0[1], outNx, outNz);
+                const yOut1 = outerHeightAt(p1[0], p1[1], outNx, outNz);
+                const mx = (p0[0] + p1[0]) * 0.5;
+                const mz = (p0[1] + p1[1]) * 0.5;
+                const my = 0.25 * (yIn0 + yIn1 + yOut0 + yOut1);
+                if (excludePolygon && excludePolygon(mx, my, mz)) continue;
+
+                const d0 = yIn0 - yOut0;
+                const d1 = yIn1 - yOut1;
+                const maxPos = Math.max(d0, d1); // formation ABOVE adjacent (embankment / fill)
+                const maxNeg = Math.max(-d0, -d1); // formation BELOW adjacent (curb or cut)
+
+                if (maxPos <= 0.02 && maxNeg <= 0.025) continue;
+                if (ek) emittedEdgeKeys.add(ek);
+
+                // Case 1: Standard at-grade road curb (sidewalk/ground is 3..28 cm above asphalt)
+                if (allowCurb && maxPos <= 0.06 && maxNeg >= 0.03 && maxNeg <= 0.28) {
+                    const vb0 = curbCollector.pushVertex(p0[0], Math.min(yIn0, yOut0 - 0.02), p0[1], -outNx, 0, -outNz);
+                    const vb1 = curbCollector.pushVertex(p1[0], Math.min(yIn1, yOut1 - 0.02), p1[1], -outNx, 0, -outNz);
+                    const vt1 = curbCollector.pushVertex(p1[0], yOut1, p1[1], -outNx, 0, -outNz);
+                    const vt0 = curbCollector.pushVertex(p0[0], yOut0, p0[1], -outNx, 0, -outNz);
+                    if (sign > 0) {
+                        curbCollector.pushTri(vb0, vb1, vt1);
+                        curbCollector.pushTri(vb0, vt1, vt0);
+                    } else {
+                        curbCollector.pushTri(vb1, vb0, vt0);
+                        curbCollector.pushTri(vb1, vt0, vt1);
+                    }
+                    if (bevelWidthM > 0.01) {
+                        const ox0 = p0[0] + outNx * bevelWidthM;
+                        const oz0 = p0[1] + outNz * bevelWidthM;
+                        const ox1 = p1[0] + outNx * bevelWidthM;
+                        const oz1 = p1[1] + outNz * bevelWidthM;
+                        const yCap0 = yOut0 + bevelLiftM;
+                        const yCap1 = yOut1 + bevelLiftM;
+                        const yFar0 = outerHeightAt(ox0, oz0, outNx, outNz) + bevelLiftM;
+                        const yFar1 = outerHeightAt(ox1, oz1, outNx, outNz) + bevelLiftM;
+                        pushOrientedCivilQuad(
+                            curbCollector,
+                            [p0[0], yCap0, p0[1]],
+                            [p1[0], yCap1, p1[1]],
+                            [ox1, yFar1, oz1],
+                            [ox0, yFar0, oz0],
+                            0, 1, 0,
+                        );
+                    }
+                    continue;
+                }
+
+                // Case 2: Engineered Embankment / Fill Retaining Wall (formation higher than adjacent ground)
+                if (maxPos > 0.16 && maxPos >= maxNeg) {
+                    const top0 = yIn0 + 0.04;
+                    const top1 = yIn1 + 0.04;
+                    const bot0 = Math.min(yOut0, yIn0 - 0.25) - 0.55;
+                    const bot1 = Math.min(yOut1, yIn1 - 0.25) - 0.55;
+                    pushOrientedCivilQuad(
+                        wallCollector,
+                        [p0[0], bot0, p0[1]],
+                        [p1[0], bot1, p1[1]],
+                        [p1[0], top1, p1[1]],
+                        [p0[0], top0, p0[1]],
+                        outNx, 0, outNz,
+                    );
+                    if (maxPos >= 0.55) {
+                        // Crisp parapet coping beam along the elevated embankment edge
+                        emitCopingBeam(wallCollector, p0, p1, top0, top1, outNx, outNz, 0.26, 0.20);
+                    }
+                    if (outWalls && maxPos >= 1.1) {
+                        outWalls.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1), outNx, outNz);
+                    }
+                    continue;
+                }
+
+                // Case 3: Engineered Cutting Retaining Wall (adjacent ground higher than formation)
+                if (maxNeg > (allowCurb ? 0.28 : 0.18)) {
+                    const bot0 = Math.min(yIn0, yOut0 - 0.25) - 0.45;
+                    const bot1 = Math.min(yIn1, yOut1 - 0.25) - 0.45;
+                    const top0 = yOut0 + 0.10;
+                    const top1 = yOut1 + 0.10;
+                    pushOrientedCivilQuad(
+                        wallCollector,
+                        [p0[0], bot0, p0[1]],
+                        [p1[0], bot1, p1[1]],
+                        [p1[0], top1, p1[1]],
+                        [p0[0], top0, p0[1]],
+                        -outNx, 0, -outNz,
+                    );
+                    if (maxNeg >= 0.65) {
+                        emitCopingBeam(wallCollector, p0, p1, top0, top1, -outNx, -outNz, 0.28, 0.18);
+                    }
+                    if (outWalls && maxNeg >= 1.1) {
+                        outWalls.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1), -outNx, -outNz);
                     }
                 }
             }
