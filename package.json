@@ -43,6 +43,7 @@
     "docs/asset-audit.md",
     "tools/lib/city-tile-baker.mjs",
     "website/station-3d/core/api.js",
+    "website/station-3d/package.json",
     "website/station-3d/**/*.js",
     "website/station3d-links.js",
     "website/tram-switch-utils.js",
