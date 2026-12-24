@@ -5217,7 +5217,8 @@ function cabStep() {
         const bakedWaterY = isBakedCityActive() ? bakedCityWaterYAtLocal(local.x, local.z) : null;
         const inBakedWater = Number.isFinite(bakedWaterY)
             && Number.isFinite(pose.y)
-            && Math.abs(pose.y - bakedWaterY) < 1.35;
+            // Feet on the water itself: a pier or a boat a little above it is dry.
+            && Math.abs(pose.y - bakedWaterY) < 0.35;
         const isNearWaterLevel = (Number.isFinite(pose.y) ? pose.y : 0) < 0.6;
         const inWater = inBakedWater || (isNearWaterLevel
             && (isPointInDecorWater(local.x, local.z)

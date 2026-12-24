@@ -1,7 +1,7 @@
 // Shared single-tile and landmark-model baker for Station3D baked cities (S3T1 / LMD1).
 // Used both by the offline CLI baker and the on-demand tile server. 100% city-agnostic.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
@@ -23,6 +23,7 @@ const BAKER_THIS_DIR = dirname(fileURLToPath(import.meta.url));
 export const BAKER_VERSION = (() => {
     const hash = createHash('sha256');
     for (const rel of [
+        './city-tile-baker.mjs',
         '../../website/station-3d/core/baked-city-builder.js',
         '../../website/station-3d/core/baked-city-tile.js',
         '../../website/station-3d/core/baked-ground-partition.js',
@@ -201,6 +202,8 @@ export function createCityTileBaker({
     routesUrl = null,
     skipModels = false,
     maxConcurrency = 3,
+    // The uncompressed copy is only for tools that read tiles from disk; it is several times the size.
+    keepRaw = true,
     logger = console.error,
 }) {
     const cleanApiBase = String(apiBase).replace(/\/+$/, '');
@@ -549,20 +552,23 @@ export function createCityTileBaker({
         const brPath = `${filePath}.br`;
         const metaPath = `${filePath}.json`;
 
-        if (!force && existsSync(filePath) && existsSync(brPath)) {
-            let meta = null;
-            if (existsSync(metaPath)) {
-                try { meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch {}
-            }
-            return { filePath, brPath, meta, cached: true, elapsedMs: 0 };
-        }
+        // A stored tile counts only when this very code made it: neighbours baked by different
+        // versions do not meet at their common border.
+        const stored = () => {
+            if (force || !existsSync(brPath) || (keepRaw && !existsSync(filePath)) || !existsSync(metaPath)) return null;
+            try {
+                const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+                return meta.bakerVersion === BAKER_VERSION ? { filePath, brPath, meta, cached: true, elapsedMs: 0 } : null;
+            } catch { return null; }
+        };
+        const ready = stored();
+        if (ready) return ready;
 
         if (tileInFlight.has(key)) return tileInFlight.get(key);
 
         const job = sem.run(async () => {
-            if (!force && existsSync(filePath) && existsSync(brPath)) {
-                return { filePath, brPath, meta: null, cached: true, elapsedMs: 0 };
-            }
+            const done = stored();
+            if (done) return done;
             const startedAt = Date.now();
             await ensureInitialized();
 
@@ -743,7 +749,8 @@ export function createCityTileBaker({
                 walls: compiled.stats.walls,
             };
 
-            atomicWrite(filePath, compiled.bytes);
+            if (keepRaw) atomicWrite(filePath, compiled.bytes);
+            else rmSync(filePath, { force: true });
             atomicWrite(brPath, brBytes);
             atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
 
@@ -765,14 +772,14 @@ export function createCityTileBaker({
         const filePath = join(cacheDir, relPath);
         const brPath = `${filePath}.br`;
         const metaPath = `${filePath}.json`;
-        if (existsSync(filePath) && existsSync(brPath)) {
+        if ((existsSync(filePath) || !keepRaw) && existsSync(brPath)) {
             return { filePath, brPath, cached: true };
         }
         const key = `${id}/${level}`;
         if (modelInFlight.has(key)) return modelInFlight.get(key);
 
         const job = sem.run(async () => {
-            if (existsSync(filePath) && existsSync(brPath)) {
+            if ((existsSync(filePath) || !keepRaw) && existsSync(brPath)) {
                 return { filePath, brPath, cached: true };
             }
             let bytes = await fetchBytes(
@@ -798,7 +805,7 @@ export function createCityTileBaker({
                 brBytes: brBytes.byteLength,
                 triangles: decoded.triangleCount,
             };
-            atomicWrite(filePath, bytes);
+            if (keepRaw) atomicWrite(filePath, bytes);
             atomicWrite(brPath, brBytes);
             atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
             logger(`[on-demand] cached model ${key} (${(brBytes.byteLength / 1024).toFixed(0)} KB br, ${decoded.triangleCount} tris)`);

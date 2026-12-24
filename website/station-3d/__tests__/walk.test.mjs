@@ -517,3 +517,20 @@ test('a jump into the mapped sea ends on the water, not on the 6 m floor guard u
     assert.equal(afloat.airborne, false);
     assert.equal(afloat.floorGuardActive, false);
 });
+
+test('a descent braked by the jetpack still lands, once', (t) => {
+    t.after(clearWalkKeys);
+    const ws = createWalkState(43.5, 16.4, { initialY: 5, initialGroundY: 5 });
+    ws.airborne = true;
+    ws.y = 5.2;
+    ws.vy = -4;
+    onKeyDown(' ');
+    const landings = [];
+    for (let i = 0; i < 8; i += 1) {
+        const pose = stepWalk(ws, 1 / 60, 0, () => 5, () => ({ x: 0, z: 0 }), null);
+        assert.ok(pose.y >= 5, 'never below the surface');
+        if (pose.landed) landings.push(pose.impactSpeedMps);
+    }
+    assert.equal(landings.length, 1);
+    assert.ok(landings[0] > 2 && landings[0] < 4);
+});

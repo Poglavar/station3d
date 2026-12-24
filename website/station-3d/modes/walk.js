@@ -549,6 +549,13 @@ export function stepWalk(ws, dt, cameraLookYaw, getGroundY, getLocalXZ, resolveM
             ws.y = groundY + jetpackMaxY;
             if (ws.vy > 0) ws.vy = 0;
         }
+        // A descent braked by the jetpack ends on the surface like any other.
+        if (hasGround && ws.y <= groundY && ws.vy <= 0) {
+            landed = wasAirborne;
+            impactSpeedMps = landed ? Math.abs(ws.vy) : 0;
+            ws.y = groundY;
+            ws.vy = 0;
+        }
         ws.airborne = !hasGround || ws.y > groundY + GROUND_EPS_M;
     } else {
         // Stay planted on descending stairs. At the deliberately brisk walk

@@ -18,6 +18,7 @@
   "packageManager": "pnpm@10.32.1",
   "exports": {
     ".": "./website/station-3d/dist/index.js",
+    "./city-tile-baker": "./tools/lib/city-tile-baker.mjs",
     "./debug": "./website/station-3d/dist/debug.js",
     "./host": "./website/station-3d/dist/host.js",
     "./inspection": "./website/station-3d/dist/inspection.js",
@@ -40,6 +41,7 @@
     "docs/provider-contract.md",
     "docs/extraction-boundary.md",
     "docs/asset-audit.md",
+    "tools/lib/city-tile-baker.mjs",
     "website/station-3d/core/api.js",
     "website/station-3d/**/*.js",
     "website/station3d-links.js",

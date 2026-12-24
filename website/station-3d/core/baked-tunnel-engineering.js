@@ -398,6 +398,10 @@ function stitchTunnelSegments(tunnelEntries) {
     return stitched;
 }
 
+// The ground opening of a mouth ends this far behind the side walls: ended inside them, the
+// ground between the opening and the wall would climb from the track to the hill in plain view.
+const MOUTH_LAP_M = 0.3;
+
 // Plans tunnel portals, approach grading corridors, and complete bore geometry before terrain
 // meshing runs, so terrain conditioning, ground carving, and building skirt clipping all agree.
 export function planEngineeredTunnels({
@@ -580,6 +584,19 @@ export function planEngineeredTunnels({
             parapetTopY,
             category: p.category,
         });
+    }
+
+    // Tunnels side by side share the room between their openings: a headwall as wide as it
+    // likes would stand in front of its neighbour.
+    for (const p of portals) {
+        for (const q of portals) {
+            if (q === p || Math.abs(p.ux * q.ux + p.uz * q.uz) < 0.7 || Math.abs(p.floorY - q.floorY) > p.clearH) continue;
+            const u = (q.x - p.x) * p.ux + (q.z - p.z) * p.uz;
+            const r = (q.x - p.x) * p.rx + (q.z - p.z) * p.rz;
+            if (Math.abs(u) > 20 || Math.abs(r) < p.clearHalfW) continue;
+            const side = r < 0 ? 0 : 1;
+            p.pierW[side] = Math.max(0.35, Math.min(p.pierW[side], (Math.abs(r) - p.clearHalfW - q.clearHalfW) / 2));
+        }
     }
 
     // 3. Group parallel stitched tunnel tracks into unified multi-track bore corridors
@@ -843,7 +860,7 @@ export function planEngineeredTunnels({
     }
 
     // Carves ONLY the rising hill face strictly INSIDE the portal headwall (u >= 0.0)
-    // and strictly between the concrete piers (`|r| < clearHalfW - 0.15`) and reaching
+    // and strictly between the concrete piers (`|r| < clearHalfW + MOUTH_LAP_M`) and reaching
     // below the tunnel crown (`lowY < floorY + clearH + 0.15`), NEVER carving open-air ground
     // outside the portal mouth (u < 0) so ballast, grass, and sidewalks seat 100% snugly!
     const excludePortalMouth = portals.length
@@ -854,7 +871,7 @@ export function planEngineeredTunnels({
                 const u = dx * p.ux + dz * p.uz;
                 if (u < 0.0 || u > p.hoodEndU + 1.2) continue;
                 const r = Math.abs(dx * p.rx + dz * p.rz);
-                if (r > p.clearHalfW - 0.15) continue;
+                if (r > p.clearHalfW + MOUTH_LAP_M) continue;
                 if (lowY < p.floorY + p.clearH + 0.15) return true;
             }
             return false;
@@ -885,7 +902,7 @@ export function planEngineeredTunnels({
                     const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / lenSq));
                     const px = ax + dx * t; const pz = az + dz * t;
                     const hw = b.halfWidths[i] + (b.halfWidths[i + 1] - b.halfWidths[i]) * t;
-                    if ((cx - px) ** 2 + (cz - pz) ** 2 > Math.max(0.5, hw - 0.15) ** 2) continue;
+                    if ((cx - px) ** 2 + (cz - pz) ** 2 > (hw + MOUTH_LAP_M) ** 2) continue;
                     const fy = b.floorYs[i] + (b.floorYs[i + 1] - b.floorYs[i]) * t;
                     if ((lowY + highY) / 2 > fy + 0.25 && lowY < fy + b.clearH - 0.10) return true;
                 }
@@ -909,7 +926,7 @@ export function planEngineeredTunnels({
             outer: [[a[0] + uz * h0, a[1] - ux * h0], [b[0] + uz * h1, b[1] - ux * h1], [b[0] - uz * h1, b[1] + ux * h1], [a[0] - uz * h0, a[1] + ux * h0]],
             holes: [],
         });
-        const out = portals.map(p => quad([p.x, p.z], [p.x + p.ux * (p.hoodEndU + 1.2), p.z + p.uz * (p.hoodEndU + 1.2)], p.ux, p.uz, p.clearHalfW - 0.15, p.clearHalfW - 0.15));
+        const out = portals.map(p => quad([p.x, p.z], [p.x + p.ux * (p.hoodEndU + 1.2), p.z + p.uz * (p.hoodEndU + 1.2)], p.ux, p.uz, p.clearHalfW + MOUTH_LAP_M, p.clearHalfW + MOUTH_LAP_M));
         for (const b of finalizeBores(sampleLocal)) {
             for (let i = 0; i + 1 < b.pts.length; i += 1) {
                 const sMid = (b.cumDist[i] + b.cumDist[i + 1]) * 0.5;
@@ -919,7 +936,7 @@ export function planEngineeredTunnels({
                 const dx = b.pts[i + 1][0] - b.pts[i][0];
                 const dz = b.pts[i + 1][1] - b.pts[i][1];
                 const l = Math.hypot(dx, dz);
-                if (l > 1e-3) out.push(quad(b.pts[i], b.pts[i + 1], dx / l, dz / l, Math.max(0.7, b.halfWidths[i] - 0.15), Math.max(0.7, b.halfWidths[i + 1] - 0.15)));
+                if (l > 1e-3) out.push(quad(b.pts[i], b.pts[i + 1], dx / l, dz / l, b.halfWidths[i] + MOUTH_LAP_M, b.halfWidths[i + 1] + MOUTH_LAP_M));
             }
         }
         return out;

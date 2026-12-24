@@ -4,10 +4,9 @@
 //   STEP_DISTANCE_M of horizontal travel, so cadence scales naturally
 //   with walk speed. Suppressed while airborne (you don't step on air).
 //
-//   Water wade — recorded Mixkit SFX:
-//     * "Footsteps in deep mud" (movement loop)
-//     * "Jump into the water"   (entry splash)
-//   Used only while the player is moving through water.
+//   Water wade — a movement loop and an entry splash recorded for the world
+//   (worldProfile.waterSounds) or hosted with the engine; without them every
+//   stride and every entry is synthesised. Only while moving through water.
 //
 //   Jetpack — sustained filtered-noise whoosh that fades in while held
 //   and fades out on release.
@@ -25,7 +24,9 @@ import {
     whenAudioUnlocked,
 } from '../core/audio-unlock.js';
 import { footstepProfile } from '../core/street-sound.js';
+import { getWorldProvider } from '../core/api.js';
 import { station3dOptionalAssetUrl } from '../core/asset-url.js';
+import { waterSoundsOf } from '../core/water-sounds.js';
 
 const STEP_DISTANCE_M = 1.6;     // one step every 1.6 m of horizontal travel
 // At very high walk speeds the raw distance-based cadence can exceed a
@@ -41,8 +42,8 @@ const JETPACK_MAX_GAIN = 0.10;
 const JETPACK_FADE_PER_S = 6;    // how fast jetpack gain ramps up/down
 const WATER_WADE_LOOP_URL = station3dOptionalAssetUrl('audio/sfx/water-wade/deep-mud-loop.mp3');
 const WATER_ENTRY_SPLASH_URL = station3dOptionalAssetUrl('audio/sfx/water-wade/entry-splash.mp3');
-const WATER_CLIPS = [['loop', WATER_WADE_LOOP_URL], ['splash', WATER_ENTRY_SPLASH_URL]]
-    .filter(([, url]) => url);
+const WADE_STRIDE_M = 1.5;
+const WADE_STRIDE_MIN_S = 0.34;
 
 // ─── Footsteps ─────────────────────────────────────────────────────────────
 let footCtx = null;
@@ -158,9 +159,12 @@ function clamp(value, min, max) {
 
 function startLoadingWaterBuffers() {
     if (waterLoadStarted || !footCtx) return;
-    if (WATER_CLIPS.length === 0) return;
+    const own = waterSoundsOf(getWorldProvider());
+    const clips = [['loop', own?.wade || WATER_WADE_LOOP_URL], ['splash', own?.splash || WATER_ENTRY_SPLASH_URL]]
+        .filter(([, url]) => url);
+    if (clips.length === 0) return;
     waterLoadStarted = true;
-    WATER_CLIPS.forEach(([kind, url]) => {
+    clips.forEach(([kind, url]) => {
         fetch(url)
             .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`water audio fetch ${r.status}`)))
             .then(ab => footCtx.decodeAudioData(ab))
@@ -178,30 +182,17 @@ function startLoadingWaterBuffers() {
 
 function ensureWaterLoopPlaying() {
     if (!footCtx || waterLoopSource) return;
-    const buf = waterWadeLoopBuffer || footNoiseBuffer;
-    if (!buf) return;
+    if (!waterWadeLoopBuffer) return;
     if (!waterLoopGain) {
         waterLoopGain = footCtx.createGain();
         waterLoopGain.gain.value = 0;
         waterLoopGain.connect(getAudioDestination(footCtx));
     }
     const src = footCtx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = waterWadeLoopBuffer;
     src.loop = true;
     src.playbackRate.value = waterLoopPlaybackRate;
-    if (waterWadeLoopBuffer) {
-        src.connect(waterLoopGain);
-    } else {
-        // Synthesised soft water-wade slosh fallback when optional MP3 clips are not hosted.
-        const bp = footCtx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = 540;
-        bp.Q.value = 1.1;
-        const lp = footCtx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.value = 1400;
-        src.connect(bp).connect(lp).connect(waterLoopGain);
-    }
+    src.connect(waterLoopGain);
     src.onended = () => {
         if (waterLoopSource === src) waterLoopSource = null;
     };
@@ -255,6 +246,31 @@ function updateWaterLoop(speedMps, dt) {
     if (!active && waterLoopCurrentGain <= AUDIO_GAIN_EPSILON) {
         stopWaterLoop();
     }
+}
+
+// One leg pushed through the water: a swell that rises, breaks and drains away.
+function playSynthesisedWadeStride(speedMps) {
+    if (!footCtx || !footNoiseBuffer) return;
+    const t = footCtx.currentTime;
+    const k = clamp(speedMps / 6, 0.35, 1);
+    const length = 0.62 - 0.2 * k;
+    const src = footCtx.createBufferSource();
+    src.buffer = footNoiseBuffer;
+    src.loop = true;
+    const bp = footCtx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.9;
+    const pitch = 0.88 + Math.random() * 0.24;
+    bp.frequency.setValueAtTime(260 * pitch, t);
+    bp.frequency.exponentialRampToValueAtTime(900 * pitch, t + length * 0.38);
+    bp.frequency.exponentialRampToValueAtTime(340 * pitch, t + length);
+    const gain = footCtx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(WATER_WADE_MAX_GAIN * (0.5 + 0.5 * k), t + length * 0.34);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
+    src.connect(bp).connect(gain).connect(getAudioDestination(footCtx));
+    src.start(t, Math.random() * 0.2);
+    src.stop(t + length + 0.02);
 }
 
 function playSynthesisedWaterSplash(intensity = 1) {
@@ -366,11 +382,17 @@ export function updateFootsteps(horizontalDistM, dt, inWater = false, sample = n
         return;
     }
     if (inWater) {
-        footAccumDistM = 0;
         if (!footLastInWater) {
+            footAccumDistM = 0;
             playWaterEntrySplash(clamp(speedMps / 3.6, 0.85, 1.2));
         }
         footLastInWater = true;
+        if (waterWadeLoopBuffer) return;
+        footAccumDistM += distM;
+        if (footAccumDistM >= Math.max(WADE_STRIDE_M, speedMps * WADE_STRIDE_MIN_S)) {
+            footAccumDistM = 0;
+            playSynthesisedWadeStride(speedMps);
+        }
         return;
     }
     let stepDistanceM = STEP_DISTANCE_M;
