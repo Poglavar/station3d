@@ -14,7 +14,7 @@ import {
     decodeBakedLandmarkModel,
     MODEL_LEVELS,
 } from '../../website/station-3d/core/baked-landmark-model.js';
-import { compileBakedCityTile } from '../../website/station-3d/core/baked-city-builder.js';
+import { compileBakedCityTile, sampleElevationGrid } from '../../website/station-3d/core/baked-city-builder.js';
 import { terrainGridApiUrl } from '../../website/station-3d/core/terrain-api-grid.js';
 
 const BAKER_THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -200,9 +200,149 @@ export function createCityTileBaker({
     let catalogModels = [];
     const hiddenFeatureIds = new Set();
     const oversizedMst1Cache = new Map();
+    const portalApproachElevCache = new Map();
+    const tunnelHopCache = new Map();
     const tileInFlight = new Map();
     const modelInFlight = new Map();
     let initPromise = null;
+
+    // Traces multi-segment underground tunnels across tile boundaries and samples true
+    // open-air approach elevations at distant portals (cached in RAM), so every tile along
+    // a multi-kilometre tunnel solves the exact same straight portal-to-portal grade.
+    async function resolveExternalTunnelContext(roads, queryBbox) {
+        const isUndergroundTransport = (f) => {
+            const p = f?.properties || {};
+            const t = p.tags || {};
+            const br = String(p.bridge || t.bridge || '').toLowerCase();
+            const lay = Number(p.layer ?? t.layer);
+            if ((br && br !== 'no' && br !== 'false') || (Number.isFinite(lay) && lay >= 1)) return false;
+            const tun = String(p.tunnel || t.tunnel || '').toLowerCase();
+            const isU = (tun && tun !== 'no' && tun !== 'false' && tun !== 'building_passage' && tun !== 'covered')
+                || (Number.isFinite(lay) && lay <= -1);
+            if (!isU) return false;
+            const rt = String(p.railway_type || p.railway || '').toLowerCase();
+            const hw = String(p.highway_type || p.highway || '').toLowerCase();
+            return rt === 'rail' || rt === 'tram' || rt === 'light_rail'
+                || ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service'].includes(hw);
+        };
+        const getLines = (f) => {
+            const g = f?.properties?.centerline_geometry || f?.geometry;
+            if (!g) return [];
+            if (g.type === 'LineString' && Array.isArray(g.coordinates) && g.coordinates.length >= 2) return [g.coordinates];
+            if (g.type === 'MultiLineString' && Array.isArray(g.coordinates)) return g.coordinates.filter(c => c.length >= 2);
+            return [];
+        };
+        const allMap = new Map();
+        const extraFeatures = [];
+        for (const f of roads || []) {
+            if (!isUndergroundTransport(f)) continue;
+            const id = f?.properties?.osm_id ?? `${Math.random()}`;
+            allMap.set(String(id), f);
+        }
+        if (allMap.size === 0) return { extraFeatures: [], externalPortalElevations: [] };
+
+        const [qW, qS, qE, qN] = queryBbox;
+        const outsideBbox = (pt) => pt[0] < qW || pt[0] > qE || pt[1] < qS || pt[1] > qN;
+        const coordKey = (pt) => `${pt[0].toFixed(4)},${pt[1].toFixed(4)}`;
+
+        // Follow connected underground tunnel ways up to 3 hops to reach distant true portals
+        const probedHops = new Set();
+        for (let hop = 0; hop < 3; hop += 1) {
+            const endpoints = [];
+            for (const f of allMap.values()) {
+                for (const line of getLines(f)) {
+                    endpoints.push(line[0], line[line.length - 1]);
+                }
+            }
+            const toProbe = [];
+            for (const ep of endpoints) {
+                if (!outsideBbox(ep)) continue;
+                const k = coordKey(ep);
+                if (probedHops.has(k)) continue;
+                probedHops.add(k);
+                toProbe.push({ ep, k });
+            }
+            if (!toProbe.length) break;
+            let addedAny = false;
+            await Promise.all(toProbe.slice(0, 6).map(async ({ ep, k }) => {
+                let feats = tunnelHopCache.get(k);
+                if (!feats) {
+                    const d = 0.0012;
+                    const bb = `${(ep[0] - d).toFixed(6)},${(ep[1] - d).toFixed(6)},${(ep[0] + d).toFixed(6)},${(ep[1] + d).toFixed(6)}`;
+                    const res = await fetchJson(`${cleanApiBase}/roads/cab?bbox=${bb}`, { optional: true, timeoutMs: 12000, retries: 1 });
+                    feats = (res?.features || []).filter(isUndergroundTransport);
+                    tunnelHopCache.set(k, feats);
+                }
+                for (const nf of feats) {
+                    const id = String(nf?.properties?.osm_id ?? '');
+                    if (id && !allMap.has(id)) {
+                        allMap.set(id, nf);
+                        extraFeatures.push(nf);
+                        addedAny = true;
+                    }
+                }
+            }));
+            if (!addedAny) break;
+        }
+
+        // Identify true open endpoints (not shared with another tunnel segment) that lie outside queryBbox
+        const degCounts = new Map();
+        const endpointMeta = [];
+        for (const f of allMap.values()) {
+            for (const line of getLines(f)) {
+                const a = line[0]; const aNext = line[1];
+                const b = line[line.length - 1]; const bPrev = line[line.length - 2];
+                for (const [pt, inward] of [[a, aNext], [b, bPrev]]) {
+                    const k = coordKey(pt);
+                    degCounts.set(k, (degCounts.get(k) || 0) + 1);
+                    endpointMeta.push({ pt, inward, k });
+                }
+            }
+        }
+        const seenElev = new Set();
+        const externalPortalElevations = [];
+        const openExternals = endpointMeta.filter(m => (degCounts.get(m.k) || 0) === 1 && outsideBbox(m.pt));
+        await Promise.all(openExternals.slice(0, 8).map(async ({ pt, inward, k }) => {
+            if (seenElev.has(k)) return;
+            seenElev.add(k);
+            let y = portalApproachElevCache.get(k);
+            if (!Number.isFinite(y)) {
+                const cosLat = Math.max(0.2, Math.cos((pt[1] * Math.PI) / 180));
+                const mPerLon = 111320 * cosLat;
+                const mPerLat = 111320;
+                const dxM = (pt[0] - inward[0]) * mPerLon;
+                const dyM = (pt[1] - inward[1]) * mPerLat;
+                const len = Math.hypot(dxM, dyM) || 1;
+                const ox = dxM / len; // points OUTWARD from tunnel into open-air cutting
+                const oy = dyM / len;
+                const cLon = pt[0] + (ox * 11.0) / mPerLon;
+                const cLat = pt[1] + (oy * 11.0) / mPerLat;
+                const dLon = 24.0 / mPerLon;
+                const dLat = 24.0 / mPerLat;
+                const url = terrainGridApiUrl(cleanApiBase, {
+                    bbox: [cLon - dLon, cLat - dLat, cLon + dLon, cLat + dLat],
+                    resolutionDeg: dLat / 8,
+                    source: terrainSource,
+                });
+                const tRes = await fetchJson(url, { optional: true, timeoutMs: 12000, retries: 1 });
+                const grid = decodeTerrainResponse(tRes);
+                if (grid) {
+                    const samples = [6.0, 11.0, 16.0]
+                        .map(d => sampleElevationGrid(grid, pt[0] + (ox * d) / mPerLon, pt[1] + (oy * d) / mPerLat))
+                        .filter(Number.isFinite);
+                    if (samples.length) {
+                        y = Math.min(...samples);
+                        portalApproachElevCache.set(k, y);
+                    }
+                }
+            }
+            if (Number.isFinite(y)) {
+                externalPortalElevations.push({ lon: pt[0], lat: pt[1], y });
+            }
+        }));
+
+        return { extraFeatures, externalPortalElevations };
+    }
 
     function fetchOversizedMst1(z14x, z14y) {
         if (!massingRelease) return Promise.resolve(null);
@@ -471,10 +611,12 @@ export function createCityTileBaker({
             }));
 
             const elevationGrid = decodeTerrainResponse(terrainRes);
+            const rawRoads = roadsRes?.features || [];
+            const { extraFeatures: tunnelExtras, externalPortalElevations } = await resolveExternalTunnelContext(rawRoads, queryBbox);
             const compiled = compileBakedCityTile({
                 tile,
                 elevationGrid,
-                roads: roadsRes?.features || [],
+                roads: tunnelExtras.length ? [...rawRoads, ...tunnelExtras] : rawRoads,
                 decor: decorRes?.features || [],
                 water: waterRes?.features || [],
                 footpaths: Array.isArray(footpathsRes) ? footpathsRes : [],
@@ -489,6 +631,7 @@ export function createCityTileBaker({
                 mst1Buildings,
                 geojsonBuildings,
                 hiddenFeatureIds,
+                externalPortalElevations,
                 trees: parseTreeTile(treesRes),
             });
 

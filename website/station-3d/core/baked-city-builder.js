@@ -2679,6 +2679,7 @@ export function compileBakedCityTile({
     mst1Buildings = [],
     geojsonBuildings = [],
     hiddenFeatureIds = null,
+    externalPortalElevations = [],
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
@@ -2747,12 +2748,17 @@ export function compileBakedCityTile({
         const h = sampleElevationGrid(elevationGrid, lon, lat);
         return finite(h) ? h : 0;
     };
+    const localExternalPortals = (externalPortalElevations || []).map((ep) => {
+        const pt = geoToTileLocal(ep.lon, ep.lat, frame);
+        return { x: pt.x, z: pt.z, y: Number(ep.y) };
+    }).filter(ep => Number.isFinite(ep.y));
     const tunnelPlan = planEngineeredTunnels({
         tunnelEntries,
         surfaceEndpoints,
         sampleRawElevation,
         frame,
         localCustomModels,
+        externalPortalElevations: localExternalPortals,
     });
     const civilFormations = planCivilFormations({
         railEntries: railFormationEntries,
@@ -3013,6 +3019,10 @@ export function compileBakedCityTile({
     const outerLayerHeightAt = (px, pz, outNx, outNz) => exactPartitionSurfaceYAt(px + outNx * 0.14, pz + outNz * 0.14);
     const emittedCivilEdges = new Set();
     const civilWalls = [];
+    const tunnelClearanceBoxes = tunnelPlan.getClearanceCorridors(sampleLocal);
+    const tunnelCeilingAt = tunnelClearanceBoxes.length
+        ? (x, z) => tunnelPlan.ceilingAt(x, z, sampleLocal)
+        : null;
 
     emitCivilFormationBoundaryWalls({
         curbCollector: collectors.curb,
@@ -3026,6 +3036,7 @@ export function compileBakedCityTile({
         bevelWidthM: CURB_WIDTH_M,
         bevelLiftM: 0.008,
         excludePolygon: excludePortalMouth,
+        tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
         outWalls: civilWalls,
     });
@@ -3039,6 +3050,7 @@ export function compileBakedCityTile({
         outerHeightAt: outerLayerHeightAt,
         allowCurb: false,
         excludePolygon: excludePortalMouth,
+        tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
         outWalls: civilWalls,
     });
@@ -3052,6 +3064,7 @@ export function compileBakedCityTile({
         outerHeightAt: outerLayerHeightAt,
         allowCurb: false,
         excludePolygon: excludePortalMouth,
+        tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
         outWalls: civilWalls,
     });
@@ -3269,10 +3282,6 @@ export function compileBakedCityTile({
 
     const passages = buildPassageCorridors(roads, frame, exactPartitionSurfaceYAt);
     const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
-    const tunnelClearanceBoxes = tunnelPlan.getClearanceCorridors(sampleLocal);
-    const tunnelCeilingAt = tunnelClearanceBoxes.length
-        ? (x, z) => tunnelPlan.ceilingAt(x, z, sampleLocal)
-        : null;
 
     const builtBuildings = mst1Buildings.length > 0
         ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal: exactPartitionSurfaceYAt, tunnelClearanceBoxes, tunnelCeilingAt })

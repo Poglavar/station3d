@@ -1064,10 +1064,18 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
 
                 if (excludePolygon) {
                     let cx = 0; let cz = 0;
+                    let excluded = false;
                     for (let m = 0; m < clipped.length; m += 1) {
-                        cx += clipped[m][0];
-                        cz += clipped[m][1];
+                        const vx = clipped[m][0];
+                        const vz = clipped[m][1];
+                        cx += vx;
+                        cz += vz;
+                        const vy = fixedHeightAt
+                            ? fixedHeightAt(vx, vz, t)
+                            : (t.heightAt(vx, vz) + verticalOffsetM);
+                        if (excludePolygon(vx, vy, vz)) { excluded = true; break; }
                     }
+                    if (excluded) continue;
                     cx /= clipped.length;
                     cz /= clipped.length;
                     const cy = fixedHeightAt
@@ -1299,6 +1307,7 @@ export function emitCivilFormationBoundaryWalls({
     bevelWidthM = 0.16,
     bevelLiftM = 0.008,
     excludePolygon = null,
+    tunnelCeilingAt = null,
     emittedEdgeKeys = null,
     outWalls = null,
 }) {
@@ -1413,8 +1422,15 @@ export function emitCivilFormationBoundaryWalls({
                 if (maxPos > 0.16 && maxPos >= maxNeg) {
                     const top0 = yIn0 + 0.04;
                     const top1 = yIn1 + 0.04;
-                    const bot0 = Math.min(yOut0, yIn0 - 0.25) - 0.55;
-                    const bot1 = Math.min(yOut1, yIn1 - 0.25) - 0.55;
+                    let bot0 = Math.min(yOut0, yIn0 - 0.25) - 0.55;
+                    let bot1 = Math.min(yOut1, yIn1 - 0.25) - 0.55;
+                    if (tunnelCeilingAt) {
+                        const tc0 = tunnelCeilingAt(p0[0], p0[1]);
+                        const tc1 = tunnelCeilingAt(p1[0], p1[1]);
+                        if (finite(tc0)) bot0 = Math.max(bot0, tc0);
+                        if (finite(tc1)) bot1 = Math.max(bot1, tc1);
+                        if (top0 <= bot0 + 0.05 && top1 <= bot1 + 0.05) continue;
+                    }
                     pushOrientedCivilQuad(
                         wallCollector,
                         [p0[0], bot0, p0[1]],
@@ -1435,10 +1451,17 @@ export function emitCivilFormationBoundaryWalls({
 
                 // Case 3: Engineered Cutting Retaining Wall (adjacent ground higher than formation)
                 if (maxNeg > (allowCurb ? 0.28 : 0.18)) {
-                    const bot0 = Math.min(yIn0, yOut0 - 0.25) - 0.45;
-                    const bot1 = Math.min(yIn1, yOut1 - 0.25) - 0.45;
+                    let bot0 = Math.min(yIn0, yOut0 - 0.25) - 0.45;
+                    let bot1 = Math.min(yIn1, yOut1 - 0.25) - 0.45;
                     const top0 = yOut0 + 0.10;
                     const top1 = yOut1 + 0.10;
+                    if (tunnelCeilingAt) {
+                        const tc0 = tunnelCeilingAt(p0[0], p0[1]);
+                        const tc1 = tunnelCeilingAt(p1[0], p1[1]);
+                        if (finite(tc0)) bot0 = Math.max(bot0, tc0);
+                        if (finite(tc1)) bot1 = Math.max(bot1, tc1);
+                        if (top0 <= bot0 + 0.05 && top1 <= bot1 + 0.05) continue;
+                    }
                     pushOrientedCivilQuad(
                         wallCollector,
                         [p0[0], bot0, p0[1]],
