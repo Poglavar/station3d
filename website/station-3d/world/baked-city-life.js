@@ -12,7 +12,11 @@ import { station3dAssetUrl } from '../core/asset-url.js';
 import { PROP_KINDS } from '../core/baked-city-tile.js';
 import { getLang } from '../core/i18n.js';
 import { geoToLocal } from '../core/math.js';
-import { enforceRightHandDoubleTrack, sampleLocalPolyline } from '../core/baked-traffic-network.js';
+import {
+    enforceRightHandDoubleTrack,
+    sampleLocalPolyline,
+    smoothRailPolyline,
+} from '../core/baked-traffic-network.js';
 import {
     DOG_BARK_MAX_DISTANCE_M,
     dogBarkSpatial,
@@ -644,8 +648,12 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {
                 stops: Array.isArray(item.stops) ? item.stops : [],
                 hw: item.hw || 'residential',
                 oneway: item.oneway === true,
+                isBridge: item.isBridge === true,
                 tunnelFlags: Array.isArray(item.tunnelFlags) && item.tunnelFlags.length === coords.length
                     ? Uint8Array.from(item.tunnelFlags)
+                    : null,
+                bridgeFlags: Array.isArray(item.bridgeFlags) && item.bridgeFlags.length === coords.length
+                    ? Uint8Array.from(item.bridgeFlags)
                     : null,
             });
         } else {
@@ -780,6 +788,7 @@ export function createBakedCityLife({
     root,
     facadeUniforms,
     sampleGroundY,
+    sampleBridgeY = null,
     sampleRailY = null,
     sampleWaterY = null,
     getNearbyProps = null,
@@ -793,6 +802,41 @@ export function createBakedCityLife({
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
     const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
     const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: 80 }).filter(Boolean);
+    // Smooth live train trajectories with the exact same quadratic Bézier curve fillets as the baked rails!
+    for (const tp of trainPaths) {
+        const n = tp.cum.length;
+        if (n < 3) continue;
+        const rawPts = [];
+        for (let i = 0; i < n; i += 1) rawPts.push([tp.pts[i * 2], tp.pts[i * 2 + 1]]);
+        const { pts: sPts, flags: sFlags } = smoothRailPolyline(rawPts, {
+            maxFilletM: 14.0,
+            minTurnDeg: 2.0,
+            sampleSpacingM: 1.8,
+            flags: [tp.tunnelFlags, tp.bridgeFlags],
+        });
+        if (sPts.length >= 2) {
+            const newPts = new Float32Array(sPts.length * 2);
+            const newCum = new Float32Array(sPts.length);
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, tot = 0;
+            for (let i = 0; i < sPts.length; i += 1) {
+                const [x, z] = sPts[i];
+                newPts[i * 2] = x;
+                newPts[i * 2 + 1] = z;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
+                if (i > 0) tot += Math.hypot(x - sPts[i - 1][0], z - sPts[i - 1][1]);
+                newCum[i] = tot;
+            }
+            tp.pts = newPts;
+            tp.cum = newCum;
+            tp.total = tot;
+            tp.minX = minX; tp.maxX = maxX; tp.minZ = minZ; tp.maxZ = maxZ;
+            if (sFlags?.[0]) tp.tunnelFlags = Uint8Array.from(sFlags[0]);
+            if (sFlags?.[1]) tp.bridgeFlags = Uint8Array.from(sFlags[1]);
+        }
+    }
     enforceRightHandDoubleTrack(trainPaths);
     const roadEdges = projectNetworkPaths(rawRoadEdges, anchorLon, anchorLat, { minLenM: 12 });
     const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat, { minLenM: 18 }).filter(Boolean);
@@ -1939,7 +1983,8 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = sampleGroundY(sample.x, sample.z);
+                const sampledGy = (edge.isBridge && sampleBridgeY ? sampleBridgeY(sample.x, sample.z) : null)
+                    ?? sampleGroundY(sample.x, sample.z);
                 if (Number.isFinite(sampledGy)) t.lastGroundY = sampledGy;
                 if (!Number.isFinite(t.lastGroundY)) { t.active = false; continue; }
 
@@ -2224,7 +2269,8 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = sampleGroundY(sample.x, sample.z);
+                const sampledGy = (activePath.isBridge && sampleBridgeY ? sampleBridgeY(sample.x, sample.z) : null)
+                    ?? sampleGroundY(sample.x, sample.z);
                 if (Number.isFinite(sampledGy)) c.lastGroundY = sampledGy;
                 if (!Number.isFinite(c.lastGroundY)) { c.active = false; continue; }
 
@@ -2411,9 +2457,8 @@ export function createBakedCityLife({
             const basisX = new THREE.Vector3();
             const basisY = new THREE.Vector3();
             const basisZ = new THREE.Vector3();
-            const sampleTunnelFlag = (path, d) => {
-                const tf = path?.tunnelFlags;
-                if (!tf || !tf.length) return false;
+            const sampleFlag = (arr, path, d) => {
+                if (!arr || !arr.length) return false;
                 const cum = path.cum;
                 const clamped = Math.max(0, Math.min(path.total, d));
                 let lo = 0;
@@ -2423,7 +2468,7 @@ export function createBakedCityLife({
                     if (cum[mid] <= clamped) lo = mid;
                     else hi = mid;
                 }
-                return Boolean(tf[lo] && tf[hi]);
+                return Boolean(arr[lo] && arr[hi]);
             };
             const sampleTrainPt = (path, d, out) => {
                 let ok = false;
@@ -2440,7 +2485,10 @@ export function createBakedCityLife({
                 } else {
                     ok = sampleLocalPolyline(path, d, out);
                 }
-                if (ok) out.tunnel = sampleTunnelFlag(path, d);
+                if (ok) {
+                    out.tunnel = sampleFlag(path?.tunnelFlags, path, d);
+                    out.bridge = sampleFlag(path?.bridgeFlags, path, d);
+                }
                 return ok;
             };
             let drawnTrains = 0;
@@ -2513,7 +2561,7 @@ export function createBakedCityLife({
                     continue;
                 }
                 const railMaxY = Number.isFinite(tr.lastGroundY) ? tr.lastGroundY + 2.8 : Infinity;
-                const centerRailY = sampleTrainRailY(sample.x, sample.z, railMaxY, Boolean(sample.tunnel));
+                const centerRailY = sampleTrainRailY(sample.x, sample.z, railMaxY, Boolean(sample.tunnel), Boolean(sample.bridge));
                 if (Number.isFinite(centerRailY)) {
                     if (!Number.isFinite(tr.lastGroundY) || Math.abs(centerRailY - tr.lastGroundY) < 2.2) {
                         tr.lastGroundY = centerRailY;
@@ -2552,8 +2600,8 @@ export function createBakedCityLife({
                     sampleTrainPt(path, carDist - TRAIN_BOGIE_HALF_M * tr.dir, bogieRear);
                     const cx = (bogieFront.x + bogieRear.x) * 0.5;
                     const cz = (bogieFront.z + bogieRear.z) * 0.5;
-                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z, railMaxY, Boolean(bogieFront.tunnel));
-                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z, railMaxY, Boolean(bogieRear.tunnel));
+                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z, railMaxY, Boolean(bogieFront.tunnel), Boolean(bogieFront.bridge));
+                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z, railMaxY, Boolean(bogieRear.tunnel), Boolean(bogieRear.bridge));
                     const validF = Number.isFinite(yF) && Math.abs(yF - tr.lastGroundY) < 3.5 ? yF : tr.lastGroundY;
                     const validR = Number.isFinite(yR) && Math.abs(yR - tr.lastGroundY) < 3.5 ? yR : tr.lastGroundY;
                     const cy = (validF + validR) * 0.5 + HEAVY_RAIL_TOP_LIFT_M;
@@ -2744,7 +2792,8 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = sampleGroundY(wx, wz);
+                const sampledGy = (path.isBridge && sampleBridgeY ? sampleBridgeY(wx, wz) : null)
+                    ?? sampleGroundY(wx, wz);
                 if (Number.isFinite(sampledGy)) p.lastGroundY = sampledGy;
                 if (!Number.isFinite(p.lastGroundY)) { p.dogActive = false; continue; }
                 const gy = p.lastGroundY;

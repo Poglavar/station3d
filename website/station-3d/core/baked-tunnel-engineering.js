@@ -15,6 +15,7 @@ import {
     planTunnelDistanceMarkers,
     TUNNEL_MARKER_CENTRE_ABOVE_FLOOR_M,
 } from './tunnel-distance-markers.js';
+import { smoothRailPolyline } from './baked-traffic-network.js';
 
 const ARCH_SEGMENTS = 10;
 const RAIL_CLEAR_H_M = 5.6;
@@ -606,7 +607,12 @@ export function planEngineeredTunnels({
             const tun = grp.primary;
             const startPortal = grp.startPortal;
             const endPortal = grp.endPortal;
-            const pts = resampleLine(tun.line, 6.0);
+            const smoothedPrimary = smoothRailPolyline(tun.line, {
+                maxFilletM: 14.0,
+                minTurnDeg: 2.0,
+                sampleSpacingM: 3.0,
+            }).pts;
+            const pts = resampleLine(smoothedPrimary, 5.0);
             if (pts.length < 2) continue;
 
             // Strip degenerate points right inside the headwall throat, then snap portal endpoints
@@ -1247,7 +1253,10 @@ export function planEngineeredTunnels({
                 };
                 const resampledTracks = b.tracks.map(track => ({
                     track,
-                    tPts: resampleLine(track.line, 6.0),
+                    tPts: resampleLine(
+                        smoothRailPolyline(track.line, { maxFilletM: 14.0, minTurnDeg: 2.0, sampleSpacingM: 2.0 }).pts,
+                        4.5,
+                    ),
                 }));
                 const sleeperLayers = typeof assignSleeperLayersFn === 'function'
                     ? assignSleeperLayersFn(resampledTracks.map(r => r.tPts))

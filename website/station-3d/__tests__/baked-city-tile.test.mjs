@@ -26,12 +26,16 @@ import {
 import {
     buildBakedTrafficNetwork,
     enforceRightHandDoubleTrack,
+    prepareSmoothedHeavyRailTracks,
     sampleLocalPolyline,
+    smoothRailPolyline,
 } from '../core/baked-traffic-network.js';
 import {
     conditionTerrainGrid,
     partitionGroundLayers,
 } from '../core/baked-ground-partition.js';
+import { planCivilFormations } from '../core/baked-civil-formations.js';
+import { planGradeSeparations } from '../core/baked-grade-separations.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -1079,4 +1083,103 @@ test('worker-safe buildBakedTileSpatialIndex and buildTileMinimapPixels match di
     assert.equal(minimap.pixels[wOff], 20);
     assert.equal(minimap.pixels[wOff + 1], 60);
     assert.equal(minimap.pixels[wOff + 2], 92);
+});
+
+test('planGradeSeparations merges parallel road + footways into one composite bridge clearing rail & pinning approach ramps', () => {
+    const frame = { spanX: 200, spanZ: 200 };
+    // Lower heavy-rail cutting running N-S at x=100, elevation y=10 m
+    // Upper road approaches running E-W from x=30..92 and x=108..170 at y=12 m
+    // Bridge spanning x=92..108 (16 m) with carriageway + flanking footways at z=100 ± 5 m
+    const sampleRawElevation = (x) => (Math.abs(x - 100) < 10 ? 10.0 : 12.0);
+    const civilFormations = planCivilFormations({
+        railEntries: [{ kind: 'rail', halfW: 2.4, line: [[100, 20], [100, 180]] }],
+        roadEntries: [
+            { kind: 'secondary', halfW: 3.5, line: [[30, 100], [92, 100]] },
+            { kind: 'secondary', halfW: 3.5, line: [[108, 100], [170, 100]] },
+        ],
+        sampleRawElevation,
+        frame,
+    });
+    const plan = planGradeSeparations({
+        bridgeEntries: [
+            { line: [[92, 100], [108, 100]], layer: 1, category: 'road', railType: '', hwType: 'secondary', gaugeM: 0, halfW: 3.5 },
+            { line: [[92, 94.8], [108, 94.8]], layer: 1, category: 'ped', railType: '', hwType: 'footway', gaugeM: 0, halfW: 1.55 },
+            { line: [[92, 105.2], [108, 105.2]], layer: 1, category: 'ped', railType: '', hwType: 'footway', gaugeM: 0, halfW: 1.55 },
+        ],
+        civilFormations,
+        sampleTerrainY: sampleRawElevation,
+        frame,
+    });
+
+    assert.equal(plan.bridges.length, 1, 'road + 2 flanking footway bridges must cluster into ONE composite bridge');
+    const br = plan.bridges[0];
+    assert.equal(br.members.length, 3);
+    const deckMidY = br.elevAt(100, 100);
+    const railY = civilFormations.sampleRailAt(100, 100, 10).y;
+    assert.ok(deckMidY - br.girderDepthM >= railY + 5.9, `expected >=6 m rail clearance, got ${(deckMidY - br.girderDepthM - railY).toFixed(2)} m`);
+    // Short 16 m cutting overpass must stay flat/straight (no roller-coaster arch)
+    assert.ok(Math.abs(deckMidY - br.yStart) < 1.0 && Math.abs(deckMidY - br.yEnd) < 1.0, 'short overpass should stay straight across abutments');
+
+    // Pinning approach roads must bring road ends flush to bridge abutment without moving the lower railway!
+    civilFormations.applyBridgeAbutments(plan.abutmentPins);
+    const westApproachY = civilFormations.sampleRoadAt(92, 100, 12).y;
+    const eastApproachY = civilFormations.sampleRoadAt(108, 100, 12).y;
+    const railAfterY = civilFormations.sampleRailAt(100, 100, 10).y;
+    assert.ok(Math.abs(westApproachY - br.yStart) < 0.15, `west approach ${westApproachY} should meet abutment ${br.yStart}`);
+    assert.ok(Math.abs(eastApproachY - br.yEnd) < 0.15, `east approach ${eastApproachY} should meet abutment ${br.yEnd}`);
+    assert.ok(Math.abs(railAfterY - railY) < 0.05, 'lower railway under overpass must not be shifted by upper abutment pins');
+});
+
+test('planGradeSeparations clears multi-level layer=2 road over layer=1 rail bridge over layer=0 road', () => {
+    const frame = { spanX: 200, spanZ: 200 };
+    const sampleRawElevation = () => 10.0;
+    const civilFormations = planCivilFormations({
+        roadEntries: [{ kind: 'primary', halfW: 4.0, line: [[20, 100], [180, 100]] }],
+        sampleRawElevation,
+        frame,
+    });
+    const plan = planGradeSeparations({
+        bridgeEntries: [
+            { line: [[100, 40], [100, 160]], layer: 1, category: 'rail', railType: 'rail', hwType: '', gaugeM: 1.435, halfW: 2.6 },
+            { line: [[40, 100], [160, 100]], layer: 2, category: 'road', railType: '', hwType: 'primary', gaugeM: 0, halfW: 4.0 },
+        ],
+        civilFormations,
+        sampleTerrainY: sampleRawElevation,
+        frame,
+    });
+    assert.equal(plan.bridges.length, 2);
+    const l1Rail = plan.bridges.find(b => b.layer === 1);
+    const l2Road = plan.bridges.find(b => b.layer === 2);
+    const y0 = civilFormations.sampleRoadAt(100, 100, 10).y;
+    const y1 = l1Rail.elevAt(100, 100);
+    const y2 = l2Road.elevAt(100, 100);
+    assert.ok(y1 - l1Rail.girderDepthM >= y0 + 4.6, `layer=1 rail must clear layer=0 road (${y1 - l1Rail.girderDepthM - y0} m)`);
+    assert.ok(y2 - l2Road.girderDepthM >= y1 + 5.9, `layer=2 road must clear layer=1 rail (${y2 - l2Road.girderDepthM - y1} m)`);
+});
+
+test('smoothRailPolyline and prepareSmoothedHeavyRailTracks eliminate sharp angular breaks while preserving flags', () => {
+    // 25-degree sharp kink on a 2-way split rail polyline (50 m each arm)
+    const raw = [
+        { kind: 'rail', halfW: 2.4, gaugeM: 1.435, line: [[0, 0], [50, 0]] },
+        { kind: 'rail', halfW: 2.4, gaugeM: 1.435, line: [[50, 0], [95, 22]] },
+    ];
+    const smoothed = prepareSmoothedHeavyRailTracks(raw);
+    assert.equal(smoothed.length, 1, 'degree-2 split rail ways should stitch into 1 continuous curve');
+    const pts = smoothed[0].line;
+    assert.ok(pts.length >= 12, `expected dense Bézier fillet curve, got ${pts.length} pts`);
+    let maxBendDeg = 0;
+    for (let i = 1; i < pts.length - 1; i += 1) {
+        const ax = pts[i][0] - pts[i - 1][0]; const az = pts[i][1] - pts[i - 1][1];
+        const bx = pts[i + 1][0] - pts[i][0]; const bz = pts[i + 1][1] - pts[i][1];
+        const dot = (ax * bx + az * bz) / (Math.hypot(ax, az) * Math.hypot(bx, bz));
+        const deg = Math.acos(Math.max(-1, Math.min(1, dot))) * (180 / Math.PI);
+        if (deg > maxBendDeg) maxBendDeg = deg;
+    }
+    assert.ok(maxBendDeg < 4.5, `expected smooth curve with bend < 4.5 deg per segment, got ${maxBendDeg.toFixed(2)} deg`);
+
+    // Verify per-vertex tunnel/bridge flags remain aligned after smoothing
+    const res = smoothRailPolyline([[0, 0], [40, 0], [75, 20]], { flags: [[0, 1, 1], [0, 0, 0]] });
+    assert.equal(res.flags[0].length, res.pts.length);
+    assert.equal(res.flags[0][0], 0);
+    assert.equal(res.flags[0][res.flags[0].length - 1], 1);
 });

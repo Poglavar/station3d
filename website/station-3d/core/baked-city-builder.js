@@ -27,6 +27,8 @@ import {
 } from './baked-ground-partition.js';
 import { planEngineeredTunnels } from './baked-tunnel-engineering.js';
 import { planCivilFormations } from './baked-civil-formations.js';
+import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separations.js';
+import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 
 export { sampleElevationGrid };
 
@@ -754,163 +756,6 @@ function pointClearOfAsphalt(px, pz, indexedAsphalt, marginM = 1.2) {
         if (pointInIndexedPolygons(px, pz - marginM, indexedAsphalt)) return false;
     }
     return true;
-}
-
-function addBridgeStructure(deckCollector, structCollector, line, halfW, deckLiftM, heightAt, frame, {
-    indexedAsphalt = null,
-    skipStructure = false,
-} = {}) {
-    const slabThicknessM = 0.65;
-    const parapetH = 1.02;
-    const parapetW = 0.24;
-    const pierSpacingM = 18;
-    const maxStep = 6;
-    const cum = [0];
-    for (let i = 0; i < line.length - 1; i += 1) {
-        cum.push(cum[i] + Math.hypot(line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]));
-    }
-    const totalLen = cum[cum.length - 1];
-    if (totalLen < 3) return null;
-
-    // Sample true abutment embankment elevations at both ends (plus 3 m approach behind ends)
-    const pStart = line[0];
-    const pStartNext = line[1];
-    const sDx = pStartNext[0] - pStart[0];
-    const sDz = pStartNext[1] - pStart[1];
-    const sLen = Math.hypot(sDx, sDz) || 1;
-    const yStart = Math.max(
-        heightAt(pStart[0], pStart[1]),
-        heightAt(pStart[0] - (sDx / sLen) * 3.0, pStart[1] - (sDz / sLen) * 3.0),
-    );
-    const pEnd = line[line.length - 1];
-    const pEndPrev = line[line.length - 2];
-    const eDx = pEnd[0] - pEndPrev[0];
-    const eDz = pEnd[1] - pEndPrev[1];
-    const eLen = Math.hypot(eDx, eDz) || 1;
-    const yEnd = Math.max(
-        heightAt(pEnd[0], pEnd[1]),
-        heightAt(pEnd[0] + (eDx / eLen) * 3.0, pEnd[1] + (eDz / eLen) * 3.0),
-    );
-
-    // Measure minimum ground elevation under the crossing span
-    let minUnderY = Infinity;
-    for (let i = 0; i < line.length - 1; i += 1) {
-        const a = line[i];
-        const b = line[i + 1];
-        const steps = Math.max(1, Math.ceil((cum[i + 1] - cum[i]) / 4));
-        for (let s = 0; s <= steps; s += 1) {
-            const dist = cum[i] + (cum[i + 1] - cum[i]) * (s / steps);
-            const frac = dist / totalLen;
-            if (frac < 0.15 || frac > 0.85) continue;
-            const gy = heightAt(a[0] + (b[0] - a[0]) * (s / steps), a[1] + (b[1] - a[1]) * (s / steps));
-            if (gy < minUnderY) minUnderY = gy;
-        }
-    }
-    if (!Number.isFinite(minUnderY)) minUnderY = Math.min(yStart, yEnd);
-    const hasEmbankments = Math.min(yStart, yEnd) - minUnderY >= 2.6;
-    const minDeckY = minUnderY + Math.min(deckLiftM, 5.0);
-
-    // Smooth abutment-to-abutment deck profile (eliminates ski-jump wings over embankments!)
-    const deckAtDist = (dist) => {
-        const frac = Math.max(0, Math.min(1, dist / totalLen));
-        const linear = yStart + (yEnd - yStart) * frac;
-        if (hasEmbankments) {
-            // Spans straight across from embankment to embankment, ensuring clearance over dip
-            const bell = Math.sin(Math.PI * frac);
-            const needLift = Math.max(0, minDeckY - linear);
-            return linear + needLift * bell;
-        }
-        // Flat terrain overpass: smoothly arch from flush abutments up to clearance height
-        const ramp = Math.sin(Math.PI * frac);
-        return linear + Math.max(0, minDeckY - linear) * ramp;
-    };
-
-    const projectDist = (x, z) => {
-        let bestSq = Infinity;
-        let bestDist = 0;
-        for (let i = 0; i < line.length - 1; i += 1) {
-            const a = line[i];
-            const b = line[i + 1];
-            const dx = b[0] - a[0];
-            const dz = b[1] - a[1];
-            const lenSq = dx * dx + dz * dz;
-            const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / lenSq)) : 0;
-            const qx = a[0] + dx * t;
-            const qz = a[1] + dz * t;
-            const dSq = (x - qx) ** 2 + (z - qz) ** 2;
-            if (dSq < bestSq) {
-                bestSq = dSq;
-                bestDist = cum[i] + Math.sqrt(lenSq) * t;
-            }
-        }
-        return bestDist;
-    };
-    const elevAt = (x, z) => deckAtDist(projectDist(x, z));
-
-    if (skipStructure) return elevAt;
-
-    let pierAccum = pierSpacingM * 0.5;
-    for (let i = 0; i < line.length - 1; i += 1) {
-        const a = line[i];
-        const b = line[i + 1];
-        const dx = b[0] - a[0];
-        const dz = b[1] - a[1];
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.2) continue;
-        const ux = dx / segLen;
-        const uz = dz / segLen;
-        const rx = -uz;
-        const rz = ux;
-        const steps = Math.max(1, Math.ceil(segLen / maxStep));
-        for (let s = 0; s < steps; s += 1) {
-            const t0 = s / steps;
-            const t1 = (s + 1) / steps;
-            const x0 = a[0] + dx * t0;
-            const z0 = a[1] + dz * t0;
-            const x1 = a[0] + dx * t1;
-            const z1 = a[1] + dz * t1;
-            if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 2.0)) continue;
-            // Walkable/drivable top deck
-            emitRibbonQuad(deckCollector, x0, z0, x1, z1, halfW, elevAt, 0.02, 0);
-            // Concrete girder slab + side walls
-            emitRibbonQuad(structCollector, x0, z0, x1, z1, halfW + 0.15, elevAt, -slabThicknessM, slabThicknessM);
-            // Left & right side parapets
-            const pOff = halfW + 0.04;
-            emitRibbonQuad(structCollector, x0 - rx * pOff, z0 - rz * pOff, x1 - rx * pOff, z1 - rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
-            emitRibbonQuad(structCollector, x0 + rx * pOff, z0 + rz * pOff, x1 + rx * pOff, z1 + rz * pOff, parapetW * 0.5, elevAt, 0, parapetH);
-        }
-        // Vertical concrete bridge piers ONLY outside drivable asphalt carriageways & embankment slopes
-        let pos = 0;
-        while (pos < segLen) {
-            const need = pierSpacingM - pierAccum;
-            if (pos + need > segLen) {
-                pierAccum += segLen - pos;
-                break;
-            }
-            pos += need;
-            pierAccum = 0;
-            const spanDist = cum[i] + pos;
-            if (spanDist < 5.5 || spanDist > totalLen - 5.5) continue;
-            const px = a[0] + ux * pos;
-            const pz = a[1] + uz * pos;
-            if (!insideTile(px, pz, frame, 1.0)) continue;
-            if (!pointClearOfAsphalt(px, pz, indexedAsphalt, 1.4)) continue;
-            const gy = heightAt(px, pz) - 0.6;
-            const topY = deckAtDist(spanDist) - slabThicknessM;
-            const pierH = topY - gy;
-            if (pierH < 1.8) continue;
-            const pierHalfW = Math.min(halfW * 0.58, 1.9);
-            const pierHalfLen = 0.52;
-            emitRibbonQuad(
-                structCollector,
-                px - ux * pierHalfLen, pz - uz * pierHalfLen,
-                px + ux * pierHalfLen, pz + uz * pierHalfLen,
-                pierHalfW,
-                () => gy, 0, pierH,
-            );
-        }
-    }
-    return elevAt;
 }
 
 function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, features, sampleLocal, outWalls, tunnelCeilingAt = null) {
@@ -2955,16 +2800,21 @@ export function compileBakedCityTile({
 }) {
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
 
-    // 1. Pre-scan ground-level road/rail corridors, underground tunnels, surface endpoints,
-    //    and custom models so civil formations & tunnel approaches solve BEFORE terrain meshing.
+    // 1. Pre-scan ground-level road/rail corridors, elevated bridges, underground tunnels,
+    //    surface endpoints, and custom models so civil formations, tunnels, and grade
+    //    separations solve as ONE coupled system BEFORE terrain meshing.
     const railFormationEntries = [];
     const roadFormationEntries = [];
+    const bridgeEntries = [];
     const tunnelEntries = [];
     const surfaceEndpoints = [];
     const localCustomModels = (customModels || []).map((m) => {
         const pt = geoToTileLocal(m.lon, m.lat, frame);
         return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
     });
+    // Pre-smooth ground-level heavy-rail polylines once with C1 quadratic Bézier fillets so
+    // civil formations, ballast beds, sleepers, and steel rails share one smooth curve with zero kinks.
+    const rawHeavyRailEntries = [];
     const preSeenIds = new Set();
     for (const f of roads) {
         const props = f?.properties || {};
@@ -2977,7 +2827,24 @@ export function compileBakedCityTile({
         const isBridge = (brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1);
         const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage' && tunTag !== 'covered')
             || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
-        if (isBridge) continue;
+        if (isBridge) {
+            const bKey = `${props.osm_id ?? ''}:${railType || hwType}:b`;
+            if (props.osm_id != null && preSeenIds.has(bKey)) continue;
+            if (props.osm_id != null) preSeenIds.add(bKey);
+            const bLines = extractCenterlines(f, frame);
+            if (!bLines.length) continue;
+            const level = Number.isFinite(layerNum) && layerNum >= 1 ? Math.min(3, Math.round(layerNum)) : 1;
+            const isRailBr = railType === 'rail' || railType === 'light_rail';
+            const isTramBr = railType === 'tram';
+            const isPedBr = !railType && (hwType === 'footway' || hwType === 'pedestrian' || hwType === 'steps' || hwType === 'path' || hwType === 'cycleway');
+            const category = isRailBr ? 'rail' : (isTramBr ? 'tram' : (isPedBr ? 'ped' : 'road'));
+            const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (isPedBr ? 1.55 : roadHalfWidthM(props)));
+            const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
+            for (const line of bLines) {
+                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW });
+            }
+            continue;
+        }
         if (isUnderground) {
             const isRailTun = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
             const isRoadTun = DRIVABLE_HIGHWAYS.has(hwType) && !railType;
@@ -3001,13 +2868,22 @@ export function compileBakedCityTile({
         const halfW = isRail ? (railType === 'rail' ? 2.4 : 1.8) : roadHalfWidthM(props);
         const epCat = isRail ? 'rail' : 'road';
         for (const line of lines) {
-            if (isRail) railFormationEntries.push({ kind: railType, halfW, line });
-            else roadFormationEntries.push({ kind: hwType, halfW, line });
+            if (railType === 'rail') {
+                rawHeavyRailEntries.push({ kind: railType, halfW, line, gaugeM: railGaugeMeters(props, railType) });
+            } else if (isRail) {
+                railFormationEntries.push({ kind: railType, halfW, line });
+            } else {
+                roadFormationEntries.push({ kind: hwType, halfW, line });
+            }
             surfaceEndpoints.push(
                 { x: line[0][0], z: line[0][1], category: epCat },
                 { x: line[line.length - 1][0], z: line[line.length - 1][1], category: epCat },
             );
         }
+    }
+    const smoothedHeavyRail = prepareSmoothedHeavyRailTracks(rawHeavyRailEntries);
+    for (const hr of smoothedHeavyRail) {
+        railFormationEntries.push({ kind: hr.kind, halfW: hr.halfW, line: hr.line });
     }
 
     const lonSpan = frame.bounds.east - frame.bounds.west;
@@ -3037,6 +2913,15 @@ export function compileBakedCityTile({
         sampleRawElevation,
         frame,
     });
+    const bridgePlan = planGradeSeparations({
+        bridgeEntries,
+        civilFormations,
+        sampleTerrainY: sampleRawElevation,
+        frame,
+    });
+    if (bridgePlan.abutmentPins.length > 0) {
+        civilFormations.applyBridgeAbutments(bridgePlan.abutmentPins);
+    }
     const gradingCorridors = [
         ...civilFormations.terrainGradingCorridors,
         ...tunnelPlan.approachGradingCorridors,
@@ -3138,12 +3023,10 @@ export function compileBakedCityTile({
     const tramLines = [];
     const heavyRailLines = [];
     const tramTrackEntries = [];
-    const bridgeEntries = [];
     const roadCenterlines = [];
     const lampRoads = [];
     const seenCenterlineIds = new Set();
 
-    let bridgeCount = 0;
     for (const f of roads) {
         const props = f?.properties || {};
         const tags = props.tags || {};
@@ -3156,47 +3039,26 @@ export function compileBakedCityTile({
         const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage' && tunTag !== 'covered')
             || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
 
-        // Underground rail/road ways are compiled by planEngineeredTunnels (never draped on surface streets).
-        if (isUnderground) continue;
+        // Elevated bridges & underground tunnels are compiled by planGradeSeparations / planEngineeredTunnels.
+        if (isUnderground || isBridge) continue;
 
         const kind = classifyRoadSurface(f);
-        if (!isBridge && kind && kind !== 'rail') {
+        if (kind && kind !== 'rail') {
             pushFeatureToLayer(f, kind);
         }
 
-        const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}:${isBridge ? 'b' : 'g'}`;
+        const osmKey = `${props.osm_id ?? ''}:${props.railway_type || props.highway_type || ''}:g`;
         if (props.osm_id != null && seenCenterlineIds.has(osmKey)) continue;
         if (props.osm_id != null) seenCenterlineIds.add(osmKey);
 
         const lines = extractCenterlines(f, frame);
         if (!lines.length) continue;
 
-        if (isBridge) {
-            bridgeCount += 1;
-            const level = Number.isFinite(layerNum) && layerNum >= 1 ? Math.min(3, Math.round(layerNum)) : 1;
-            const isPed = hwType === 'footway' || hwType === 'pedestrian' || hwType === 'steps' || hwType === 'path' || hwType === 'cycleway';
-            const deckLiftM = (isPed ? 3.8 : 5.0) * level;
-            const halfW = railType ? (railType === 'tram' ? 1.8 : 2.6) : (isPed ? 1.6 : roadHalfWidthM(props));
-            const gaugeM = (railType === 'tram' || railType === 'rail' || railType === 'light_rail')
-                ? railGaugeMeters(props, railType) : 0;
-            for (const line of lines) {
-                bridgeEntries.push({ line, halfW, deckLiftM, railType, gaugeM });
-            }
-            continue;
-        }
-
-        if (railType === 'tram' || railType === 'rail' || railType === 'light_rail') {
+        if (railType === 'tram' || railType === 'light_rail') {
             const gaugeM = railGaugeMeters(props, railType);
             for (const line of lines) {
-                if (railType === 'rail') {
-                    // Heavy-rail owns a gravel ballast bed in the planar ground partition.
-                    const ballastPolys = bufferPolylineToPolygons(line, 2.25);
-                    for (const bp of ballastPolys) rawGroundLayers.rail.push(bp);
-                    heavyRailLines.push({ line, gaugeM });
-                } else {
-                    tramLines.push(line);
-                    tramTrackEntries.push({ line, gaugeM });
-                }
+                tramLines.push(line);
+                tramTrackEntries.push({ line, gaugeM });
             }
         }
 
@@ -3237,6 +3099,13 @@ export function compileBakedCityTile({
         }
     }
 
+    // Emit smooth curved ballast beds & heavy-rail tracks from the Bézier-smoothed polylines
+    for (const hr of smoothedHeavyRail) {
+        const ballastPolys = bufferPolylineToPolygons(hr.line, 2.25);
+        for (const bp of ballastPolys) rawGroundLayers.rail.push(bp);
+        heavyRailLines.push({ line: hr.line, gaugeM: hr.gaugeM });
+    }
+
     // 3b. Ground excluder strictly carves rising hillside faces blocking portal mouths & any
     //     rogue terrain depressions dipping into underground bores while leaving hilltops intact.
     const excludePortalMouth = tunnelPlan.createGroundExcluder(sampleLocal);
@@ -3252,7 +3121,11 @@ export function compileBakedCityTile({
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
     });
-    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, {
+        fixedHeightAt: sidewalkFormationHeightAt,
+        fixedNormalAt: sidewalkFormationNormalAt,
+        excludePolygon: excludePortalMouth,
+    });
     emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
@@ -3387,41 +3260,26 @@ export function compileBakedCityTile({
     }
     addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
 
-    // 8. Emit overpasses with embankment-matched decks, asphalt-clear piers, and custom-model deduplication
-    const bridgeRailLines = bridgeEntries.filter(br => br.gaugeM > 0 && br.railType === 'rail');
-    const bridgeRailLayers = assignTrackSleeperLayers(bridgeRailLines.map(br => br.line));
-    let bridgeRailIdx = 0;
-    for (const br of bridgeEntries) {
-        let coveredByCustomModel = false;
-        for (const cm of localCustomModels) {
-            const threshold = Math.max(10, Math.min(24, cm.radiusM * 0.78));
-            if (pointToPolylineDistM(cm.x, cm.z, br.line) <= threshold) {
-                coveredByCustomModel = true;
-                break;
-            }
-        }
-        const bridgeElevAt = addBridgeStructure(
-            collectors.bridgeDeck,
-            collectors.bridgeStructure,
-            br.line,
-            br.halfW,
-            br.deckLiftM,
-            sampleLocal,
-            frame,
-            { indexedAsphalt, skipStructure: coveredByCustomModel },
-        );
-        if (bridgeElevAt && br.gaugeM > 0) {
-            if (br.railType === 'rail') {
-                const layer = bridgeRailLayers[bridgeRailIdx++] || 0;
-                const sleeperLiftM = 0.01 + layer * 0.02;
-                const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
-                addRailSleeperStrip(collectors.railSleepers, br.line, br.gaugeM, bridgeElevAt, frame, sleeperLiftM);
-                addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, railLiftM, 0.045);
-            } else {
-                addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, 0.025, 0.035);
-            }
-        }
-    }
+    // 8. Emit composite grade-separated overpasses/viaducts (unified decks, abutment walls,
+    //    rail- and asphalt-clear piers, and custom-model deduplication)
+    emitGradeSeparations({
+        plan: bridgePlan,
+        deckCollector: collectors.bridgeDeck,
+        structCollector: collectors.bridgeStructure,
+        sidewalkCollector: collectors.sidewalk,
+        railSleeperCollector: collectors.railSleepers,
+        railSteelCollector: collectors.railSteel,
+        sampleTerrainY: sampleLocal,
+        frame,
+        indexedAsphalt,
+        indexedRail,
+        pointClearFn: pointClearOfAsphalt,
+        localCustomModels,
+        pointToPolylineDistFn: pointToPolylineDistM,
+        addRailSleeperStripFn: addRailSleeperStrip,
+        addSteelRailsFn: addSteelRails,
+        assignSleeperLayersFn: assignTrackSleeperLayers,
+    });
 
     // 8b. Emit monumental arched concrete tunnel portals, cut-and-cover overburden hoods,
     //     sloped wing walls, vaulted concrete tunnel bores with safety walkways, arch ribs,
@@ -3646,7 +3504,7 @@ export function compileBakedCityTile({
             buildingTriangles: builtBuildings.buildings ? Math.round(builtBuildings.buildings.indices.length / 3) : 0,
             coloredBuildings: builtBuildings.coloredBuildings || 0,
             passages: carvedPassages,
-            bridges: bridgeCount,
+            bridges: bridgePlan.bridgeCount,
             trees: Math.floor(packedTrees.length / 6),
             lamps: Math.floor(packedLamps.length / 4),
             props: Math.floor(packedPropsArr.length / 6),

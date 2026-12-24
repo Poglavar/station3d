@@ -2755,7 +2755,11 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
 
 function stitchGeoLines(rawSegments, snapDeg = 0.000022) {
     const segs = rawSegments
-        .map(s => (Array.isArray(s) ? { pts: s.slice(), flags: s.map(() => 0) } : (Array.isArray(s?.pts) ? { pts: s.pts.slice(), flags: s.pts.map(() => (s.tunnel ? 1 : 0)) } : null)))
+        .map(s => (Array.isArray(s)
+            ? { pts: s.slice(), flags: s.map(() => 0), brFlags: s.map(() => 0) }
+            : (Array.isArray(s?.pts)
+                ? { pts: s.pts.slice(), flags: s.pts.map(() => (s.tunnel ? 1 : 0)), brFlags: s.pts.map(() => (s.bridge ? 1 : 0)) }
+                : null)))
         .filter(s => s && s.pts.length >= 2);
     if (!segs.length) return [];
     const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
@@ -2774,6 +2778,7 @@ function stitchGeoLines(rawSegments, snapDeg = 0.000022) {
         used[i] = 1;
         let chain = segs[i].pts.slice();
         let flags = segs[i].flags.slice();
+        let brFlags = segs[i].brFlags.slice();
         let grew = true;
         while (grew) {
             grew = false;
@@ -2785,37 +2790,46 @@ function stitchGeoLines(rawSegments, snapDeg = 0.000022) {
                 if (used[j]) continue;
                 const cand = segs[j].pts;
                 const cFlags = segs[j].flags;
+                const cBr = segs[j].brFlags;
                 const cStart = cand[0];
                 const cEnd = cand[cand.length - 1];
                 const cStartDir = dir2(cStart, cand[1]);
                 const cEndDir = dir2(cand[cand.length - 2], cEnd);
                 if (dist2(tail, cStart) <= snap2 && aligned(tailDir, cStartDir)) {
                     flags[flags.length - 1] = flags[flags.length - 1] || cFlags[0];
+                    brFlags[brFlags.length - 1] = brFlags[brFlags.length - 1] || cBr[0];
                     chain = chain.concat(cand.slice(1));
                     flags = flags.concat(cFlags.slice(1));
+                    brFlags = brFlags.concat(cBr.slice(1));
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(tail, cEnd) <= snap2 && cEndDir && aligned(tailDir, [-cEndDir[0], -cEndDir[1]])) {
                     flags[flags.length - 1] = flags[flags.length - 1] || cFlags[cFlags.length - 1];
+                    brFlags[brFlags.length - 1] = brFlags[brFlags.length - 1] || cBr[cBr.length - 1];
                     chain = chain.concat(cand.slice(0, -1).reverse());
                     flags = flags.concat(cFlags.slice(0, -1).reverse());
+                    brFlags = brFlags.concat(cBr.slice(0, -1).reverse());
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(head, cEnd) <= snap2 && aligned(cEndDir, headDir)) {
                     flags[0] = flags[0] || cFlags[cFlags.length - 1];
+                    brFlags[0] = brFlags[0] || cBr[cBr.length - 1];
                     chain = cand.slice(0, -1).concat(chain);
                     flags = cFlags.slice(0, -1).concat(flags);
+                    brFlags = cBr.slice(0, -1).concat(brFlags);
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(head, cStart) <= snap2 && cStartDir && aligned([-cStartDir[0], -cStartDir[1]], headDir)) {
                     flags[0] = flags[0] || cFlags[0];
+                    brFlags[0] = brFlags[0] || cBr[0];
                     chain = cand.slice(1).reverse().concat(chain);
                     flags = cFlags.slice(1).reverse().concat(flags);
+                    brFlags = cBr.slice(1).reverse().concat(brFlags);
                     used[j] = 1; grew = true; break;
                 }
             }
         }
-        out.push({ coords: chain, tunnelFlags: flags });
+        out.push({ coords: chain, tunnelFlags: flags, bridgeFlags: brFlags });
     }
     return out;
 }
@@ -2854,43 +2868,47 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
         const rawTun = String(props.tunnel || props.tags?.tunnel || '').toLowerCase();
-        const isTunnel = Boolean(rawTun && rawTun !== 'no' && rawTun !== 'false' && rawTun !== '0');
+        const rawBr = String(props.bridge || props.tags?.bridge || '').toLowerCase();
+        const layerNum = Number(props.layer ?? props.tags?.layer);
+        const isBridge = Boolean((rawBr && rawBr !== 'no' && rawBr !== 'false' && rawBr !== '0')
+            || (Number.isFinite(layerNum) && layerNum >= 1));
+        const isTunnel = Boolean(rawTun && rawTun !== 'no' && rawTun !== 'false' && rawTun !== '0') && !isBridge;
         const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
             const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
             if (pts.length < 2) continue;
             if (railType === 'rail') {
-                // Keep both open-air and tunnel rail segments (tagged with tunnel flag) so trains
-                // follow the exact tunnel floor slab through portals & bores without popping to street level!
-                railSegs.push({ pts, tunnel: isTunnel });
+                // Keep open-air, bridge, and tunnel rail segments tagged separately so trains
+                // follow tunnel slabs & rail bridges without ever snapping up onto road overpasses!
+                railSegs.push({ pts, tunnel: isTunnel, bridge: isBridge });
             } else if (!isTunnel && DRIVABLE.has(hwType)) {
-                rawRoads.push({ pts, hw: hwType, oneway: isOneWay, d2: dist2ToAnchor(pts) });
+                rawRoads.push({ pts, hw: hwType, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
-                rawWalks.push({ pts, d2: dist2ToAnchor(pts) });
+                rawWalks.push({ pts, isBridge, d2: dist2ToAnchor(pts) });
             }
         }
     }
     rawRoads.sort((a, b) => a.d2 - b.d2);
     rawWalks.sort((a, b) => a.d2 - b.d2);
     const roads = rawRoads.slice(0, 650);
-    const walks = rawWalks.slice(0, 360).map(w => ({ coords: w.pts }));
+    const walks = rawWalks.slice(0, 360).map(w => ({ coords: w.pts, isBridge: Boolean(w.isBridge) }));
     // Build a lightweight connected directed roadGraph so local traffic cruises seamlessly through junctions
     const nodeKey = (pt) => `${Math.round(pt[0] * 12000)}:${Math.round(pt[1] * 12000)}`;
     const roadEdges = [];
     const outgoingByNode = new Map();
-    const pushDirEdge = (pts, hw) => {
+    const pushDirEdge = (pts, hw, isBridge) => {
         const idx = roadEdges.length;
         const startK = nodeKey(pts[0]);
         const endK = nodeKey(pts[pts.length - 1]);
-        roadEdges.push({ coords: pts, hw, next: [], _endK: endK });
+        roadEdges.push({ coords: pts, hw, isBridge: Boolean(isBridge), next: [], _endK: endK });
         let list = outgoingByNode.get(startK);
         if (!list) outgoingByNode.set(startK, list = []);
         list.push(idx);
     };
     for (const r of roads) {
-        pushDirEdge(r.pts, r.hw);
-        if (!r.oneway) pushDirEdge(r.pts.slice().reverse(), r.hw);
+        pushDirEdge(r.pts, r.hw, r.isBridge);
+        if (!r.oneway) pushDirEdge(r.pts.slice().reverse(), r.hw, r.isBridge);
     }
     for (let i = 0; i < roadEdges.length; i += 1) {
         const e = roadEdges[i];
@@ -2916,7 +2934,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         .filter(item => item.coords.length >= 2)
         .sort((a, b) => b.coords.length - a.coords.length)
         .slice(0, 12)
-        .map(item => ({ coords: item.coords, tunnelFlags: item.tunnelFlags, oneway: false }));
+        .map(item => ({ coords: item.coords, tunnelFlags: item.tunnelFlags, bridgeFlags: item.bridgeFlags, oneway: false }));
     if (!trains.length && !roadEdges.length && !walks.length) return null;
     return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
 }
@@ -2955,7 +2973,13 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
-                        sampleRailY: (x, z, maxY = Infinity, isTunnel = false) => {
+                        sampleBridgeY: (x, z) => {
+                            const hit = findEntryAtLocal(active, x, z);
+                            if (!hit) return null;
+                            const brY = hit.entry.collision.roofYAt(x, z, Infinity, { bridgeOnly: true });
+                            return Number.isFinite(brY) ? brY : null;
+                        },
+                        sampleRailY: (x, z, maxY = Infinity, isTunnel = false, isBridge = false) => {
                             const hit = findEntryAtLocal(active, x, z);
                             const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
                             // Underground tunnel tracks ride strictly on the baked tunnel floor (`bridgeDeck`),
@@ -2964,14 +2988,20 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                                 const tunY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
                                 if (Number.isFinite(tunY)) return tunY;
                             }
-                            // When exactY is null (carved tunnel mouth) or > maxY (underground bore),
-                            // follow the bridgeDeck tunnel floor instead of the uncarved hillside.
-                            let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
-                            if (hit) {
+                            // Elevated rail bridges ride on the baked rail bridgeDeck.
+                            if (isBridge && hit) {
                                 const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
-                                if (Number.isFinite(brY) && brY > best && brY <= maxY) best = brY;
+                                if (Number.isFinite(brY)) return brY;
                             }
-                            if (active?.models?.length && Number.isFinite(exactY) && exactY <= maxY) {
+                            // At-grade rail tracks MUST stay on their ground ballast bed (`exactY`) even
+                            // when passing underneath a road overpass (`bridgeDeck` overhead)! Only fall
+                            // back to `bridgeOnly` when `exactY` is carved/missing (e.g. tunnel mouth).
+                            let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
+                            if (best === -Infinity && hit) {
+                                const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                                if (Number.isFinite(brY) && brY <= maxY) best = brY;
+                            }
+                            if (isBridge && active?.models?.length && Number.isFinite(exactY) && exactY <= maxY) {
                                 for (const m of active.models) {
                                     if (!m.collision) continue;
                                     const r = (m.radiusM || 40) + 6;

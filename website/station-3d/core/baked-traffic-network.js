@@ -877,6 +877,11 @@ function reverseProjectedPath(path) {
         for (let i = 0; i < n; i += 1) revFlags[i] = path.tunnelFlags[n - 1 - i];
         path.tunnelFlags = revFlags;
     }
+    if (path.bridgeFlags && path.bridgeFlags.length === n) {
+        const revFlags = new Uint8Array(n);
+        for (let i = 0; i < n; i += 1) revFlags[i] = path.bridgeFlags[n - 1 - i];
+        path.bridgeFlags = revFlags;
+    }
 }
 
 function closestPointOnProjectedPath(path, px, pz) {
@@ -982,4 +987,181 @@ export function enforceRightHandDoubleTrack(trainPaths) {
         pairsConfigured += 1;
     }
     return pairsConfigured;
+}
+
+function railNodeKey(pt) {
+    return `${Math.round(pt[0] * 10)}:${Math.round(pt[1] * 10)}`;
+}
+
+// Quadratic Bézier corner-fillet smoother for heavy-rail tracks, tunnels, rail
+// bridges, and train paths. Replaces sharp OSM polyline breaks (>= minTurnDeg)
+// with C¹-continuous quadratic Bézier curves while keeping switch/junction
+// vertices locked in place. Pure JS, 100% city-agnostic.
+export function smoothRailPolyline(pts, {
+    nodeUseCount = null,
+    maxFilletM = 14.0,
+    minTurnDeg = 2.0,
+    maxTurnDeg = 58.0,
+    adjFraction = 0.48,
+    minAdjLenM = 2.0,
+    sampleSpacingM = 1.6,
+    flags = null,
+} = {}) {
+    if (!Array.isArray(pts) || pts.length < 3) {
+        return {
+            pts: Array.isArray(pts) ? pts.slice() : [],
+            flags: Array.isArray(flags) ? flags.map(f => (f ? Array.from(f) : null)) : null,
+        };
+    }
+    const n = pts.length;
+    const isJunction = (idx) => Boolean(nodeUseCount && (nodeUseCount.get(railNodeKey(pts[idx])) || 0) > 1);
+    const out = [pts[0]];
+    const outFlags = Array.isArray(flags) ? flags.map(f => (f ? [f[0] || 0] : null)) : null;
+
+    const pushPt = (x, z, flagIdx) => {
+        const prev = out[out.length - 1];
+        if (Math.hypot(x - prev[0], z - prev[1]) < 0.05) return;
+        out.push([x, z]);
+        if (outFlags) {
+            for (let fi = 0; fi < outFlags.length; fi += 1) {
+                if (outFlags[fi]) outFlags[fi].push(flags[fi][flagIdx] || 0);
+            }
+        }
+    };
+
+    for (let i = 1; i < n - 1; i += 1) {
+        const b = pts[i];
+        if (isJunction(i)) {
+            pushPt(b[0], b[1], i);
+            continue;
+        }
+        const a = pts[i - 1];
+        const c = pts[i + 1];
+        const inx = b[0] - a[0];
+        const inz = b[1] - a[1];
+        const outx = c[0] - b[0];
+        const outz = c[1] - b[1];
+        const lin = Math.hypot(inx, inz);
+        const lout = Math.hypot(outx, outz);
+        if (lin < minAdjLenM || lout < minAdjLenM) {
+            pushPt(b[0], b[1], i);
+            continue;
+        }
+        const dot = Math.max(-1, Math.min(1, (inx * outx + inz * outz) / (lin * lout)));
+        const turnDeg = Math.acos(dot) * (180 / Math.PI);
+        if (turnDeg < minTurnDeg || turnDeg > maxTurnDeg) {
+            pushPt(b[0], b[1], i);
+            continue;
+        }
+        // Leave a short tangent lead-out from any adjacent switch/junction vertex
+        const maxIn = isJunction(i - 1) ? Math.max(0, lin * 0.35) : lin * adjFraction;
+        const maxOut = isJunction(i + 1) ? Math.max(0, lout * 0.35) : lout * adjFraction;
+        const d = Math.min(maxFilletM, maxIn, maxOut);
+        if (d < 0.6) {
+            pushPt(b[0], b[1], i);
+            continue;
+        }
+        const px = b[0] - (inx / lin) * d;
+        const pz = b[1] - (inz / lin) * d;
+        const qx = b[0] + (outx / lout) * d;
+        const qz = b[1] + (outz / lout) * d;
+        const samples = Math.max(4, Math.ceil((d * 2) / sampleSpacingM));
+        for (let s = 0; s <= samples; s += 1) {
+            const t = s / samples;
+            const omt = 1 - t;
+            const fx = omt * omt * px + 2 * omt * t * b[0] + t * t * qx;
+            const fz = omt * omt * pz + 2 * omt * t * b[1] + t * t * qz;
+            pushPt(fx, fz, i);
+        }
+    }
+    pushPt(pts[n - 1][0], pts[n - 1][1], n - 1);
+    return { pts: out, flags: outFlags };
+}
+
+// Stitches degree-2 split heavy-rail OSM ways, locks turnout/crossing nodes,
+// and applies smooth quadratic Bézier curve fillets so ballast, sleepers, and
+// steel rails never kink at sparse OSM vertices.
+export function prepareSmoothedHeavyRailTracks(rawEntries, {
+    maxFilletM = 14.0,
+    minTurnDeg = 2.0,
+    sampleSpacingM = 1.6,
+} = {}) {
+    if (!rawEntries?.length) return [];
+    const cleaned = [];
+    for (const entry of rawEntries) {
+        const src = entry?.line;
+        if (!Array.isArray(src) || src.length < 2) continue;
+        const pts = [src[0]];
+        for (let i = 1; i < src.length; i += 1) {
+            const prev = pts[pts.length - 1];
+            if (Math.hypot(src[i][0] - prev[0], src[i][1] - prev[1]) >= 0.1) pts.push(src[i]);
+        }
+        if (pts.length >= 2) cleaned.push({ ...entry, line: pts });
+    }
+    if (!cleaned.length) return [];
+
+    // Stitch degree-2 contiguous split ways sharing the same gauge
+    const endpointCount = new Map();
+    for (const e of cleaned) {
+        const k0 = railNodeKey(e.line[0]);
+        const k1 = railNodeKey(e.line[e.line.length - 1]);
+        endpointCount.set(k0, (endpointCount.get(k0) || 0) + 1);
+        endpointCount.set(k1, (endpointCount.get(k1) || 0) + 1);
+        for (let i = 1; i < e.line.length - 1; i += 1) {
+            const ki = railNodeKey(e.line[i]);
+            endpointCount.set(ki, (endpointCount.get(ki) || 0) + 2);
+        }
+    }
+    const merged = cleaned.map(e => ({ ...e, line: e.line.slice(), alive: true }));
+    let didMerge = true;
+    while (didMerge) {
+        didMerge = false;
+        for (let i = 0; i < merged.length; i += 1) {
+            const a = merged[i];
+            if (!a.alive) continue;
+            const endKey = railNodeKey(a.line[a.line.length - 1]);
+            if (endpointCount.get(endKey) !== 2) continue;
+            const aPrev = a.line[a.line.length - 2];
+            const aEnd = a.line[a.line.length - 1];
+            const adx = aEnd[0] - aPrev[0];
+            const adz = aEnd[1] - aPrev[1];
+            const aLen = Math.hypot(adx, adz) || 1;
+            for (let j = 0; j < merged.length; j += 1) {
+                if (i === j) continue;
+                const b = merged[j];
+                if (!b.alive || Math.abs((a.gaugeM || 1.435) - (b.gaugeM || 1.435)) > 0.02) continue;
+                const bStartKey = railNodeKey(b.line[0]);
+                const bEndKey = railNodeKey(b.line[b.line.length - 1]);
+                let cand = null;
+                if (bStartKey === endKey) cand = b.line;
+                else if (bEndKey === endKey) cand = b.line.slice().reverse();
+                if (!cand) continue;
+                const bdx = cand[1][0] - cand[0][0];
+                const bdz = cand[1][1] - cand[0][1];
+                const bLen = Math.hypot(bdx, bdz) || 1;
+                if ((adx * bdx + adz * bdz) / (aLen * bLen) < 0.55) continue;
+                for (let k = 1; k < cand.length; k += 1) a.line.push(cand[k]);
+                b.alive = false;
+                didMerge = true;
+                break;
+            }
+        }
+    }
+    const stitched = merged.filter(m => m.alive);
+    const nodeUseCount = new Map();
+    for (const e of stitched) {
+        for (const pt of e.line) {
+            const k = railNodeKey(pt);
+            nodeUseCount.set(k, (nodeUseCount.get(k) || 0) + 1);
+        }
+    }
+    return stitched.map((e) => {
+        const { pts } = smoothRailPolyline(e.line, {
+            nodeUseCount,
+            maxFilletM,
+            minTurnDeg,
+            sampleSpacingM,
+        });
+        return { ...e, line: pts };
+    });
 }

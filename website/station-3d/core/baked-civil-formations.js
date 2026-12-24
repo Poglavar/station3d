@@ -467,24 +467,97 @@ export function planCivilFormations({
         }
     }
 
-    const heavyRailIndex = buildSpatialSegmentIndex(
+    let heavyRailIndex = buildSpatialSegmentIndex(
         railCorridors.filter(c => c.kind === 'rail'),
         frame,
         5.0,
     );
-    const allRailIndex = buildSpatialSegmentIndex(railCorridors, frame, 5.0);
-    const roadIndex = buildSpatialSegmentIndex(roadCorridors, frame, 8.0);
+    let allRailIndex = buildSpatialSegmentIndex(railCorridors, frame, 5.0);
+    let roadIndex = buildSpatialSegmentIndex(roadCorridors, frame, 8.0);
 
     // Pre-solved grading corridors for conditionTerrainGrid Pass 2 (gentle at-grade terrain blending
     // using our solved civil profiles instead of noisy raw LiDAR centerlines).
     const terrainGradingCorridors = [];
-    for (const c of [...railCorridors, ...roadCorridors]) {
-        terrainGradingCorridors.push({
-            line: c.pts,
-            profileYs: c.ys,
-            halfW: c.halfW,
-            isRail: c.kind === 'rail' || c.kind === 'tram' || c.kind === 'light_rail',
-        });
+    const rebuildIndices = () => {
+        heavyRailIndex = buildSpatialSegmentIndex(
+            railCorridors.filter(c => c.kind === 'rail'),
+            frame,
+            5.0,
+        );
+        allRailIndex = buildSpatialSegmentIndex(railCorridors, frame, 5.0);
+        roadIndex = buildSpatialSegmentIndex(roadCorridors, frame, 8.0);
+        terrainGradingCorridors.length = 0;
+        for (const c of [...railCorridors, ...roadCorridors]) {
+            terrainGradingCorridors.push({
+                line: c.pts,
+                profileYs: c.ys,
+                halfW: c.halfW,
+                isRail: c.kind === 'rail' || c.kind === 'tram' || c.kind === 'light_rail',
+            });
+        }
+    };
+    rebuildIndices();
+
+    // Smoothly ramps connecting ground-level approach corridors flush up/down to
+    // solved bridge abutments while leaving lower crossing corridors untouched.
+    function applyBridgeAbutments(abutmentPins = []) {
+        if (!abutmentPins?.length) return;
+        let touched = false;
+        const pinGroup = (corridors, isRail) => {
+            for (const cor of corridors) {
+                const n = cor.pts.length;
+                if (n < 2) continue;
+                let corChanged = false;
+                const maxGrade = isRail
+                    ? (cor.kind === 'rail' ? HEAVY_RAIL_MAX_GRADE : TRAM_MAX_GRADE)
+                    : ROAD_MAX_GRADE;
+
+                for (const pin of abutmentPins) {
+                    const pinIsRail = pin.category === 'rail' || pin.category === 'tram';
+                    if (pinIsRail !== isRail) continue;
+                    // Check start endpoint (index 0) and end endpoint (index n - 1)
+                    const ends = [
+                        { idx: 0, dir: dirUnit(cor.pts[0], cor.pts[1]) },
+                        { idx: n - 1, dir: dirUnit(cor.pts[n - 1], cor.pts[n - 2]) },
+                    ];
+                    for (const end of ends) {
+                        if (!end.dir) continue;
+                        const ep = cor.pts[end.idx];
+                        const d = Math.hypot(ep[0] - pin.x, ep[1] - pin.z);
+                        if (d > 3.8) continue;
+                        // Approach leaves the bridge end along (pin.outUx, pin.outUz)
+                        const align = end.dir[0] * pin.outUx + end.dir[1] * pin.outUz;
+                        if (align < 0.38) continue;
+                        const delta = pin.y - cor.ys[end.idx];
+                        if (Math.abs(delta) < 0.02) {
+                            cor.pinned[end.idx] = 1;
+                            continue;
+                        }
+                        const s0 = cor.dists[end.idx];
+                        const rampLen = Math.max(12.0, Number(pin.rampLenM) || 28.0);
+                        for (let k = 0; k < n; k += 1) {
+                            const ds = Math.abs(cor.dists[k] - s0);
+                            if (ds >= rampLen) continue;
+                            if (k !== end.idx && cor.pinned[k]) continue;
+                            const s = ds / rampLen;
+                            const w = 1 - s * s * (3 - 2 * s);
+                            cor.ys[k] += delta * w;
+                        }
+                        cor.ys[end.idx] = pin.y;
+                        cor.pinned[end.idx] = 1;
+                        corChanged = true;
+                    }
+                }
+                if (corChanged) {
+                    const regraded = enforceMaxGrade(cor.dists, cor.ys, maxGrade, cor.pinned);
+                    cor.ys.set(regraded);
+                    touched = true;
+                }
+            }
+        };
+        pinGroup(railCorridors, true);
+        pinGroup(roadCorridors, false);
+        if (touched) rebuildIndices();
     }
 
     function sampleRailAt(x, z, fallbackTerrainY, fallbackNormal = null) {
@@ -531,6 +604,7 @@ export function planCivilFormations({
         railCorridors,
         roadCorridors,
         terrainGradingCorridors,
+        applyBridgeAbutments,
         sampleRailAt,
         sampleRoadAt,
         sampleSidewalkAt,
