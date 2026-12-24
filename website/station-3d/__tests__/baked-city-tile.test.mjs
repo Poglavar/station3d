@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    buildFarGroundLod,
     computeBuildingFacadeAttributes,
     createBakedTileCollision,
     decodeBakedCityTile,
@@ -245,6 +246,21 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     const nearWalls = collision.wallsNear(bCx, bCz, 60, { minY: 115, maxY: 145 }, 'test');
     assert.equal(nearWalls.length, 1);
     assert.ok(nearWalls[0].segments.length >= 4);
+
+    // Far-LOD ground mesh + albedo color map
+    const farGround = buildFarGroundLod(decoded, { targetDivisions: 8, mapSize: 32 });
+    assert.ok(farGround);
+    assert.equal(farGround.mapSize, 32);
+    assert.equal(farGround.colorMap.length, 32 * 32 * 4);
+    assert.ok(farGround.triangles > 100 && farGround.triangles < 400, `expected compact far mesh, got ${farGround.triangles}`);
+    let sawAsphalt = false;
+    let sawGreenery = false;
+    for (let i = 0; i < farGround.colorMap.length; i += 4) {
+        if (farGround.colorMap[i] === 65 && farGround.colorMap[i + 1] === 68 && farGround.colorMap[i + 2] === 74) sawAsphalt = true;
+        if (farGround.colorMap[i] === 76 && farGround.colorMap[i + 1] === 107 && farGround.colorMap[i + 2] === 42) sawGreenery = true;
+    }
+    assert.ok(sawAsphalt, 'expected asphalt road rasterized in far ground albedo');
+    assert.ok(sawGreenery, 'expected greenery polygon rasterized in far ground albedo');
 });
 
 test('computeBuildingFacadeAttributes assigns non-zero wall length and window top on walls', () => {

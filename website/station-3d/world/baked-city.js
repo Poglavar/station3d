@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { getWorldProvider } from '../core/api.js';
 import {
+    buildFarGroundLod,
     createBakedTileCollision,
     lonLatToTile,
     PROP_KINDS,
@@ -33,6 +34,18 @@ const MAX_MODEL_UPLOADS_PER_FRAME = 2;
 const MODEL_KEEP_MULTIPLIER = 4;
 const TREE_LOD_NEAR_M = 150;
 const TREE_LOD_FAR_M = 185;
+const DETAIL_LOD_NEAR_M = 175;
+const DETAIL_LOD_FAR_M = 215;
+const GROUND_LOD_NEAR_M = 240;
+const GROUND_LOD_FAR_M = 290;
+const GROUND_LOD_SURFACE_KINDS = new Set([
+    'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
+    'greenery', 'water', 'rail',
+]);
+const DETAIL_LOD_SURFACE_KINDS = new Set([
+    'curb', 'roadMarking', 'railSteel', 'tramBed', 'catenaryWire',
+    'tactileStrip', 'passage', 'hedge',
+]);
 const TREE_TONE_COLORS = [
     new THREE.Color(0x4b773c),
     new THREE.Color(0x5b8946),
@@ -821,7 +834,20 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     group.matrixAutoUpdate = false;
     group.updateMatrix();
     const ownedGeometries = [];
+    const ownedMaterials = [];
+    const ownedTextures = [];
     let lampHaloMesh = null;
+
+    const groundNearGroup = new THREE.Group();
+    groundNearGroup.name = 'BakedGroundNear';
+    groundNearGroup.matrixAutoUpdate = false;
+    groundNearGroup.updateMatrix();
+
+    const detailNearGroup = new THREE.Group();
+    detailNearGroup.name = 'BakedDetailsNear';
+    detailNearGroup.matrixAutoUpdate = false;
+    detailNearGroup.updateMatrix();
+    group.add(groundNearGroup, detailNearGroup);
 
     for (const surface of decoded.surfaces || []) {
         const mat = materials.surfaces[surface.kind] || materials.surfaces.terrain;
@@ -841,7 +867,57 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         mesh.castShadow = false;
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
-        group.add(mesh);
+        if (GROUND_LOD_SURFACE_KINDS.has(surface.kind)) {
+            groundNearGroup.add(mesh);
+        } else if (DETAIL_LOD_SURFACE_KINDS.has(surface.kind)) {
+            detailNearGroup.add(mesh);
+        } else {
+            group.add(mesh);
+        }
+    }
+
+    let groundFarMesh = null;
+    const farGround = decoded.farGround || buildFarGroundLod(decoded);
+    if (farGround && groundNearGroup.children.length > 0) {
+        const fgGeo = new THREE.BufferGeometry();
+        fgGeo.setAttribute('position', new THREE.BufferAttribute(farGround.positions, 3));
+        fgGeo.setAttribute('normal', new THREE.BufferAttribute(farGround.normals, 3));
+        fgGeo.setAttribute('uv', new THREE.BufferAttribute(farGround.uvs, 2));
+        fgGeo.setIndex(new THREE.BufferAttribute(farGround.indices, 1));
+        fgGeo.computeBoundingSphere();
+        ownedGeometries.push(fgGeo);
+
+        const fgTex = new THREE.DataTexture(
+            farGround.colorMap,
+            farGround.mapSize,
+            farGround.mapSize,
+            THREE.RGBAFormat,
+        );
+        fgTex.colorSpace = THREE.SRGBColorSpace;
+        fgTex.wrapS = THREE.ClampToEdgeWrapping;
+        fgTex.wrapT = THREE.ClampToEdgeWrapping;
+        fgTex.magFilter = THREE.LinearFilter;
+        fgTex.minFilter = THREE.LinearMipmapLinearFilter;
+        fgTex.generateMipmaps = true;
+        fgTex.needsUpdate = true;
+        ownedTextures.push(fgTex);
+
+        const fgMat = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            map: fgTex,
+            side: THREE.FrontSide,
+        });
+        fgMat.name = 'BakedGroundFarMat';
+        ownedMaterials.push(fgMat);
+
+        groundFarMesh = new THREE.Mesh(fgGeo, fgMat);
+        groundFarMesh.name = 'BakedGroundFar';
+        groundFarMesh.castShadow = false;
+        groundFarMesh.receiveShadow = false;
+        groundFarMesh.visible = false;
+        groundFarMesh.matrixAutoUpdate = false;
+        groundFarMesh.updateMatrix();
+        group.add(groundFarMesh);
     }
 
     if (decoded.buildings) {
@@ -1077,7 +1153,8 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         poles.updateMatrix();
         bulbs.updateMatrix();
         halos.updateMatrix();
-        group.add(poles, bulbs, halos);
+        detailNearGroup.add(poles, bulbs);
+        group.add(halos);
         lampHaloMesh = halos;
     }
 
@@ -1136,22 +1213,36 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             mesh.instanceMatrix.needsUpdate = true;
             mesh.computeBoundingSphere();
             mesh.updateMatrix();
-            group.add(mesh);
+            const propTarget = kind === PROP_KINDS.FOUNTAIN ? group : detailNearGroup;
+            propTarget.add(mesh);
             if (glassMesh) {
                 glassMesh.instanceMatrix.needsUpdate = true;
                 glassMesh.computeBoundingSphere();
                 glassMesh.updateMatrix();
-                group.add(glassMesh);
+                detailNearGroup.add(glassMesh);
             }
         }
     }
 
-    return { group, ownedGeometries, lampHaloMesh, treeNearGroup, treeFarGroup };
+    return {
+        group,
+        ownedGeometries,
+        ownedMaterials,
+        ownedTextures,
+        lampHaloMesh,
+        treeNearGroup,
+        treeFarGroup,
+        groundNearGroup,
+        groundFarMesh,
+        detailNearGroup,
+    };
 }
 
 function disposeTileEntry(entry) {
     entry.group.parent?.remove(entry.group);
     for (const geo of entry.ownedGeometries) geo.dispose();
+    for (const mat of entry.ownedMaterials || []) mat.dispose();
+    for (const tex of entry.ownedTextures || []) tex.dispose();
 }
 
 function resolveTileUrl(state, z, x, y) {
@@ -1534,27 +1625,58 @@ function createTerrainReferenceAdapter() {
     });
 }
 
-function updateTileTreeLods(state, px, pz) {
+function updateTileLods(state, px, pz) {
     if (!state) return;
     for (const entry of state.resident.values()) {
-        if (!entry.treeNearGroup || !entry.treeFarGroup) continue;
         // Distance from player to closest point on this tile's XZ AABB
         const dx = Math.max(entry.offsetX - px, 0, px - (entry.offsetX + entry.decoded.spanX));
         const dz = Math.max(entry.offsetZ - pz, 0, pz - (entry.offsetZ + entry.decoded.spanZ));
         const dist = Math.hypot(dx, dz);
-        const wasNear = entry.treeNear !== false;
-        const isNear = wasNear ? dist <= TREE_LOD_FAR_M : dist < TREE_LOD_NEAR_M;
-        if (entry.treeNear === isNear) continue;
-        entry.treeNear = isNear;
-        entry.treeNearGroup.visible = isNear;
-        entry.treeFarGroup.visible = !isNear;
+
+        if (entry.treeNearGroup && entry.treeFarGroup) {
+            const wasNear = entry.treeNear !== false;
+            const isNear = wasNear ? dist <= TREE_LOD_FAR_M : dist < TREE_LOD_NEAR_M;
+            if (entry.treeNear !== isNear) {
+                entry.treeNear = isNear;
+                entry.treeNearGroup.visible = isNear;
+                entry.treeFarGroup.visible = !isNear;
+            }
+        }
+        if (entry.detailNearGroup) {
+            const wasNear = entry.detailNear !== false;
+            const isNear = wasNear ? dist <= DETAIL_LOD_FAR_M : dist < DETAIL_LOD_NEAR_M;
+            if (entry.detailNear !== isNear) {
+                entry.detailNear = isNear;
+                entry.detailNearGroup.visible = isNear;
+            }
+        }
+        if (entry.groundNearGroup && entry.groundFarMesh) {
+            const wasNear = entry.groundNear !== false;
+            const isNear = wasNear ? dist <= GROUND_LOD_FAR_M : dist < GROUND_LOD_NEAR_M;
+            if (entry.groundNear !== isNear) {
+                entry.groundNear = isNear;
+                entry.groundNearGroup.visible = isNear;
+                entry.groundFarMesh.visible = !isNear;
+            }
+        }
     }
 }
 
 function publishDecodedTile(state, key, decoded) {
     if (active !== state) return;
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
-    const { group, ownedGeometries, lampHaloMesh, treeNearGroup, treeFarGroup } = buildTileGroup(
+    const {
+        group,
+        ownedGeometries,
+        ownedMaterials,
+        ownedTextures,
+        lampHaloMesh,
+        treeNearGroup,
+        treeFarGroup,
+        groundNearGroup,
+        groundFarMesh,
+        detailNearGroup,
+    } = buildTileGroup(
         decoded, offset.x, offset.z, state.materials, state.propGeos,
     );
     state.root.add(group);
@@ -1567,15 +1689,22 @@ function publishDecodedTile(state, key, decoded) {
         decoded,
         group,
         ownedGeometries,
+        ownedMaterials,
+        ownedTextures,
         lampHaloMesh,
         treeNearGroup,
         treeFarGroup,
         treeNear: null,
+        groundNearGroup,
+        groundFarMesh,
+        groundNear: null,
+        detailNearGroup,
+        detailNear: null,
         collision,
     };
     state.resident.set(key, entry);
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
-        updateTileTreeLods(state, state.lastPlayerX, state.lastPlayerZ);
+        updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
     }
 }
 
@@ -2397,11 +2526,11 @@ export const bakedCityLayer = {
             state.lastCenterKey = centerKey;
             pumpStreaming(state, lon, lat);
         }
-        const treeLodMoved = Math.hypot(playerPos.x - (state.lastTreeLodX ?? 1e9), playerPos.z - (state.lastTreeLodZ ?? 1e9));
-        if (treeLodMoved >= 12) {
+        const lodMoved = Math.hypot(playerPos.x - (state.lastTreeLodX ?? 1e9), playerPos.z - (state.lastTreeLodZ ?? 1e9));
+        if (lodMoved >= 12) {
             state.lastTreeLodX = playerPos.x;
             state.lastTreeLodZ = playerPos.z;
-            updateTileTreeLods(state, playerPos.x, playerPos.z);
+            updateTileLods(state, playerPos.x, playerPos.z);
         }
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         if (movedM >= 15 || (state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {

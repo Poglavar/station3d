@@ -902,3 +902,282 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
 
     return { roofYAt, groundAt, groundYAt, wallsNear, wallCount };
 }
+
+// Surface albedo colors (sRGB) matching baked-facade-material.js for seamless far-tile ground LOD.
+const FAR_GROUND_SURFACE_COLORS = Object.freeze([
+    ['greenery', 76, 107, 42],
+    ['sidewalk', 203, 196, 184],
+    ['footpath', 200, 189, 169],
+    ['cycleway', 155, 84, 76],
+    ['rail', 124, 120, 114],
+    ['asphalt', 65, 68, 74],
+    ['water', 59, 114, 153],
+    ['platform', 190, 185, 176],
+]);
+
+function smoothstep(edge0, edge1, x) {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+}
+
+// Builds a lightweight far-LOD ground mesh (33x33 heightfield + 4-edge anti-crack skirt,
+// ~2,304 tris instead of ~87k) and a matching 128x128 sRGB surface albedo map directly
+// from a decoded tile's heightGrid and partitioned ground surfaces. Pure JS (worker-safe).
+export function buildFarGroundLod(decoded, {
+    targetDivisions = 32,
+    mapSize = 128,
+    skirtDepthM = 1.4,
+} = {}) {
+    const gridSize = decoded?.heightGridSize || 0;
+    const grid = decoded?.heightGrid;
+    const spanX = decoded?.spanX || 0;
+    const spanZ = decoded?.spanZ || 0;
+    if (gridSize < 5 || !grid || grid.length < gridSize * gridSize || !(spanX > 0) || !(spanZ > 0)) {
+        return null;
+    }
+
+    const baseY = decoded.baseY || 0;
+    const intervals = gridSize - 1;
+    const step = Math.max(1, Math.floor(intervals / targetDivisions));
+    const cols = [];
+    for (let c = 0; c < intervals; c += step) cols.push(c);
+    if (cols[cols.length - 1] !== intervals) cols.push(intervals);
+    const dim = cols.length;
+    const nSeg = dim - 1;
+
+    const gridStepX = spanX / intervals;
+    const gridStepZ = spanZ / intervals;
+    const hAt = (r, c) => baseY + grid[r * gridSize + c] * 0.01;
+    const normalAt = (r, c) => {
+        const cL = Math.max(0, c - 1);
+        const cR = Math.min(intervals, c + 1);
+        const rU = Math.max(0, r - 1);
+        const rD = Math.min(intervals, r + 1);
+        const dHdx = (hAt(r, cR) - hAt(r, cL)) / Math.max(1e-4, (cR - cL) * gridStepX);
+        const dHdz = (hAt(rD, c) - hAt(rU, c)) / Math.max(1e-4, (rD - rU) * gridStepZ);
+        const len = Math.hypot(-dHdx, 1, -dHdz) || 1;
+        return [-dHdx / len, 1 / len, -dHdz / len];
+    };
+
+    const topVerts = dim * dim;
+    const skirtVerts = dim * 4;
+    const totalVerts = topVerts + skirtVerts;
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const uvs = new Float32Array(totalVerts * 2);
+
+    for (let rr = 0; rr < dim; rr += 1) {
+        const r = cols[rr];
+        const z = r * gridStepZ;
+        const v = r / intervals;
+        for (let cc = 0; cc < dim; cc += 1) {
+            const c = cols[cc];
+            const x = c * gridStepX;
+            const y = hAt(r, c);
+            const [nx, ny, nz] = normalAt(r, c);
+            const vi = rr * dim + cc;
+            positions[vi * 3] = x;
+            positions[vi * 3 + 1] = y;
+            positions[vi * 3 + 2] = z;
+            normals[vi * 3] = nx;
+            normals[vi * 3 + 1] = ny;
+            normals[vi * 3 + 2] = nz;
+            uvs[vi * 2] = c / intervals;
+            uvs[vi * 2 + 1] = v;
+        }
+    }
+
+    // Add 4-edge downward skirt vertices so hillsides never show cracks against near tiles.
+    let nextVert = topVerts;
+    const northSkirtStart = nextVert;
+    const copySkirtVert = (topIdx) => {
+        const dst = nextVert++;
+        positions[dst * 3] = positions[topIdx * 3];
+        positions[dst * 3 + 1] = positions[topIdx * 3 + 1] - skirtDepthM;
+        positions[dst * 3 + 2] = positions[topIdx * 3 + 2];
+        normals[dst * 3] = normals[topIdx * 3];
+        normals[dst * 3 + 1] = normals[topIdx * 3 + 1];
+        normals[dst * 3 + 2] = normals[topIdx * 3 + 2];
+        uvs[dst * 2] = uvs[topIdx * 2];
+        uvs[dst * 2 + 1] = uvs[topIdx * 2 + 1];
+        return dst;
+    };
+    for (let cc = 0; cc < dim; cc += 1) copySkirtVert(cc);
+    const southSkirtStart = nextVert;
+    for (let cc = 0; cc < dim; cc += 1) copySkirtVert((dim - 1) * dim + cc);
+    const westSkirtStart = nextVert;
+    for (let rr = 0; rr < dim; rr += 1) copySkirtVert(rr * dim);
+    const eastSkirtStart = nextVert;
+    for (let rr = 0; rr < dim; rr += 1) copySkirtVert(rr * dim + (dim - 1));
+
+    const triCount = nSeg * nSeg * 2 + nSeg * 4 * 2;
+    const indices = new Uint16Array(triCount * 3);
+    let idxPtr = 0;
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const row0 = rr * dim;
+        const row1 = row0 + dim;
+        for (let cc = 0; cc < nSeg; cc += 1) {
+            const i00 = row0 + cc;
+            const i10 = i00 + 1;
+            const i01 = row1 + cc;
+            const i11 = i01 + 1;
+            // Right-handed +Y upward normals in XZ (+X east, +Z south)
+            indices[idxPtr++] = i00;
+            indices[idxPtr++] = i01;
+            indices[idxPtr++] = i10;
+            indices[idxPtr++] = i10;
+            indices[idxPtr++] = i01;
+            indices[idxPtr++] = i11;
+        }
+    }
+    // North edge skirt (outward -Z)
+    for (let cc = 0; cc < nSeg; cc += 1) {
+        const i0 = cc;
+        const i1 = cc + 1;
+        const s0 = northSkirtStart + cc;
+        const s1 = northSkirtStart + cc + 1;
+        indices[idxPtr++] = i0; indices[idxPtr++] = i1; indices[idxPtr++] = s0;
+        indices[idxPtr++] = i1; indices[idxPtr++] = s1; indices[idxPtr++] = s0;
+    }
+    // South edge skirt (outward +Z)
+    for (let cc = 0; cc < nSeg; cc += 1) {
+        const i0 = (dim - 1) * dim + cc;
+        const i1 = i0 + 1;
+        const s0 = southSkirtStart + cc;
+        const s1 = southSkirtStart + cc + 1;
+        indices[idxPtr++] = i0; indices[idxPtr++] = s0; indices[idxPtr++] = i1;
+        indices[idxPtr++] = i1; indices[idxPtr++] = s0; indices[idxPtr++] = s1;
+    }
+    // West edge skirt (outward -X)
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const i0 = rr * dim;
+        const i1 = (rr + 1) * dim;
+        const s0 = westSkirtStart + rr;
+        const s1 = westSkirtStart + rr + 1;
+        indices[idxPtr++] = i0; indices[idxPtr++] = s0; indices[idxPtr++] = i1;
+        indices[idxPtr++] = i1; indices[idxPtr++] = s0; indices[idxPtr++] = s1;
+    }
+    // East edge skirt (outward +X)
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const i0 = rr * dim + (dim - 1);
+        const i1 = (rr + 1) * dim + (dim - 1);
+        const s0 = eastSkirtStart + rr;
+        const s1 = eastSkirtStart + rr + 1;
+        indices[idxPtr++] = i0; indices[idxPtr++] = i1; indices[idxPtr++] = s0;
+        indices[idxPtr++] = i1; indices[idxPtr++] = s1; indices[idxPtr++] = s0;
+    }
+
+    // Build sRGB RGBA albedo map: start from terrain slope shading matching terrainMat.
+    const colorMap = new Uint8Array(mapSize * mapSize * 4);
+    for (let py = 0; py < mapSize; py += 1) {
+        const r = Math.min(intervals, Math.round(((py + 0.5) / mapSize) * intervals));
+        for (let px = 0; px < mapSize; px += 1) {
+            const c = Math.min(intervals, Math.round(((px + 0.5) / mapSize) * intervals));
+            const ny = normalAt(r, c)[1];
+            const slopeMask = 1 - smoothstep(0.86, 0.96, ny);
+            const cliffMask = 1 - smoothstep(0.55, 0.78, ny);
+            const natR = 107 + (144 - 107) * cliffMask;
+            const natG = 136 + (139 - 136) * cliffMask;
+            const natB = 85 + (132 - 85) * cliffMask;
+            const out = (py * mapSize + px) * 4;
+            colorMap[out] = Math.round(196 + (natR - 196) * slopeMask);
+            colorMap[out + 1] = Math.round(191 + (natG - 191) * slopeMask);
+            colorMap[out + 2] = Math.round(183 + (natB - 183) * slopeMask);
+            colorMap[out + 3] = 255;
+        }
+    }
+
+    // Rasterize partitioned ground surfaces into the albedo map so distant parks, roads,
+    // sidewalks, and rivers read accurately from rooftops and hills.
+    const surfaceByKind = new Map();
+    for (const s of decoded.surfaces || []) {
+        if (s?.positions?.length && s?.indices?.length) surfaceByKind.set(s.kind, s);
+    }
+    const sx = mapSize / spanX;
+    const sz = mapSize / spanZ;
+    const maxPix = mapSize - 1;
+
+    for (const [kind, cr, cg, cb] of FAR_GROUND_SURFACE_COLORS) {
+        const surf = surfaceByKind.get(kind);
+        if (!surf) continue;
+        const pos = surf.positions;
+        const idx = surf.indices;
+        for (let i = 0; i < idx.length; i += 3) {
+            const ia = idx[i] * 3;
+            const ib = idx[i + 1] * 3;
+            const ic = idx[i + 2] * 3;
+            const ax = pos[ia] * sx;
+            const az = pos[ia + 2] * sz;
+            let bx = pos[ib] * sx;
+            let bz = pos[ib + 2] * sz;
+            let cx = pos[ic] * sx;
+            let cz = pos[ic + 2] * sz;
+
+            let area = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+            if (Math.abs(area) < 1e-4) {
+                const mx = Math.floor((ax + bx + cx) / 3);
+                const mz = Math.floor((az + bz + cz) / 3);
+                if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
+                    const out = (mz * mapSize + mx) * 4;
+                    colorMap[out] = cr;
+                    colorMap[out + 1] = cg;
+                    colorMap[out + 2] = cb;
+                }
+                continue;
+            }
+            if (area < 0) {
+                const tx = bx; bx = cx; cx = tx;
+                const tz = bz; bz = cz; cz = tz;
+                area = -area;
+            }
+            const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+            const maxX = Math.min(maxPix, Math.floor(Math.max(ax, bx, cx)));
+            const minZ = Math.max(0, Math.floor(Math.min(az, bz, cz)));
+            const maxZ = Math.min(maxPix, Math.floor(Math.max(az, bz, cz)));
+            if (minX > maxX || minZ > maxZ) continue;
+
+            let hitAny = false;
+            const e0x = bx - ax; const e0z = bz - az;
+            const e1x = cx - bx; const e1z = cz - bz;
+            const e2x = ax - cx; const e2z = az - cz;
+            for (let pz = minZ; pz <= maxZ; pz += 1) {
+                const sampleZ = pz + 0.5;
+                const rowOff = pz * mapSize;
+                for (let px = minX; px <= maxX; px += 1) {
+                    const sampleX = px + 0.5;
+                    const w0 = e0x * (sampleZ - az) - e0z * (sampleX - ax);
+                    if (w0 < -0.001) continue;
+                    const w1 = e1x * (sampleZ - bz) - e1z * (sampleX - bx);
+                    if (w1 < -0.001) continue;
+                    const w2 = e2x * (sampleZ - cz) - e2z * (sampleX - cx);
+                    if (w2 < -0.001) continue;
+                    const out = (rowOff + px) * 4;
+                    colorMap[out] = cr;
+                    colorMap[out + 1] = cg;
+                    colorMap[out + 2] = cb;
+                    hitAny = true;
+                }
+            }
+            if (!hitAny) {
+                const mx = Math.floor((ax + bx + cx) / 3);
+                const mz = Math.floor((az + bz + cz) / 3);
+                if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
+                    const out = (mz * mapSize + mx) * 4;
+                    colorMap[out] = cr;
+                    colorMap[out + 1] = cg;
+                    colorMap[out + 2] = cb;
+                }
+            }
+        }
+    }
+
+    return {
+        positions,
+        normals,
+        uvs,
+        indices,
+        colorMap,
+        mapSize,
+        triangles: triCount,
+    };
+}

@@ -1,7 +1,7 @@
 // Web Worker decoder for S3T1 baked-city tiles and LMD1 custom 3D building models:
 // unpacks quantized binary buffers into GPU-ready typed arrays off the main thread.
 
-import { decodeBakedCityTile } from '../core/baked-city-tile.js';
+import { buildFarGroundLod, decodeBakedCityTile } from '../core/baked-city-tile.js';
 import { decodeBakedLandmarkModel } from '../core/baked-landmark-model.js';
 
 function collectTileTransferables(decoded) {
@@ -11,6 +11,13 @@ function collectTileTransferables(decoded) {
         buffers.add(s.positions.buffer);
         buffers.add(s.normals.buffer);
         buffers.add(s.indices.buffer);
+    }
+    if (decoded.farGround) {
+        buffers.add(decoded.farGround.positions.buffer);
+        buffers.add(decoded.farGround.normals.buffer);
+        buffers.add(decoded.farGround.uvs.buffer);
+        buffers.add(decoded.farGround.indices.buffer);
+        buffers.add(decoded.farGround.colorMap.buffer);
     }
     if (decoded.buildings) {
         buffers.add(decoded.buildings.positions.buffer);
@@ -41,6 +48,7 @@ self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon } }
             return;
         }
         const decoded = decodeBakedCityTile(buffer);
+        decoded.farGround = buildFarGroundLod(decoded);
         self.postMessage({ job, decoded }, collectTileTransferables(decoded));
     } catch (error) {
         self.postMessage({ job, error: error?.message || String(error) });
