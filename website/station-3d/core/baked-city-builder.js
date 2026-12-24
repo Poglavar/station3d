@@ -3342,7 +3342,7 @@ export function compileBakedCityTile({
         plan: bridgePlan,
         deckCollector: collectors.bridgeDeck,
         structCollector: collectors.bridgeStructure,
-        sidewalkCollector: collectors.sidewalk,
+        sidewalkCollector: collectors.bridgeDeck,
         railSleeperCollector: collectors.railSleepers,
         railSteelCollector: collectors.railSteel,
         sampleTerrainY: sampleLocal,

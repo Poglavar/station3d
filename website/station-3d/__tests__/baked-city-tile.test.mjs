@@ -1479,3 +1479,92 @@ test('harbor pier roads over DEM NoData voids stay at flat quay elevation instea
         }
     }
 });
+
+test('viaduct approach ramps stay <= 8.5% grade and trains under road+sidewalk overpasses stay strictly on rail', () => {
+    const tile = { z: 16, x: 35761, y: 23957 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const lonSpan = bounds.east - bounds.west;
+    const latSpan = bounds.north - bounds.south;
+    const pt = (fx, fy) => [bounds.west + lonSpan * fx, bounds.north - latSpan * fy];
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h).fill(2.0);
+    const elevationGrid = { width: w, height: h, bounds, heights };
+
+    const roads = [
+        // Lower rail yard tracks running N-S at fx = 0.45 and fx = 0.52 (right near abutment!)
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 5101,
+                railway_type: 'rail',
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.45, 0.15), pt(0.45, 0.85)] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 5102,
+                railway_type: 'rail',
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.52, 0.15), pt(0.52, 0.85)] },
+            },
+        },
+        // Road + flanking footway viaduct spanning fx = 0.25..0.50 over the railway
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 5103,
+                highway_type: 'primary',
+                bridge: 'viaduct',
+                layer: 1,
+                width_meters: 9,
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.25, 0.50), pt(0.50, 0.50)] },
+            },
+        },
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 5104,
+                highway_type: 'footway',
+                bridge: 'yes',
+                layer: 1,
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.25, 0.485), pt(0.50, 0.485)] },
+            },
+        },
+        // Connecting ground approach ramp running fx = 0.50..0.90 (170 m)
+        {
+            type: 'Feature',
+            properties: {
+                osm_id: 5105,
+                highway_type: 'primary',
+                width_meters: 9,
+                centerline_geometry: { type: 'LineString', coordinates: [pt(0.50, 0.50), pt(0.90, 0.50)] },
+            },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[pt(0.50, 0.49), pt(0.90, 0.49), pt(0.90, 0.51), pt(0.50, 0.51), pt(0.50, 0.49)]],
+            },
+        },
+    ];
+
+    const solve = solveRegionalElevations({ bounds, elevationGrid, roads });
+    const ramp = solve.solvedRoads.find(r => r.regime === 'at-grade' && r.kind === 'primary');
+    assert.ok(ramp && ramp.ys.length >= 10, 'expected solved approach ramp');
+    let maxRampGrade = 0;
+    for (let i = 1; i < ramp.pts.length; i += 1) {
+        const ds = Math.hypot(ramp.pts[i][0] - ramp.pts[i - 1][0], ramp.pts[i][1] - ramp.pts[i - 1][1]);
+        const g = Math.abs(ramp.ys[i] - ramp.ys[i - 1]) / Math.max(0.1, ds);
+        if (g > maxRampGrade) maxRampGrade = g;
+    }
+    assert.ok(maxRampGrade <= 0.086, `expected bridge approach ramp <= 8.6% grade, got ${(maxRampGrade * 100).toFixed(2)}%`);
+
+    const compiled = compileBakedCityTile({ tile, elevationGrid, roads, regionalElevationSolve: solve, gridSize: 17 });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const col = createBakedTileCollision(dec, 0, 0);
+    // Directly underneath the composite road+footway overpass at fx=0.45, fy=0.485:
+    // groundYAt with 'rail' preference MUST return the lower ~2 m rail track, NEVER the ~9 m bridge sidewalk!
+    const underRailY = col.groundYAt(dec.spanX * 0.45, dec.spanZ * 0.485, 20, 'rail');
+    const overDeckY = col.roofYAt(dec.spanX * 0.45, dec.spanZ * 0.485, 25, { bridgeOnly: true });
+    assert.ok(Number.isFinite(underRailY) && underRailY < 3.5, `train under overpass must stay on ~2 m rail, got ${underRailY}`);
+    assert.ok(Number.isFinite(overDeckY) && overDeckY > underRailY + 5.8, `overpass deck ${overDeckY} must clear lower rail ${underRailY}`);
+});

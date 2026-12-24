@@ -980,7 +980,7 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         }];
     }
 
-    function groundAt(x, z) {
+    function groundAt(x, z, maxY = Infinity, preferKind = null) {
         if (!groundGrid || groundMeshes.length === 0) return null;
         const lx = x - offsetX;
         const lz = z - offsetZ;
@@ -992,6 +992,7 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const end = groundGrid.offsets[cell + 1] * 2;
         if (start >= end) return null;
         const entries = groundGrid.entries;
+        let fallback = null;
         for (let k = start; k < end; k += 2) {
             const mesh = groundMeshes[entries[k]];
             const { pos, idx } = mesh;
@@ -1013,13 +1014,15 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
             const v = (v0x * v2z - v2x * v0z) / denom;
             if (u < -0.002 || v < -0.002 || u + v > 1.002) continue;
             const y = pos[ia + 1] + u * (pos[ib + 1] - pos[ia + 1]) + v * (pos[ic + 1] - pos[ia + 1]);
-            return { y, kind: mesh.kind };
+            if (y > maxY) continue;
+            if (!preferKind || mesh.kind === preferKind) return { y, kind: mesh.kind };
+            if (!fallback || y > fallback.y) fallback = { y, kind: mesh.kind };
         }
-        return null;
+        return fallback;
     }
 
-    function groundYAt(x, z) {
-        const hit = groundAt(x, z);
+    function groundYAt(x, z, maxY = Infinity, preferKind = null) {
+        const hit = groundAt(x, z, maxY, preferKind);
         return hit ? hit.y : null;
     }
 

@@ -2990,7 +2990,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         sampleBridgeY: (x, z) => queryRoofAcrossResident(active, x, z, Infinity, { bridgeOnly: true }),
                         sampleRailY: (x, z, maxY = Infinity, isTunnel = false, isBridge = false) => {
                             const hit = findEntryAtLocal(active, x, z);
-                            const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
+                            const exactY = hit ? hit.entry.collision.groundYAt(x, z, maxY, 'rail') : null;
                             // Underground tunnel tracks ride strictly on the baked tunnel floor (`bridgeDeck`),
                             // never snapping up onto the surface street or hillside roof overhead!
                             if (isTunnel) {

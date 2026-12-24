@@ -437,7 +437,7 @@ function solveBridgeVerticalProfile(cum, yStart, yEnd, minDeckY, maxGrade) {
 }
 
 // Helper: query all lower-layer corridors at point (x, z) to compute required deck elevation.
-function evaluateUnderCrossingAt(x, z, cluster, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM) {
+function evaluateUnderCrossingAt(x, z, cluster, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM, nearAbutment = false) {
     let reqY = -Infinity;
     let lowestUnderY = Infinity;
     let hitKind = null;
@@ -455,7 +455,9 @@ function evaluateUnderCrossingAt(x, z, cluster, lowerBridges, civilFormations, s
     }
 
     // 2. Lower ground-level drivable road formations
-    if (civilFormations?.sampleRoadAt) {
+    //    Skip within 14 m of a road/ped bridge's own abutment so the bridge never mistakes its
+    //    own connecting approach ramp for a lower crossing and self-boosts +5 m into the sky!
+    if (civilFormations?.sampleRoadAt && !(nearAbutment && (cluster.category === 'road' || cluster.category === 'ped'))) {
         const roadHit = civilFormations.sampleRoadAt(x, z, NaN);
         if (roadHit?.owned && finite(roadHit.y)) {
             const clearH = CLEARANCE_BY_LOWER_KIND.road;
@@ -589,11 +591,12 @@ export function planGradeSeparations({
             const lateralSamples = [0, rMin[i] * 0.65, rMax[i] * 0.65];
             let stationReq = -Infinity;
             let stationUnder = Infinity;
+            const nearAbutment = cum[i] < 14.0 || (totalLen - cum[i]) < 14.0;
             for (const lr of lateralSamples) {
                 const px = sx + rx[i] * lr;
                 const pz = sz + rz[i] * lr;
                 const res = evaluateUnderCrossingAt(
-                    px, pz, cl, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM,
+                    px, pz, cl, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM, nearAbutment,
                 );
                 if (res.hitKind && finite(res.reqY)) {
                     // Only enforce crossing clearance away from the very abutment lip (first/last 2.5 m)

@@ -829,6 +829,7 @@ function solveCoupledRoadNetwork({
             hasAtGrade: regime === 'at-grade',
             hasBridge: regime === 'bridge',
             hasTunnel: regime === 'tunnel',
+            nearBridgeAbutment: false,
             isTram: false,
             isMajor: false,
             isPed: false,
@@ -926,6 +927,41 @@ function solveCoupledRoadNetwork({
         }
     }
 
+    // Mark layer-0 road nodes within 105 m of any bridge abutment as bridge approach ramps
+    // so even tall 8-10 m viaducts ramp smoothly at <= 8% all the way to ground level!
+    {
+        const distToAbut = new Float64Array(nodes.length).fill(Infinity);
+        const queue = [];
+        for (let i = 0; i < nodes.length; i += 1) {
+            if (nodes[i].hasBridge && nodes[i].hasAtGrade) {
+                distToAbut[i] = 0;
+                nodes[i].nearBridgeAbutment = true;
+                queue.push(i);
+            }
+        }
+        let head = 0;
+        while (head < queue.length) {
+            const u = queue[head++];
+            const dU = distToAbut[u];
+            if (dU >= 105.0) continue;
+            for (const ed of nodes[u].edges) {
+                if (ed.regime !== 'at-grade') continue;
+                const nd = dU + ed.dist;
+                if (nd < 105.0 && nd < distToAbut[ed.to]) {
+                    distToAbut[ed.to] = nd;
+                    nodes[ed.to].nearBridgeAbutment = true;
+                    queue.push(ed.to);
+                }
+            }
+        }
+        // Cap bridge approach ramp edges to <= 8% longitudinal grade
+        for (const ed of edges) {
+            if (ed.regime === 'at-grade' && (nodes[ed.u].nearBridgeAbutment || nodes[ed.v].nearBridgeAbutment)) {
+                ed.maxGrade = Math.min(ed.maxGrade, 0.08);
+            }
+        }
+    }
+
     // Apply external boundary/landmark hard pins (strictly matching category='road'|'tram', layer & regime!)
     for (const pin of anchorPins) {
         if (pin.category && pin.category === 'rail') continue;
@@ -972,7 +1008,7 @@ function solveCoupledRoadNetwork({
             } else if (nd.layer < rSeg.layer) {
                 // Road tunnel/underpass UNDER railway bridge
                 nd.maxY = Math.min(nd.maxY, hit.y - SOLVER_LIMITS.railClearanceOverRoadM);
-            } else if (nd.layer === 0 && rSeg.layer === 0 && rSeg.regime === 'at-grade' && hit.dist <= 1.1 && Math.abs(nd.demY - hit.y) <= 3.2) {
+            } else if (!nd.nearBridgeAbutment && nd.layer === 0 && rSeg.layer === 0 && rSeg.regime === 'at-grade' && hit.dist <= 1.1 && Math.abs(nd.demY - hit.y) <= 3.2) {
                 // Verify true transverse level crossing (angle >= 22°), never a parallel terraced street!
                 const rLen = Math.sqrt(rSeg.lenSq) || 1;
                 let isTransverse = false;
@@ -1020,8 +1056,12 @@ function solveCoupledRoadNetwork({
                 const pureBridgeInterior = nd.hasBridge && !nd.hasAtGrade;
                 const wDem = (pureBridgeInterior || !nd.demKnown)
                     ? 0.0
-                    : (nd.demWeight * (nd.isTram ? 0.35 : (nd.isMajor ? 0.55 : 0.85)));
-                const wSmooth = pureBridgeInterior ? 3.2 : (!nd.demKnown ? 2.5 : (nd.isTram ? 2.4 : (nd.isMajor ? 1.6 : 0.95)));
+                    : (nd.nearBridgeAbutment
+                        ? nd.demWeight * 0.14
+                        : (nd.demWeight * (nd.isTram ? 0.35 : (nd.isMajor ? 0.55 : 0.85))));
+                const wSmooth = pureBridgeInterior
+                    ? 3.2
+                    : (nd.nearBridgeAbutment ? 2.8 : (!nd.demKnown ? 2.5 : (nd.isTram ? 2.4 : (nd.isMajor ? 1.6 : 0.95))));
                 let num = wDem * nd.demY;
                 let den = wDem;
                 for (let e = 0; e < nd.edges.length; e += 1) {
@@ -1075,10 +1115,29 @@ function solveCoupledRoadNetwork({
         for (let l = 0; l < upperLayer; l += 1) lowerGrids.push(buildLayerRoadGrid(l));
 
         for (const nd of upperNodes) {
+            // Compute bridge tangent at `nd` so we never mistake the bridge's own collinear
+            // approach road at an abutment for a lower street crossing underneath the bridge!
+            let btx = 0;
+            let btz = 0;
+            if (nd.edges.length > 0) {
+                const other = nodes[nd.edges[0].to];
+                const dx = other.x - nd.x;
+                const dz = other.z - nd.z;
+                const l = Math.hypot(dx, dz) || 1;
+                btx = dx / l;
+                btz = dz / l;
+            }
+            const nearOwnAbutment = nd.edges.some(ed => nodes[ed.to].hasAtGrade || nodes[ed.to].edges.some(e2 => nodes[e2.to].hasAtGrade));
             for (const lg of lowerGrids) {
-                const hits = lg.queryAllNearPoint(nd.x, nd.z, 9.0);
+                const hits = lg.queryAllNearPoint(nd.x, nd.z, 7.5);
                 for (const h of hits) {
-                    if (h.dist > h.seg.halfW + 3.0) continue;
+                    if (h.dist > Math.min(6.0, h.seg.halfW + 1.5)) continue;
+                    // Skip collinear own-approach segments near the bridge abutment
+                    if (nearOwnAbutment && (btx !== 0 || btz !== 0)) {
+                        const sLen = Math.sqrt(h.seg.lenSq) || 1;
+                        const cosA = Math.abs((btx * h.seg.dx + btz * h.seg.dz) / sLen);
+                        if (cosA >= 0.72) continue;
+                    }
                     const req = nd.isPed ? SOLVER_LIMITS.pedClearanceOverRoadM : SOLVER_LIMITS.roadClearanceOverRoadM;
                     nd.minY = Math.max(nd.minY, h.y + req);
                     if (nd.y < nd.minY) nd.y = nd.minY;
@@ -1088,6 +1147,29 @@ function solveCoupledRoadNetwork({
         // Coupled solve of upperLayer + layer 0 approaches so abutments ramp seamlessly!
         const coupledIds = nodes.filter(nd => nd.layer <= upperLayer).map(nd => nd.id);
         runRelaxation(coupledIds, 52);
+    }
+
+    // Final exact graph grade-cap enforcement:
+    //   1. Exact one-sided Bellman-Ford lift from elevated bridge decks / clearances so ramps
+    //      never drop steeper than maxGrade (<= 8% on bridge approaches) regardless of ramp length!
+    //   2. Bidirectional residual smoothing while strictly respecting clearance bounds.
+    for (let iter = 0; iter < 48; iter += 1) {
+        let changed = false;
+        for (let e = 0; e < edges.length; e += 1) {
+            const ed = edges[e];
+            const nu = nodes[ed.u];
+            const nv = nodes[ed.v];
+            const maxDy = ed.dist * ed.maxGrade;
+            if (nv.y < nu.y - maxDy - 1e-4 && nv.pinnedY === null) {
+                const target = nu.y - maxDy;
+                if (target <= nv.maxY) { nv.y = target; changed = true; }
+            }
+            if (nu.y < nv.y - maxDy - 1e-4 && nu.pinnedY === null) {
+                const target = nv.y - maxDy;
+                if (target <= nu.maxY) { nu.y = target; changed = true; }
+            }
+        }
+        if (!changed) break;
     }
 
     // Lock parallel co-layered flanking footway bridges to their adjacent carriageway bridge deck
