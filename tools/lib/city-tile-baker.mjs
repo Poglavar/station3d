@@ -300,10 +300,13 @@ export function createCityTileBaker({
                 }
             }
         }
+        // Resolve canonical approach elevations for ALL open tunnel endpoints (both inside
+        // and outside queryBbox) through one shared cache so adjacent tiles sharing a tunnel
+        // always agree on yStart and yEnd to 0.00 m with zero cross-tile floor steps.
         const seenElev = new Set();
         const externalPortalElevations = [];
-        const openExternals = endpointMeta.filter(m => (degCounts.get(m.k) || 0) === 1 && outsideBbox(m.pt));
-        await Promise.all(openExternals.slice(0, 8).map(async ({ pt, inward, k }) => {
+        const openPortals = endpointMeta.filter(m => (degCounts.get(m.k) || 0) === 1);
+        await Promise.all(openPortals.slice(0, 12).map(async ({ pt, inward, k }) => {
             if (seenElev.has(k)) return;
             seenElev.add(k);
             let y = portalApproachElevCache.get(k);

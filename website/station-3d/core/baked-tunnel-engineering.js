@@ -462,6 +462,21 @@ export function planEngineeredTunnels({
         if (!merged) mergedRaw.push({ ...c, members: [c] });
     }
 
+    // Deterministic canonical portal elevation: returns the minimum elevation across
+    // all external portal samples sharing a portal mouth (within 15 m), so whether a
+    // tile queries track 1, track 2, or a merged double-track portal midpoint, every
+    // tile sharing the tunnel computes the exact same yStart/yEnd to 0.00 m.
+    const resolveCanonicalPortalY = (x, z, radiusM = 15.0) => {
+        let best = Infinity;
+        for (const ep of externalPortalElevations || []) {
+            if (!Number.isFinite(ep.y)) continue;
+            if (Math.hypot(ep.x - x, ep.z - z) <= radiusM && ep.y < best) {
+                best = ep.y;
+            }
+        }
+        return best < Infinity ? best : null;
+    };
+
     const portals = [];
     for (const p of mergedRaw) {
         let coveredByCustomModel = false;
@@ -492,15 +507,18 @@ export function planEngineeredTunnels({
         const clearHalfW = Math.max(3.0, Math.min(8.2, 0.5 * (maxLat - minLat) + WALKWAY_WIDTH_M));
         const clearH = p.category === 'rail' ? RAIL_CLEAR_H_M : ROAD_CLEAR_H_M;
 
+        // Prefer shared canonical portal elevation when provided by the tile baker so
+        // adjacent tiles sharing a multi-tile tunnel match floorY to 0.00 m across seams.
+        const extPortalY = resolveCanonicalPortalY(px, pz, 15.0);
         // Sample open-air cutting approach cleanly OUTSIDE the rising hillside slope
         const appSamples = [
             sampleRawElevation(px - ux * 6.0, pz - uz * 6.0),
             sampleRawElevation(px - ux * 11.0, pz - uz * 11.0),
             sampleRawElevation(px - ux * 16.0, pz - uz * 16.0),
         ].filter(Number.isFinite);
-        const floorY = appSamples.length
-            ? Math.min(...appSamples)
-            : sampleRawElevation(px, pz);
+        const floorY = Number.isFinite(extPortalY)
+            ? extPortalY
+            : (appSamples.length ? Math.min(...appSamples) : sampleRawElevation(px, pz));
 
         const hillY = Math.max(
             sampleRawElevation(px + ux * 2.5, pz + uz * 2.5),
@@ -759,85 +777,85 @@ export function planEngineeredTunnels({
             for (let i = 1; i < pts.length; i += 1) {
                 cumDist[i] = cumDist[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
             }
+            const updatedTotalLen = Math.max(1e-3, cumDist[pts.length - 1]);
 
-            // Compute a straight, realistic civil longitudinal grade from portal to portal
-            // (never climbing up to hug every hillside bump above the tunnel!).
-            const lookupExternalY = (pt) => {
-                let bestY = null;
-                let bestD = 45.0;
-                for (const ep of externalPortalElevations || []) {
-                    const d = Math.hypot(ep.x - pt[0], ep.z - pt[1]);
-                    if (d < bestD && Number.isFinite(ep.y)) { bestD = d; bestY = ep.y; }
-                }
-                return bestY;
-            };
+            // Compute a straight, deterministic civil longitudinal grade from portal to portal
+            // using the exact portal coordinates so adjacent tiles crossing a multi-tile tunnel
+            // produce identical floor elevations (0.00 m seam step across tile boundaries!).
+            const lookupExternalY = (pt) => resolveCanonicalPortalY(pt[0], pt[1], 15.0)
+                ?? resolveCanonicalPortalY(pt[0], pt[1], 45.0);
             const yStart = startPortal ? startPortal.floorY : lookupExternalY(pts[0]);
             const yEnd = endPortal ? endPortal.floorY : lookupExternalY(pts[pts.length - 1]);
-            const sStart = startPortal ? PORTAL_FLOOR_SKIRT_M : 0;
-            const sEnd = endPortal ? (totalLen - PORTAL_FLOOR_SKIRT_M) : totalLen;
+            // Measure portal-to-portal chainage strictly between the true portal mouths
+            // (index 1 when startPortal prepended its 8 m skirt; index pts.length - 2 at endPortal)
+            // so tiles with vs. without a portal inside their bbox share the exact same fraction!
+            const sStart = startPortal ? cumDist[Math.min(1, pts.length - 1)] : 0;
+            const sEnd = endPortal ? cumDist[Math.max(0, pts.length - 2)] : updatedTotalLen;
             const innerSpan = Math.max(1e-3, sEnd - sStart);
 
             const floorYs = new Float64Array(pts.length);
             for (let i = 0; i < pts.length; i += 1) {
                 const [px, pz] = pts[i];
                 const hw = halfWidths[i];
-                // Model the actual arch cross-section clearance: full `clearH` at the crown (r = 0),
-                // dropping to ~0.82 * clearH at the side haunches (r = ±0.65 * hw) so side slopes
-                // never force the trackbed into a pothole dip.
-                const crownCoverY = sampleLocal(px, pz) - clearH - 0.15;
-                const haunchH = clearH * 0.82 + 0.15;
-                const sideCoverY = Math.min(
-                    sampleLocal(px - hw * 0.65, pz) - haunchH,
-                    sampleLocal(px + hw * 0.65, pz) - haunchH,
-                    sampleLocal(px, pz - hw * 0.65) - haunchH,
-                    sampleLocal(px, pz + hw * 0.65) - haunchH,
-                );
-                const maxSafeFloorY = Math.min(crownCoverY, sideCoverY);
                 const s = cumDist[i];
                 const frac = Math.max(0, Math.min(1, (s - sStart) / innerSpan));
-                const inPortalZone = (startPortal && s <= PORTAL_FLOOR_SKIRT_M + 26.0)
-                    || (endPortal && (totalLen - s) <= PORTAL_FLOOR_SKIRT_M + 26.0);
+                const inPortalZone = (startPortal && s <= sStart + 26.0)
+                    || (endPortal && (sEnd - s) <= 26.0);
 
                 if (Number.isFinite(yStart) && Number.isFinite(yEnd)) {
-                    const linY = yStart + (yEnd - yStart) * frac;
-                    floorYs[i] = inPortalZone ? linY : Math.min(linY, maxSafeFloorY);
-                } else if (Number.isFinite(yStart)) {
-                    floorYs[i] = inPortalZone ? yStart : Math.min(yStart, maxSafeFloorY);
-                } else if (Number.isFinite(yEnd)) {
-                    floorYs[i] = inPortalZone ? yEnd : Math.min(yEnd, maxSafeFloorY);
+                    // Canonical straight portal-to-portal rail/road grade: identical across
+                    // every tile the tunnel traverses (never warped by tile-border DTM clamping!).
+                    floorYs[i] = yStart + (yEnd - yStart) * frac;
                 } else {
-                    floorYs[i] = maxSafeFloorY;
-                }
-            }
-            // Enforce strict civil longitudinal grade limit (2.5% rail, 8% road) so tunnel floors
-            // are always smooth, realistic engineered alignments with zero rollercoaster dips.
-            const maxTunnelGrade = grp.category === 'rail' ? 0.025 : 0.08;
-            for (let iter = 0; iter < 12; iter += 1) {
-                let changed = false;
-                for (let i = 1; i < pts.length; i += 1) {
-                    const ds = Math.max(0.1, cumDist[i] - cumDist[i - 1]);
-                    const maxDy = ds * maxTunnelGrade;
-                    const diff = floorYs[i] - floorYs[i - 1];
-                    if (Math.abs(diff) > maxDy) {
-                        const excess = (Math.abs(diff) - maxDy) * Math.sign(diff);
-                        const pin0 = (startPortal && cumDist[i - 1] <= PORTAL_FLOOR_SKIRT_M + 2.5)
-                            || (endPortal && (totalLen - cumDist[i - 1]) <= PORTAL_FLOOR_SKIRT_M + 2.5);
-                        const pin1 = (startPortal && cumDist[i] <= PORTAL_FLOOR_SKIRT_M + 2.5)
-                            || (endPortal && (totalLen - cumDist[i]) <= PORTAL_FLOOR_SKIRT_M + 2.5);
-                        if (pin0 && !pin1) floorYs[i] -= excess;
-                        else if (!pin0 && pin1) floorYs[i - 1] += excess;
-                        else if (!pin0 && !pin1) { floorYs[i - 1] += excess * 0.5; floorYs[i] -= excess * 0.5; }
-                        changed = true;
+                    const crownCoverY = sampleLocal(px, pz) - clearH - 0.15;
+                    const haunchH = clearH * 0.82 + 0.15;
+                    const sideCoverY = Math.min(
+                        sampleLocal(px - hw * 0.65, pz) - haunchH,
+                        sampleLocal(px + hw * 0.65, pz) - haunchH,
+                        sampleLocal(px, pz - hw * 0.65) - haunchH,
+                        sampleLocal(px, pz + hw * 0.65) - haunchH,
+                    );
+                    const maxSafeFloorY = Math.min(crownCoverY, sideCoverY);
+                    if (Number.isFinite(yStart)) {
+                        floorYs[i] = inPortalZone ? yStart : Math.min(yStart, maxSafeFloorY);
+                    } else if (Number.isFinite(yEnd)) {
+                        floorYs[i] = inPortalZone ? yEnd : Math.min(yEnd, maxSafeFloorY);
+                    } else {
+                        floorYs[i] = maxSafeFloorY;
                     }
                 }
-                if (!changed) break;
             }
-            for (let pass = 0; pass < 3; pass += 1) {
-                const copy = Float64Array.from(floorYs);
-                for (let i = 1; i < pts.length - 1; i += 1) {
-                    if (startPortal && cumDist[i] <= PORTAL_FLOOR_SKIRT_M + 2.5) continue;
-                    if (endPortal && (totalLen - cumDist[i]) <= PORTAL_FLOOR_SKIRT_M + 2.5) continue;
-                    floorYs[i] = copy[i - 1] * 0.25 + copy[i] * 0.5 + copy[i + 1] * 0.25;
+            // Enforce strict civil longitudinal grade limit (2.5% rail, 8% road) when endpoints
+            // were not both anchored to known portals.
+            const maxTunnelGrade = grp.category === 'rail' ? 0.025 : 0.08;
+            if (!(Number.isFinite(yStart) && Number.isFinite(yEnd))) {
+                for (let iter = 0; iter < 12; iter += 1) {
+                    let changed = false;
+                    for (let i = 1; i < pts.length; i += 1) {
+                        const ds = Math.max(0.1, cumDist[i] - cumDist[i - 1]);
+                        const maxDy = ds * maxTunnelGrade;
+                        const diff = floorYs[i] - floorYs[i - 1];
+                        if (Math.abs(diff) > maxDy) {
+                            const excess = (Math.abs(diff) - maxDy) * Math.sign(diff);
+                            const pin0 = (startPortal && cumDist[i - 1] <= sStart + 2.5)
+                                || (endPortal && (sEnd - cumDist[i - 1]) <= 2.5);
+                            const pin1 = (startPortal && cumDist[i] <= sStart + 2.5)
+                                || (endPortal && (sEnd - cumDist[i]) <= 2.5);
+                            if (pin0 && !pin1) floorYs[i] -= excess;
+                            else if (!pin0 && pin1) floorYs[i - 1] += excess;
+                            else if (!pin0 && !pin1) { floorYs[i - 1] += excess * 0.5; floorYs[i] -= excess * 0.5; }
+                            changed = true;
+                        }
+                    }
+                    if (!changed) break;
+                }
+                for (let pass = 0; pass < 3; pass += 1) {
+                    const copy = Float64Array.from(floorYs);
+                    for (let i = 1; i < pts.length - 1; i += 1) {
+                        if (startPortal && cumDist[i] <= sStart + 2.5) continue;
+                        if (endPortal && (sEnd - cumDist[i]) <= 2.5) continue;
+                        floorYs[i] = copy[i - 1] * 0.25 + copy[i] * 0.5 + copy[i + 1] * 0.25;
+                    }
                 }
             }
 
@@ -1065,11 +1083,15 @@ export function planEngineeredTunnels({
             }
 
             let nextRibDist = (startPortal ? PORTAL_FLOOR_SKIRT_M : 0) + 12.0;
-            const margin = 4.0;
 
             for (let i = 0; i < pts.length - 1; i += 1) {
                 const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
                 const mz = (pts[i][1] + pts[i + 1][1]) * 0.5;
+                const hw0 = halfWidths[i];
+                const hw1 = halfWidths[i + 1];
+                // Generous border overlap (>= half-width + 5 m) so wide multi-track bores
+                // hugging a tile edge or 4-tile corner never leave a gap on the neighbor tile.
+                const margin = Math.max(14.0, Math.max(hw0, hw1) + 5.0);
                 if (!insideBounds(mx, mz, frame, margin)) continue;
 
                 const r0 = rings[i];
@@ -1079,8 +1101,6 @@ export function planEngineeredTunnels({
                 const f1L = r1[0];
                 const f1R = r1[r1.length - 1];
                 const my = (floorYs[i] + floorYs[i + 1]) * 0.5;
-                const hw0 = halfWidths[i];
-                const hw1 = halfWidths[i + 1];
                 const rx0 = rights[i][0]; const rz0 = rights[i][1];
                 const rx1 = rights[i + 1][0]; const rz1 = rights[i + 1][1];
 
@@ -1320,7 +1340,7 @@ export function planEngineeredTunnels({
                         const wireR = 0.032;
                         for (let k = 0; k < tPts.length - 1; k += 1) {
                             const a = tPts[k]; const c = tPts[k + 1];
-                            if (!insideBounds((a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5, frame, margin)) continue;
+                            if (!insideBounds((a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5, frame, 6.0)) continue;
                             const dx = c[0] - a[0]; const dz = c[1] - a[1];
                             const l = Math.hypot(dx, dz) || 1;
                             const rwx = (-dz / l) * wireR; const rwz = (dx / l) * wireR;

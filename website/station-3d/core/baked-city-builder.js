@@ -2232,7 +2232,7 @@ function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0
         const u0 = (uAccum / sleeperPitchM) % 256;
         const u1 = u0 + segLen / sleeperPitchM;
         uAccum += segLen;
-        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 1.5)) continue;
+        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 3.5)) continue;
         let [jaX, jaZ] = miter[i];
         let [jbX, jbZ] = miter[i + 1];
         const jaL = Math.hypot(jaX, jaZ);
@@ -2276,7 +2276,7 @@ function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.0
     for (let i = 0; i < dense.length - 1; i += 1) {
         const a = dense[i];
         const b = dense[i + 1];
-        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 0.8)) continue;
+        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 3.0)) continue;
         const [jaX, jaZ] = miter[i];
         const [jbX, jbZ] = miter[i + 1];
         for (const side of [-1, 1]) {

@@ -1291,6 +1291,22 @@ function findEntryAtLocal(state, x, z) {
     return null;
 }
 
+// Returns all resident tiles whose padded bounds cover (x, z) so wide cross-tile
+// tunnel floors and bridge decks stay 100% continuous right across 4-tile corners.
+function queryRoofAcrossResident(state, x, z, maxY, opts) {
+    if (!state) return null;
+    let best = -Infinity;
+    for (const entry of state.resident.values()) {
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx < -16 || lx > entry.decoded.spanX + 16
+            || lz < -16 || lz > entry.decoded.spanZ + 16) continue;
+        const y = entry.collision.roofYAt(x, z, maxY, opts);
+        if (Number.isFinite(y) && y > best && y <= maxY) best = y;
+    }
+    return best > -Infinity ? best : null;
+}
+
 export function bakedCityGroundAtLocal(x, z) {
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
@@ -1324,10 +1340,8 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
     let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
-    if (hit) {
-        const roofY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: drivableOnly });
-        if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
-    }
+    const roofY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: drivableOnly });
+    if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
     if (!drivableOnly && active?.models?.length) {
         for (const m of active.models) {
             if (!m.collision) continue;
@@ -2973,32 +2987,27 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
-                        sampleBridgeY: (x, z) => {
-                            const hit = findEntryAtLocal(active, x, z);
-                            if (!hit) return null;
-                            const brY = hit.entry.collision.roofYAt(x, z, Infinity, { bridgeOnly: true });
-                            return Number.isFinite(brY) ? brY : null;
-                        },
+                        sampleBridgeY: (x, z) => queryRoofAcrossResident(active, x, z, Infinity, { bridgeOnly: true }),
                         sampleRailY: (x, z, maxY = Infinity, isTunnel = false, isBridge = false) => {
                             const hit = findEntryAtLocal(active, x, z);
                             const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
                             // Underground tunnel tracks ride strictly on the baked tunnel floor (`bridgeDeck`),
                             // never snapping up onto the surface street or hillside roof overhead!
-                            if (isTunnel && hit) {
-                                const tunY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                            if (isTunnel) {
+                                const tunY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: true });
                                 if (Number.isFinite(tunY)) return tunY;
                             }
                             // Elevated rail bridges ride on the baked rail bridgeDeck.
-                            if (isBridge && hit) {
-                                const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                            if (isBridge) {
+                                const brY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: true });
                                 if (Number.isFinite(brY)) return brY;
                             }
                             // At-grade rail tracks MUST stay on their ground ballast bed (`exactY`) even
                             // when passing underneath a road overpass (`bridgeDeck` overhead)! Only fall
                             // back to `bridgeOnly` when `exactY` is carved/missing (e.g. tunnel mouth).
                             let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
-                            if (best === -Infinity && hit) {
-                                const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                            if (best === -Infinity) {
+                                const brY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: true });
                                 if (Number.isFinite(brY) && brY <= maxY) best = brY;
                             }
                             if (isBridge && active?.models?.length && Number.isFinite(exactY) && exactY <= maxY) {
