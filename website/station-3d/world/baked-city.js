@@ -2306,7 +2306,12 @@ export const bakedCityLayer = {
         this.endSession();
         const startedAt = performance.now();
 
-        const manifestUrl = new URL(cfg.manifestUrl, document.baseURI).href;
+        const rawManifest = String(cfg.manifestUrl || '').trim();
+        const apiBase = getWorldProvider()?.apiBaseUrl;
+        const manifestBase = (!rawManifest.startsWith('/') && !/^[a-z]+:/i.test(rawManifest) && !rawManifest.startsWith('.') && apiBase)
+            ? new URL(`${String(apiBase).replace(/\/+$/, '')}/`, document.baseURI).href
+            : document.baseURI;
+        const manifestUrl = new URL(rawManifest, manifestBase).href;
         const manifestRes = await fetch(manifestUrl, { signal: ctx.fetchController?.signal });
         if (!manifestRes.ok) throw new Error(`Baked city manifest HTTP ${manifestRes.status}: ${manifestUrl}`);
         const manifest = await manifestRes.json();
