@@ -172,7 +172,7 @@ function emitArchedPortalHeadwall(col, portal) {
     const archPts = archProfileOffsets(clearHalfW, clearH);
     const pt = (u, r, y) => [x + ux * u + rx * r, y, z + uz * u + rz * r];
 
-    // 1. Heavy left & right concrete piers
+    // 1. Heavy left & right concrete piers (stop 0.02 m below cornice coping so zero coplanar z-fighting)
     for (const side of [-1, 1]) {
         const centerR = side * (clearHalfW + pierW * 0.5);
         emitBox(
@@ -183,32 +183,28 @@ function emitArchedPortalHeadwall(col, portal) {
             ux, uz, rx, rz,
             (uBack - uFront) * 0.5,
             pierW * 0.5,
-            parapetTopY - baseY,
+            (parapetTopY - 0.02) - baseY,
         );
     }
 
-    // 2. Solid arched spandrel wall above the arch curve (front face, back face, top cap, and inner arch soffit!)
-    //    For each arch segment k along the curved vault (indices 1 .. ARCH_SEGMENTS+1), fill the quad from
-    //    the curve point up to `parapetTopY` — zero triangular sky leaks above the arch!
+    // 2. Solid arched spandrel wall above the arch curve (front face, back face, and inner arch soffit;
+    //    top face is capped cleanly by the cornice coping beam with zero coplanar overlap).
     for (let k = 1; k <= ARCH_SEGMENTS; k += 1) {
         const [r0, y0] = archPts[k];
         const [r1, y1] = archPts[k + 1];
         const aF = pt(uFront, r0, floorY + y0);
         const bF = pt(uFront, r1, floorY + y1);
-        const cF = pt(uFront, r1, parapetTopY);
-        const dF = pt(uFront, r0, parapetTopY);
+        const cF = pt(uFront, r1, parapetTopY - 0.02);
+        const dF = pt(uFront, r0, parapetTopY - 0.02);
         // Front spandrel face (-u)
         pushOrientedQuad(col, aF, bF, cF, dF, -ux, 0, -uz);
 
         const aB = pt(uBack, r0, floorY + y0);
         const bB = pt(uBack, r1, floorY + y1);
-        const cB = pt(uBack, r1, parapetTopY);
-        const dB = pt(uBack, r0, parapetTopY);
+        const cB = pt(uBack, r1, parapetTopY - 0.02);
+        const dB = pt(uBack, r0, parapetTopY - 0.02);
         // Back spandrel face (+u)
         pushOrientedQuad(col, bB, aB, dB, cB, ux, 0, uz);
-
-        // Top spandrel parapet deck (+Y)
-        pushOrientedQuad(col, dF, cF, cB, dB, 0, 1, 0);
 
         // Inner arched concrete soffit (facing inward toward centerline)
         const midR = (r0 + r1) * 0.5;
@@ -235,22 +231,24 @@ function emitArchedPortalHeadwall(col, portal) {
     emitBox(
         col,
         x + ux * ((uFront + uBack) * 0.5 - 0.12),
-        parapetTopY,
+        parapetTopY - 0.02,
         z + uz * ((uFront + uBack) * 0.5 - 0.12),
         ux, uz, rx, rz,
         (uBack - uFront) * 0.5 + 0.34,
         totalHalfW + 0.36,
-        0.46,
+        0.44,
     );
 
-    // 4. Cut-and-cover concrete overburden hood sealing the rising hillside behind the headwall
-    //    (from uBack to hoodEndU) extending laterally out past the piers so large carved terrain
-    //    triangles never leave sky cracks along the hillside seam.
-    const hoodLen = Math.max(3.5, hoodEndU - uBack + 1.5);
-    const hoodCenterU = uBack + hoodLen * 0.5 - 0.25;
-    const hoodRoofY = floorY + clearH + 0.35;
-    const hoodTopY = Math.max(hoodRoofY + 1.2, Math.min(parapetTopY - 0.08, (Number.isFinite(hillY) ? hillY : parapetTopY) + 0.25));
-    const hoodHalfW = totalHalfW + 2.2;
+    // 4. Cut-and-cover concrete overburden hood sealing beneath the rising hillside behind the headwall.
+    //    Starts cleanly at uBack + 0.04 and stays slightly below hillY so surface roads & sidewalks
+    //    above the portal rest snug on top with zero z-fighting and zero gaps.
+    const hoodStartU = uBack + 0.04;
+    const hoodLen = Math.max(3.5, hoodEndU - hoodStartU + 1.6);
+    const hoodCenterU = hoodStartU + hoodLen * 0.5;
+    const hoodRoofY = floorY + clearH + 0.18;
+    const maxHoodTop = Number.isFinite(hillY) ? (hillY - 0.04) : (parapetTopY - 0.18);
+    const hoodTopY = Math.max(hoodRoofY + 0.42, Math.min(parapetTopY - 0.14, maxHoodTop));
+    const hoodHalfW = totalHalfW + 3.2;
     // Solid concrete roof deck over the cut-and-cover transition
     emitBox(
         col,
@@ -258,11 +256,11 @@ function emitArchedPortalHeadwall(col, portal) {
         hoodRoofY,
         z + uz * hoodCenterU,
         ux, uz, rx, rz,
-        hoodLen * 0.5 + 0.4,
+        hoodLen * 0.5,
         hoodHalfW,
-        Math.max(0.95, hoodTopY - hoodRoofY),
+        Math.max(0.38, hoodTopY - hoodRoofY),
     );
-    // Left & right earth-retaining cheeks closing the sides of the cut-and-cover transition
+    // Left & right earth-retaining cheeks stop strictly at hoodRoofY - 0.02 (never coplanar with roof deck!)
     for (const side of [-1, 1]) {
         const cheekHalfW = (hoodHalfW - clearHalfW) * 0.5;
         const cR = side * (clearHalfW + cheekHalfW);
@@ -272,9 +270,9 @@ function emitArchedPortalHeadwall(col, portal) {
             baseY,
             z + uz * hoodCenterU + rz * cR,
             ux, uz, rx, rz,
-            hoodLen * 0.5 + 0.4,
+            hoodLen * 0.5,
             cheekHalfW,
-            hoodTopY - baseY,
+            (hoodRoofY - 0.02) - baseY,
         );
     }
 
@@ -503,7 +501,7 @@ export function planEngineeredTunnels({
             hoodEndU = u;
             if (cY >= floorY + clearH + 0.65) break;
         }
-        const parapetTopY = Math.max(floorY + clearH + 2.0, Math.min(floorY + clearH + 5.5, hillY + 1.1));
+        const parapetTopY = Math.max(floorY + clearH + 1.35, Math.min(floorY + clearH + 3.4, hillY + 0.65));
 
         portals.push({
             x: px,
@@ -824,19 +822,19 @@ export function planEngineeredTunnels({
         return finalizedBores;
     }
 
-    // Carves ONLY the rising hill face strictly inside the portal hood (`u = -0.3 .. hoodEndU`)
-    // and strictly between the portal piers (`|r| <= clearHalfW + 0.55`), plus any rogue terrain
-    // depression dipping into an underground bore vault, leaving approach floor & hilltops intact.
+    // Carves ONLY the rising hill face strictly inside the concrete piers (`|r| < clearHalfW - 0.15`)
+    // and strictly below the tunnel crown (`cy < floorY + clearH + 0.10`), so grass, sidewalks,
+    // and roads beside or above the portal stay 100% snug with zero sky slits.
     const excludePortalMouth = portals.length
         ? (cx, cy, cz) => {
             for (const p of portals) {
                 const dx = cx - p.x;
                 const dz = cz - p.z;
                 const u = dx * p.ux + dz * p.uz;
-                if (u < -0.3 || u > p.hoodEndU + 1.5) continue;
+                if (u < -0.2 || u > p.hoodEndU + 0.8) continue;
                 const r = Math.abs(dx * p.rx + dz * p.rz);
-                if (r > p.clearHalfW + 0.55) continue;
-                if (cy < p.floorY + p.clearH + 1.15) return true;
+                if (r > p.clearHalfW - 0.15) continue;
+                if (cy < p.floorY + p.clearH + 0.10) return true;
             }
             return false;
         }
@@ -858,9 +856,9 @@ export function planEngineeredTunnels({
                     const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / lenSq));
                     const px = ax + dx * t; const pz = az + dz * t;
                     const hw = b.halfWidths[i] + (b.halfWidths[i + 1] - b.halfWidths[i]) * t;
-                    if ((cx - px) ** 2 + (cz - pz) ** 2 > (hw + 0.55) ** 2) continue;
+                    if ((cx - px) ** 2 + (cz - pz) ** 2 > Math.max(0.5, hw - 0.15) ** 2) continue;
                     const fy = b.floorYs[i] + (b.floorYs[i + 1] - b.floorYs[i]) * t;
-                    if (cy > fy + 0.25 && cy < fy + b.clearH + 0.35) return true;
+                    if (cy > fy + 0.25 && cy < fy + b.clearH - 0.10) return true;
                 }
             }
             return false;
@@ -896,9 +894,9 @@ export function planEngineeredTunnels({
                 const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lenSq));
                 const cx = ax + dx * t; const cz = az + dz * t;
                 const hw = b.halfWidths[i] + (b.halfWidths[i + 1] - b.halfWidths[i]) * t;
-                if ((x - cx) ** 2 + (z - cz) ** 2 > (hw + 0.75) ** 2) continue;
+                if ((x - cx) ** 2 + (z - cz) ** 2 > (hw + 0.10) ** 2) continue;
                 const fy = b.floorYs[i] + (b.floorYs[i + 1] - b.floorYs[i]) * t;
-                const cY = fy + b.clearH + 0.55;
+                const cY = fy + b.clearH + 0.05;
                 if (maxCeil === null || cY > maxCeil) maxCeil = cY;
             }
         }
@@ -966,10 +964,12 @@ export function planEngineeredTunnels({
         liningCollector,
         floorCollector,
         railCollector,
+        sleeperCollector = null,
         catenaryCollector,
         lightCollector,
         sampleLocal,
         addSteelRailsFn,
+        addRailSleeperStripFn = null,
         outWalls = null,
     }) {
         const bores = finalizeBores(sampleLocal);
@@ -1164,6 +1164,9 @@ export function planEngineeredTunnels({
                 };
                 for (const track of b.tracks) {
                     const tPts = resampleLine(track.line, 6.0);
+                    if (sleeperCollector && addRailSleeperStripFn) {
+                        addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, 0.012);
+                    }
                     if (railCollector && addSteelRailsFn) {
                         addSteelRailsFn(railCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, 0.025, 0.042);
                     }

@@ -31,6 +31,7 @@ import {
 import { preloadSirens, updateSirens } from '../ui/siren-sfx.js';
 import { playDoorClose, playDoorOpen, playTramBell, startTramSounds } from '../ui/tram-sounds.js';
 import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
+import { createBoatMesh } from '../models/vehicles/boat-airplane.js';
 import {
     createHz7022Mesh,
     HZ_7022_CAR_COUNT,
@@ -777,6 +778,7 @@ export function createBakedCityLife({
     facadeUniforms,
     sampleGroundY,
     sampleRailY = null,
+    sampleWaterY = null,
     getNearbyProps = null,
     signal = null,
 }) {
@@ -2933,7 +2935,129 @@ export function createBakedCityLife({
                 }
             }
         }
+        updateWaterBoats(dt, playerX, playerZ);
     }
+
+    // Coastal & river boat fleet: automatically discovers open water & quay moorings
+    // around the player in any waterfront city (0 hardcoded coordinates, <= 8 lightweight boats).
+    const BOAT_MAX_COUNT = 8;
+    const BOAT_LIVERIES = ['blue', 'red-brown'];
+    const waterBoats = [];
+    let nextBoatScanAtS = 0.8;
+    let lastBoatScanX = Infinity;
+    let lastBoatScanZ = Infinity;
+
+    const isClearWater = (x, z, radiusM) => {
+        if (typeof sampleWaterY !== 'function') return null;
+        const y0 = sampleWaterY(x, z);
+        if (!Number.isFinite(y0)) return null;
+        const dirs = 8;
+        for (let d = 0; d < dirs; d += 1) {
+            const ang = (d / dirs) * Math.PI * 2;
+            const wy = sampleWaterY(x + Math.cos(ang) * radiusM, z + Math.sin(ang) * radiusM);
+            if (!Number.isFinite(wy)) return null;
+        }
+        return y0;
+    };
+
+    const spawnWaterBoatsNear = (playerX, playerZ) => {
+        if (typeof sampleWaterY !== 'function') return;
+        // Recycle any boat that drifted > 480 m away from the player
+        for (let i = waterBoats.length - 1; i >= 0; i -= 1) {
+            const b = waterBoats[i];
+            if (Math.hypot(b.x - playerX, b.z - playerZ) > 480) {
+                group.remove(b.mesh);
+                b.mesh.traverse((n) => {
+                    if (n.isMesh) {
+                        n.geometry?.dispose?.();
+                        if (Array.isArray(n.material)) n.material.forEach(m => m?.dispose?.());
+                        else n.material?.dispose?.();
+                    }
+                });
+                waterBoats.splice(i, 1);
+            }
+        }
+        if (waterBoats.length >= BOAT_MAX_COUNT) return;
+        const radii = [55, 110, 175, 245, 320];
+        for (const r of radii) {
+            if (waterBoats.length >= BOAT_MAX_COUNT) break;
+            const steps = 16;
+            const offset = rng() * Math.PI * 2;
+            for (let s = 0; s < steps && waterBoats.length < BOAT_MAX_COUNT; s += 1) {
+                const ang = offset + (s / steps) * Math.PI * 2;
+                const cx = playerX + Math.cos(ang) * r;
+                const cz = playerZ + Math.sin(ang) * r;
+                const y = isClearWater(cx, cz, 9.0);
+                if (!Number.isFinite(y)) continue;
+                let tooClose = false;
+                for (const other of waterBoats) {
+                    if (Math.hypot(other.x - cx, other.z - cz) < 34) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                const openWater = Number.isFinite(isClearWater(cx, cz, 32.0));
+                const livery = BOAT_LIVERIES[waterBoats.length % BOAT_LIVERIES.length];
+                const mesh = createBoatMesh({ livery });
+                const scale = 0.95 + rng() * 0.35;
+                mesh.scale.setScalar(scale);
+                mesh.position.set(cx, y, cz);
+                const heading = rng() * Math.PI * 2;
+                mesh.rotation.y = heading;
+                if (mesh.userData.wake) mesh.userData.wake.visible = openWater;
+                group.add(mesh);
+                waterBoats.push({
+                    mesh,
+                    x: cx,
+                    y,
+                    z: cz,
+                    heading,
+                    speed: openWater ? (2.8 + rng() * 2.6) : 0,
+                    cruising: openWater,
+                    turnBias: rng() > 0.5 ? 1 : -1,
+                    bobPhase: rng() * Math.PI * 2,
+                });
+            }
+        }
+    };
+
+    const updateWaterBoats = (dt, playerX, playerZ) => {
+        if (typeof sampleWaterY !== 'function') return;
+        const movedFar = Math.hypot(playerX - lastBoatScanX, playerZ - lastBoatScanZ) > 140;
+        if (waterBoats.length < BOAT_MAX_COUNT && (simTimeAccumSec >= nextBoatScanAtS || movedFar)) {
+            spawnWaterBoatsNear(playerX, playerZ);
+            lastBoatScanX = playerX;
+            lastBoatScanZ = playerZ;
+            nextBoatScanAtS = simTimeAccumSec + (waterBoats.length > 0 ? 5.0 : 2.5);
+        }
+        for (let i = 0; i < waterBoats.length; i += 1) {
+            const b = waterBoats[i];
+            if (b.cruising) {
+                const fwdX = Math.sin(b.heading);
+                const fwdZ = Math.cos(b.heading);
+                const aheadY = isClearWater(b.x + fwdX * 26, b.z + fwdZ * 26, 8.0);
+                if (!Number.isFinite(aheadY)) {
+                    // Gently steer back toward open water before nearing a quay or shore
+                    b.heading += b.turnBias * 0.78 * dt;
+                } else {
+                    b.heading += Math.sin(simTimeAccumSec * 0.14 + b.bobPhase) * 0.06 * dt;
+                    const nx = b.x + fwdX * b.speed * dt;
+                    const nz = b.z + fwdZ * b.speed * dt;
+                    const wy = sampleWaterY(nx, nz);
+                    if (Number.isFinite(wy)) {
+                        b.x = nx;
+                        b.z = nz;
+                        b.y = wy;
+                    } else {
+                        b.heading += b.turnBias * 1.2 * dt;
+                    }
+                }
+            }
+            const bob = Math.sin(simTimeAccumSec * 1.65 + b.bobPhase) * 0.06;
+            const roll = Math.sin(simTimeAccumSec * 1.25 + b.bobPhase * 1.3) * 0.032;
+            const pitch = Math.cos(simTimeAccumSec * 1.4 + b.bobPhase) * 0.02 + (b.cruising ? -0.025 : 0);
+            b.mesh.position.set(b.x, b.y + bob, b.z);
+            b.mesh.rotation.set(pitch, b.heading, roll, 'YXZ');
+        }
+    };
 
     // Exposes nearby moving trams and road vehicles to Station3D's stereo street-audio mixer.
     function getAudioObstaclesNear(x, z, radiusM = 110) {
@@ -3429,6 +3553,7 @@ export function createBakedCityLife({
                 pedestrians: drawnPedTotal,
                 benchSitters: drawnBenchSitters,
                 dogs: drawnDogTotal,
+                boats: waterBoats.length,
                 signals: signalLensMesh.count,
             };
         },
@@ -3443,6 +3568,17 @@ export function createBakedCityLife({
                 for (const s of model.sections) s.geometry.dispose();
             }
             for (const slot of roadFleetSlots) slot.geos?.dispose();
+            for (const b of waterBoats) {
+                group.remove(b.mesh);
+                b.mesh.traverse((n) => {
+                    if (n.isMesh) {
+                        n.geometry?.dispose?.();
+                        if (Array.isArray(n.material)) n.material.forEach(m => m?.dispose?.());
+                        else n.material?.dispose?.();
+                    }
+                });
+            }
+            waterBoats.length = 0;
             signalLensGeo.dispose();
             signalLensMat.dispose();
             lightbarGeo.dispose();

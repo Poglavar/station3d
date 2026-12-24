@@ -2,6 +2,11 @@
 // one procedural facade shader for all buildings, and lightweight surface shaders.
 
 import * as THREE from 'three';
+import {
+    sampleWaterSurfacePattern,
+    WATER_MATERIAL_PROFILES,
+    WATER_TILE_M,
+} from '../world/water-material.js';
 
 const DEFAULT_PALETTE = Object.freeze({
     walls: [0xe6dfd3, 0xddd1be, 0xd8c7b2, 0xcfd4d8],
@@ -423,6 +428,9 @@ diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint
     })();
 
     const grassTurfTex = createProceduralGrassTexture();
+    const ballastTex = createProceduralBallastTexture();
+    const railSleeperTex = createProceduralRailSleeperTexture();
+    const classicWaterMaps = createClassicSeaTextures();
     const greeneryMat = (() => {
         const material = new THREE.MeshLambertMaterial({
             color: 0xffffff,
@@ -527,33 +535,99 @@ diffuseColor.rgb *= flangeShade;`);
         greenery: greeneryMat,
         hedge: createProceduralSurfaceMaterial(0x3f6b36, { grainScale: 2.2, grainStrength: 0.22, polygonOffset: 0, name: 'hedge' }),
         water: (() => {
+            const sea = WATER_MATERIAL_PROFILES.sea;
             const mat = new THREE.MeshStandardMaterial({
-                color: 0x3b7299,
-                roughness: 0.18,
-                metalness: 0.25,
+                color: sea.color,
+                roughness: sea.roughness,
+                metalness: sea.metalness,
+                emissive: sea.emissive,
+                emissiveIntensity: sea.emissiveIntensity,
+                envMapIntensity: sea.envMapIntensity,
             });
             mat.name = 'water';
             mat.onBeforeCompile = (shader) => {
                 shader.uniforms.uBakedTime = facadeUniforms.uBakedTime;
                 shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
+                shader.uniforms.uBakedSunDir = facadeUniforms.uBakedSunDir;
+                shader.uniforms.uWaterColorMap = { value: classicWaterMaps?.colorTex || null };
+                shader.uniforms.uWaterNormalMap = { value: classicWaterMaps?.normalTex || null };
+                shader.uniforms.uWaterTileM = { value: WATER_TILE_M };
                 shader.vertexShader = shader.vertexShader
-                    .replace('#include <common>', '#include <common>\nvarying vec2 vWaterXZ;')
-                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterXZ = position.xz;');
+                    .replace('#include <common>', '#include <common>\nvarying vec2 vWaterXZ;\nvarying vec3 vWaterWorldPos;')
+                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterXZ = position.xz;\nvWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
                 shader.fragmentShader = shader.fragmentShader
-                    .replace('#include <common>', `#include <common>\nuniform float uBakedTime;\nuniform float uBakedNight;\nvarying vec2 vWaterXZ;`)
+                    .replace('#include <common>', `#include <common>
+uniform float uBakedTime;
+uniform float uBakedNight;
+uniform vec3 uBakedSunDir;
+uniform sampler2D uWaterColorMap;
+uniform sampler2D uWaterNormalMap;
+uniform float uWaterTileM;
+varying vec2 vWaterXZ;
+varying vec3 vWaterWorldPos;`)
                     .replace('#include <color_fragment>', `#include <color_fragment>
-float w1 = sin(vWaterXZ.x * 0.45 + uBakedTime * 1.4) * cos(vWaterXZ.y * 0.38 - uBakedTime * 1.1);
-float w2 = sin((vWaterXZ.x + vWaterXZ.y) * 0.95 - uBakedTime * 2.1);
-float ripple = w1 * 0.6 + w2 * 0.4;
-float sparkle = smoothstep(0.68, 0.96, ripple) * (1.0 - uBakedNight * 0.65);
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, uBakedNight * 0.65);
-diffuseColor.rgb *= (0.94 + 0.12 * ripple);
-diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
+// Seamless 48 m classic Adriatic wave pattern with gentle dual-layer drift (zero repeating dots)
+vec2 uvA = vWaterXZ / uWaterTileM + vec2(uBakedTime * 0.0055, uBakedTime * 0.0032);
+vec2 uvB = vWaterXZ / (uWaterTileM * 0.43) + vec2(-uBakedTime * 0.0042, uBakedTime * 0.0061);
+vec3 seaTexA = texture2D(uWaterColorMap, uvA).rgb;
+vec3 seaTexB = texture2D(uWaterColorMap, uvB).rgb;
+vec3 waveNA = texture2D(uWaterNormalMap, uvA).xyz * 2.0 - 1.0;
+vec3 waveNB = texture2D(uWaterNormalMap, uvB).xyz * 2.0 - 1.0;
+vec3 waveN = normalize(vec3((waveNA.xy + waveNB.xy * 0.65) * 0.34, 1.0));
+vec3 worldWaveN = normalize(vec3(waveN.x, 1.0, waveN.y));
+vec3 viewDir = normalize(cameraPosition - vWaterWorldPos);
+float fresnel = pow(1.0 - clamp(dot(worldWaveN, viewDir), 0.0, 1.0), 3.6);
+vec3 deepSea = diffuseColor.rgb * mix(seaTexA, seaTexB, 0.35);
+vec3 skyReflect = mix(vec3(0.42, 0.66, 0.84), vec3(0.06, 0.11, 0.20), uBakedNight);
+// Crisp micro sun glint on rippled wave facets
+vec3 sunDir = normalize(uBakedSunDir);
+vec3 halfVec = normalize(sunDir + viewDir);
+float sunSpec = pow(max(dot(worldWaveN, halfVec), 0.0), 96.0) * (1.0 - uBakedNight * 0.85);
+diffuseColor.rgb = mix(deepSea, skyReflect, fresnel * 0.58);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.38, uBakedNight * 0.65);
+diffuseColor.rgb += vec3(0.95, 0.92, 0.84) * sunSpec * 0.65;`);
             };
-            mat.customProgramCacheKey = () => 'baked-city-water-v1';
+            mat.customProgramCacheKey = () => 'baked-city-water-v2';
             return mat;
         })(),
-        rail: createProceduralSurfaceMaterial(0x7c7872, { grainScale: 1.8, grainStrength: 0.22, polygonOffset: 0, name: 'rail' }),
+        rail: (() => {
+            const mat = new THREE.MeshLambertMaterial({
+                color: 0xffffff,
+                side: THREE.FrontSide,
+            });
+            mat.name = 'rail';
+            mat.onBeforeCompile = (shader) => {
+                shader.uniforms.uBallastMap = { value: ballastTex };
+                shader.vertexShader = shader.vertexShader
+                    .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
+                    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
+                shader.fragmentShader = shader.fragmentShader
+                    .replace('#include <common>', `#include <common>\nuniform sampler2D uBallastMap;\n${SURFACE_NOISE_SHADER}`)
+                    .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
+float detailFade = 1.0 - smoothstep(0.18, 2.4, surfPx);
+vec3 gFine = texture2D(uBallastMap, vSurfXZ / 1.45).rgb;
+vec3 gMid = texture2D(uBallastMap, vSurfXZ / 4.2 + vec2(0.31, 0.67)).rgb;
+float weatherPatch = 0.90 + 0.20 * surfNoise(vSurfXZ * 0.14);
+diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
+            };
+            mat.customProgramCacheKey = () => 'baked-city-rail-ballast-v1';
+            return mat;
+        })(),
+        railSleepers: (() => {
+            const mat = new THREE.MeshLambertMaterial({
+                color: 0xffffff,
+                map: railSleeperTex,
+                transparent: true,
+                alphaTest: 0.28,
+                side: THREE.FrontSide,
+                polygonOffset: true,
+                polygonOffsetFactor: -2,
+                polygonOffsetUnits: -2,
+            });
+            mat.name = 'railSleepers';
+            return mat;
+        })(),
         tramBed: tramBedMat,
         curb: curbMat,
         platform: createProceduralSurfaceMaterial(0xbeb9b0, { grainScale: 1.3, grainStrength: 0.12, polygonOffset: 0, name: 'platform' }),
@@ -787,6 +861,10 @@ diffuseColor.rgb += vec3(0.35, 0.45, 0.52) * sparkle * 0.55;`);
             coniferBoughTex?.dispose();
             tramBedTex?.dispose();
             grassTurfTex?.dispose();
+            ballastTex?.dispose();
+            railSleeperTex?.dispose();
+            classicWaterMaps?.colorTex?.dispose();
+            classicWaterMaps?.normalTex?.dispose();
             lampPole.dispose();
             lampBulb.dispose();
             lampHalo.dispose();
@@ -1191,6 +1269,213 @@ function createProceduralBroadleafTexture() {
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+function createClassicSeaTextures() {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const colorCanvas = document.createElement('canvas');
+    colorCanvas.width = size;
+    colorCanvas.height = size;
+    const cctx = colorCanvas.getContext('2d');
+    const cImg = cctx.createImageData(size, size);
+    const cData = cImg.data;
+    const heightArr = new Float32Array(size * size);
+
+    for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+            const s = sampleWaterSurfacePattern(x / size, y / size);
+            const idx = y * size + x;
+            const o = idx * 4;
+            const t = Math.max(0, Math.min(1, s.tint * 0.5 + 0.5));
+            cData[o] = Math.round(196 + t * 38);
+            cData[o + 1] = Math.round(212 + t * 30);
+            cData[o + 2] = Math.round(220 + t * 28);
+            cData[o + 3] = 255;
+            heightArr[idx] = s.height;
+        }
+    }
+    cctx.putImageData(cImg, 0, 0);
+
+    const normalCanvas = document.createElement('canvas');
+    normalCanvas.width = size;
+    normalCanvas.height = size;
+    const nctx = normalCanvas.getContext('2d');
+    const nImg = nctx.createImageData(size, size);
+    const nData = nImg.data;
+    const sampleH = (x, y) => heightArr[(((y % size) + size) % size) * size + (((x % size) + size) % size)];
+    const strength = 2.6;
+    for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+            const dx = (sampleH(x + 1, y) - sampleH(x - 1, y)) * strength;
+            const dy = (sampleH(x, y + 1) - sampleH(x, y - 1)) * strength;
+            const len = Math.hypot(dx, dy, 1);
+            const o = (y * size + x) * 4;
+            nData[o] = Math.round(((-dx / len) * 0.5 + 0.5) * 255);
+            nData[o + 1] = Math.round(((-dy / len) * 0.5 + 0.5) * 255);
+            nData[o + 2] = Math.round(((1 / len) * 0.5 + 0.5) * 255);
+            nData[o + 3] = 255;
+        }
+    }
+    nctx.putImageData(nImg, 0, 0);
+
+    const colorTex = new THREE.CanvasTexture(colorCanvas);
+    colorTex.colorSpace = THREE.SRGBColorSpace;
+    colorTex.wrapS = THREE.RepeatWrapping;
+    colorTex.wrapT = THREE.RepeatWrapping;
+    colorTex.anisotropy = 4;
+    colorTex.needsUpdate = true;
+
+    const normalTex = new THREE.CanvasTexture(normalCanvas);
+    normalTex.wrapS = THREE.RepeatWrapping;
+    normalTex.wrapT = THREE.RepeatWrapping;
+    normalTex.anisotropy = 4;
+    normalTex.needsUpdate = true;
+    return { colorTex, normalTex };
+}
+
+function createProceduralBallastTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const rng = makeSeededRng(73819);
+
+    ctx.fillStyle = '#5c5852';
+    ctx.fillRect(0, 0, size, size);
+
+    // Layer 2200 angular crushed granite/limestone stones seamlessly wrapped at edges
+    const palettes = [
+        [136, 131, 124], [116, 111, 104], [98, 94, 88],
+        [152, 146, 137], [84, 80, 76], [126, 118, 108],
+    ];
+    for (let i = 0; i < 2200; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const rx = 2.0 + rng() * 4.2;
+        const ry = 1.6 + rng() * 3.4;
+        const rot = rng() * Math.PI;
+        const base = palettes[Math.floor(rng() * palettes.length)];
+        const shade = 0.82 + rng() * 0.34;
+        const r = Math.min(255, Math.round(base[0] * shade));
+        const g = Math.min(255, Math.round(base[1] * shade));
+        const b = Math.min(255, Math.round(base[2] * shade));
+        for (const ox of [0, x < 10 ? size : x > size - 10 ? -size : 999]) {
+            if (ox === 999) continue;
+            for (const oy of [0, y < 10 ? size : y > size - 10 ? -size : 999]) {
+                if (oy === 999) continue;
+                ctx.save();
+                ctx.translate(x + ox, y + oy);
+                ctx.rotate(rot);
+                // Deep dark crevice shadow underneath each crushed stone
+                ctx.fillStyle = 'rgba(26, 24, 22, 0.55)';
+                ctx.fillRect(-rx + 1.0, -ry + 1.0, rx * 2, ry * 2);
+                ctx.fillStyle = `rgb(${r},${g},${b})`;
+                ctx.beginPath();
+                ctx.moveTo(-rx, -ry * 0.6);
+                ctx.lineTo(rx * 0.3, -ry);
+                ctx.lineTo(rx, ry * 0.4);
+                ctx.lineTo(-rx * 0.2, ry);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+// Track-aligned sleeper texture: U repeats every 0.62 m (European concrete/timber sleeper pitch),
+// V spans [-halfW .. +halfW] (2.56 m across trackbed) with feathered ballast edges.
+function createProceduralRailSleeperTexture() {
+    if (typeof document === 'undefined') return null;
+    const w = 128; // along track (one 0.62 m sleeper cycle)
+    const h = 256; // across track (2.56 m total width)
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const rng = makeSeededRng(41923);
+
+    // 1. Crushed ballast crib fill across the central 92% width, feathered softly at outer shoulders
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(98, 94, 88, 0.92)';
+    ctx.fillRect(0, h * 0.04, w, h * 0.92);
+    for (let i = 0; i < 650; i += 1) {
+        const px = rng() * w;
+        const py = h * 0.04 + rng() * h * 0.92;
+        const rad = 1.6 + rng() * 3.0;
+        const v = Math.round(68 + rng() * 88);
+        ctx.fillStyle = `rgba(${v + 4}, ${v + 1}, ${v - 4}, 0.92)`;
+        ctx.fillRect(px, py, rad * 1.4, rad);
+    }
+
+    // 2. Weathered timber/concrete railway sleeper centered along U (width ~0.24 m / 0.62 m = 39% of U)
+    //    spanning 2.40 m across track (V = 0.03 .. 0.97)
+    const sx = Math.round(w * 0.30);
+    const sw = Math.round(w * 0.40);
+    const sy = Math.round(h * 0.045);
+    const sh = Math.round(h * 0.91);
+
+    // Cast shadow around sleeper recessed into ballast
+    ctx.fillStyle = 'rgba(22, 20, 18, 0.68)';
+    ctx.fillRect(sx - 4, sy - 3, sw + 8, sh + 6);
+
+    // Main sleeper body (weathered dark creosote-brown / concrete-grey blend)
+    const grad = ctx.createLinearGradient(sx, 0, sx + sw, 0);
+    grad.addColorStop(0.0, '#4a3d33');
+    grad.addColorStop(0.18, '#6e5c4e');
+    grad.addColorStop(0.50, '#786657');
+    grad.addColorStop(0.82, '#645447');
+    grad.addColorStop(1.0, '#42362d');
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, sy, sw, sh);
+
+    // Subtle longitudinal grain & weathering streaks across the sleeper
+    for (let i = 0; i < 42; i += 1) {
+        const gx = sx + 2 + rng() * (sw - 4);
+        const shade = rng() > 0.5 ? 'rgba(255,248,236,0.10)' : 'rgba(20,16,12,0.18)';
+        ctx.fillStyle = shade;
+        ctx.fillRect(gx, sy + 2, 1.5, sh - 4);
+    }
+
+    // 3. Steel Pandrol / K-type rail-fastening tie plates at standard gauge (±0.7175 m / 2.56 m = 0.5 ± 0.28)
+    for (const railFrac of [0.22, 0.78]) {
+        const ry = Math.round(h * railFrac);
+        ctx.fillStyle = '#2d2b2a';
+        ctx.fillRect(sx - 2, ry - 11, sw + 4, 22);
+        ctx.fillStyle = '#574e48';
+        ctx.fillRect(sx + 3, ry - 8, sw - 6, 16);
+        // Rail clip bolts
+        ctx.fillStyle = '#1b1a1a';
+        ctx.fillRect(sx + 6, ry - 9, 5, 4);
+        ctx.fillRect(sx + sw - 11, ry - 9, 5, 4);
+        ctx.fillRect(sx + 6, ry + 5, 5, 4);
+        ctx.fillRect(sx + sw - 11, ry + 5, 5, 4);
+    }
+
+    // Subtle rust/oil track-center patina along the 4-foot between rails
+    ctx.fillStyle = 'rgba(54, 42, 34, 0.14)';
+    ctx.fillRect(0, h * 0.26, w, h * 0.48);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 8;
     tex.needsUpdate = true;
     return tex;
 }

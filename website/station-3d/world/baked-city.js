@@ -49,7 +49,7 @@ const GROUND_LOD_SURFACE_KINDS = new Set([
     'greenery', 'water', 'rail',
 ]);
 const DETAIL_LOD_SURFACE_KINDS = new Set([
-    'curb', 'roadMarking', 'railSteel', 'tramBed', 'catenaryWire',
+    'curb', 'roadMarking', 'railSteel', 'railSleepers', 'tramBed', 'catenaryWire',
     'tactileStrip', 'passage', 'hedge',
 ]);
 const TREE_TONE_COLORS = [
@@ -2577,7 +2577,27 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
         return anchorLon >= b.west - 0.01 && anchorLon <= b.east + 0.01
             && anchorLat >= b.south - 0.01 && anchorLat <= b.north + 0.01;
     }
-    return true;
+    // Fallback when prebaked network.json omits bounds: verify at least one road, tram,
+    // or train edge actually lies within ~4 km of the active session anchor.
+    const lists = [
+        network.roadGraph?.edges,
+        network.roads,
+        network.tramGraph?.edges,
+        network.trams,
+        network.trains,
+    ];
+    for (const list of lists) {
+        if (!Array.isArray(list)) continue;
+        for (let i = 0; i < list.length; i += 1) {
+            const pts = Array.isArray(list[i]) ? list[i] : (list[i]?.coords || list[i]?.pts);
+            const p = pts?.[0];
+            if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+            if (Math.abs(p[0] - anchorLon) <= 0.05 && Math.abs(p[1] - anchorLat) <= 0.05) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
@@ -2626,8 +2646,10 @@ function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
 
 async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signal) {
     if (!apiBase) return null;
-    const dLon = 0.024;
-    const dLat = 0.018;
+    // Keep bbox tight (~1.6 km × 1.6 km around anchor) so dense cities never hit API row caps
+    // and sort roads/walks nearest-first so streets around the player always have full traffic.
+    const dLon = 0.010;
+    const dLat = 0.0075;
     const bbox = [anchorLon - dLon, anchorLat - dLat, anchorLon + dLon, anchorLat + dLat]
         .map(v => v.toFixed(5)).join(',');
     const base = String(apiBase).replace(/\/+$/, '');
@@ -2636,13 +2658,19 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const fc = await res.json();
     const features = Array.isArray(fc?.features) ? fc.features : [];
     const railSegs = [];
-    const roads = [];
-    const walks = [];
+    const rawRoads = [];
+    const rawWalks = [];
     const DRIVABLE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'trunk', 'primary_link', 'secondary_link']);
     const WALKABLE = new Set(['footway', 'pedestrian', 'path', 'living_street', 'residential', 'tertiary']);
+    const dist2ToAnchor = (pts) => {
+        const m = pts[Math.floor(pts.length / 2)];
+        const dx = (m[0] - anchorLon) * 0.72;
+        const dy = m[1] - anchorLat;
+        return dx * dx + dy * dy;
+    };
     for (const f of features) {
         const props = f?.properties || {};
-        const geom = f?.geometry;
+        const geom = props.centerline_geometry || f?.geometry;
         if (!geom) continue;
         const lines = geom.type === 'LineString'
             ? [geom.coordinates]
@@ -2650,6 +2678,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
         const isTunnel = Boolean(props.tunnel && props.tunnel !== 'no' && props.tunnel !== 'false');
+        const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
             const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
@@ -2657,20 +2686,61 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             if (railType === 'rail') {
                 // Keep both open-air and tunnel rail segments so trains run continuously through portals & tunnels!
                 railSegs.push(pts);
-            } else if (!isTunnel && DRIVABLE.has(hwType) && roads.length < 350) {
-                roads.push({ pts, hw: hwType });
-            } else if (!isTunnel && WALKABLE.has(hwType) && walks.length < 260) {
-                walks.push(pts);
+            } else if (!isTunnel && DRIVABLE.has(hwType)) {
+                rawRoads.push({ pts, hw: hwType, oneway: isOneWay, d2: dist2ToAnchor(pts) });
+            } else if (!isTunnel && WALKABLE.has(hwType)) {
+                rawWalks.push({ pts, d2: dist2ToAnchor(pts) });
             }
         }
+    }
+    rawRoads.sort((a, b) => a.d2 - b.d2);
+    rawWalks.sort((a, b) => a.d2 - b.d2);
+    const roads = rawRoads.slice(0, 650);
+    const walks = rawWalks.slice(0, 360).map(w => ({ coords: w.pts }));
+    // Build a lightweight connected directed roadGraph so local traffic cruises seamlessly through junctions
+    const nodeKey = (pt) => `${Math.round(pt[0] * 12000)}:${Math.round(pt[1] * 12000)}`;
+    const roadEdges = [];
+    const outgoingByNode = new Map();
+    const pushDirEdge = (pts, hw) => {
+        const idx = roadEdges.length;
+        const startK = nodeKey(pts[0]);
+        const endK = nodeKey(pts[pts.length - 1]);
+        roadEdges.push({ coords: pts, hw, next: [], _endK: endK });
+        let list = outgoingByNode.get(startK);
+        if (!list) outgoingByNode.set(startK, list = []);
+        list.push(idx);
+    };
+    for (const r of roads) {
+        pushDirEdge(r.pts, r.hw);
+        if (!r.oneway) pushDirEdge(r.pts.slice().reverse(), r.hw);
+    }
+    for (let i = 0; i < roadEdges.length; i += 1) {
+        const e = roadEdges[i];
+        const cands = outgoingByNode.get(e._endK);
+        if (cands) {
+            for (const j of cands) {
+                if (j === i) continue;
+                // Avoid immediate 180° U-turn back onto the reverse twin of the same segment
+                const a0 = e.coords[e.coords.length - 2];
+                const a1 = e.coords[e.coords.length - 1];
+                const b0 = roadEdges[j].coords[0];
+                const b1 = roadEdges[j].coords[1];
+                const d1x = a1[0] - a0[0]; const d1y = a1[1] - a0[1];
+                const d2x = b1[0] - b0[0]; const d2y = b1[1] - b0[1];
+                const l1 = Math.hypot(d1x, d1y); const l2 = Math.hypot(d2x, d2y);
+                if (l1 > 1e-7 && l2 > 1e-7 && (d1x * d2x + d1y * d2y) / (l1 * l2) < -0.82) continue;
+                e.next.push(j);
+            }
+        }
+        delete e._endK;
     }
     const trains = stitchGeoLines(railSegs)
         .filter(pts => pts.length >= 2)
         .sort((a, b) => b.length - a.length)
         .slice(0, 12)
-        .map(pts => ({ pts, oneway: false }));
-    if (!trains.length && !roads.length && !walks.length) return null;
-    return { trams: [], trains, roads, walks };
+        .map(pts => ({ coords: pts, oneway: false }));
+    if (!trains.length && !roadEdges.length && !walks.length) return null;
+    return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
 }
 
         if (cfg.life !== false && (manifest.networkUrl || apiBase)) {
@@ -2735,6 +2805,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                             return best > -Infinity ? best : null;
                         },
                         getNearbyProps: bakedCityPropsNear,
+                        sampleWaterY: bakedCityWaterYAtLocal,
                         signal: state.lifeAbort.signal,
                     });
                 })

@@ -27,6 +27,7 @@ export const SURFACE_KINDS = Object.freeze([
     'passage',
     'bridgeDeck',
     'bridgeStructure',
+    'railSleepers',
 ]);
 
 export const PROP_KINDS = Object.freeze({

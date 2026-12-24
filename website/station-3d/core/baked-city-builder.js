@@ -2299,6 +2299,40 @@ function addTramJunctionPatches(collector, junctions, heightAt, frame) {
     }
 }
 
+function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0.014) {
+    if (!line || line.length < 2) return;
+    const dense = subdividePolyline(line, 2.5);
+    const miter = computePolylineMiterJoins(dense);
+    const halfW = Math.max(1.26, gaugeM * 0.5 + 0.56); // 2.56 m sleeper bed for 1.435 m standard gauge
+    const sleeperPitchM = 0.62;
+    let uAccum = 0;
+    for (let i = 0; i < dense.length - 1; i += 1) {
+        const a = dense[i];
+        const b = dense[i + 1];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (segLen < 0.04) continue;
+        const u0 = (uAccum / sleeperPitchM) % 256;
+        const u1 = u0 + segLen / sleeperPitchM;
+        uAccum += segLen;
+        if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 1.5)) continue;
+        const [jaX, jaZ] = miter[i];
+        const [jbX, jbZ] = miter[i + 1];
+        const aLx = a[0] - jaX * halfW; const aLz = a[1] - jaZ * halfW;
+        const aRx = a[0] + jaX * halfW; const aRz = a[1] + jaZ * halfW;
+        const bLx = b[0] - jbX * halfW; const bLz = b[1] - jbZ * halfW;
+        const bRx = b[0] + jbX * halfW; const bRz = b[1] + jbZ * halfW;
+        const yA = heightAt(a[0], a[1]) + liftM;
+        const yB = heightAt(b[0], b[1]) + liftM;
+        pushUpwardQuadUv(
+            collector,
+            [aLx, yA, aLz, u0, 0],
+            [aRx, yA, aRz, u0, 1],
+            [bRx, yB, bRz, u1, 1],
+            [bLx, yB, bLz, u1, 0],
+        );
+    }
+}
+
 function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.028, railHeightM = 0.032, joins = null) {
     if (!line || line.length < 2) return;
     const dense = joins ? line : subdividePolyline(line, 2.5);
@@ -2800,6 +2834,7 @@ export function compileBakedCityTile({
         hedge: createMeshCollector(),
         water: createMeshCollector(),
         rail: createMeshCollector(),
+        railSleepers: createMeshCollector(),
         tramBed: createMeshCollector(),
         curb: createMeshCollector(),
         platform: createMeshCollector(),
@@ -2980,13 +3015,11 @@ export function compileBakedCityTile({
     emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
-        excludePolygon: excludePortalMouth,
     });
     emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
     emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
-        excludePolygon: excludePortalMouth,
     });
     emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, {
         fixedHeightAt: railFormationHeightAt,
@@ -2996,7 +3029,6 @@ export function compileBakedCityTile({
     emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, {
         fixedHeightAt: roadFormationAsphaltAt,
         fixedNormalAt: roadFormationNormalAt,
-        excludePolygon: excludePortalMouth,
     });
     emitConformingGroundSurface(collectors.water, partitioned.water, terrainField, { verticalOffsetM: WATER_RECESS_M, flatUpNormal: true });
 
@@ -3086,6 +3118,7 @@ export function compileBakedCityTile({
             : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z))
     );
     for (const { line, gaugeM } of heavyRailLines) {
+        addRailSleeperStrip(collectors.railSleepers, line, gaugeM, railFormationHeightAt, frame, 0.012);
         addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, 0.020, 0.042);
     }
     const { tracks: smoothedTramTracks, junctions: tramJunctions } = prepareSmoothedTramTracks(tramTrackEntries);
@@ -3118,6 +3151,9 @@ export function compileBakedCityTile({
             { indexedAsphalt, skipStructure: coveredByCustomModel },
         );
         if (bridgeElevAt && br.gaugeM > 0) {
+            if (br.railType === 'rail') {
+                addRailSleeperStrip(collectors.railSleepers, br.line, br.gaugeM, bridgeElevAt, frame, 0.014);
+            }
             addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, 0.025, 0.035);
         }
     }
@@ -3131,10 +3167,12 @@ export function compileBakedCityTile({
         liningCollector: collectors.passage,
         floorCollector: collectors.bridgeDeck,
         railCollector: collectors.railSteel,
+        sleeperCollector: collectors.railSleepers,
         catenaryCollector: collectors.catenaryWire,
         lightCollector: collectors.roadMarking,
         sampleLocal,
         addSteelRailsFn: addSteelRails,
+        addRailSleeperStripFn: addRailSleeperStrip,
         outWalls: tunnelWalls,
     });
 
@@ -3293,7 +3331,7 @@ export function compileBakedCityTile({
     const surfaces = [];
     for (const kind of [
         'terrain', 'water', 'greenery', 'sidewalk', 'footpath', 'asphalt', 'cycleway',
-        'rail', 'tramBed', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
+        'rail', 'railSleepers', 'tramBed', 'curb', 'platform', 'tactileStrip', 'roadMarking', 'railSteel',
         'hedge', 'catenaryWire', 'passage', 'bridgeDeck', 'bridgeStructure',
     ]) {
         const mesh = collectors[kind].finish(kind, {

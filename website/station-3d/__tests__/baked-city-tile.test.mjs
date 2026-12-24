@@ -592,7 +592,9 @@ test('rail tunnel meeting open-air approach emits concrete portal, hollow arched
     assert.ok(tunnelFloor && tunnelFloor.indices.length >= 12, 'expected walkable/drivable tunnel floor');
     assert.ok(tunnelRails && tunnelRails.indices.length >= 24, 'expected twin steel rails through tunnel');
     const tunnelCatenary = decoded.surfaces.find(s => s.kind === 'catenaryWire');
+    const railSleepers = decoded.surfaces.find(s => s.kind === 'railSleepers');
     assert.ok(tunnelCatenary && tunnelCatenary.indices.length >= 12, 'expected overhead catenary wire through rail tunnel');
+    assert.ok(railSleepers && railSleepers.indices.length >= 12, 'expected track-aligned rail sleepers along heavy rail');
 });
 
 test('engineered tunnel grades level approach cutting and clips intruding building basements', () => {

@@ -32,16 +32,16 @@ const SKY_COLORS = [
     [50,  62, 110],  //  5 early dawn (blue, not washed)
     [96, 116, 168],  //  6 dawn — cool blue, only a faint warm cast (was orange)
     [134, 170, 216], //  7 lightening blue (was warm beige)
-    [146, 194, 232], //  8 morning blue
-    [128, 186, 230], //  9
-    [115, 181, 228], // 10
-    [108, 180, 230], // 11 midday
-    [108, 180, 230], // 12
-    [108, 180, 230], // 13
-    [108, 180, 230], // 14
-    [116, 183, 229], // 15 early afternoon
-    [130, 187, 228], // 16 late afternoon
-    [145, 190, 225], // 17 sunny evening
+    [118, 174, 226], //  8 morning blue
+    [ 96, 164, 224], //  9
+    [ 80, 154, 222], // 10
+    [ 70, 148, 220], // 11 midday
+    [ 68, 146, 220], // 12
+    [ 70, 148, 220], // 13
+    [ 74, 152, 222], // 14
+    [ 84, 158, 222], // 15 early afternoon
+    [102, 168, 220], // 16 late afternoon
+    [126, 176, 218], // 17 sunny evening
     [154, 192, 222], // 18 pre-sunset blue
     [218, 164, 110], // 19 sunset
     [152,  94,  98], // 20 dusk
@@ -323,17 +323,17 @@ function ensureEnvironmentResources() {
 
 function updateWeatherPalette(zenith, horizon, ground, sunColor, sky, daylight, rainIntensity) {
     const weather = clamp01(rainIntensity);
-    zenith.copy(sky).multiplyScalar(0.70 + daylight * 0.20)
-        .lerp(overcastZenithColor, weather * 0.9);
-    horizon.copy(sky).lerp(warmHorizonColor, daylight * 0.45)
-        .lerp(overcastHorizonColor, weather * 0.88);
+    zenith.copy(sky).multiplyScalar(0.60 + daylight * 0.18)
+        .lerp(overcastZenithColor, weather * 0.78);
+    horizon.copy(sky).lerp(warmHorizonColor, daylight * 0.16)
+        .lerp(overcastHorizonColor, weather * 0.78);
     ground.copy(sky).multiplyScalar(0.65)
         .lerp(daylightGroundColor, daylight * 0.45)
-        .lerp(overcastGroundColor, weather * 0.82);
+        .lerp(overcastGroundColor, weather * 0.75);
     sunColor.set(0xffffff).lerp(warmSunColor, 0.55)
         .multiplyScalar(0.45 + daylight * 0.85)
-        .lerp(overcastSunColor, weather * 0.72)
-        .multiplyScalar(1 - weather * 0.48);
+        .lerp(overcastSunColor, weather * 0.65)
+        .multiplyScalar(1 - weather * 0.40);
 }
 
 function updateEnvironment(hour, sky, sunHours = getApproximateZagrebSunHours(), rainIntensity = 0) {
@@ -437,9 +437,9 @@ function updateLights(daylight, rainIntensity = 0) {
         };
     }
     const weather = clamp01(rainIntensity);
-    sun.intensity = _dayLight.sun * (NIGHT_SUN + (1 - NIGHT_SUN) * daylight) * (1 - weather * 0.7);
-    if (fill) fill.intensity = _dayLight.fill * (NIGHT_FILL + (1 - NIGHT_FILL) * daylight) * (1 - weather * 0.4);
-    if (ambient) ambient.intensity = _dayLight.ambient * (NIGHT_AMBIENT + (1 - NIGHT_AMBIENT) * daylight) * (1 - weather * 0.22);
+    sun.intensity = _dayLight.sun * (NIGHT_SUN + (1 - NIGHT_SUN) * daylight) * (1 - weather * 0.48);
+    if (fill) fill.intensity = _dayLight.fill * (NIGHT_FILL + (1 - NIGHT_FILL) * daylight) * (1 - weather * 0.35);
+    if (ambient) ambient.intensity = _dayLight.ambient * (NIGHT_AMBIENT + (1 - NIGHT_AMBIENT) * daylight) * (1 - weather * 0.24);
 }
 
 // ─── Animated sun direction ─────────────────────────────────────────────────
