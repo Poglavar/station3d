@@ -1349,28 +1349,52 @@ export function createBakedCityLife({
     }
 
     // Heavy-rail articulated 3-car regional trains (follow track curves, grades & running direction)
+    const TRAIN_ID_OFFSET = 10000;
     const trains = [];
     if (trainPaths.length) {
         const perPathCount = new Map();
-        for (let i = 0; i < MAX_TRAINS; i += 1) {
-            const pathIdx = i % trainPaths.length;
+        const trainCount = Math.min(MAX_TRAINS, Math.max(2, trainPaths.length * 2));
+        // Find the closest point along trainPaths[0] to the spawn anchor (0, 0) so the first train
+        // starts conveniently nearby (e.g. outside a station/tunnel portal) and ready to board.
+        let anchorTrainPathIdx = 0;
+        let anchorTrainDist = null;
+        let anchorBestD2 = Infinity;
+        for (let pi = 0; pi < trainPaths.length; pi += 1) {
+            const p = trainPaths[pi];
+            for (let si = 0; si < p.pts.length; si += 1) {
+                const pt = p.pts[si];
+                const d2 = pt[0] * pt[0] + pt[1] * pt[1];
+                if (d2 < anchorBestD2) {
+                    anchorBestD2 = d2;
+                    anchorTrainPathIdx = pi;
+                    anchorTrainDist = p.cum[si];
+                }
+            }
+        }
+        for (let i = 0; i < trainCount; i += 1) {
+            const pathIdx = i === 0 ? anchorTrainPathIdx : (i % trainPaths.length);
             const path = trainPaths[pathIdx];
             const slotOnPath = perPathCount.get(pathIdx) || 0;
             perPathCount.set(pathIdx, slotOnPath + 1);
-            // Space multiple trains evenly along the same corridor to avoid spawn overlap
-            const countOnPath = Math.ceil((MAX_TRAINS - pathIdx) / trainPaths.length);
-            const dist = ((slotOnPath + rng() * 0.35) / Math.max(1, countOnPath)) * path.total;
+            const countOnPath = Math.ceil((trainCount - pathIdx) / trainPaths.length);
+            let dist = ((slotOnPath + rng() * 0.35) / Math.max(1, countOnPath)) * path.total;
+            let initSpeed = 14.0 + rng() * 5.0;
+            if (i === 0 && anchorTrainDist !== null && anchorBestD2 < 240 * 240) {
+                dist = Math.max(35, Math.min(path.total - 35, anchorTrainDist));
+                initSpeed = 6.5;
+            }
             trains.push({
-                id: i,
+                id: TRAIN_ID_OFFSET + i,
                 pathIdx,
                 dist,
-                // Paired double-track corridors always run strictly forward (+1 right-hand running);
-                // isolated single-track lines can run in either direction.
                 dir: path.oneway ? 1 : (rng() < 0.5 ? 1 : -1),
-                speed: 17.0 + rng() * 5.0,
-                curSpeed: 17.0,
+                speed: initSpeed,
+                curSpeed: initSpeed,
                 active: false,
                 x: 0, y: 0, z: 0,
+                headX: 0, headZ: 0,
+                tailX: 0, tailZ: 0,
+                fwdX: 1, fwdZ: 0,
                 heading: 0,
                 lastGroundY: NaN,
                 carBoxes: [],
@@ -1547,8 +1571,9 @@ export function createBakedCityLife({
     let lastPropQueryMs = 0;
     const activeSirens = [];
 
-    // Player-controlled baked tram state (on-demand boarding via E)
+    // Player-controlled baked tram or train state (on-demand boarding via E)
     let controlledTramIdx = -1;
+    let controlledTrainIdx = -1;
     const tramInput = { throttle: false, brake: false, doorsOpen: false };
 
     function selectPermittedSwitchBranch(edgeIdx, directionSign) {
@@ -2362,38 +2387,59 @@ export function createBakedCityLife({
                 const tr = trains[i];
                 const path = trainPaths[tr.pathIdx];
                 if (!path) continue;
-                // Maintain safe headway behind any train ahead on the same track & direction
-                let targetSpeed = tr.speed;
-                for (let j = 0; j < trains.length; j += 1) {
-                    if (i === j) continue;
-                    const other = trains[j];
-                    if (other.pathIdx !== tr.pathIdx || other.dir !== tr.dir) continue;
-                    const ahead = (other.dist - tr.dist) * tr.dir;
-                    if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
-                        targetSpeed = Math.min(targetSpeed, ahead < 82 ? 0 : other.curSpeed * 0.8);
+                const isDrivenTrain = i === controlledTrainIdx;
+                if (isDrivenTrain) {
+                    const MAX_TRAIN_SPEED = 28.0; // ~100 km/h
+                    if (tramInput.throttle) {
+                        tr.curSpeed = Math.min(MAX_TRAIN_SPEED, tr.curSpeed + 5.2 * dt);
+                    } else if (tramInput.brake) {
+                        if (tr.curSpeed > 0.15) {
+                            tr.curSpeed = Math.max(0, tr.curSpeed - 8.5 * dt);
+                        } else {
+                            // Holding S while stopped reverses gently along the corridor
+                            tr.dir = -tr.dir;
+                            tr.curSpeed = 1.2;
+                        }
+                    } else {
+                        // Gentle rail rolling resistance
+                        tr.curSpeed = Math.max(0, tr.curSpeed - 0.55 * dt);
                     }
-                }
-                tr.curSpeed += (targetSpeed - tr.curSpeed) * Math.min(1, dt * 2.5);
-                tr.dist += tr.dir * tr.curSpeed * dt;
-                if (path.oneway) {
-                    // Right-hand double-track line: keep strictly forward and wrap cleanly off-corridor
-                    if (tr.dist > path.total + 45) {
-                        tr.dist = -45;
-                        tr.lastGroundY = NaN;
-                    }
+                    tr.dist += tr.dir * tr.curSpeed * dt;
+                    if (tr.dist > path.total) { tr.dist = path.total; tr.curSpeed = 0; }
+                    else if (tr.dist < 0) { tr.dist = 0; tr.curSpeed = 0; }
                 } else {
-                    if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
-                    else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
+                    // Maintain safe headway behind any train ahead on the same track & direction
+                    let targetSpeed = tr.speed;
+                    for (let j = 0; j < trains.length; j += 1) {
+                        if (i === j) continue;
+                        const other = trains[j];
+                        if (other.pathIdx !== tr.pathIdx || other.dir !== tr.dir) continue;
+                        const ahead = (other.dist - tr.dist) * tr.dir;
+                        if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
+                            targetSpeed = Math.min(targetSpeed, ahead < 82 ? 0 : other.curSpeed * 0.8);
+                        }
+                    }
+                    tr.curSpeed += (targetSpeed - tr.curSpeed) * Math.min(1, dt * 2.5);
+                    tr.dist += tr.dir * tr.curSpeed * dt;
+                    if (path.oneway) {
+                        if (tr.dist > path.total + 45) {
+                            tr.dist = -45;
+                            tr.lastGroundY = NaN;
+                        }
+                    } else {
+                        if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
+                        else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
+                    }
                 }
                 if (!sampleTrainPt(path, tr.dist, sample)) { tr.active = false; tr.carBoxes.length = 0; continue; }
-                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 950 * 950) {
+                if (!isDrivenTrain && (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 950 * 950) {
                     tr.active = false;
                     tr.carBoxes.length = 0;
                     continue;
                 }
-                const centerRailY = sampleTrainRailY(sample.x, sample.z);
+                const railMaxY = Number.isFinite(tr.lastGroundY) ? tr.lastGroundY + 2.8 : Infinity;
+                const centerRailY = sampleTrainRailY(sample.x, sample.z, railMaxY);
                 if (Number.isFinite(centerRailY)) {
-                    // Guard against sudden transient drops under unstreamed custom bridge models
                     if (!Number.isFinite(tr.lastGroundY) || Math.abs(centerRailY - tr.lastGroundY) < 2.2) {
                         tr.lastGroundY = centerRailY;
                     } else {
@@ -2407,6 +2453,12 @@ export function createBakedCityLife({
                 tr.x = sample.x;
                 tr.y = tr.lastGroundY + HEAVY_RAIL_TOP_LIFT_M;
                 tr.z = sample.z;
+                tr.fwdX = baseFx;
+                tr.fwdZ = baseFz;
+                tr.headX = sample.x + baseFx * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.headZ = sample.z + baseFz * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.tailX = sample.x - baseFx * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.tailZ = sample.z - baseFz * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
                 tr.heading = Math.atan2(baseFx, -baseFz);
                 tr.active = true;
                 tr.carBoxes.length = 0;
@@ -2419,8 +2471,8 @@ export function createBakedCityLife({
                     sampleTrainPt(path, carDist - TRAIN_BOGIE_HALF_M * tr.dir, bogieRear);
                     const cx = (bogieFront.x + bogieRear.x) * 0.5;
                     const cz = (bogieFront.z + bogieRear.z) * 0.5;
-                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z);
-                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z);
+                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z, railMaxY);
+                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z, railMaxY);
                     const validF = Number.isFinite(yF) && Math.abs(yF - tr.lastGroundY) < 3.5 ? yF : tr.lastGroundY;
                     const validR = Number.isFinite(yR) && Math.abs(yR - tr.lastGroundY) < 3.5 ? yR : tr.lastGroundY;
                     const cy = (validF + validR) * 0.5 + HEAVY_RAIL_TOP_LIFT_M;
@@ -2432,6 +2484,12 @@ export function createBakedCityLife({
                         fx /= fLen; fy /= fLen; fz /= fLen;
                     } else {
                         fx = baseFx; fy = 0; fz = baseFz;
+                    }
+                    if (ci === HZ_7022_CAR_COUNT - 1) {
+                        tr.headX = cx + fx * (HZ_7022_CAR_LENGTH_M * 0.42);
+                        tr.headZ = cz + fz * (HZ_7022_CAR_LENGTH_M * 0.42);
+                        tr.fwdX = fx;
+                        tr.fwdZ = fz;
                     }
                     // Build right-handed basis with car +Z pointing along exact bogie-to-bogie forward vector
                     basisZ.set(fx, fy, fz);
@@ -3058,7 +3116,7 @@ export function createBakedCityLife({
         return false;
     }
 
-    function getNearbyTram(x, z, maxDistM = 5.6) {
+    function getNearbyTram(x, z, maxDistM = 6.2) {
         let best = null;
         let bestDistSq = maxDistM * maxDistM;
         for (let i = 0; i < trams.length; i += 1) {
@@ -3069,9 +3127,28 @@ export function createBakedCityLife({
                 bestDistSq = dSq;
                 best = {
                     id: t.id,
+                    isTrain: false,
                     x: t.headX,
                     y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + TRAM_RAIL_TOP_LIFT_M : 0,
                     z: t.headZ,
+                    distanceM: Math.sqrt(dSq),
+                };
+            }
+        }
+        // Also allow boarding nearby 3-car HŽ 7022 heavy-rail trains with E
+        const trainMaxSq = Math.max(bestDistSq, (maxDistM + 2.2) ** 2);
+        for (let i = 0; i < trains.length; i += 1) {
+            const tr = trains[i];
+            if (!tr.active) continue;
+            const dSq = pointToSegmentDistSqXZ(x, z, tr.tailX, tr.tailZ, tr.headX, tr.headZ);
+            if (dSq < trainMaxSq && (!best || dSq < bestDistSq)) {
+                bestDistSq = dSq;
+                best = {
+                    id: tr.id,
+                    isTrain: true,
+                    x: tr.headX,
+                    y: tr.y,
+                    z: tr.headZ,
                     distanceM: Math.sqrt(dSq),
                 };
             }
@@ -3080,9 +3157,20 @@ export function createBakedCityLife({
     }
 
     function claimTram(tramId) {
+        if (tramId >= TRAIN_ID_OFFSET) {
+            const idx = trains.findIndex(item => item.id === tramId && item.active);
+            if (idx < 0) return false;
+            controlledTrainIdx = idx;
+            controlledTramIdx = -1;
+            tramInput.throttle = false;
+            tramInput.brake = false;
+            tramInput.doorsOpen = false;
+            return true;
+        }
         const idx = trams.findIndex(item => item.id === tramId && item.active);
         if (idx < 0) return false;
         controlledTramIdx = idx;
+        controlledTrainIdx = -1;
         tramInput.throttle = false;
         tramInput.brake = false;
         tramInput.doorsOpen = false;
@@ -3091,6 +3179,25 @@ export function createBakedCityLife({
     }
 
     function releaseTram() {
+        if (controlledTrainIdx >= 0) {
+            const tr = trains[controlledTrainIdx];
+            controlledTrainIdx = -1;
+            tramInput.throttle = false;
+            tramInput.brake = false;
+            tramInput.doorsOpen = false;
+            if (!tr) return null;
+            const rx = -tr.fwdZ;
+            const rz = tr.fwdX;
+            const ex = tr.headX - tr.fwdX * 4.0 + rx * 2.8;
+            const ez = tr.headZ - tr.fwdZ * 4.0 + rz * 2.8;
+            const gy = sampleTrainRailY(ex, ez, (tr.lastGroundY || 0) + 2.5);
+            return {
+                x: ex,
+                y: Number.isFinite(gy) ? gy : (tr.lastGroundY || 0),
+                z: ez,
+                yaw: Math.atan2(tr.fwdX, -tr.fwdZ),
+            };
+        }
         if (controlledTramIdx < 0) return null;
         const t = trams[controlledTramIdx];
         controlledTramIdx = -1;
@@ -3113,6 +3220,23 @@ export function createBakedCityLife({
     }
 
     function setTramDriveInput({ throttle, brake, armSwitch, toggleDoors, bell } = {}) {
+        if (controlledTrainIdx >= 0) {
+            const tr = trains[controlledTrainIdx];
+            if (throttle !== undefined) tramInput.throttle = !!throttle;
+            if (brake !== undefined) tramInput.brake = !!brake;
+            if (bell) playTramBell();
+            if (toggleDoors) {
+                tramInput.doorsOpen = !tramInput.doorsOpen;
+                if (tramInput.doorsOpen) playDoorOpen();
+                else playDoorClose();
+                return { doorsOpen: tramInput.doorsOpen };
+            }
+            if ((armSwitch === -1 || armSwitch === 1) && tr && tr.curSpeed < 0.25) {
+                tr.dir = -tr.dir;
+                return { armedDir: tr.dir > 0 ? 'forward' : 'reverse' };
+            }
+            return null;
+        }
         if (controlledTramIdx < 0) return null;
         const t = trams[controlledTramIdx];
         if (throttle !== undefined) tramInput.throttle = !!throttle;
@@ -3136,12 +3260,32 @@ export function createBakedCityLife({
     }
 
     function getDrivenTramPose() {
+        if (controlledTrainIdx >= 0) {
+            const tr = trains[controlledTrainIdx];
+            if (!tr || !tr.active) return null;
+            return {
+                id: tr.id,
+                isTrain: true,
+                x: tr.headX,
+                y: tr.y,
+                z: tr.headZ,
+                tailX: tr.tailX,
+                tailZ: tr.tailZ,
+                fwdX: tr.fwdX,
+                fwdZ: tr.fwdZ,
+                speedMps: tr.curSpeed,
+                totalLength: HZ_7022_CAR_SPACING_M * 2 + HZ_7022_CAR_LENGTH_M,
+                doorsOpen: tramInput.doorsOpen,
+                hasBranch: false,
+            };
+        }
         if (controlledTramIdx < 0) return null;
         const t = trams[controlledTramIdx];
         if (!t || !t.active) return null;
         const edge = tramEdges[t.edgeIdx];
         return {
             id: t.id,
+            isTrain: false,
             x: t.headX,
             y: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
             z: t.headZ,

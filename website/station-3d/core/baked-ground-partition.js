@@ -921,6 +921,7 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
     verticalOffsetM = 0,
     fixedHeightAt = null,
     flatUpNormal = false,
+    excludePolygon = null,
 } = {}) {
     if (!polygons?.length) return;
     const candidates = [];
@@ -980,6 +981,20 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
                     polyArea2 += a[0] * b[1] - b[0] * a[1];
                 }
                 if (Math.abs(polyArea2) < 1e-6) continue;
+
+                if (excludePolygon) {
+                    let cx = 0; let cz = 0;
+                    for (let m = 0; m < clipped.length; m += 1) {
+                        cx += clipped[m][0];
+                        cz += clipped[m][1];
+                    }
+                    cx /= clipped.length;
+                    cz /= clipped.length;
+                    const cy = fixedHeightAt
+                        ? fixedHeightAt(cx, cz, t)
+                        : (t.heightAt(cx, cz) + verticalOffsetM);
+                    if (excludePolygon(cx, cy, cz)) continue;
+                }
 
                 const vertIndices = new Array(clipped.length);
                 for (let m = 0; m < clipped.length; m += 1) {

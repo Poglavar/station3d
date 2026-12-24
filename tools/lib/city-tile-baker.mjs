@@ -227,18 +227,19 @@ export function createCityTileBaker({
             }
         }
 
-        const [fcRes, modelCatalog] = await Promise.all([
+        const [fcRes, allModelsCatalog, releaseModelsCatalog] = await Promise.all([
             fetchJson(`${cleanApiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000, retries: 1 }),
-            (!skipModels && massingRelease)
+            !skipModels
+                ? fetchJson(
+                    `${cleanApiBase}/buildings/landmark-models?${massingRelease ? `release=${encodeURIComponent(massingRelease)}&` : ''}scope=all`,
+                    { optional: true, timeoutMs: 25000, retries: 1 },
+                )
+                : Promise.resolve(null),
+            (!skipModels && massingRelease && cleanMassingBase !== cleanApiBase)
                 ? fetchJson(
                     `${cleanMassingBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
                     { optional: true, timeoutMs: 25000, retries: 1 },
-                ).then(res => res || (cleanMassingBase !== cleanApiBase
-                    ? fetchJson(
-                        `${cleanApiBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
-                        { optional: true, timeoutMs: 25000, retries: 1 },
-                    )
-                    : null))
+                )
                 : Promise.resolve(null),
         ]);
 
@@ -247,8 +248,22 @@ export function createCityTileBaker({
             logger(`[baker] loaded ${Object.keys(facadeColorsMap).length} measured facade colours`);
         }
 
-        if (Array.isArray(modelCatalog?.models)) {
-            catalogModels = modelCatalog.models.filter(m => Number.isFinite(m.lon) && Number.isFinite(m.lat));
+        const mergedById = new Map();
+        for (const list of [releaseModelsCatalog?.models, allModelsCatalog?.models]) {
+            if (!Array.isArray(list)) continue;
+            for (const m of list) {
+                if (!Number.isFinite(m?.lon) || !Number.isFinite(m?.lat)) continue;
+                const prev = mergedById.get(m.id);
+                if (!prev) {
+                    mergedById.set(m.id, { ...m, hides: Array.isArray(m.hides) ? [...m.hides] : [] });
+                } else {
+                    const hides = new Set([...(prev.hides || []), ...(m.hides || [])]);
+                    mergedById.set(m.id, { ...prev, ...m, hides: [...hides] });
+                }
+            }
+        }
+        if (mergedById.size > 0) {
+            catalogModels = [...mergedById.values()];
             for (const m of catalogModels) {
                 for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
             }
@@ -411,11 +426,31 @@ export function createCityTileBaker({
             const mst1Buildings = mst1Parts.filter(Boolean);
             let geojsonBuildings = [];
             if (mst1Buildings.length === 0) {
-                const endpoint = buildingsMode === 'lod1' ? 'buildings-lod1' : 'buildings-overture';
-                const bRes = endpoint === 'buildings-lod1' && lod1ColorRes
-                    ? lod1ColorRes
-                    : await fetchJson(`${cleanApiBase}/${endpoint}?bbox=${bboxStr}`, { optional: true });
-                geojsonBuildings = bRes?.features || [];
+                if (buildingsMode === 'lod1') {
+                    const bRes = lod1ColorRes
+                        || await fetchJson(`${cleanApiBase}/buildings-lod1?bbox=${bboxStr}`, { optional: true });
+                    geojsonBuildings = bRes?.features || [];
+                } else if (buildingsMode === 'overture') {
+                    const bRes = await fetchJson(`${cleanApiBase}/buildings-overture?bbox=${bboxStr}`, { optional: true });
+                    geojsonBuildings = bRes?.features || [];
+                } else {
+                    // Prefer unified 3D LiDAR/survey roof meshes + Overture gap fill (/buildings-mesh?fill=overture)
+                    // before falling back to flat Overture footprints.
+                    let bRes = await fetchJson(
+                        `${cleanApiBase}/buildings-mesh?bbox=${bboxStr}&fill=overture`,
+                        { optional: true, timeoutMs: 25000, retries: 1 },
+                    );
+                    if ((!bRes?.features?.length) && cleanMassingBase !== cleanApiBase) {
+                        bRes = await fetchJson(
+                            `${cleanMassingBase}/buildings-mesh?bbox=${bboxStr}&fill=overture`,
+                            { optional: true, timeoutMs: 25000, retries: 1 },
+                        );
+                    }
+                    if (!bRes?.features?.length) {
+                        bRes = await fetchJson(`${cleanApiBase}/buildings-overture?bbox=${bboxStr}`, { optional: true });
+                    }
+                    geojsonBuildings = bRes?.features || [];
+                }
             }
 
             const tileStops = allStops.filter(s => (
@@ -514,11 +549,13 @@ export function createCityTileBaker({
             if (existsSync(filePath) && existsSync(brPath)) {
                 return { filePath, brPath, cached: true };
             }
-            const url = `${cleanMassingBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`;
-            let bytes = await fetchBytes(url, { optional: true, timeoutMs: 25000, retries: 1 });
+            let bytes = await fetchBytes(
+                `${cleanApiBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`,
+                { optional: true, timeoutMs: 25000, retries: 1 },
+            );
             if (!bytes && cleanMassingBase !== cleanApiBase) {
                 bytes = await fetchBytes(
-                    `${cleanApiBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`,
+                    `${cleanMassingBase}/buildings/landmark-models/${encodeURIComponent(id)}/${level}`,
                     { optional: true, timeoutMs: 25000, retries: 1 },
                 );
             }

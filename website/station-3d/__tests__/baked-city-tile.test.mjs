@@ -543,7 +543,7 @@ test('shouldUseBakedCitySession activates for free-roam (including ?elevation=1)
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, hasNamedPlan: true }), false);
 });
 
-test('rail tunnel meeting open-air approach emits outward concrete portal and recessed bore', () => {
+test('rail tunnel meeting open-air approach emits concrete portal, hollow arched bore, drivable floor, and steel rails', () => {
     const tile = lonLatToTile(16.442, 43.507, 16);
     const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
     const midLon = (bounds.west + bounds.east) * 0.5;
@@ -584,7 +584,73 @@ test('rail tunnel meeting open-air approach emits outward concrete portal and re
     });
     const decoded = decodeBakedCityTile(compiled.bytes);
     const portalStruct = decoded.surfaces.find(s => s.kind === 'bridgeStructure');
-    const portalBore = decoded.surfaces.find(s => s.kind === 'catenaryWire');
+    const tunnelLining = decoded.surfaces.find(s => s.kind === 'passage');
+    const tunnelFloor = decoded.surfaces.find(s => s.kind === 'bridgeDeck');
+    const tunnelRails = decoded.surfaces.find(s => s.kind === 'railSteel');
     assert.ok(portalStruct && portalStruct.indices.length >= 60, 'expected concrete portal headwall & wing walls');
-    assert.ok(portalBore && portalBore.indices.length >= 24, 'expected dark recessed tunnel bore');
+    assert.ok(tunnelLining && tunnelLining.indices.length >= 60, 'expected hollow arched tunnel lining');
+    assert.ok(tunnelFloor && tunnelFloor.indices.length >= 12, 'expected walkable/drivable tunnel floor');
+    assert.ok(tunnelRails && tunnelRails.indices.length >= 24, 'expected twin steel rails through tunnel');
+});
+
+test('3D LiDAR mesh buildings (geometry_kind=mesh) preserve pitched roof geometry and skip stated-material landmarks', () => {
+    const tile = lonLatToTile(16.440, 43.508, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.04;
+    const dLat = (bounds.north - bounds.south) * 0.04;
+    const heights = new Float32Array(16).fill(10);
+    // Simple 3D pitched roof prism in [lon, lat, z]
+    const sw = [midLon - dLon, midLat - dLat];
+    const se = [midLon + dLon, midLat - dLat];
+    const ne = [midLon + dLon, midLat + dLat];
+    const nw = [midLon - dLon, midLat + dLat];
+    const ridgeW = [midLon - dLon, midLat];
+    const ridgeE = [midLon + dLon, midLat];
+    const lidarFeature = {
+        type: 'Feature',
+        properties: {
+            source: 'lidar',
+            geometry_kind: 'mesh',
+            object_id: 'lidar-1',
+            eave_height_m: 9.0,
+            footprint: { type: 'Polygon', coordinates: [[sw, se, ne, nw, sw]] },
+        },
+        geometry: {
+            type: 'MultiPolygon',
+            coordinates: [
+                // South wall
+                [[[...sw, 10], [...se, 10], [...se, 19], [...sw, 19], [...sw, 10]]],
+                // South pitched roof slope (z rises from 19 to 23)
+                [[[...sw, 19], [...se, 19], [...ridgeE, 23], [...ridgeW, 23], [...sw, 19]]],
+                // North pitched roof slope
+                [[[...ne, 19], [...nw, 19], [...ridgeW, 23], [...ridgeE, 23], [...ne, 19]]],
+            ],
+        },
+    };
+    const landmarkFeature = {
+        type: 'Feature',
+        properties: {
+            source: 'landmark',
+            geometry_kind: 'mesh',
+            material: 'solid',
+            object_id: 'lm-1',
+        },
+        geometry: lidarFeature.geometry,
+    };
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: 4, height: 4, bounds, heights },
+        geojsonBuildings: [lidarFeature, landmarkFeature],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    assert.ok(decoded.buildings && decoded.buildings.indices.length >= 18, 'expected 3D LiDAR mesh triangles');
+    // Confirm pitched roof vertices actually reached ~23 m (not flattened to eave)
+    let maxY = -Infinity;
+    for (let i = 1; i < decoded.buildings.positions.length; i += 3) {
+        if (decoded.buildings.positions[i] > maxY) maxY = decoded.buildings.positions[i];
+    }
+    assert.ok(maxY >= 22.5, `expected pitched LiDAR roof ridge >= 22.5 m (got ${maxY.toFixed(2)})`);
 });

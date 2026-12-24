@@ -41,7 +41,9 @@ uniform vec3 uBakedRoofFlat;
 uniform vec3 uBakedGlass;
 uniform vec3 uBakedGlassBright;
 uniform vec3 uBakedFrame;
+uniform vec3 uBakedShutter;
 uniform vec3 uBakedUnderside;
+uniform float uBakedStoneMix;
 uniform float uBakedNight;
 uniform float uBakedPhase;
 uniform vec3 uBakedSunDir;
@@ -109,7 +111,8 @@ vec3 bakedCityFacade() {
         float ribCoord = (abs(n.x) > abs(n.z) ? vBakedPos.y : vBakedPos.x) / 0.24;
         float rib = smoothstep(0.32, 0.5, abs(fract(ribCoord) - 0.5)) * (1.0 - smoothstep(0.25, 0.9, fwidth(ribCoord)));
         vec3 tile = mix(uBakedRoofTile, uBakedRoofTileDark, fract(seed * 5.37));
-        return tile * (1.0 - 0.20 * joint * (1.0 - smoothstep(0.3, 1.0, pixel)) - 0.10 * rib);
+        float ribDepth = mix(0.10, 0.20, uBakedStoneMix);
+        return tile * (1.0 - 0.20 * joint * (1.0 - smoothstep(0.3, 1.0, pixel)) - ribDepth * rib);
     }
     if (n.y < -0.35) return uBakedUnderside;
 
@@ -123,10 +126,34 @@ vec3 bakedCityFacade() {
         wall = pow(max(vBakedColor.rgb, vec3(0.0)), vec3(2.2));
     }
 
-    // Subtle plaster grain up close, pre-filtered by pixel footprint so far walls stay clean.
+    // Subtle plaster grain or coursed limestone ashlar blocks (when regional stone masonry is active).
     float grainPx = max(fwidth(vBakedWall.y), fwidth(height));
     float plaster = (bakedNoise(vec2(vBakedWall.y, height) * 1.4 + seed * 31.0) - 0.5) * 0.07 * (1.0 - smoothstep(0.08, 0.45, grainPx));
     wall *= (1.0 + plaster);
+
+    float stoneBuilding = uBakedStoneMix * step(vBakedColor.a, 0.5)
+        * max(step(buildingHeight, 17.5), step(fract(seed * 5.71), 0.55));
+    if (stoneBuilding > 0.5) {
+        float sAlong = vBakedWall.z <= 2.2
+            ? (abs(n.x) > abs(n.z) ? vBakedPos.y : vBakedPos.x)
+            : vBakedWall.y;
+        float courseH = mix(0.27, 0.39, fract(seed * 4.31));
+        float blockW = mix(0.48, 0.74, fract(seed * 6.83));
+        float rowIdx = floor(height / courseH);
+        float rowFrac = fract(height / courseH);
+        float colCoord = sAlong / blockW + mod(rowIdx, 2.0) * 0.5;
+        float colIdx = floor(colCoord);
+        float colFrac = fract(colCoord);
+        float stonePx = max(fwidth(colCoord), fwidth(height / courseH));
+        float stoneFade = 1.0 - smoothstep(0.18, 0.72, stonePx);
+        float hJoint = smoothstep(0.43, 0.495, abs(rowFrac - 0.5));
+        float vJoint = smoothstep(0.455, 0.498, abs(colFrac - 0.5));
+        float mortar = max(hJoint, vJoint) * stoneFade;
+        float blockTint = (bakedHash(vec2(colIdx + seed * 43.0, rowIdx + seed * 19.0)) - 0.5) * 0.14 * stoneFade;
+        vec3 limestone = wall * vec3(1.02, 1.00, 0.96) * (1.0 + blockTint);
+        vec3 mortarCol = wall * vec3(0.74, 0.72, 0.67);
+        wall = mix(limestone, mortarCol, mortar * 0.68);
+    }
 
     float urban = step(7.5, buildingHeight);
     float plinth = urban * (1.0 - smoothstep(3.0, 3.35, height));
@@ -203,6 +230,15 @@ vec3 bakedCityFacade() {
         color = mix(color, trimTone, frameMask * sharp * 0.92);
         color = mix(color, glass, glassMask * sharp);
         color = mix(color, trimTone, mullionMask * 0.9);
+        // Optional louvered wooden shutters flanking upper residential windows in stone-masonry regions
+        if (uBakedStoneMix > 0.5) {
+            float hasShutter = step(0.25, bakedHash(vec2(floor(bay) * 2.3 + seed * 29.0, row + 7.0)))
+                * (1.0 - shopfront) * fits;
+            float shutterSide = bakedBand(abs(fromCentre), halfWidth + 0.09, min(bayWidth * 0.47, halfWidth + 0.44), pixelAlong)
+                * bakedBand(aboveFloor, winLow - 0.04, winHigh + 0.04, pixelUp) * hasShutter * sharp;
+            float louver = 0.86 + 0.14 * sin(aboveFloor * 52.0);
+            color = mix(color, uBakedShutter * louver, shutterSide * 0.92);
+        }
         // Subtle wrought-iron balcony railing on select upper residential bays
         float hasBalcony = step(0.76, bakedHash(vec2(floor(bay) * 3.1 + seed * 41.0, row + 1.0))) * step(0.5, row) * (1.0 - shopfront) * fits;
         float railBand = bakedBand(fromCentre, -halfWidth - 0.18, halfWidth + 0.18, pixelAlong)
@@ -286,16 +322,21 @@ float landmarkPaneGlow(vec3 viewNormal) {
 }
 `;
 
-export function createBakedCityMaterials() {
+export function createBakedCityMaterials({ facadeTheme = null } = {}) {
+    const wallsPalette = Array.isArray(facadeTheme?.walls) && facadeTheme.walls.length === 4
+        ? facadeTheme.walls
+        : DEFAULT_PALETTE.walls;
     const facadeUniforms = {
-        uBakedWalls: { value: DEFAULT_PALETTE.walls.map(c => new THREE.Color(c)) },
-        uBakedRoofTile: { value: new THREE.Color(DEFAULT_PALETTE.roofTile) },
-        uBakedRoofTileDark: { value: new THREE.Color(DEFAULT_PALETTE.roofTileDark) },
-        uBakedRoofFlat: { value: new THREE.Color(DEFAULT_PALETTE.roofFlat) },
+        uBakedWalls: { value: wallsPalette.map(c => new THREE.Color(c)) },
+        uBakedRoofTile: { value: new THREE.Color(facadeTheme?.roofTile ?? DEFAULT_PALETTE.roofTile) },
+        uBakedRoofTileDark: { value: new THREE.Color(facadeTheme?.roofTileDark ?? DEFAULT_PALETTE.roofTileDark) },
+        uBakedRoofFlat: { value: new THREE.Color(facadeTheme?.roofFlat ?? DEFAULT_PALETTE.roofFlat) },
         uBakedGlass: { value: new THREE.Color(DEFAULT_PALETTE.glass) },
         uBakedGlassBright: { value: new THREE.Color(DEFAULT_PALETTE.glassBright) },
-        uBakedFrame: { value: new THREE.Color(DEFAULT_PALETTE.frame) },
+        uBakedFrame: { value: new THREE.Color(facadeTheme?.frame ?? DEFAULT_PALETTE.frame) },
+        uBakedShutter: { value: new THREE.Color(facadeTheme?.shutter ?? 0x4b7255) },
         uBakedUnderside: { value: new THREE.Color(DEFAULT_PALETTE.underside) },
+        uBakedStoneMix: { value: facadeTheme?.stoneFacade ? 1.0 : 0.0 },
         uBakedNight: { value: 0 },
         uBakedPhase: { value: 0 },
         uBakedTime: { value: 0 },
@@ -315,7 +356,7 @@ export function createBakedCityMaterials() {
             .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedCityFacade();')
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * gBakedWindowGlow * 1.15;');
     };
-    building.customProgramCacheKey = () => 'baked-city-facade-v1';
+    building.customProgramCacheKey = () => 'baked-city-facade-v2';
 
     const terrainMat = (() => {
         const material = new THREE.MeshLambertMaterial({

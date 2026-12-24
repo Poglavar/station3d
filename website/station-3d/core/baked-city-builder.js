@@ -1064,19 +1064,180 @@ function estimateBuildingHeightM(props, areaM2) {
     return 7;
 }
 
+function emit3DMeshFeature(collector, feature, frame) {
+    const polys = extractPolygons(feature.geometry);
+    if (!polys.length) return false;
+
+    // Determine tile ownership from footprint (preferred) or 3D vertex centroid so
+    // neighbouring tiles never duplicate a building straddling a tile border.
+    let cx = 0;
+    let cz = 0;
+    let cCount = 0;
+    const fpPolys = feature?.properties?.footprint ? extractPolygons(feature.properties.footprint) : [];
+    if (fpPolys.length && fpPolys[0][0]?.length >= 3) {
+        const ring = geoRingToTileLocal(fpPolys[0][0], frame);
+        for (const p of ring) { cx += p[0]; cz += p[1]; cCount += 1; }
+    }
+    if (cCount === 0) {
+        for (const poly of polys) {
+            const outer = poly[0];
+            if (!Array.isArray(outer)) continue;
+            for (const c of outer) {
+                if (!Array.isArray(c) || c.length < 3) continue;
+                const p = geoToTileLocal(c[0], c[1], frame);
+                cx += p.x; cz += p.z; cCount += 1;
+            }
+        }
+    }
+    if (cCount === 0) return false;
+    cx /= cCount;
+    cz /= cCount;
+    if (cx < 0 || cx >= frame.spanX || cz < 0 || cz >= frame.spanZ) return false;
+
+    const toLocal3D = (ring) => {
+        if (!Array.isArray(ring) || ring.length < 3) return [];
+        const pts = [];
+        for (const c of ring) {
+            if (!Array.isArray(c) || c.length < 3) continue;
+            const lon = Number(c[0]);
+            const lat = Number(c[1]);
+            const y = Number(c[2]);
+            if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(y)) continue;
+            const p = geoToTileLocal(lon, lat, frame);
+            pts.push([p.x, y, p.z]);
+        }
+        if (pts.length > 1) {
+            const f = pts[0];
+            const l = pts[pts.length - 1];
+            if (Math.hypot(f[0] - l[0], f[1] - l[1], f[2] - l[2]) < 1e-4) pts.pop();
+        }
+        return pts;
+    };
+
+    let emitted = false;
+    for (const poly of polys) {
+        const outer = toLocal3D(poly[0]);
+        if (outer.length < 3) continue;
+
+        // Newell's method computes exact outward polygon normal in Three.js (X=east, Y=up, Z=south).
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        for (let i = 0; i < outer.length; i += 1) {
+            const a = outer[i];
+            const b = outer[(i + 1) % outer.length];
+            nx += (a[1] - b[1]) * (a[2] + b[2]);
+            ny += (a[2] - b[2]) * (a[0] + b[0]);
+            nz += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen < 1e-6) continue;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+
+        // Skip invisible bottom foundation caps under solid buildings.
+        if (ny < -0.85) continue;
+
+        if (outer.length === 3 && poly.length === 1) {
+            const [a, b, c] = outer;
+            const v0 = collector.pushVertex(a[0], a[1], a[2], nx, ny, nz);
+            const v1 = collector.pushVertex(b[0], b[1], b[2], nx, ny, nz);
+            const v2 = collector.pushVertex(c[0], c[1], c[2], nx, ny, nz);
+            collector.pushTri(v0, v1, v2);
+            emitted = true;
+            continue;
+        }
+
+        const holes = [];
+        for (let h = 1; h < poly.length; h += 1) {
+            const hr = toLocal3D(poly[h]);
+            if (hr.length >= 3) holes.push(hr);
+        }
+
+        const allPts = [...outer];
+        const holeOffsets = [];
+        for (const hr of holes) {
+            holeOffsets.push(allPts.length);
+            for (const p of hr) allPts.push(p);
+        }
+
+        // Project onto dominant normal plane for robust 2D earcut triangulation.
+        const ax = Math.abs(nx);
+        const ay = Math.abs(ny);
+        const az = Math.abs(nz);
+        const flat2d = [];
+        if (ay >= ax && ay >= az) {
+            for (const p of allPts) flat2d.push(p[0], p[2]);
+        } else if (ax >= az) {
+            for (const p of allPts) flat2d.push(p[2], p[1]);
+        } else {
+            for (const p of allPts) flat2d.push(p[0], p[1]);
+        }
+
+        const tris = earcut(flat2d, holeOffsets.length ? holeOffsets : undefined, 2);
+        if (!tris.length) continue;
+
+        const baseVert = collector.positions.length / 3;
+        for (const p of allPts) {
+            collector.pushVertex(p[0], p[1], p[2], nx, ny, nz);
+        }
+        for (let i = 0; i < tris.length; i += 3) {
+            const ia = tris[i];
+            const ib = tris[i + 1];
+            const ic = tris[i + 2];
+            const a = allPts[ia];
+            const b = allPts[ib];
+            const c = allPts[ic];
+            const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
+            const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
+            const cxN = e1y * e2z - e1z * e2y;
+            const cyN = e1z * e2x - e1x * e2z;
+            const czN = e1x * e2y - e1y * e2x;
+            const dot = cxN * nx + cyN * ny + czN * nz;
+            if (dot >= 0) collector.pushTri(baseVert + ia, baseVert + ib, baseVert + ic);
+            else collector.pushTri(baseVert + ia, baseVert + ic, baseVert + ib);
+        }
+        emitted = true;
+    }
+    return emitted;
+}
+
 function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seen = new Set();
 
     for (const feature of buildingFeatures || []) {
-        const id = String(feature?.properties?.object_id ?? feature?.id ?? features.length);
+        const props = feature?.properties || {};
+        // Stated-material landmarks are streamed as full PBR LMD1 custom 3D models.
+        if (props.material || props.source === 'landmark') continue;
+        if (String(props.use_class || '').trim().toLowerCase() === 'cesta') continue;
+        const id = `${props.source || 'b'}:${props.object_id ?? feature?.id ?? features.length}`;
         if (seen.has(id)) continue;
         seen.add(id);
+
+        const firstIndex = collector.indices.length;
+        const is3DMesh = props.geometry_kind === 'mesh';
+        if (is3DMesh) {
+            if (!emit3DMeshFeature(collector, feature, frame)) continue;
+            const count = collector.indices.length - firstIndex;
+            if (count >= 3) {
+                features.push({
+                    featureId: id,
+                    firstIndex,
+                    indexCount: count,
+                    surveyed: true,
+                    measuredRoof: true,
+                    measuredRgb: parseHexRgb(props.facade_color),
+                });
+            }
+            continue;
+        }
+
         const polys = extractPolygons(feature.geometry);
         if (!polys.length) continue;
 
-        const firstIndex = collector.indices.length;
         for (const poly of polys) {
             const outer = geoRingToTileLocal(poly[0], frame);
             if (outer.length < 3) continue;
@@ -2308,8 +2469,8 @@ function emitOrientedConcreteBox(collector, cx, baseY, cz, ux, uz, rx, rz, halfL
     quad(bFR, bBR, tBR, tFR); // right (+r)
 }
 
-function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surfaceEndpoints, sampleLocal, frame, localCustomModels = []) {
-    if (!tunnelEntries.length || !surfaceEndpoints.length) return 0;
+function resolveTunnelPortals(tunnelEntries, surfaceEndpoints, sampleLocal, frame, localCustomModels = []) {
+    if (!tunnelEntries.length || !surfaceEndpoints.length) return [];
     const candidates = [];
     for (const tun of tunnelEntries) {
         const line = tun.line;
@@ -2321,7 +2482,6 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
         for (const end of ends) {
             const [px, pz] = end.pt;
             if (!insideTile(px, pz, frame, 0)) continue;
-            // Confirm an open-air surface approach of the same category meets this endpoint.
             let matchedSurface = false;
             for (const sp of surfaceEndpoints) {
                 if (sp.category !== tun.category) continue;
@@ -2345,13 +2505,13 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
             });
         }
     }
-    if (!candidates.length) return 0;
+    if (!candidates.length) return [];
 
     // Merge parallel multi-track or dual-bore portals within 11 m pointing the same way.
-    const portals = [];
+    const mergedList = [];
     for (const c of candidates) {
         let merged = false;
-        for (const p of portals) {
+        for (const p of mergedList) {
             if (p.category !== c.category) continue;
             const dist = Math.hypot(p.x - c.x, p.z - c.z);
             const dot = p.ux * c.ux + p.uz * c.uz;
@@ -2367,12 +2527,12 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
             }
         }
         if (!merged) {
-            portals.push({ ...c, sumX: c.x, sumZ: c.z, count: 1 });
+            mergedList.push({ ...c, sumX: c.x, sumZ: c.z, count: 1 });
         }
     }
 
-    let builtCount = 0;
-    for (const p of portals) {
+    const portals = [];
+    for (const p of mergedList) {
         let coveredByCustomModel = false;
         for (const cm of localCustomModels) {
             if (Math.hypot(cm.x - p.x, cm.z - p.z) <= Math.max(10, Math.min(22, cm.radiusM * 0.7))) {
@@ -2394,37 +2554,83 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
             sampleLocal(p.x, p.z),
             sampleLocal(p.x + ux * 3.5, p.z + uz * 3.5),
             sampleLocal(p.x + ux * 7.0, p.z + uz * 7.0),
+            sampleLocal(p.x + ux * 11.0, p.z + uz * 11.0),
         );
-        const floorY = approachY;
-        const clearHalfW = Math.max(2.6, Math.min(8.5, p.halfW + 0.55));
+        const clearHalfW = Math.max(2.7, Math.min(8.5, p.halfW + 0.6));
         const clearH = p.category === 'rail' ? 6.2 : 5.2;
-        const pierW = 1.65;
-        const headDepth = 2.0;
-        const lintelH = Math.max(2.1, (hillY + 0.6) - (floorY + clearH));
+        portals.push({
+            ...p,
+            rx,
+            rz,
+            floorY: approachY,
+            hillY,
+            clearHalfW,
+            clearH,
+        });
+    }
+    return portals;
+}
+
+function resampleTunnelLine(line, maxStepM = 8.0) {
+    if (!line || line.length < 2) return line || [];
+    const out = [line[0]];
+    for (let i = 1; i < line.length; i += 1) {
+        const a = line[i - 1];
+        const b = line[i];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 0.05) continue;
+        const steps = Math.max(1, Math.ceil(len / maxStepM));
+        for (let s = 1; s <= steps; s += 1) {
+            const t = s / steps;
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    return out;
+}
+
+function addTunnelPortalsAndBores({
+    structCollector,
+    liningCollector,
+    floorCollector,
+    railCollector,
+    lightCollector,
+    portals,
+    tunnelEntries,
+    sampleLocal,
+    frame,
+}) {
+    let builtCount = 0;
+
+    // 1. Concrete portal headwalls, deep hillside collars, cornice coping, and flared wing walls.
+    //    No blocking wall across the mouth — the carved hillside opens straight into the hollow bore!
+    for (const p of portals) {
+        const { ux, uz, rx, rz, floorY, hillY, clearHalfW, clearH } = p;
+        const pierW = 1.75;
+        const headDepth = 4.6; // extends from u = -1.0 to +3.6 to overlap carved terrain cleanly
+        const headCenterU = 1.3;
+        const lintelH = Math.max(2.6, (hillY + 1.2) - (floorY + clearH));
         const baseY = floorY - 1.6;
         const totalPierH = clearH + lintelH + 1.6;
 
-        // Left & right portal piers
         for (const side of [-1, 1]) {
             const offsetR = side * (clearHalfW + pierW * 0.5);
             emitOrientedConcreteBox(
                 structCollector,
-                p.x + rx * offsetR,
+                p.x + ux * headCenterU + rx * offsetR,
                 baseY,
-                p.z + rz * offsetR,
+                p.z + uz * headCenterU + rz * offsetR,
                 ux, uz, rx, rz,
                 headDepth * 0.5,
                 pierW * 0.5,
                 totalPierH,
             );
         }
-        // Overhead portal lintel + projecting cornice coping
         const totalHalfW = clearHalfW + pierW;
         emitOrientedConcreteBox(
             structCollector,
-            p.x,
+            p.x + ux * headCenterU,
             floorY + clearH,
-            p.z,
+            p.z + uz * headCenterU,
             ux, uz, rx, rz,
             headDepth * 0.5,
             totalHalfW,
@@ -2436,14 +2642,14 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
             floorY + clearH + lintelH,
             p.z - uz * 0.15,
             ux, uz, rx, rz,
-            headDepth * 0.5 + 0.25,
-            totalHalfW + 0.3,
+            1.25,
+            totalHalfW + 0.32,
             0.42,
         );
 
         // Two flared concrete wing retaining walls framing the open-air cut approach (3 tapered steps)
         const wingLen = 11.0;
-        const wingAng = 0.32; // ~18 deg flare outward
+        const wingAng = 0.32;
         for (const side of [-1, 1]) {
             const cosA = Math.cos(wingAng);
             const sinA = Math.sin(wingAng) * side;
@@ -2451,8 +2657,8 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
             const wuz = -uz * cosA + rz * sinA;
             const wrx = -wuz;
             const wrz = wux;
-            const startX = p.x - ux * (headDepth * 0.5) + rx * (side * (clearHalfW + pierW * 0.55));
-            const startZ = p.z - uz * (headDepth * 0.5) + rz * (side * (clearHalfW + pierW * 0.55));
+            const startX = p.x - ux * 1.0 + rx * (side * (clearHalfW + pierW * 0.55));
+            const startZ = p.z - uz * 1.0 + rz * (side * (clearHalfW + pierW * 0.55));
             const stepFrac = [0.78, 0.52, 0.30];
             for (let s = 0; s < 3; s += 1) {
                 const segLen = wingLen / 3;
@@ -2472,28 +2678,213 @@ function addTunnelPortals(structCollector, boreCollector, tunnelEntries, surface
                 );
             }
         }
-
-        // Dark recessed tunnel mouth lining + immediate shadowed throat cap cleanly in front
-        // of the rising hillside slope so terrain never pokes into the portal opening.
-        const bPt = (uOff, rOff, y) => [
-            p.x + ux * uOff + rx * rOff,
-            y,
-            p.z + uz * uOff + rz * rOff,
-        ];
-        const quad = (a, b, c, d) => {
-            boreCollector.pushFlatTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-            boreCollector.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
-        };
-        const u0 = -headDepth * 0.48;
-        const u1 = u0 + 1.35;
-        const y0 = floorY - 0.15;
-        const y1 = floorY + clearH;
-        quad(bPt(u0, -clearHalfW, y0), bPt(u1, -clearHalfW, y0), bPt(u1, -clearHalfW, y1), bPt(u0, -clearHalfW, y1));
-        quad(bPt(u0, +clearHalfW, y0), bPt(u0, +clearHalfW, y1), bPt(u1, +clearHalfW, y1), bPt(u1, +clearHalfW, y0));
-        quad(bPt(u0, -clearHalfW, y1), bPt(u1, -clearHalfW, y1), bPt(u1, +clearHalfW, y1), bPt(u0, +clearHalfW, y1));
-        quad(bPt(u1, -clearHalfW, y0), bPt(u1, +clearHalfW, y0), bPt(u1, +clearHalfW, y1), bPt(u1, -clearHalfW, y1));
         builtCount += 1;
     }
+
+    // 2. Continuous hollow arched 3D tunnel bores, drivable/walkable floors, twin steel rails,
+    //    and spaced warm wall light strips along every underground rail/road tunnel polyline.
+    const findPortalForPt = (pt, category) => {
+        let best = null;
+        let bestD = 14.0;
+        for (const p of portals) {
+            if (p.category !== category) continue;
+            const d = Math.hypot(p.x - pt[0], p.z - pt[1]);
+            if (d < bestD) { bestD = d; best = p; }
+        }
+        return best;
+    };
+
+    const emitInwardQuad = (col, a, b, c, d, cx, cy, cz) => {
+        const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
+        const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const mx = (a[0] + b[0] + c[0] + d[0]) * 0.25;
+        const my = (a[1] + b[1] + c[1] + d[1]) * 0.25;
+        const mz = (a[2] + b[2] + c[2] + d[2]) * 0.25;
+        const dot = nx * (cx - mx) + ny * (cy - my) + nz * (cz - mz);
+        if (dot >= 0) {
+            col.pushFlatTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+            col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+        } else {
+            col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+            col.pushFlatTri(a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2]);
+        }
+    };
+
+    const ARCH_STEPS = 8;
+    for (const tun of tunnelEntries) {
+        const rawLine = tun.line;
+        if (!rawLine || rawLine.length < 2) continue;
+        const startPortal = findPortalForPt(rawLine[0], tun.category);
+        const endPortal = findPortalForPt(rawLine[rawLine.length - 1], tun.category);
+        const pts = resampleTunnelLine(rawLine, 8.0);
+        if (pts.length < 2) continue;
+
+        // Extend 2.2 m out at portal ends so the tunnel floor overlaps the open-air approach seamlessly
+        if (startPortal) {
+            const dx = pts[1][0] - pts[0][0];
+            const dz = pts[1][1] - pts[0][1];
+            const l = Math.hypot(dx, dz) || 1;
+            pts.unshift([pts[0][0] - (dx / l) * 2.2, pts[0][1] - (dz / l) * 2.2]);
+        }
+        if (endPortal) {
+            const n = pts.length;
+            const dx = pts[n - 1][0] - pts[n - 2][0];
+            const dz = pts[n - 1][1] - pts[n - 2][1];
+            const l = Math.hypot(dx, dz) || 1;
+            pts.push([pts[n - 1][0] + (dx / l) * 2.2, pts[n - 1][1] + (dz / l) * 2.2]);
+        }
+
+        const clearHalfW = Math.max(
+            2.7,
+            Math.min(8.5, Math.max(tun.halfW + 0.6, startPortal?.clearHalfW || 0, endPortal?.clearHalfW || 0)),
+        );
+        const clearH = tun.category === 'rail' ? 6.2 : 5.2;
+        const springH = clearH * 0.56;
+        const archRise = clearH - springH;
+
+        const cumDist = new Float64Array(pts.length);
+        for (let i = 1; i < pts.length; i += 1) {
+            cumDist[i] = cumDist[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+        }
+        const totalLen = Math.max(1e-3, cumDist[pts.length - 1]);
+
+        // Smooth underground floor elevation profile anchored to portal approach heights
+        const floorYs = new Float64Array(pts.length);
+        for (let i = 0; i < pts.length; i += 1) {
+            const surfY = sampleLocal(pts[i][0], pts[i][1]);
+            const maxBuriedY = surfY - clearH - 1.2;
+            const frac = cumDist[i] / totalLen;
+            if (startPortal && endPortal) {
+                floorYs[i] = startPortal.floorY + (endPortal.floorY - startPortal.floorY) * frac;
+            } else if (startPortal) {
+                // Keep near portal elevation under rising hills (gentle max ~1% climb)
+                const distFromPortal = cumDist[i];
+                const target = startPortal.floorY + Math.min(3.5, distFromPortal * 0.008);
+                floorYs[i] = distFromPortal < 20 ? startPortal.floorY : Math.min(target, maxBuriedY);
+            } else if (endPortal) {
+                const distFromPortal = totalLen - cumDist[i];
+                const target = endPortal.floorY + Math.min(3.5, distFromPortal * 0.008);
+                floorYs[i] = distFromPortal < 20 ? endPortal.floorY : Math.min(target, maxBuriedY);
+            } else {
+                floorYs[i] = maxBuriedY;
+            }
+        }
+        // Smooth out any abrupt steps on interior buried segments (preserve exact portal heights)
+        for (let pass = 0; pass < 3; pass += 1) {
+            const copy = Float64Array.from(floorYs);
+            for (let i = 1; i < pts.length - 1; i += 1) {
+                if (startPortal && cumDist[i] < 16) continue;
+                if (endPortal && (totalLen - cumDist[i]) < 16) continue;
+                floorYs[i] = copy[i - 1] * 0.25 + copy[i] * 0.5 + copy[i + 1] * 0.25;
+            }
+        }
+
+        // Precompute station right-vectors and arch rings
+        const rings = [];
+        const rights = [];
+        for (let i = 0; i < pts.length; i += 1) {
+            const prev = pts[Math.max(0, i - 1)];
+            const next = pts[Math.min(pts.length - 1, i + 1)];
+            const tx = next[0] - prev[0];
+            const tz = next[1] - prev[1];
+            const tLen = Math.hypot(tx, tz) || 1;
+            const rx = -tz / tLen;
+            const rz = tx / tLen;
+            rights.push([rx, rz]);
+            const fy = floorYs[i];
+            const ring = [];
+            ring.push([pts[i][0] - rx * clearHalfW, fy, pts[i][1] - rz * clearHalfW]);
+            for (let a = 0; a <= ARCH_STEPS; a += 1) {
+                const ang = (a / ARCH_STEPS) * Math.PI;
+                const rOff = -Math.cos(ang) * clearHalfW;
+                const yOff = springH + Math.sin(ang) * archRise;
+                ring.push([pts[i][0] + rx * rOff, fy + yOff, pts[i][1] + rz * rOff]);
+            }
+            ring.push([pts[i][0] + rx * clearHalfW, fy, pts[i][1] + rz * clearHalfW]);
+            rings.push(ring);
+        }
+
+        let nextLightDist = 10.0;
+        const margin = 12;
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+            const mz = (pts[i][1] + pts[i + 1][1]) * 0.5;
+            if (!insideTile(mx, mz, frame, margin)) continue;
+
+            const r0 = rings[i];
+            const r1 = rings[i + 1];
+            const f0L = r0[0];
+            const f0R = r0[r0.length - 1];
+            const f1L = r1[0];
+            const f1R = r1[r1.length - 1];
+            const my = (floorYs[i] + floorYs[i + 1]) * 0.5;
+
+            // Walkable / drivable tunnel floor slab (+Y upward normal)
+            const flA = f0L; const flB = f1L; const flC = f1R; const flD = f0R;
+            const fNy = (flB[2] - flA[2]) * (flC[0] - flA[0]) - (flB[0] - flA[0]) * (flC[2] - flA[2]);
+            if (fNy >= 0) {
+                floorCollector.pushFlatTri(flA[0], flA[1], flA[2], flB[0], flB[1], flB[2], flC[0], flC[1], flC[2]);
+                floorCollector.pushFlatTri(flA[0], flA[1], flA[2], flC[0], flC[1], flC[2], flD[0], flD[1], flD[2]);
+            } else {
+                floorCollector.pushFlatTri(flA[0], flA[1], flA[2], flC[0], flC[1], flC[2], flB[0], flB[1], flB[2]);
+                floorCollector.pushFlatTri(flA[0], flA[1], flA[2], flD[0], flD[1], flD[2], flC[0], flC[1], flC[2]);
+            }
+
+            // Skip vault ceiling on the 2.2 m open-air portal overlap skirt so the arch starts at the headwall
+            const isStartSkirt = startPortal && cumDist[i + 1] <= 2.1;
+            const isEndSkirt = endPortal && (totalLen - cumDist[i]) <= 2.1;
+            if (isStartSkirt || isEndSkirt) continue;
+
+            const centerY = my + clearH * 0.45;
+            for (let k = 0; k < r0.length - 1; k += 1) {
+                emitInwardQuad(liningCollector, r0[k], r0[k + 1], r1[k + 1], r1[k], mx, centerY, mz);
+            }
+
+            // Spaced interior tunnel wall light strips for crisp 3D depth perception
+            if (lightCollector && cumDist[i + 1] >= nextLightDist) {
+                const segDx = pts[i + 1][0] - pts[i][0];
+                const segDz = pts[i + 1][1] - pts[i][1];
+                const segLen = Math.hypot(segDx, segDz) || 1;
+                const uxL = segDx / segLen;
+                const uzL = segDz / segLen;
+                const rxL = (rights[i][0] + rights[i + 1][0]) * 0.5;
+                const rzL = (rights[i][1] + rights[i + 1][1]) * 0.5;
+                const ly = my + springH + 0.15;
+                const halfL = Math.min(0.95, segLen * 0.35);
+                for (const side of [-1, 1]) {
+                    const insetR = side * (clearHalfW - 0.12);
+                    const lx = mx + rxL * insetR;
+                    const lz = mz + rzL * insetR;
+                    const a = [lx - uxL * halfL, ly - 0.09, lz - uzL * halfL];
+                    const b = [lx + uxL * halfL, ly - 0.09, lz + uzL * halfL];
+                    const c = [lx + uxL * halfL, ly + 0.09, lz + uzL * halfL];
+                    const d = [lx - uxL * halfL, ly + 0.09, lz - uzL * halfL];
+                    emitInwardQuad(lightCollector, a, b, c, d, mx, ly, mz);
+                }
+                nextLightDist = cumDist[i + 1] + 24.0;
+            }
+        }
+
+        // Emit gleaming twin steel rails right through rail tunnels!
+        if (tun.category === 'rail' && railCollector) {
+            const tunnelElevAt = (x, z) => {
+                let bestIdx = 0;
+                let bestD2 = Infinity;
+                for (let i = 0; i < pts.length; i += 1) {
+                    const dx = pts[i][0] - x;
+                    const dz = pts[i][1] - z;
+                    const d2 = dx * dx + dz * dz;
+                    if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+                }
+                return floorYs[bestIdx];
+            };
+            addSteelRails(railCollector, pts, tun.gaugeM || 1.435, tunnelElevAt, frame, 0.025, 0.042);
+        }
+    }
+
     return builtCount;
 }
 
@@ -2652,8 +3043,8 @@ export function compileBakedCityTile({
         const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage' && tunTag !== 'covered')
             || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
 
-        // Collect underground rail/road tunnels so we can build concrete portals + recessed bores
-        // where they meet open-air surface approaches, without draping underground geometry onto surface streets.
+        // Collect underground rail/road tunnels so we can cut open portals and build
+        // continuous hollow arched bores with tracks/flooring without draping underground ways onto surface streets.
         if (isUnderground) {
             const isRailTun = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
             const isRoadTun = DRIVABLE_HIGHWAYS.has(hwType) && !railType;
@@ -2661,8 +3052,9 @@ export function compileBakedCityTile({
                 const tLines = extractCenterlines(f, frame);
                 const halfW = isRailTun ? (railType === 'tram' ? 1.8 : 2.6) : roadHalfWidthM(props);
                 const category = isRailTun ? 'rail' : 'road';
+                const gaugeM = isRailTun ? railGaugeMeters(props, railType) : 0;
                 for (const line of tLines) {
-                    tunnelEntries.push({ line, halfW, category });
+                    tunnelEntries.push({ line, halfW, category, gaugeM });
                 }
             }
             continue;
@@ -2758,17 +3150,47 @@ export function compileBakedCityTile({
         }
     }
 
+    // 3b. Resolve local custom models & tunnel portals before ground emission so rising
+    //     terrain faces blocking tunnel mouths are carved open cleanly while hills above stay intact.
+    const localCustomModels = (customModels || []).map((m) => {
+        const pt = geoToTileLocal(m.lon, m.lat, frame);
+        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
+    });
+    const tunnelPortals = resolveTunnelPortals(
+        tunnelEntries,
+        surfaceEndpoints,
+        sampleLocal,
+        frame,
+        localCustomModels,
+    );
+    const excludePortalMouth = tunnelPortals.length
+        ? (cx, cy, cz) => {
+            for (const p of tunnelPortals) {
+                const dx = cx - p.x;
+                const dz = cz - p.z;
+                const u = dx * p.ux + dz * p.uz;
+                if (u < -0.25 || u > 18.0) continue;
+                const r = Math.abs(dx * p.rx + dz * p.rz);
+                if (r > p.clearHalfW + 0.65) continue;
+                // Carve rising hillside triangles blocking the mouth; keep approach floor and hilltop above lintel!
+                if (u >= -0.25 && u <= 9.5 && cy < p.floorY + p.clearH + 2.2) return true;
+                if (cy > p.floorY + 0.25 && cy < p.floorY + p.clearH + 1.4) return true;
+            }
+            return false;
+        }
+        : null;
+
     // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
     const partitioned = partitionGroundLayers(frame, rawGroundLayers, GROUND_PRIORITY_ORDER);
 
     // 5. Emit every ground surface conformed to the adaptive terrain triangulation
-    emitConformingGroundSurface(collectors.terrain, partitioned.terrain, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.greenery, partitioned.greenery, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, { verticalOffsetM: 0 });
-    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, { verticalOffsetM: CARRIAGEWAY_RECESS_M });
+    emitConformingGroundSurface(collectors.terrain, partitioned.terrain, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.greenery, partitioned.greenery, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
+    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, { verticalOffsetM: CARRIAGEWAY_RECESS_M, excludePolygon: excludePortalMouth });
     emitConformingGroundSurface(collectors.water, partitioned.water, terrainField, { verticalOffsetM: WATER_RECESS_M, flatUpNormal: true });
 
     // 6. Emit watertight physical 12 cm stone curbs on fused asphalt edges + 35 cm stone water banks
@@ -2803,10 +3225,6 @@ export function compileBakedCityTile({
     addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
 
     // 8. Emit overpasses with embankment-matched decks, asphalt-clear piers, and custom-model deduplication
-    const localCustomModels = (customModels || []).map((m) => {
-        const pt = geoToTileLocal(m.lon, m.lat, frame);
-        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
-    });
     for (const br of bridgeEntries) {
         let coveredByCustomModel = false;
         for (const cm of localCustomModels) {
@@ -2831,17 +3249,19 @@ export function compileBakedCityTile({
         }
     }
 
-    // 8b. Emit concrete tunnel portals, flared wing retaining walls, and dark recessed throats
-    //     where underground railway or road tunnels meet open-air surface approaches.
-    addTunnelPortals(
-        collectors.bridgeStructure,
-        collectors.catenaryWire,
+    // 8b. Emit concrete tunnel portals, flared wing walls, hollow arched tunnel bores,
+    //     walkable/drivable tunnel floors, interior wall lights, and continuous steel rails.
+    addTunnelPortalsAndBores({
+        structCollector: collectors.bridgeStructure,
+        liningCollector: collectors.passage,
+        floorCollector: collectors.bridgeDeck,
+        railCollector: collectors.railSteel,
+        lightCollector: collectors.roadMarking,
+        portals: tunnelPortals,
         tunnelEntries,
-        surfaceEndpoints,
         sampleLocal,
         frame,
-        localCustomModels,
-    );
+    });
 
     // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
     // so dashed lane markings stop cleanly before entering intersections.

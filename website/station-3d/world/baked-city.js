@@ -19,6 +19,12 @@ import {
     planBakedModels,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
+import { getLocation, resolveRegionalLocation } from '../core/locations.js';
+import {
+    getLowRiseFacadeStyle,
+    getPitchedRoofStyle,
+    resolveFacadeWindowStyle,
+} from '../core/building-architectural-style.js';
 import { createBakedCityLife } from './baked-city-life.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -1298,8 +1304,10 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
     const groundY = Number.isFinite(exactY)
         ? exactY
         : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
-    // Single authoritative ground surface: zero magic lift offsets needed.
-    let best = Number.isFinite(groundY) ? groundY : -Infinity;
+    // Single authoritative ground surface: only accept surface ground when <= maxY so
+    // walkers & vehicles entering an underground tunnel ride the tunnel floor (bridgeDeck)
+    // instead of snapping up onto the hillside above the bore.
+    let best = (Number.isFinite(groundY) && groundY <= maxY) ? groundY : -Infinity;
     if (hit) {
         const roofY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: drivableOnly });
         if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
@@ -1323,6 +1331,7 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
             best = vehRoof.y;
         }
     }
+    if (best === -Infinity && Number.isFinite(groundY)) best = groundY;
     return best > -Infinity ? best : null;
 }
 
@@ -2357,7 +2366,27 @@ export const bakedCityLayer = {
         if (!manifestRes.ok) throw new Error(`Baked city manifest HTTP ${manifestRes.status}: ${manifestUrl}`);
         const manifest = await manifestRes.json();
 
-        const materials = createBakedCityMaterials();
+        const rawLoc = getLocation();
+        const loc = rawLoc?.styleCityId
+            ? rawLoc
+            : (rawLoc ? resolveRegionalLocation(rawLoc, ctx.anchorLat, ctx.anchorLon) : null);
+        const styleLocationId = loc?.styleCityId || loc?.regionalLocationId || loc?.id;
+        const roofStyle = getPitchedRoofStyle(styleLocationId);
+        const lowRiseStone = getLowRiseFacadeStyle(styleLocationId, 2);
+        const windowStyle = resolveFacadeWindowStyle(styleLocationId, { frame: '#c8c4bc' }, 0);
+        const useStoneFacade = Boolean(lowRiseStone || roofStyle?.profile === 'kanalica');
+        const facadeTheme = useStoneFacade
+            ? {
+                stoneFacade: true,
+                walls: [0xece5d5, 0xe2d7c2, 0xd7cab3, 0xf0eadc],
+                roofTile: roofStyle?.palette?.[0] ?? 0xc65f36,
+                roofTileDark: roofStyle?.palette?.[5] ?? 0xa54829,
+                frame: 0xd8d1c2,
+                shutter: windowStyle?.frame || '#4f7659',
+            }
+            : null;
+
+        const materials = createBakedCityMaterials({ facadeTheme });
         const propGeos = createSharedPropGeometries();
         const root = new THREE.Group();
         root.name = 'BakedCityWorld';
@@ -2518,18 +2547,133 @@ export const bakedCityLayer = {
                 .catch(() => {});
         }
 
-        if (manifest.networkUrl && cfg.life !== false) {
-            const netUrl = new URL(manifest.networkUrl, state.manifestBaseUrl).href;
+function networkCoversAnchor(network, anchorLon, anchorLat) {
+    if (!network) return false;
+    const b = network.bounds;
+    if (b && Number.isFinite(b.west) && Number.isFinite(b.east) && Number.isFinite(b.south) && Number.isFinite(b.north)) {
+        return anchorLon >= b.west - 0.01 && anchorLon <= b.east + 0.01
+            && anchorLat >= b.south - 0.01 && anchorLat <= b.north + 0.01;
+    }
+    return true;
+}
+
+function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
+    const segs = rawSegments.filter(s => Array.isArray(s) && s.length >= 2).map(s => s.slice());
+    if (!segs.length) return [];
+    const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+    const snap2 = snapDeg * snapDeg;
+    const used = new Uint8Array(segs.length);
+    const out = [];
+    for (let i = 0; i < segs.length; i += 1) {
+        if (used[i]) continue;
+        used[i] = 1;
+        let chain = segs[i].slice();
+        let grew = true;
+        while (grew) {
+            grew = false;
+            for (let j = 0; j < segs.length; j += 1) {
+                if (used[j]) continue;
+                const cand = segs[j];
+                const cStart = cand[0];
+                const cEnd = cand[cand.length - 1];
+                const head = chain[0];
+                const tail = chain[chain.length - 1];
+                if (dist2(tail, cStart) <= snap2) {
+                    chain = chain.concat(cand.slice(1));
+                    used[j] = 1; grew = true; break;
+                }
+                if (dist2(tail, cEnd) <= snap2) {
+                    chain = chain.concat(cand.slice(0, -1).reverse());
+                    used[j] = 1; grew = true; break;
+                }
+                if (dist2(head, cEnd) <= snap2) {
+                    chain = cand.slice(0, -1).concat(chain);
+                    used[j] = 1; grew = true; break;
+                }
+                if (dist2(head, cStart) <= snap2) {
+                    chain = cand.slice(1).reverse().concat(chain);
+                    used[j] = 1; grew = true; break;
+                }
+            }
+        }
+        out.push(chain);
+    }
+    return out;
+}
+
+async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signal) {
+    if (!apiBase) return null;
+    const dLon = 0.024;
+    const dLat = 0.018;
+    const bbox = [anchorLon - dLon, anchorLat - dLat, anchorLon + dLon, anchorLat + dLat]
+        .map(v => v.toFixed(5)).join(',');
+    const base = String(apiBase).replace(/\/+$/, '');
+    const res = await fetch(`${base}/roads/cab?bbox=${bbox}`, { signal });
+    if (!res.ok) return null;
+    const fc = await res.json();
+    const features = Array.isArray(fc?.features) ? fc.features : [];
+    const railSegs = [];
+    const roads = [];
+    const walks = [];
+    const DRIVABLE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'trunk', 'primary_link', 'secondary_link']);
+    const WALKABLE = new Set(['footway', 'pedestrian', 'path', 'living_street', 'residential', 'tertiary']);
+    for (const f of features) {
+        const props = f?.properties || {};
+        const geom = f?.geometry;
+        if (!geom) continue;
+        const lines = geom.type === 'LineString'
+            ? [geom.coordinates]
+            : (geom.type === 'MultiLineString' ? geom.coordinates : []);
+        const railType = String(props.railway_type || props.railway || '').toLowerCase();
+        const hwType = String(props.highway_type || props.highway || '').toLowerCase();
+        const isTunnel = Boolean(props.tunnel && props.tunnel !== 'no' && props.tunnel !== 'false');
+        for (const raw of lines) {
+            if (!Array.isArray(raw) || raw.length < 2) continue;
+            const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
+            if (pts.length < 2) continue;
+            if (railType === 'rail') {
+                // Keep both open-air and tunnel rail segments so trains run continuously through portals & tunnels!
+                railSegs.push(pts);
+            } else if (!isTunnel && DRIVABLE.has(hwType) && roads.length < 350) {
+                roads.push({ pts, hw: hwType });
+            } else if (!isTunnel && WALKABLE.has(hwType) && walks.length < 260) {
+                walks.push(pts);
+            }
+        }
+    }
+    const trains = stitchGeoLines(railSegs)
+        .filter(pts => pts.length >= 2)
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 12)
+        .map(pts => ({ pts, oneway: false }));
+    if (!trains.length && !roads.length && !walks.length) return null;
+    return { trams: [], trains, roads, walks };
+}
+
+        if (cfg.life !== false && (manifest.networkUrl || apiBase)) {
+            const netUrl = manifest.networkUrl ? new URL(manifest.networkUrl, state.manifestBaseUrl).href : null;
             const tramModelsUrl = manifest.tramModelsUrl
                 ? new URL(manifest.tramModelsUrl, state.manifestBaseUrl).href
                 : null;
             Promise.all([
-                fetch(netUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)),
+                netUrl
+                    ? fetch(netUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+                    : Promise.resolve(null),
                 tramModelsUrl
                     ? fetch(tramModelsUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
                     : Promise.resolve(null),
             ])
-                .then(([network, tramModels]) => {
+                .then(async ([prebakedNetwork, tramModels]) => {
+                    if (active !== state) return;
+                    let network = prebakedNetwork;
+                    if (!networkCoversAnchor(network, state.anchorLon, state.anchorLat)) {
+                        network = await fetchLocalSynthesizedNetwork(
+                            apiBase,
+                            state.anchorLon,
+                            state.anchorLat,
+                            state.lifeAbort.signal,
+                        ).catch(() => null);
+                    }
                     if (!network || active !== state) return;
                     state.cityLife = createBakedCityLife({
                         network,
@@ -2540,23 +2684,26 @@ export const bakedCityLayer = {
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
-                        sampleRailY: (x, z) => {
+                        sampleRailY: (x, z, maxY = Infinity) => {
                             const g = bakedCityTerrainHeightAtLocal(x, z);
                             const hit = findEntryAtLocal(active, x, z);
-                            let best = Number.isFinite(g) ? g : -Infinity;
+                            // When a train/tram is already inside an underground tunnel (maxY finite and
+                            // mountain surface g > maxY), ride the underground bridgeDeck tunnel floor!
+                            let best = (Number.isFinite(g) && g <= maxY) ? g : -Infinity;
                             if (hit) {
-                                const brY = hit.entry.collision.roofYAt(x, z, Infinity, { bridgeOnly: true });
-                                if (Number.isFinite(brY) && brY > best) best = brY;
+                                const brY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                                if (Number.isFinite(brY) && brY > best && brY <= maxY) best = brY;
                             }
-                            if (active?.models?.length && Number.isFinite(g)) {
+                            if (active?.models?.length && Number.isFinite(g) && g <= maxY) {
                                 for (const m of active.models) {
                                     if (!m.collision) continue;
                                     const r = (m.radiusM || 40) + 6;
                                     if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
-                                    const lmY = m.collision.roofYAt(x, z, g + 14);
-                                    if (Number.isFinite(lmY) && lmY > best && lmY <= g + 14) best = lmY;
+                                    const lmY = m.collision.roofYAt(x, z, Math.min(maxY, g + 14));
+                                    if (Number.isFinite(lmY) && lmY > best && lmY <= Math.min(maxY, g + 14)) best = lmY;
                                 }
                             }
+                            if (best === -Infinity && Number.isFinite(g)) best = g;
                             return best > -Infinity ? best : null;
                         },
                         getNearbyProps: bakedCityPropsNear,
