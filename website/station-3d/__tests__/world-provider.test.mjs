@@ -17,10 +17,19 @@ test('default world provider is neutral, immutable, and same-origin', () => {
         apiBaseUrl: '/api',
         attributions: [],
         bounds: null,
+        realityMeshEndpoint: null,
         worldProfile: null,
     });
     assert.equal(Object.isFrozen(provider), true);
     assert.equal(Object.isFrozen(provider.attributions), true);
+});
+
+test('the photo tileset endpoint is optional, and only a root-relative or HTTP(S) address', () => {
+    const endpoint = value => createWorldProviderConfiguration({ realityMeshEndpoint: value }).realityMeshEndpoint;
+    assert.equal(endpoint(' https://world.example/api/mesh?app=ride '), 'https://world.example/api/mesh?app=ride');
+    assert.equal(endpoint('/api/mesh'), '/api/mesh');
+    assert.equal(endpoint(''), null);
+    for (const bad of ['mesh', '//world.example/mesh', 'javascript:alert(1)', 5]) assert.throws(() => endpoint(bad), TypeError);
 });
 
 test('configured provider normalizes its base and owns immutable attribution', () => {

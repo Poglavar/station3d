@@ -269,6 +269,7 @@ The browser dispatches these integration events:
 | `apiBaseUrl` | Root-relative or absolute HTTP(S) base URL. Defaults to `/api`. |
 | `bounds` | Optional `{west, south, east, north}` geographic service extent. |
 | `attributions` | Array of `{name, url?, license?, licenseUrl?}` records. |
+| `realityMeshEndpoint` | Optional address that names the photo world's 3D tileset; see [Provider contract](docs/provider-contract.md#photo-world-tileset). |
 | `worldProfile` | Rendering/data capabilities for this world. |
 
 The neutral profile uses Overture-style buildings, a grass surface, water,

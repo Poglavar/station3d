@@ -38,6 +38,21 @@ the service must allow the application's origin through CORS. Station3D does
 not send credentials by default, so authenticated private services should be
 placed behind an application-owned same-origin proxy.
 
+## Photo world tileset
+
+By default the photo world loads Google Photorealistic 3D Tiles through Cesium
+ion with the engine's public token. Set `realityMeshEndpoint` to keep the key,
+the choice of provider and any limit on your own server. The engine sends one
+`GET` per photo session, with an empty `access_token` parameter added, and
+expects the answer Cesium ion's asset endpoint gives:
+
+```json
+{ "type": "3DTILES", "externalType": "3DTILES", "attributions": [],
+  "options": { "url": "https://tile.googleapis.com/v1/3dtiles/root.json?key=…" } }
+```
+
+Any other status means the photo world is unavailable for that session.
+
 ## World profile
 
 The neutral profile currently recognizes these common capability fields:

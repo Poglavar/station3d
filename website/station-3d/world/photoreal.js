@@ -22,6 +22,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { scene, camera, renderer } from '../scene/setup.js';
 import { DEG_TO_RAD, geoToLocal, localToGeo } from '../core/math.js';
+import { getWorldProvider } from '../core/api.js';
 import { collectAtGradeCorridor, collectFullCorridor } from '../core/corridor-at-grade.js';
 import {
     buryDsmSurfaceCrown,
@@ -114,6 +115,14 @@ function ionToken() {
     return window.__ION_TOKEN__ || cfg.ionToken || DEFAULT_ION_TOKEN;
 }
 const GOOGLE_PHOTOREALISTIC_ION_ASSET = 2275207;
+// A world whose provider has its own `realityMeshEndpoint` asks that for the tileset, once per photo session; it answers
+// as Cesium ion's asset endpoint does, so the plugin signs in to whichever provider it names.
+function photorealSource() {
+    const endpoint = getWorldProvider().realityMeshEndpoint;
+    if (endpoint) return { url: new URL(endpoint, window.location.href).href, auth: { apiToken: '' } };
+    const token = ionToken();
+    return token ? { auth: { apiToken: token, assetId: GOOGLE_PHOTOREALISTIC_ION_ASSET } } : null;
+}
 const DRACO_DECODER = window.__station3DAssetConfig?.dracoDecoderUrl
     || '/__station3d_vendor__/three/examples/jsm/libs/draco/gltf/';
 
@@ -3419,9 +3428,9 @@ export const photorealLayer = {
     }) {
         if (!isPhotoWorld()) return;
         if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLon)) return;
-        const token = ionToken();
-        if (!token) {
-            console.warn('[photoreal] no Cesium ion token — set window.__ION_TOKEN__ (or runtime config ionToken) to enable Google 3D Tiles');
+        const source = photorealSource();
+        if (!source) {
+            console.warn('[photoreal] no tile source — configure the world\'s realityMeshEndpoint or set window.__ION_TOKEN__ to enable Google 3D Tiles');
             return;
         }
 
@@ -3517,13 +3526,10 @@ export const photorealLayer = {
         // until `tiles` exists, so the cab starts instantly regardless of the CDN.
         loadTilesLib().then(() => {
             if (!active || generation !== sessionGeneration) return;
-            tiles = new TilesRenderer();
+            tiles = new TilesRenderer(source.url);
             tiles.addEventListener('tile-download-start', notePhotorealResource);
             tiles.addEventListener('load-tileset', notePhotorealResource);
-            tiles.registerPlugin(new CesiumIonAuthPlugin({
-                apiToken: token,
-                assetId: GOOGLE_PHOTOREALISTIC_ION_ASSET,
-            }));
+            tiles.registerPlugin(new CesiumIonAuthPlugin(source.auth));
             // Anchor the ECEF tileset at the same WGS84 tangent origin used by
             // photoTrackFrame, so rails, cab, masks and Google geometry share
             // one curved-Earth-aware coordinate frame.
