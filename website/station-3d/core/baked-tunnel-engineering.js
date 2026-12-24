@@ -11,6 +11,11 @@
 //      structural arch ribs every 18 m, recessed wall luminaires, steel rails, catenary,
 //      walkable/drivable floor slab, and interior side-wall collision guidance.
 
+import {
+    planTunnelDistanceMarkers,
+    TUNNEL_MARKER_CENTRE_ABOVE_FLOOR_M,
+} from './tunnel-distance-markers.js';
+
 const ARCH_SEGMENTS = 10;
 const RAIL_CLEAR_H_M = 5.6;
 const ROAD_CLEAR_H_M = 4.9;
@@ -350,6 +355,12 @@ function stitchTunnelSegments(tunnelEntries) {
                     break;
                 }
             }
+            // Canonical translation-invariant orientation so adjacent tiles agree on chainage direction
+            const dX = chain[chain.length - 1][0] - chain[0][0];
+            const dZ = chain[chain.length - 1][1] - chain[0][1];
+            if (Math.abs(dZ) >= Math.abs(dX) ? dZ < 0 : dX < 0) {
+                chain.reverse();
+            }
             stitched.push({ category, line: chain, halfW: maxHalfW, gaugeM, lenM: polylineLength(chain) });
         }
     }
@@ -558,10 +569,14 @@ export function planEngineeredTunnels({
             ));
         }
         if (!group) {
+            const p0 = tun.line[0];
             const mid = tun.line[Math.floor(tun.line.length / 2)];
+            const p1 = tun.line[tun.line.length - 1];
             group = boreGroups.find(g => (
                 g.category === tun.category
-                && pointToPolylineDistM(mid[0], mid[1], g.primary.line) <= 13.0
+                && (pointToPolylineDistM(mid[0], mid[1], g.primary.line) <= 14.0
+                    || pointToPolylineDistM(p0[0], p0[1], g.primary.line) <= 14.0
+                    || pointToPolylineDistM(p1[0], p1[1], g.primary.line) <= 14.0)
             ));
         }
         if (group) {
@@ -630,14 +645,18 @@ export function planEngineeredTunnels({
             }
             const totalLen = Math.max(1e-3, cumDist[pts.length - 1]);
 
-            // Compute exact lateral envelope across all tracks in the group
+            // Compute exact lateral envelope across all tracks in the group.
+            // Resample every secondary track at 4 m so long straight OSM tunnel ways
+            // (whose raw vertices can be 40-80 m apart) never pinch the bore down to
+            // single-track width between sparse vertices.
             const otherPts = [];
             for (const tr of grp.tracks) {
                 if (tr === tun) continue;
-                for (const p of tr.line) otherPts.push(p);
+                for (const p of resampleLine(tr.line, 4.0)) otherPts.push(p);
             }
             const halfWidths = new Float64Array(pts.length);
-            const minHalfW = Math.max(3.0, grp.maxHalfW + WALKWAY_WIDTH_M);
+            const trackClear = grp.category === 'rail' ? 2.4 : Math.max(2.15, grp.maxHalfW + 0.45);
+            const minHalfW = Math.max(3.0, trackClear + WALKWAY_WIDTH_M);
             for (let i = 0; i < pts.length; i += 1) {
                 const prev = pts[Math.max(0, i - 1)];
                 const next = pts[Math.min(pts.length - 1, i + 1)];
@@ -653,11 +672,11 @@ export function planEngineeredTunnels({
                 for (const tp of otherPts) {
                     const dx = tp[0] - pts[i][0];
                     const dz = tp[1] - pts[i][1];
-                    if (Math.abs(dx * ux + dz * uz) > 12.0) continue;
+                    if (Math.abs(dx * ux + dz * uz) > 10.0) continue;
                     const lat = dx * rx + dz * rz;
-                    if (Math.abs(lat) > 14.0) continue;
-                    if (lat - (2.4 + WALKWAY_WIDTH_M) < minR) minR = lat - (2.4 + WALKWAY_WIDTH_M);
-                    if (lat + (2.4 + WALKWAY_WIDTH_M) > maxR) maxR = lat + (2.4 + WALKWAY_WIDTH_M);
+                    if (Math.abs(lat) > 15.0) continue;
+                    if (lat - (trackClear + WALKWAY_WIDTH_M) < minR) minR = lat - (trackClear + WALKWAY_WIDTH_M);
+                    if (lat + (trackClear + WALKWAY_WIDTH_M) > maxR) maxR = lat + (trackClear + WALKWAY_WIDTH_M);
                 }
                 // Match exact portal clearHalfW right at the headwall so lining seats flush
                 const nearStart = startPortal && cumDist[i] <= PORTAL_FLOOR_SKIRT_M + 22.0;
@@ -811,6 +830,8 @@ export function planEngineeredTunnels({
                 endPortal,
                 pts,
                 cumDist,
+                sStart,
+                sEnd,
                 totalLen,
                 halfWidths,
                 floorYs,
@@ -970,7 +991,9 @@ export function planEngineeredTunnels({
         sampleLocal,
         addSteelRailsFn,
         addRailSleeperStripFn = null,
+        assignSleeperLayersFn = null,
         outWalls = null,
+        outMarkers = null,
     }) {
         const bores = finalizeBores(sampleLocal);
 
@@ -1139,6 +1162,66 @@ export function planEngineeredTunnels({
                 }
             }
 
+            // Emit bidirectional classic tunnel exit-distance wall markings (every 50 m along bore)
+            // measured from sStart = 0 so adjacent tiles stay 100% phase-locked across tile borders.
+            const tunnelSpanM = Number.isFinite(b.sStart) && Number.isFinite(b.sEnd) ? (b.sEnd - b.sStart) : 0;
+            if (outMarkers && tunnelSpanM >= 50) {
+                const planned = planTunnelDistanceMarkers([{ startM: 0, endM: tunnelSpanM }]);
+                const sampleAtChainage = (targetS) => {
+                    for (let i = 0; i < pts.length - 1; i += 1) {
+                        const s0 = cumDist[i];
+                        const s1 = cumDist[i + 1];
+                        if (targetS < s0 - 1e-4 || targetS > s1 + 1e-4) continue;
+                        const span = Math.max(1e-4, s1 - s0);
+                        const t = Math.max(0, Math.min(1, (targetS - s0) / span));
+                        const x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t;
+                        const z = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t;
+                        const y = floorYs[i] + (floorYs[i + 1] - floorYs[i]) * t;
+                        const hw = halfWidths[i] + (halfWidths[i + 1] - halfWidths[i]) * t;
+                        const dx = pts[i + 1][0] - pts[i][0];
+                        const dz = pts[i + 1][1] - pts[i][1];
+                        const l = Math.hypot(dx, dz) || 1;
+                        const ux = dx / l;
+                        const uz = dz / l;
+                        return { x, y, z, hw, ux, uz, rx: -uz, rz: ux };
+                    }
+                    return null;
+                };
+                for (const m of planned) {
+                    const st = sampleAtChainage(b.sStart + m.chainageM);
+                    if (!st) continue;
+                    // Strictly own markers inside [0..spanX, 0..spanZ) so neighbor tiles never duplicate
+                    if (st.x < 0 || st.x >= frame.spanX || st.z < 0 || st.z >= frame.spanZ) continue;
+                    // Skip markers too close to a portal mouth headwall
+                    const startU = startPortal ? ((st.x - startPortal.x) * startPortal.ux + (st.z - startPortal.z) * startPortal.uz) : 999;
+                    const endU = endPortal ? ((st.x - endPortal.x) * endPortal.ux + (st.z - endPortal.z) * endPortal.uz) : 999;
+                    if (startU < 12.0 || endU < 12.0) continue;
+                    // Inset 0.24 m inside the arch lining so the 3 m tall painted glyph clears the haunch curve
+                    const wallR = Math.max(2.0, st.hw - 0.24);
+                    const plateY = st.y + TUNNEL_MARKER_CENTRE_ABOVE_FLOOR_M;
+                    if (m.rightM != null) {
+                        outMarkers.push({
+                            x: Math.round((st.x + st.rx * wallR) * 100) / 100,
+                            y: Math.round(plateY * 100) / 100,
+                            z: Math.round((st.z + st.rz * wallR) * 100) / 100,
+                            dirX: Math.round(-st.ux * 1000) / 1000,
+                            dirZ: Math.round(-st.uz * 1000) / 1000,
+                            text: String(m.rightM),
+                        });
+                    }
+                    if (m.leftM != null) {
+                        outMarkers.push({
+                            x: Math.round((st.x - st.rx * wallR) * 100) / 100,
+                            y: Math.round(plateY * 100) / 100,
+                            z: Math.round((st.z - st.rz * wallR) * 100) / 100,
+                            dirX: Math.round(st.ux * 1000) / 1000,
+                            dirZ: Math.round(st.uz * 1000) / 1000,
+                            text: String(m.leftM),
+                        });
+                    }
+                }
+            }
+
             // Emit gleaming twin steel rails + overhead catenary wire for each rail track in the bore
             if (b.category === 'rail') {
                 // Exact continuous linear projection onto the nearest bore segment (zero staircase spikes!)
@@ -1162,13 +1245,23 @@ export function planEngineeredTunnels({
                     }
                     return bestY;
                 };
-                for (const track of b.tracks) {
-                    const tPts = resampleLine(track.line, 6.0);
+                const resampledTracks = b.tracks.map(track => ({
+                    track,
+                    tPts: resampleLine(track.line, 6.0),
+                }));
+                const sleeperLayers = typeof assignSleeperLayersFn === 'function'
+                    ? assignSleeperLayersFn(resampledTracks.map(r => r.tPts))
+                    : resampledTracks.map(() => 0);
+                for (let ti = 0; ti < resampledTracks.length; ti += 1) {
+                    const { track, tPts } = resampledTracks[ti];
+                    const layer = sleeperLayers[ti] || 0;
+                    const sleeperLiftM = 0.01 + layer * 0.02;
+                    const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
                     if (sleeperCollector && addRailSleeperStripFn) {
-                        addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, 0.012);
+                        addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, sleeperLiftM);
                     }
                     if (railCollector && addSteelRailsFn) {
-                        addSteelRailsFn(railCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, 0.025, 0.042);
+                        addSteelRailsFn(railCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, railLiftM, 0.045);
                     }
                     if (catenaryCollector && tPts.length >= 2) {
                         const wireH = clearH - 0.62;

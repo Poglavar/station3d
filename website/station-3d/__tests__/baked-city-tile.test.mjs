@@ -796,3 +796,125 @@ test('civil formations keep hillside roads level transversely and emit cut/fill 
         `expected transversely level road across 35% hillside (spread=${(maxAsphY - minAsphY).toFixed(2)} m)`,
     );
 });
+
+test('double-track tunnel with sparse vertices keeps full width and emits bidirectional distance markers', () => {
+    const tile = { z: 16, x: 35761, y: 23953 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const trackSepLon = 0.000062; // ~5.0 m track center separation
+    const sLat = bounds.south + (bounds.north - bounds.south) * 0.10;
+    const nLat = bounds.south + (bounds.north - bounds.south) * 0.90;
+    // Flat hillside 18 m above tunnel portals
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    heights.fill(20.0);
+    // Lower south & north portal strips to 2.0 m so portals sit at 2 m under an 18 m hill
+    for (let c = 0; c < w; c += 1) {
+        heights[0 * w + c] = 2.0;
+        heights[1 * w + c] = 2.0;
+        heights[(h - 1) * w + c] = 2.0;
+        heights[(h - 2) * w + c] = 2.0;
+    }
+    // Two parallel 2-point (sparse!) tunnel tracks ~350 m long + short surface approaches
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 901, railway_type: 'rail', tunnel: 'yes',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon, sLat], [midLon, nLat]] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 902, railway_type: 'rail', tunnel: 'yes',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon + trackSepLon, sLat], [midLon + trackSepLon, nLat]] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 903, railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon, bounds.south], [midLon, sLat]] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 904, railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon, nLat], [midLon, bounds.north]] },
+                },
+            },
+        ],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    // 1. Verify bore floor spans full double-track width (> 9.5 m) even at midpoint far from sparse endpoints!
+    const deck = decoded.surfaces.find(s => s.kind === 'bridgeDeck');
+    assert.ok(deck && deck.positions.length > 0, 'expected tunnel floor deck');
+    const midZ = decoded.spanZ * 0.5;
+    let minXAtMid = Infinity;
+    let maxXAtMid = -Infinity;
+    for (let i = 0; i < deck.positions.length; i += 3) {
+        if (Math.abs(deck.positions[i + 2] - midZ) <= 25) {
+            minXAtMid = Math.min(minXAtMid, deck.positions[i]);
+            maxXAtMid = Math.max(maxXAtMid, deck.positions[i]);
+        }
+    }
+    const boreWidthM = maxXAtMid - minXAtMid;
+    assert.ok(boreWidthM >= 9.5, `expected double-track bore >= 9.5 m wide at midpoint, got ${boreWidthM.toFixed(2)} m`);
+
+    // 2. Verify classic bidirectional distance markers were emitted on both walls
+    assert.ok(decoded.tunnelMarkers.length >= 6, `expected >= 6 bidirectional tunnel markers, got ${decoded.tunnelMarkers.length}`);
+    const hasNorthbound = decoded.tunnelMarkers.some(m => m.dirZ < -0.5);
+    const hasSouthbound = decoded.tunnelMarkers.some(m => m.dirZ > 0.5);
+    assert.ok(hasNorthbound && hasSouthbound, 'expected distance markers facing both directions on opposite walls');
+});
+
+test('crossing heavy-rail tracks get separated sleeper Y layers to prevent Z-fighting', () => {
+    const tile = { z: 16, x: 35761, y: 23954 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.18;
+    const dLat = (bounds.north - bounds.south) * 0.18;
+    const w = 9;
+    const h = 9;
+    const heights = new Float32Array(w * h);
+    heights.fill(10.0);
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 951, railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon - dLon, midLat - dLat], [midLon + dLon, midLat + dLat]] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 952, railway_type: 'rail',
+                    centerline_geometry: { type: 'LineString', coordinates: [[midLon - dLon, midLat + dLat], [midLon + dLon, midLat - dLat]] },
+                },
+            },
+        ],
+        gridSize: 9,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const sleepers = decoded.surfaces.find(s => s.kind === 'railSleepers');
+    assert.ok(sleepers && sleepers.positions.length > 0, 'expected railSleepers mesh');
+    const uniqueYs = new Set();
+    for (let i = 1; i < sleepers.positions.length; i += 3) {
+        uniqueYs.add(Math.round(sleepers.positions[i] * 100));
+    }
+    assert.ok(uniqueYs.size >= 2, `expected >= 2 distinct quantized sleeper Y layers at crossing, got ${[...uniqueYs]}`);
+    const sorted = [...uniqueYs].sort((a, b) => a - b);
+    assert.ok(sorted[sorted.length - 1] - sorted[0] >= 2, `expected >= 2 cm separation between crossing sleeper layers, got ${sorted}`);
+});

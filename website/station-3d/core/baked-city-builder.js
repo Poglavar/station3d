@@ -2299,6 +2299,79 @@ function addTramJunctionPatches(collector, junctions, heightAt, frame) {
     }
 }
 
+// Greedy-colors overlapping/crossing heavy-rail tracks into distinct vertical sleeper
+// layers (0, 1, 2 -> +0.01 m, +0.03 m, +0.05 m; >= 2x S3T1 1 cm Y quantization step)
+// so switches, junctions, and scissors crossovers never Z-fight while parallel tracks
+// spaced >= 2.8 m apart all stay cleanly on Layer 0.
+function assignTrackSleeperLayers(lines, overlapDistM = 2.65) {
+    const n = lines?.length || 0;
+    const layers = new Uint8Array(n);
+    if (n <= 1) return layers;
+    const meta = lines.map((line, idx) => {
+        const dense = subdividePolyline(line, 3.0);
+        let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+        let len = 0;
+        for (let i = 0; i < dense.length; i += 1) {
+            const p = dense[i];
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minZ) minZ = p[1];
+            if (p[1] > maxZ) maxZ = p[1];
+            if (i > 0) len += Math.hypot(p[0] - dense[i - 1][0], p[1] - dense[i - 1][1]);
+        }
+        return { idx, dense, minX, maxX, minZ, maxZ, len };
+    });
+    const adj = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i += 1) {
+        const a = meta[i];
+        if (a.dense.length < 2) continue;
+        for (let j = i + 1; j < n; j += 1) {
+            const b = meta[j];
+            if (b.dense.length < 2) continue;
+            if (a.maxX + overlapDistM < b.minX || b.maxX + overlapDistM < a.minX
+                || a.maxZ + overlapDistM < b.minZ || b.maxZ + overlapDistM < a.minZ) continue;
+            let overlaps = false;
+            for (let k = 0; k < a.dense.length; k += 1) {
+                const p = a.dense[k];
+                if (p[0] < b.minX - overlapDistM || p[0] > b.maxX + overlapDistM
+                    || p[1] < b.minZ - overlapDistM || p[1] > b.maxZ + overlapDistM) continue;
+                if (pointToPolylineDistM(p[0], p[1], b.dense) < overlapDistM) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) {
+                for (let k = 0; k < b.dense.length; k += 1) {
+                    const p = b.dense[k];
+                    if (p[0] < a.minX - overlapDistM || p[0] > a.maxX + overlapDistM
+                        || p[1] < a.minZ - overlapDistM || p[1] > a.maxZ + overlapDistM) continue;
+                    if (pointToPolylineDistM(p[0], p[1], a.dense) < overlapDistM) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+            }
+            if (overlaps) {
+                adj[i].push(j);
+                adj[j].push(i);
+            }
+        }
+    }
+    const order = meta.slice().sort((a, b) => b.len - a.len).map(m => m.idx);
+    const assigned = new Uint8Array(n);
+    for (const u of order) {
+        let usedMask = 0;
+        for (const v of adj[u]) {
+            if (assigned[v]) usedMask |= (1 << layers[v]);
+        }
+        let chosen = 0;
+        while (chosen < 2 && (usedMask & (1 << chosen))) chosen += 1;
+        layers[u] = chosen;
+        assigned[u] = 1;
+    }
+    return layers;
+}
+
 function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0.014) {
     if (!line || line.length < 2) return;
     const dense = subdividePolyline(line, 2.5);
@@ -2315,12 +2388,22 @@ function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0
         const u1 = u0 + segLen / sleeperPitchM;
         uAccum += segLen;
         if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 1.5)) continue;
-        const [jaX, jaZ] = miter[i];
-        const [jbX, jbZ] = miter[i + 1];
+        let [jaX, jaZ] = miter[i];
+        let [jbX, jbZ] = miter[i + 1];
+        const jaL = Math.hypot(jaX, jaZ);
+        if (jaL > 1.5) { jaX = (jaX / jaL) * 1.5; jaZ = (jaZ / jaL) * 1.5; }
+        const jbL = Math.hypot(jbX, jbZ);
+        if (jbL > 1.5) { jbX = (jbX / jbL) * 1.5; jbZ = (jbZ / jbL) * 1.5; }
         const aLx = a[0] - jaX * halfW; const aLz = a[1] - jaZ * halfW;
         const aRx = a[0] + jaX * halfW; const aRz = a[1] + jaZ * halfW;
         const bLx = b[0] - jbX * halfW; const bLz = b[1] - jbZ * halfW;
         const bRx = b[0] + jbX * halfW; const bRz = b[1] + jbZ * halfW;
+        // Skip self-crossed inner turnouts where miter edges invert direction
+        const tx = (b[0] - a[0]) / segLen;
+        const tz = (b[1] - a[1]) / segLen;
+        if (((bLx - aLx) * tx + (bLz - aLz) * tz) <= 0.02 || ((bRx - aRx) * tx + (bRz - aRz) * tz) <= 0.02) {
+            continue;
+        }
         const yA = heightAt(a[0], a[1]) + liftM;
         const yB = heightAt(b[0], b[1]) + liftM;
         pushUpwardQuadUv(
@@ -3117,9 +3200,13 @@ export function compileBakedCityTile({
             ? roadFormationAsphaltAt(x, z)
             : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z))
     );
-    for (const { line, gaugeM } of heavyRailLines) {
-        addRailSleeperStrip(collectors.railSleepers, line, gaugeM, railFormationHeightAt, frame, 0.012);
-        addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, 0.020, 0.042);
+    const heavyRailLayers = assignTrackSleeperLayers(heavyRailLines.map(r => r.line));
+    for (let i = 0; i < heavyRailLines.length; i += 1) {
+        const { line, gaugeM } = heavyRailLines[i];
+        const sleeperLiftM = 0.01 + (heavyRailLayers[i] || 0) * 0.02;
+        const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
+        addRailSleeperStrip(collectors.railSleepers, line, gaugeM, railFormationHeightAt, frame, sleeperLiftM);
+        addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, railLiftM, 0.045);
     }
     const { tracks: smoothedTramTracks, junctions: tramJunctions } = prepareSmoothedTramTracks(tramTrackEntries);
     for (const { line, joins, gaugeM } of smoothedTramTracks) {
@@ -3131,6 +3218,9 @@ export function compileBakedCityTile({
     addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
 
     // 8. Emit overpasses with embankment-matched decks, asphalt-clear piers, and custom-model deduplication
+    const bridgeRailLines = bridgeEntries.filter(br => br.gaugeM > 0 && br.railType === 'rail');
+    const bridgeRailLayers = assignTrackSleeperLayers(bridgeRailLines.map(br => br.line));
+    let bridgeRailIdx = 0;
     for (const br of bridgeEntries) {
         let coveredByCustomModel = false;
         for (const cm of localCustomModels) {
@@ -3152,16 +3242,23 @@ export function compileBakedCityTile({
         );
         if (bridgeElevAt && br.gaugeM > 0) {
             if (br.railType === 'rail') {
-                addRailSleeperStrip(collectors.railSleepers, br.line, br.gaugeM, bridgeElevAt, frame, 0.014);
+                const layer = bridgeRailLayers[bridgeRailIdx++] || 0;
+                const sleeperLiftM = 0.01 + layer * 0.02;
+                const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
+                addRailSleeperStrip(collectors.railSleepers, br.line, br.gaugeM, bridgeElevAt, frame, sleeperLiftM);
+                addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, railLiftM, 0.045);
+            } else {
+                addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, 0.025, 0.035);
             }
-            addSteelRails(collectors.railSteel, br.line, br.gaugeM, bridgeElevAt, frame, 0.025, 0.035);
         }
     }
 
     // 8b. Emit monumental arched concrete tunnel portals, cut-and-cover overburden hoods,
     //     sloped wing walls, vaulted concrete tunnel bores with safety walkways, arch ribs,
-    //     recessed wall luminaires, steel rails, catenary wires, and interior collision walls.
+    //     recessed wall luminaires, bidirectional distance markers, steel rails, catenary wires,
+    //     and interior collision walls.
     const tunnelWalls = [];
+    const tunnelMarkers = [];
     tunnelPlan.emit({
         structCollector: collectors.bridgeStructure,
         liningCollector: collectors.passage,
@@ -3173,7 +3270,9 @@ export function compileBakedCityTile({
         sampleLocal,
         addSteelRailsFn: addSteelRails,
         addRailSleeperStripFn: addRailSleeperStrip,
+        assignSleeperLayersFn: assignTrackSleeperLayers,
         outWalls: tunnelWalls,
+        outMarkers: tunnelMarkers,
     });
 
     // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
@@ -3362,6 +3461,7 @@ export function compileBakedCityTile({
         lamps: packedLamps,
         props: packedPropsArr,
         walls: packedWalls,
+        tunnelMarkers,
     });
 
     const triangleCount = surfaces.reduce((sum, s) => sum + s.indices.length / 3, 0)

@@ -3188,6 +3188,7 @@ function bindKeyboard() {
                 const nextCam = order[(curIdx + 1) % order.length];
                 cabState.bakedTramDrive.camera = nextCam;
                 cabState.cameraMode = nextCam;
+                bakedCitySetTramInput({ cameraMode: nextCam });
                 syncWeaponForCameraMode(cabState);
                 const label = nextCam === 'front' ? 'Prednja kabina'
                     : nextCam === 'rear' ? 'Stražnja kabina'
@@ -5722,42 +5723,85 @@ function cabStep() {
             if (pose.status) pose.status.speedKmh = speedKmh;
             renderStatusOverlay(pose);
             const camMode = cabState.bakedTramDrive.camera;
-            if (camMode === 'front') {
-                // First-person front tram driver cab view right behind front glass
-                camera.position.set(
-                    tramPose.x + tramPose.fwdX * 0.45,
-                    tramPose.y + 2.35,
-                    tramPose.z + tramPose.fwdZ * 0.45,
-                );
+            const cabLook = getCameraLook();
+            const eyeOffsetY = tramPose.isTrain ? 2.55 : 2.35;
+            const baseHeading = Math.atan2(tramPose.fwdX, -tramPose.fwdZ);
+            const pitchRad = Number.isFinite(tramPose.pitch) ? tramPose.pitch : 0;
+            if (camMode === 'front' || camMode === 'rear') {
+                const rear = camMode === 'rear';
+                const viewHeading = rear ? baseHeading + Math.PI : baseHeading;
+                const viewYaw = viewHeading + (cabLook?.yaw || 0);
+                const vFx = Math.sin(viewYaw);
+                const vFz = -Math.cos(viewYaw);
+                const pitchLookY = Math.tan(cabLook?.pitch || 0) * CAB_LOOKAHEAD;
+                const gradeLookY = Math.tan(rear ? -pitchRad : pitchRad) * CAB_LOOKAHEAD;
+                const seatX = rear ? tramPose.tailX : tramPose.x;
+                const seatY = (rear ? (tramPose.tailY ?? tramPose.y) : (tramPose.headY ?? tramPose.y)) + eyeOffsetY;
+                const seatZ = rear ? tramPose.tailZ : tramPose.z;
+                camera.position.set(seatX, seatY, seatZ);
                 camera.lookAt(
-                    tramPose.x + tramPose.fwdX * 45,
-                    tramPose.y + 1.9,
-                    tramPose.z + tramPose.fwdZ * 45,
+                    seatX + vFx * CAB_LOOKAHEAD,
+                    seatY - 0.25 + pitchLookY + gradeLookY,
+                    seatZ + vFz * CAB_LOOKAHEAD,
                 );
-            } else if (camMode === 'rear') {
-                // First-person rear cab view looking back along the tracks
-                camera.position.set(
-                    tramPose.tailX - tramPose.fwdX * 0.45,
-                    tramPose.y + 2.35,
-                    tramPose.tailZ - tramPose.fwdZ * 0.45,
-                );
-                camera.lookAt(
-                    tramPose.tailX - tramPose.fwdX * 45,
-                    tramPose.y + 1.9,
-                    tramPose.tailZ - tramPose.fwdZ * 45,
-                );
+                updateCabInterior({
+                    x: seatX,
+                    y: seatY,
+                    z: seatZ,
+                    headingRad: viewHeading,
+                    visible: true,
+                    night: isSceneNight() || Boolean(tramPose.inTunnel),
+                });
+                updateRailHeadlight({
+                    x: seatX,
+                    railY: seatY - eyeOffsetY,
+                    z: seatZ,
+                    forwardX: rear ? -tramPose.fwdX : tramPose.fwdX,
+                    forwardZ: rear ? -tramPose.fwdZ : tramPose.fwdZ,
+                    halfLengthM: 1.5,
+                    on: isSceneNight() || Boolean(tramPose.inTunnel),
+                });
             } else {
-                // Third-person chase camera behind & above the articulated multi-section tram
-                camera.position.set(
-                    tramPose.x - tramPose.fwdX * 16.5,
-                    tramPose.y + 6.8,
-                    tramPose.z - tramPose.fwdZ * 16.5,
-                );
-                camera.lookAt(
-                    tramPose.x + tramPose.fwdX * 4.0,
-                    tramPose.y + 2.2,
-                    tramPose.z + tramPose.fwdZ * 4.0,
-                );
+                updateCabInterior({ visible: false });
+                updateRailHeadlight({
+                    x: tramPose.x,
+                    railY: tramPose.headY ?? tramPose.y,
+                    z: tramPose.z,
+                    forwardX: tramPose.fwdX,
+                    forwardZ: tramPose.fwdZ,
+                    halfLengthM: 1.5,
+                    on: isSceneNight() || Boolean(tramPose.inTunnel),
+                });
+                // Third-person chase camera: stays cleanly inside the 5.6 m tunnel crown behind the tail
+                const baseY = tramPose.headY ?? tramPose.y;
+                if (tramPose.inTunnel) {
+                    const anchorX = Number.isFinite(tramPose.tailX) ? tramPose.tailX : tramPose.x;
+                    const anchorZ = Number.isFinite(tramPose.tailZ) ? tramPose.tailZ : tramPose.z;
+                    const tailY = Number.isFinite(tramPose.tailY) ? tramPose.tailY : baseY;
+                    camera.position.set(
+                        anchorX - tramPose.fwdX * 11.0,
+                        tailY + 4.45,
+                        anchorZ - tramPose.fwdZ * 11.0,
+                    );
+                    camera.lookAt(
+                        anchorX + tramPose.fwdX * 26.0,
+                        tailY + 2.35,
+                        anchorZ + tramPose.fwdZ * 26.0,
+                    );
+                } else {
+                    const backM = tramPose.isTrain ? 24.0 : 16.5;
+                    const heightM = tramPose.isTrain ? 9.5 : 6.8;
+                    camera.position.set(
+                        tramPose.x - tramPose.fwdX * backM,
+                        baseY + heightM,
+                        tramPose.z - tramPose.fwdZ * backM,
+                    );
+                    camera.lookAt(
+                        tramPose.x + tramPose.fwdX * 4.0,
+                        baseY + 2.2,
+                        tramPose.z + tramPose.fwdZ * 4.0,
+                    );
+                }
             }
             if (isWeaponAttached()) {
                 tickWeapon(dt, {
@@ -8308,7 +8352,10 @@ if (typeof window !== 'undefined'
 
 function exitBakedTramDrive(cab) {
     if (!cab?.bakedTramDrive) return false;
+    const wasTrain = Boolean(cab.bakedTramDrive.isTrain);
     if (isWeaponAttached()) setCabGameMode(cab, 'simulation');
+    updateCabInterior({ visible: false });
+    updateRailHeadlight({ on: false });
     const exitPose = bakedCityReleaseTram();
     cab.bakedTramDrive = null;
     if (exitPose && cab.walkMode) {
@@ -8321,7 +8368,7 @@ function exitBakedTramDrive(cab) {
         });
     }
     syncHeaderActionButtons(cab);
-    showCabToast('Izašao iz tramvaja', 1800);
+    showCabToast(wasTrain ? (getLang() === 'hr' ? 'Izašao iz vlaka' : 'Left train') : (getLang() === 'hr' ? 'Izašao iz tramvaja' : 'Left tram'), 1800);
     return true;
 }
 
@@ -8336,8 +8383,11 @@ function nearbyWorldInteraction(cab) {
             return {
                 id: `baked-tram:${tram.id}`,
                 tramId: tram.id,
+                isTrain: Boolean(tram.isTrain),
                 kind: 'baked-tram',
-                label: getLang() === 'hr' ? 'Vozi tramvaj' : 'Drive tram',
+                label: tram.isTrain
+                    ? (getLang() === 'hr' ? 'Vozi vlak' : 'Drive train')
+                    : (getLang() === 'hr' ? 'Vozi tramvaj' : 'Drive tram'),
             };
         }
         if (hasEnterableVehicleCapability(cab.sessionCapabilities)) {
@@ -8494,8 +8544,10 @@ function interactWithWorld(cab) {
     clearWalkKeys();
     if (target.kind === 'baked-tram') {
         if (bakedCityClaimTram(target.tramId)) {
-            cab.bakedTramDrive = { tramId: target.tramId, camera: 'front' };
+            cab.bakedTramDrive = { tramId: target.tramId, isTrain: Boolean(target.isTrain), camera: 'front' };
             cab.cameraMode = 'front';
+            bakedCitySetTramInput({ cameraMode: 'front' });
+            resetCameraLook();
             preloadWeaponRuntime();
             syncHeaderActionButtons(cab);
             showCabToast('W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz', 4800);

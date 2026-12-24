@@ -26,6 +26,7 @@ import {
     resolveFacadeWindowStyle,
 } from '../core/building-architectural-style.js';
 import { createBakedCityLife } from './baked-city-life.js';
+import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, scene } from '../scene/setup.js';
@@ -50,7 +51,7 @@ const GROUND_LOD_SURFACE_KINDS = new Set([
 ]);
 const DETAIL_LOD_SURFACE_KINDS = new Set([
     'curb', 'roadMarking', 'railSteel', 'railSleepers', 'tramBed', 'catenaryWire',
-    'tactileStrip', 'passage', 'hedge',
+    'tactileStrip', 'hedge',
 ]);
 const TREE_TONE_COLORS = [
     new THREE.Color(0x4b773c),
@@ -1227,6 +1228,21 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 glassMesh.computeBoundingSphere();
                 glassMesh.updateMatrix();
                 detailNearGroup.add(glassMesh);
+            }
+        }
+    }
+
+    // Classic bidirectional tunnel exit-distance wall markings (batched 1-draw canvas atlas per tile)
+    if (Array.isArray(decoded.tunnelMarkers) && decoded.tunnelMarkers.length > 0) {
+        const markerMeshes = buildTunnelMarkerPlates(decoded.tunnelMarkers);
+        for (const m of markerMeshes) {
+            m.matrixAutoUpdate = false;
+            m.updateMatrix();
+            group.add(m);
+            if (m.geometry) ownedGeometries.push(m.geometry);
+            if (m.material) {
+                ownedMaterials.push(m.material);
+                if (m.material.map) ownedTextures.push(m.material.map);
             }
         }
     }
@@ -2601,7 +2617,9 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
 }
 
 function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
-    const segs = rawSegments.filter(s => Array.isArray(s) && s.length >= 2).map(s => s.slice());
+    const segs = rawSegments
+        .map(s => (Array.isArray(s) ? { pts: s.slice(), flags: s.map(() => 0) } : (Array.isArray(s?.pts) ? { pts: s.pts.slice(), flags: s.pts.map(() => (s.tunnel ? 1 : 0)) } : null)))
+        .filter(s => s && s.pts.length >= 2);
     if (!segs.length) return [];
     const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
     const snap2 = snapDeg * snapDeg;
@@ -2610,36 +2628,46 @@ function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
     for (let i = 0; i < segs.length; i += 1) {
         if (used[i]) continue;
         used[i] = 1;
-        let chain = segs[i].slice();
+        let chain = segs[i].pts.slice();
+        let flags = segs[i].flags.slice();
         let grew = true;
         while (grew) {
             grew = false;
             for (let j = 0; j < segs.length; j += 1) {
                 if (used[j]) continue;
-                const cand = segs[j];
+                const cand = segs[j].pts;
+                const cFlags = segs[j].flags;
                 const cStart = cand[0];
                 const cEnd = cand[cand.length - 1];
                 const head = chain[0];
                 const tail = chain[chain.length - 1];
                 if (dist2(tail, cStart) <= snap2) {
+                    flags[flags.length - 1] = flags[flags.length - 1] || cFlags[0];
                     chain = chain.concat(cand.slice(1));
+                    flags = flags.concat(cFlags.slice(1));
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(tail, cEnd) <= snap2) {
+                    flags[flags.length - 1] = flags[flags.length - 1] || cFlags[cFlags.length - 1];
                     chain = chain.concat(cand.slice(0, -1).reverse());
+                    flags = flags.concat(cFlags.slice(0, -1).reverse());
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(head, cEnd) <= snap2) {
+                    flags[0] = flags[0] || cFlags[cFlags.length - 1];
                     chain = cand.slice(0, -1).concat(chain);
+                    flags = cFlags.slice(0, -1).concat(flags);
                     used[j] = 1; grew = true; break;
                 }
                 if (dist2(head, cStart) <= snap2) {
+                    flags[0] = flags[0] || cFlags[0];
                     chain = cand.slice(1).reverse().concat(chain);
+                    flags = cFlags.slice(1).reverse().concat(flags);
                     used[j] = 1; grew = true; break;
                 }
             }
         }
-        out.push(chain);
+        out.push({ coords: chain, tunnelFlags: flags });
     }
     return out;
 }
@@ -2677,15 +2705,17 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             : (geom.type === 'MultiLineString' ? geom.coordinates : []);
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
-        const isTunnel = Boolean(props.tunnel && props.tunnel !== 'no' && props.tunnel !== 'false');
+        const rawTun = String(props.tunnel || props.tags?.tunnel || '').toLowerCase();
+        const isTunnel = Boolean(rawTun && rawTun !== 'no' && rawTun !== 'false' && rawTun !== '0');
         const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
             const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
             if (pts.length < 2) continue;
             if (railType === 'rail') {
-                // Keep both open-air and tunnel rail segments so trains run continuously through portals & tunnels!
-                railSegs.push(pts);
+                // Keep both open-air and tunnel rail segments (tagged with tunnel flag) so trains
+                // follow the exact tunnel floor slab through portals & bores without popping to street level!
+                railSegs.push({ pts, tunnel: isTunnel });
             } else if (!isTunnel && DRIVABLE.has(hwType)) {
                 rawRoads.push({ pts, hw: hwType, oneway: isOneWay, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
@@ -2735,10 +2765,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         delete e._endK;
     }
     const trains = stitchGeoLines(railSegs)
-        .filter(pts => pts.length >= 2)
-        .sort((a, b) => b.length - a.length)
+        .filter(item => item.coords.length >= 2)
+        .sort((a, b) => b.coords.length - a.coords.length)
         .slice(0, 12)
-        .map(pts => ({ coords: pts, oneway: false }));
+        .map(item => ({ coords: item.coords, tunnelFlags: item.tunnelFlags, oneway: false }));
     if (!trains.length && !roadEdges.length && !walks.length) return null;
     return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
 }
@@ -2777,9 +2807,15 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
-                        sampleRailY: (x, z, maxY = Infinity) => {
+                        sampleRailY: (x, z, maxY = Infinity, isTunnel = false) => {
                             const hit = findEntryAtLocal(active, x, z);
                             const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
+                            // Underground tunnel tracks ride strictly on the baked tunnel floor (`bridgeDeck`),
+                            // never snapping up onto the surface street or hillside roof overhead!
+                            if (isTunnel && hit) {
+                                const tunY = hit.entry.collision.roofYAt(x, z, maxY, { bridgeOnly: true });
+                                if (Number.isFinite(tunY)) return tunY;
+                            }
                             // When exactY is null (carved tunnel mouth) or > maxY (underground bore),
                             // follow the bridgeDeck tunnel floor instead of the uncarved hillside.
                             let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;

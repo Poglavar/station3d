@@ -644,6 +644,9 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {
                 stops: Array.isArray(item.stops) ? item.stops : [],
                 hw: item.hw || 'residential',
                 oneway: item.oneway === true,
+                tunnelFlags: Array.isArray(item.tunnelFlags) && item.tunnelFlags.length === coords.length
+                    ? Uint8Array.from(item.tunnelFlags)
+                    : null,
             });
         } else {
             out.push(null);
@@ -1363,9 +1366,10 @@ export function createBakedCityLife({
         let anchorBestD2 = Infinity;
         for (let pi = 0; pi < trainPaths.length; pi += 1) {
             const p = trainPaths[pi];
-            for (let si = 0; si < p.pts.length; si += 1) {
-                const pt = p.pts[si];
-                const d2 = pt[0] * pt[0] + pt[1] * pt[1];
+            for (let si = 0; si < p.cum.length; si += 1) {
+                const px = p.pts[si * 2];
+                const pz = p.pts[si * 2 + 1];
+                const d2 = px * px + pz * pz;
                 if (d2 < anchorBestD2) {
                     anchorBestD2 = d2;
                     anchorTrainPathIdx = pi;
@@ -1394,9 +1398,11 @@ export function createBakedCityLife({
                 curSpeed: initSpeed,
                 active: false,
                 x: 0, y: 0, z: 0,
-                headX: 0, headZ: 0,
-                tailX: 0, tailZ: 0,
+                headX: 0, headY: 0, headZ: 0,
+                tailX: 0, tailY: 0, tailZ: 0,
                 fwdX: 1, fwdZ: 0,
+                pitch: 0,
+                inTunnel: false,
                 heading: 0,
                 lastGroundY: NaN,
                 carBoxes: [],
@@ -1576,7 +1582,7 @@ export function createBakedCityLife({
     // Player-controlled baked tram or train state (on-demand boarding via E)
     let controlledTramIdx = -1;
     let controlledTrainIdx = -1;
-    const tramInput = { throttle: false, brake: false, doorsOpen: false };
+    const tramInput = { throttle: false, brake: false, doorsOpen: false, cameraMode: 'front' };
 
     function selectPermittedSwitchBranch(edgeIdx, directionSign) {
         const edge = tramEdges[edgeIdx];
@@ -1951,9 +1957,17 @@ export function createBakedCityLife({
                         const gy = sampleGroundY(cx, cz);
                         const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
                         const yaw = Math.atan2(-fz, fx);
-                        pos.set(cx, y, cz);
-                        quat.setFromAxisAngle(UP_AXIS, yaw);
-                        mat4.compose(pos, quat, scaleVec);
+                        const hideSection = isDriven && (
+                            (tramInput.cameraMode === 'front' && sIdx === 0)
+                            || (tramInput.cameraMode === 'rear' && sIdx === pool.sections.length - 1)
+                        );
+                        if (hideSection) {
+                            mat4.makeScale(0, 0, 0);
+                        } else {
+                            pos.set(cx, y, cz);
+                            quat.setFromAxisAngle(UP_AXIS, yaw);
+                            mat4.compose(pos, quat, scaleVec);
+                        }
                         pool.meshes[sIdx].setMatrixAt(idx, mat4);
                         t.roofSections.push({
                             cx, cz,
@@ -1972,10 +1986,14 @@ export function createBakedCityLife({
                     drawnTramTotal += 1;
                 } else {
                     const yaw = Math.atan2(-sample.tz, sample.tx);
-                    pos.set(sample.x, t.lastGroundY + TRAM_RAIL_TOP_LIFT_M, sample.z);
-                    quat.setFromAxisAngle(UP_AXIS, yaw);
-                    scaleVec.set(1, 1, 1);
-                    mat4.compose(pos, quat, scaleVec);
+                    if (isDriven && tramInput.cameraMode !== 'third') {
+                        mat4.makeScale(0, 0, 0);
+                    } else {
+                        pos.set(sample.x, t.lastGroundY + TRAM_RAIL_TOP_LIFT_M, sample.z);
+                        quat.setFromAxisAngle(UP_AXIS, yaw);
+                        scaleVec.set(1, 1, 1);
+                        mat4.compose(pos, quat, scaleVec);
+                    }
                     tramMesh.setMatrixAt(drawnFallback, mat4);
                     tramGlassMesh.setMatrixAt(drawnFallback, mat4);
                     tramLightsMesh.setMatrixAt(drawnFallback, mat4);
@@ -2368,21 +2386,37 @@ export function createBakedCityLife({
             const basisX = new THREE.Vector3();
             const basisY = new THREE.Vector3();
             const basisZ = new THREE.Vector3();
+            const sampleTunnelFlag = (path, d) => {
+                const tf = path?.tunnelFlags;
+                if (!tf || !tf.length) return false;
+                const cum = path.cum;
+                const clamped = Math.max(0, Math.min(path.total, d));
+                let lo = 0;
+                let hi = cum.length - 1;
+                while (lo + 1 < hi) {
+                    const mid = (lo + hi) >> 1;
+                    if (cum[mid] <= clamped) lo = mid;
+                    else hi = mid;
+                }
+                return Boolean(tf[lo] && tf[hi]);
+            };
             const sampleTrainPt = (path, d, out) => {
+                let ok = false;
                 if (d < 0) {
-                    if (!sampleLocalPolyline(path, 0, out)) return false;
-                    out.x += out.tx * d;
-                    out.z += out.tz * d;
-                    return true;
+                    ok = sampleLocalPolyline(path, 0, out);
+                    if (ok) { out.x += out.tx * d; out.z += out.tz * d; }
+                } else if (d > path.total) {
+                    ok = sampleLocalPolyline(path, path.total, out);
+                    if (ok) {
+                        const extra = d - path.total;
+                        out.x += out.tx * extra;
+                        out.z += out.tz * extra;
+                    }
+                } else {
+                    ok = sampleLocalPolyline(path, d, out);
                 }
-                if (d > path.total) {
-                    if (!sampleLocalPolyline(path, path.total, out)) return false;
-                    const extra = d - path.total;
-                    out.x += out.tx * extra;
-                    out.z += out.tz * extra;
-                    return true;
-                }
-                return sampleLocalPolyline(path, d, out);
+                if (ok) out.tunnel = sampleTunnelFlag(path, d);
+                return ok;
             };
             let drawnTrains = 0;
             for (let i = 0; i < trains.length; i += 1) {
@@ -2440,7 +2474,7 @@ export function createBakedCityLife({
                     continue;
                 }
                 const railMaxY = Number.isFinite(tr.lastGroundY) ? tr.lastGroundY + 2.8 : Infinity;
-                const centerRailY = sampleTrainRailY(sample.x, sample.z, railMaxY);
+                const centerRailY = sampleTrainRailY(sample.x, sample.z, railMaxY, Boolean(sample.tunnel));
                 if (Number.isFinite(centerRailY)) {
                     if (!Number.isFinite(tr.lastGroundY) || Math.abs(centerRailY - tr.lastGroundY) < 2.2) {
                         tr.lastGroundY = centerRailY;
@@ -2458,9 +2492,15 @@ export function createBakedCityLife({
                 tr.fwdX = baseFx;
                 tr.fwdZ = baseFz;
                 tr.headX = sample.x + baseFx * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.headY = tr.y;
                 tr.headZ = sample.z + baseFz * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
                 tr.tailX = sample.x - baseFx * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.tailY = tr.y;
                 tr.tailZ = sample.z - baseFz * (HZ_7022_CAR_SPACING_M + HZ_7022_CAR_LENGTH_M * 0.45);
+                tr.pitch = 0;
+                const surfaceAtTrain = sampleGroundY(sample.x, sample.z);
+                tr.inTunnel = Boolean(sample.tunnel)
+                    || (Number.isFinite(surfaceAtTrain) && surfaceAtTrain > tr.y + 3.2);
                 tr.heading = Math.atan2(baseFx, -baseFz);
                 tr.active = true;
                 tr.carBoxes.length = 0;
@@ -2473,8 +2513,8 @@ export function createBakedCityLife({
                     sampleTrainPt(path, carDist - TRAIN_BOGIE_HALF_M * tr.dir, bogieRear);
                     const cx = (bogieFront.x + bogieRear.x) * 0.5;
                     const cz = (bogieFront.z + bogieRear.z) * 0.5;
-                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z, railMaxY);
-                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z, railMaxY);
+                    const yF = sampleTrainRailY(bogieFront.x, bogieFront.z, railMaxY, Boolean(bogieFront.tunnel));
+                    const yR = sampleTrainRailY(bogieRear.x, bogieRear.z, railMaxY, Boolean(bogieRear.tunnel));
                     const validF = Number.isFinite(yF) && Math.abs(yF - tr.lastGroundY) < 3.5 ? yF : tr.lastGroundY;
                     const validR = Number.isFinite(yR) && Math.abs(yR - tr.lastGroundY) < 3.5 ? yR : tr.lastGroundY;
                     const cy = (validF + validR) * 0.5 + HEAVY_RAIL_TOP_LIFT_M;
@@ -2488,19 +2528,34 @@ export function createBakedCityLife({
                         fx = baseFx; fy = 0; fz = baseFz;
                     }
                     if (ci === HZ_7022_CAR_COUNT - 1) {
-                        tr.headX = cx + fx * (HZ_7022_CAR_LENGTH_M * 0.42);
-                        tr.headZ = cz + fz * (HZ_7022_CAR_LENGTH_M * 0.42);
+                        tr.headX = cx + fx * (HZ_7022_CAR_LENGTH_M * 0.44);
+                        tr.headY = cy + fy * (HZ_7022_CAR_LENGTH_M * 0.44);
+                        tr.headZ = cz + fz * (HZ_7022_CAR_LENGTH_M * 0.44);
                         tr.fwdX = fx;
                         tr.fwdZ = fz;
+                        tr.pitch = Math.asin(Math.max(-0.25, Math.min(0.25, fy)));
+                        if (bogieFront.tunnel || bogieRear.tunnel) tr.inTunnel = true;
+                    } else if (ci === 0) {
+                        tr.tailX = cx - fx * (HZ_7022_CAR_LENGTH_M * 0.44);
+                        tr.tailY = cy - fy * (HZ_7022_CAR_LENGTH_M * 0.44);
+                        tr.tailZ = cz - fz * (HZ_7022_CAR_LENGTH_M * 0.44);
                     }
-                    // Build right-handed basis with car +Z pointing along exact bogie-to-bogie forward vector
-                    basisZ.set(fx, fy, fz);
-                    basisX.crossVectors(UP_AXIS, basisZ);
-                    if (basisX.lengthSq() < 1e-6) basisX.set(1, 0, 0);
-                    else basisX.normalize();
-                    basisY.crossVectors(basisZ, basisX).normalize();
-                    mat4.makeBasis(basisX, basisY, basisZ);
-                    mat4.setPosition(cx, cy, cz);
+                    const hideCar = isDrivenTrain && (
+                        (tramInput.cameraMode === 'front' && ci === HZ_7022_CAR_COUNT - 1)
+                        || (tramInput.cameraMode === 'rear' && ci === 0)
+                    );
+                    if (hideCar) {
+                        mat4.makeScale(0, 0, 0);
+                    } else {
+                        // Build right-handed basis with car +Z pointing along exact bogie-to-bogie forward vector
+                        basisZ.set(fx, fy, fz);
+                        basisX.crossVectors(UP_AXIS, basisZ);
+                        if (basisX.lengthSq() < 1e-6) basisX.set(1, 0, 0);
+                        else basisX.normalize();
+                        basisY.crossVectors(basisZ, basisX).normalize();
+                        mat4.makeBasis(basisX, basisY, basisZ);
+                        mat4.setPosition(cx, cy, cz);
+                    }
                     trainCarMeshes[ci].setMatrixAt(drawnTrains, mat4);
 
                     const horizLen = Math.hypot(fx, fz) || 1;
@@ -3289,6 +3344,7 @@ export function createBakedCityLife({
             tramInput.throttle = false;
             tramInput.brake = false;
             tramInput.doorsOpen = false;
+            tramInput.cameraMode = 'front';
             return true;
         }
         const idx = trams.findIndex(item => item.id === tramId && item.active);
@@ -3298,6 +3354,7 @@ export function createBakedCityLife({
         tramInput.throttle = false;
         tramInput.brake = false;
         tramInput.doorsOpen = false;
+        tramInput.cameraMode = 'front';
         trams[idx].dwellLeft = 0;
         return true;
     }
@@ -3314,7 +3371,7 @@ export function createBakedCityLife({
             const rz = tr.fwdX;
             const ex = tr.headX - tr.fwdX * 4.0 + rx * 2.8;
             const ez = tr.headZ - tr.fwdZ * 4.0 + rz * 2.8;
-            const gy = sampleTrainRailY(ex, ez, (tr.lastGroundY || 0) + 2.5);
+            const gy = sampleTrainRailY(ex, ez, (tr.lastGroundY || 0) + 2.5, tr.inTunnel);
             return {
                 x: ex,
                 y: Number.isFinite(gy) ? gy : (tr.lastGroundY || 0),
@@ -3343,7 +3400,10 @@ export function createBakedCityLife({
         };
     }
 
-    function setTramDriveInput({ throttle, brake, armSwitch, toggleDoors, bell } = {}) {
+    function setTramDriveInput({ throttle, brake, armSwitch, toggleDoors, bell, cameraMode } = {}) {
+        if (cameraMode === 'front' || cameraMode === 'rear' || cameraMode === 'third') {
+            tramInput.cameraMode = cameraMode;
+        }
         if (controlledTrainIdx >= 0) {
             const tr = trains[controlledTrainIdx];
             if (throttle !== undefined) tramInput.throttle = !!throttle;
@@ -3392,11 +3452,15 @@ export function createBakedCityLife({
                 isTrain: true,
                 x: tr.headX,
                 y: tr.y,
+                headY: Number.isFinite(tr.headY) ? tr.headY : tr.y,
                 z: tr.headZ,
                 tailX: tr.tailX,
+                tailY: Number.isFinite(tr.tailY) ? tr.tailY : tr.y,
                 tailZ: tr.tailZ,
                 fwdX: tr.fwdX,
                 fwdZ: tr.fwdZ,
+                pitch: tr.pitch || 0,
+                inTunnel: Boolean(tr.inTunnel),
                 speedMps: tr.curSpeed,
                 totalLength: HZ_7022_CAR_SPACING_M * 2 + HZ_7022_CAR_LENGTH_M,
                 doorsOpen: tramInput.doorsOpen,
@@ -3412,11 +3476,15 @@ export function createBakedCityLife({
             isTrain: false,
             x: t.headX,
             y: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
+            headY: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
             z: t.headZ,
             tailX: Number.isFinite(t.tailX) ? t.tailX : (t.headX - t.fwdX * t.totalLength),
+            tailY: (Number.isFinite(t.lastGroundY) ? t.lastGroundY : 0) + TRAM_RAIL_TOP_LIFT_M,
             tailZ: Number.isFinite(t.tailZ) ? t.tailZ : (t.headZ - t.fwdZ * t.totalLength),
             fwdX: t.fwdX,
             fwdZ: t.fwdZ,
+            pitch: 0,
+            inTunnel: false,
             speedMps: t.curSpeed,
             totalLength: t.totalLength,
             doorsOpen: tramInput.doorsOpen,

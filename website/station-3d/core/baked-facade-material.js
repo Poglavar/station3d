@@ -618,12 +618,12 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             const mat = new THREE.MeshLambertMaterial({
                 color: 0xffffff,
                 map: railSleeperTex,
-                transparent: true,
-                alphaTest: 0.28,
+                transparent: false,
+                alphaTest: 0.35,
                 side: THREE.FrontSide,
                 polygonOffset: true,
-                polygonOffsetFactor: -2,
-                polygonOffsetUnits: -2,
+                polygonOffsetFactor: -3,
+                polygonOffsetUnits: -3,
             });
             mat.name = 'railSleepers';
             return mat;

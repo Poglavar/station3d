@@ -390,6 +390,7 @@ export function encodeBakedCityTile({
     lamps = null,
     props = null,
     walls = null,
+    tunnelMarkers = null,
 }) {
     if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
     const chunks = [];
@@ -504,6 +505,7 @@ export function encodeBakedCityTile({
         lamps: lampCount > 0 ? { count: lampCount, ...lampsRef } : null,
         props: propCount > 0 ? { count: propCount, ...propsRef } : null,
         walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
+        tunnelMarkers: Array.isArray(tunnelMarkers) && tunnelMarkers.length > 0 ? tunnelMarkers : undefined,
     };
     const headerBytes = new TextEncoder().encode(JSON.stringify(header));
     const headerPadded = align4(headerBytes.byteLength);
@@ -600,6 +602,7 @@ export function decodeBakedCityTile(input) {
     const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
     const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
+    const tunnelMarkers = Array.isArray(header.tunnelMarkers) ? header.tunnelMarkers : [];
 
     return {
         tile: header.tile,
@@ -616,6 +619,7 @@ export function decodeBakedCityTile(input) {
         lamps,
         props,
         walls,
+        tunnelMarkers,
     };
 }
 

@@ -245,9 +245,10 @@ export function createCityTileBaker({
         const outsideBbox = (pt) => pt[0] < qW || pt[0] > qE || pt[1] < qS || pt[1] > qN;
         const coordKey = (pt) => `${pt[0].toFixed(4)},${pt[1].toFixed(4)}`;
 
-        // Follow connected underground tunnel ways up to 3 hops to reach distant true portals
+        // Follow connected underground tunnel ways up to 6 hops to reach distant true portals
+        // (guarantees consistent cross-tile grades and exact portal-to-portal distance markers).
         const probedHops = new Set();
-        for (let hop = 0; hop < 3; hop += 1) {
+        for (let hop = 0; hop < 6; hop += 1) {
             const endpoints = [];
             for (const f of allMap.values()) {
                 for (const line of getLines(f)) {
@@ -264,7 +265,7 @@ export function createCityTileBaker({
             }
             if (!toProbe.length) break;
             let addedAny = false;
-            await Promise.all(toProbe.slice(0, 6).map(async ({ ep, k }) => {
+            await Promise.all(toProbe.slice(0, 10).map(async ({ ep, k }) => {
                 let feats = tunnelHopCache.get(k);
                 if (!feats) {
                     const d = 0.0012;
