@@ -45,6 +45,8 @@ export let camera;
 export let renderer;
 export let controls;
 export let groundMesh;
+export let playerSpotLight;
+export let playerSpotTarget;
 
 // ─── Ground hole mask ───────────────────────────────────────────────────────
 // World-anchored coastline ownership mask. Red removes the original terrain;
@@ -772,6 +774,19 @@ export function initScene(container) {
     fill.castShadow = false;
     scene.add(fill);
     scene.add(fill.target);
+
+    // Pre-allocate the single scene SpotLight at intensity 0 before any materials
+    // compile so toggling the train headlight (tunnels/night) or walker lamp
+    // never changes NUM_SPOT_LIGHTS and never triggers a multi-second GLSL
+    // full-scene shader recompile mid-session.
+    playerSpotLight = new THREE.SpotLight(0xfff1c4, 0, 150, 0.32, 0.55, 1.2);
+    playerSpotLight.name = 'PlayerSharedSpotLight';
+    playerSpotLight.castShadow = false;
+    playerSpotTarget = new THREE.Object3D();
+    playerSpotTarget.name = 'PlayerSharedSpotLightTarget';
+    scene.add(playerSpotLight);
+    scene.add(playerSpotTarget);
+    playerSpotLight.target = playerSpotTarget;
 
     const groundGeo = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
     // Override the plane's default 0..1 UVs with geometry-local coords

@@ -541,7 +541,7 @@ const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
 import { ROLLING_STOCK_HZ_7022, selectRollingStock } from '../core/rolling-stock.js';
 import { disposeGroup } from '../core/dispose.js';
 import { smoothRailTrackFeatures } from '../world/rail-track-smoothing.js';
-import { updateCabInterior, disposeCabInterior } from '../vehicles/cab-interior.js';
+import { updateCabInterior, prewarmCabInterior, disposeCabInterior } from '../vehicles/cab-interior.js';
 import {
     setDashboardAltitudeVisible,
     setDashboardHeading,
@@ -6859,6 +6859,39 @@ export function openCab(train, line, poseFn, options) {
     if (cabState.walkMode) {
         cabState.playerWalkerAvatar = createPlayerWalkerAvatar();
         scene.add(cabState.playerWalkerAvatar);
+        if (renderer && typeof renderer.compileAsync === 'function' && camera) {
+            const avatar = cabState.playerWalkerAvatar;
+            setTimeout(() => {
+                if (state.cabState !== cabState) return;
+                prewarmCabInterior();
+                const prewarmGroup = new THREE.Group();
+                const dummyGeo = new THREE.BufferGeometry();
+                dummyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
+                dummyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+                dummyGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
+                const seen = new Set();
+                avatar.traverse((node) => {
+                    if (!node.isMesh || !node.material) return;
+                    const mats = Array.isArray(node.material) ? node.material : [node.material];
+                    for (const mat of mats) {
+                        const key = `${mat.uuid}:${node.castShadow ? 1 : 0}:${node.receiveShadow ? 1 : 0}`;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        const m = new THREE.Mesh(dummyGeo, mat);
+                        m.castShadow = node.castShadow;
+                        m.receiveShadow = node.receiveShadow;
+                        prewarmGroup.add(m);
+                    }
+                });
+                if (prewarmGroup.children.length > 0) {
+                    renderer.compileAsync(prewarmGroup, camera, scene)
+                        .catch(() => {})
+                        .finally(() => dummyGeo.dispose());
+                } else {
+                    dummyGeo.dispose();
+                }
+            }, 350);
+        }
     }
     // Minimap overlay: route context and the current campaign destination are
     // complementary. Keep both visible so a goal marker never turns the

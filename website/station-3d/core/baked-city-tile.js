@@ -650,91 +650,257 @@ export function sampleTileHeightGrid(decoded, localX, localZ) {
     return decoded.baseY + (h0 + (h1 - h0) * tz) * 0.01;
 }
 
-// Fast spatial query for building roofs and walls inside one decoded baked tile.
-export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM = 32 } = {}) {
-    const wallBuckets = new Map();
-    const walls = decoded.walls || new Float32Array(0);
-    const wallCount = Math.floor(walls.length / 8);
+const GROUND_SURFACE_KINDS = new Set([
+    'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
+    'greenery', 'water', 'rail', 'platform',
+]);
+
+function collectSupportMeshes(decoded) {
+    const out = [];
+    if (decoded?.buildings?.positions?.length && decoded?.buildings?.indices?.length) {
+        out.push({ pos: decoded.buildings.positions, idx: decoded.buildings.indices, isBridge: false });
+    }
+    for (const s of decoded?.surfaces || []) {
+        if (s?.kind === 'bridgeDeck' && s.positions?.length && s.indices?.length) {
+            out.push({ pos: s.positions, idx: s.indices, isBridge: true });
+        }
+    }
+    return out;
+}
+
+function collectGroundMeshes(decoded) {
+    const out = [];
+    for (const s of decoded?.surfaces || []) {
+        if (s?.kind === 'platform' && s.positions?.length && s.indices?.length) {
+            out.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+        }
+    }
+    for (const s of decoded?.surfaces || []) {
+        if (s?.kind !== 'platform' && GROUND_SURFACE_KINDS.has(s?.kind) && s.positions?.length && s.indices?.length) {
+            out.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+        }
+    }
+    return out;
+}
+
+function buildCsrWallGrid(walls, wallCount, cellSizeM, originX, originZ, cols, rows) {
+    const cellCount = cols * rows;
+    const counts = new Int32Array(cellCount);
+    const invCell = 1 / cellSizeM;
     for (let i = 0; i < wallCount; i += 1) {
         const off = i * 8;
-        const ax = walls[off] + offsetX;
-        const az = walls[off + 1] + offsetZ;
-        const bx = walls[off + 2] + offsetX;
-        const bz = walls[off + 3] + offsetZ;
-        const minCx = Math.floor(Math.min(ax, bx) / cellSizeM);
-        const maxCx = Math.floor(Math.max(ax, bx) / cellSizeM);
-        const minCz = Math.floor(Math.min(az, bz) / cellSizeM);
-        const maxCz = Math.floor(Math.max(az, bz) / cellSizeM);
-        for (let cx = minCx; cx <= maxCx; cx += 1) {
-            for (let cz = minCz; cz <= maxCz; cz += 1) {
-                const key = `${cx}:${cz}`;
-                let list = wallBuckets.get(key);
-                if (!list) wallBuckets.set(key, list = []);
-                list.push(i);
+        const ax = walls[off];
+        const az = walls[off + 1];
+        const bx = walls[off + 2];
+        const bz = walls[off + 3];
+        const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((Math.min(ax, bx) - originX) * invCell)));
+        const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((Math.max(ax, bx) - originX) * invCell)));
+        const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((Math.min(az, bz) - originZ) * invCell)));
+        const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((Math.max(az, bz) - originZ) * invCell)));
+        for (let cz = cz0; cz <= cz1; cz += 1) {
+            const rowOff = cz * cols;
+            for (let cx = cx0; cx <= cx1; cx += 1) counts[rowOff + cx] += 1;
+        }
+    }
+    const offsets = new Int32Array(cellCount + 1);
+    for (let c = 0; c < cellCount; c += 1) offsets[c + 1] = offsets[c] + counts[c];
+    const entries = new Int32Array(offsets[cellCount]);
+    const cursor = offsets.slice(0, cellCount);
+    for (let i = 0; i < wallCount; i += 1) {
+        const off = i * 8;
+        const ax = walls[off];
+        const az = walls[off + 1];
+        const bx = walls[off + 2];
+        const bz = walls[off + 3];
+        const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((Math.min(ax, bx) - originX) * invCell)));
+        const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((Math.max(ax, bx) - originX) * invCell)));
+        const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((Math.min(az, bz) - originZ) * invCell)));
+        const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((Math.max(az, bz) - originZ) * invCell)));
+        for (let cz = cz0; cz <= cz1; cz += 1) {
+            const rowOff = cz * cols;
+            for (let cx = cx0; cx <= cx1; cx += 1) {
+                const cell = rowOff + cx;
+                entries[cursor[cell]++] = i;
             }
         }
     }
+    return { cellSizeM, originX, originZ, cols, rows, offsets, entries };
+}
 
-    const roofBuckets = new Map();
-    const supportMeshes = [];
-    if (decoded.buildings?.positions && decoded.buildings?.indices) {
-        supportMeshes.push({ pos: decoded.buildings.positions, idx: decoded.buildings.indices, isBridge: false });
-    }
-    for (const s of decoded.surfaces || []) {
-        if (s.kind === 'bridgeDeck' && s.positions && s.indices) {
-            supportMeshes.push({ pos: s.positions, idx: s.indices, isBridge: true });
+function buildCsrTriGrid(meshes, cellSizeM, originX, originZ, cols, rows, { upwardOnly = false } = {}) {
+    const cellCount = cols * rows;
+    const counts = new Int32Array(cellCount);
+    const invCell = 1 / cellSizeM;
+    // Pass 1: count triangle-cell overlaps (filtering upward normals when requested).
+    const accepted = upwardOnly ? meshes.map(m => new Uint8Array(Math.floor(m.idx.length / 3))) : null;
+    for (let m = 0; m < meshes.length; m += 1) {
+        const { pos, idx } = meshes[m];
+        const mask = accepted ? accepted[m] : null;
+        for (let i = 0; i < idx.length; i += 3) {
+            const ia = idx[i] * 3;
+            const ib = idx[i + 1] * 3;
+            const ic = idx[i + 2] * 3;
+            if (mask) {
+                const abx = pos[ib] - pos[ia];
+                const aby = pos[ib + 1] - pos[ia + 1];
+                const abz = pos[ib + 2] - pos[ia + 2];
+                const acx = pos[ic] - pos[ia];
+                const acy = pos[ic + 1] - pos[ia + 1];
+                const acz = pos[ic + 2] - pos[ia + 2];
+                const nx = aby * acz - abz * acy;
+                const ny = abz * acx - abx * acz;
+                const nz = abx * acy - aby * acx;
+                const len = Math.hypot(nx, ny, nz);
+                if (!(len > 1e-6) || ny / len < 0.35) continue;
+                mask[i / 3] = 1;
+            }
+            const minX = Math.min(pos[ia], pos[ib], pos[ic]);
+            const maxX = Math.max(pos[ia], pos[ib], pos[ic]);
+            const minZ = Math.min(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+            const maxZ = Math.max(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+            const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((minX - originX) * invCell)));
+            const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((maxX - originX) * invCell)));
+            const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((minZ - originZ) * invCell)));
+            const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((maxZ - originZ) * invCell)));
+            for (let cz = cz0; cz <= cz1; cz += 1) {
+                const rowOff = cz * cols;
+                for (let cx = cx0; cx <= cx1; cx += 1) counts[rowOff + cx] += 1;
+            }
         }
     }
-    for (let m = 0; m < supportMeshes.length; m += 1) {
-        const { pos: bPos, idx: bIdx } = supportMeshes[m];
-        for (let i = 0; i < bIdx.length; i += 3) {
-            const ia = bIdx[i] * 3;
-            const ib = bIdx[i + 1] * 3;
-            const ic = bIdx[i + 2] * 3;
-            const abx = bPos[ib] - bPos[ia];
-            const aby = bPos[ib + 1] - bPos[ia + 1];
-            const abz = bPos[ib + 2] - bPos[ia + 2];
-            const acx = bPos[ic] - bPos[ia];
-            const acy = bPos[ic + 1] - bPos[ia + 1];
-            const acz = bPos[ic + 2] - bPos[ia + 2];
-            const nx = aby * acz - abz * acy;
-            const ny = abz * acx - abx * acz;
-            const nz = abx * acy - aby * acx;
-            const len = Math.hypot(nx, ny, nz);
-            if (!(len > 1e-6) || ny / len < 0.35) continue;
-            const minX = Math.min(bPos[ia], bPos[ib], bPos[ic]) + offsetX;
-            const maxX = Math.max(bPos[ia], bPos[ib], bPos[ic]) + offsetX;
-            const minZ = Math.min(bPos[ia + 2], bPos[ib + 2], bPos[ic + 2]) + offsetZ;
-            const maxZ = Math.max(bPos[ia + 2], bPos[ib + 2], bPos[ic + 2]) + offsetZ;
-            const minCx = Math.floor(minX / cellSizeM);
-            const maxCx = Math.floor(maxX / cellSizeM);
-            const minCz = Math.floor(minZ / cellSizeM);
-            const maxCz = Math.floor(maxZ / cellSizeM);
-            for (let cx = minCx; cx <= maxCx; cx += 1) {
-                for (let cz = minCz; cz <= maxCz; cz += 1) {
-                    const key = `${cx}:${cz}`;
-                    let list = roofBuckets.get(key);
-                    if (!list) roofBuckets.set(key, list = []);
-                    list.push(m, i);
+    const offsets = new Int32Array(cellCount + 1);
+    for (let c = 0; c < cellCount; c += 1) offsets[c + 1] = offsets[c] + counts[c];
+    const entries = new Int32Array(offsets[cellCount] * 2);
+    const cursor = offsets.slice(0, cellCount);
+    for (let m = 0; m < meshes.length; m += 1) {
+        const { pos, idx } = meshes[m];
+        const mask = accepted ? accepted[m] : null;
+        for (let i = 0; i < idx.length; i += 3) {
+            if (mask && !mask[i / 3]) continue;
+            const ia = idx[i] * 3;
+            const ib = idx[i + 1] * 3;
+            const ic = idx[i + 2] * 3;
+            const minX = Math.min(pos[ia], pos[ib], pos[ic]);
+            const maxX = Math.max(pos[ia], pos[ib], pos[ic]);
+            const minZ = Math.min(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+            const maxZ = Math.max(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
+            const cx0 = Math.max(0, Math.min(cols - 1, Math.floor((minX - originX) * invCell)));
+            const cx1 = Math.max(0, Math.min(cols - 1, Math.floor((maxX - originX) * invCell)));
+            const cz0 = Math.max(0, Math.min(rows - 1, Math.floor((minZ - originZ) * invCell)));
+            const cz1 = Math.max(0, Math.min(rows - 1, Math.floor((maxZ - originZ) * invCell)));
+            for (let cz = cz0; cz <= cz1; cz += 1) {
+                const rowOff = cz * cols;
+                for (let cx = cx0; cx <= cx1; cx += 1) {
+                    const cell = rowOff + cx;
+                    const out = cursor[cell]++ * 2;
+                    entries[out] = m;
+                    entries[out + 1] = i;
                 }
             }
         }
     }
+    return { cellSizeM, originX, originZ, cols, rows, offsets, entries };
+}
+
+// Worker-safe spatial index builder: packs wall, roof/bridge, and ground triangle
+// lookup tables into flat transferable CSR Int32Arrays so the main thread mounts
+// tiles and samples ground/roof collision in O(1) with zero lazy hitching.
+export function buildBakedTileSpatialIndex(decoded, {
+    cellSizeM = 32,
+    groundCellSizeM = 6,
+} = {}) {
+    const walls = decoded?.walls || new Float32Array(0);
+    const wallCount = Math.floor(walls.length / 8);
+    const supportMeshes = collectSupportMeshes(decoded);
+    const groundMeshes = collectGroundMeshes(decoded);
+
+    let minX = 0;
+    let maxX = Number(decoded?.spanX) || 0;
+    let minZ = 0;
+    let maxZ = Number(decoded?.spanZ) || 0;
+    if (!(maxX > 0) || !(maxZ > 0)) {
+        minX = Infinity; maxX = -Infinity; minZ = Infinity; maxZ = -Infinity;
+        for (let i = 0; i < wallCount; i += 1) {
+            const off = i * 8;
+            if (walls[off] < minX) minX = walls[off];
+            if (walls[off] > maxX) maxX = walls[off];
+            if (walls[off + 2] < minX) minX = walls[off + 2];
+            if (walls[off + 2] > maxX) maxX = walls[off + 2];
+            if (walls[off + 1] < minZ) minZ = walls[off + 1];
+            if (walls[off + 1] > maxZ) maxZ = walls[off + 1];
+            if (walls[off + 3] < minZ) minZ = walls[off + 3];
+            if (walls[off + 3] > maxZ) maxZ = walls[off + 3];
+        }
+        for (const m of supportMeshes) {
+            const pos = m.pos;
+            for (let i = 0; i < pos.length; i += 3) {
+                if (pos[i] < minX) minX = pos[i];
+                if (pos[i] > maxX) maxX = pos[i];
+                if (pos[i + 2] < minZ) minZ = pos[i + 2];
+                if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+            }
+        }
+        if (!Number.isFinite(minX)) { minX = 0; maxX = cellSizeM; minZ = 0; maxZ = cellSizeM; }
+    } else {
+        // Pad tile bounds by 16 m so boundary-overlapping structures never clip out of the grid.
+        minX = -16;
+        minZ = -16;
+        maxX += 16;
+        maxZ += 16;
+    }
+
+    const coarseCols = Math.max(1, Math.ceil((maxX - minX) / cellSizeM));
+    const coarseRows = Math.max(1, Math.ceil((maxZ - minZ) / cellSizeM));
+    const wallGrid = wallCount > 0
+        ? buildCsrWallGrid(walls, wallCount, cellSizeM, minX, minZ, coarseCols, coarseRows)
+        : null;
+    const roofGrid = supportMeshes.length > 0
+        ? buildCsrTriGrid(supportMeshes, cellSizeM, minX, minZ, coarseCols, coarseRows, { upwardOnly: true })
+        : null;
+
+    let groundGrid = null;
+    if (groundMeshes.length > 0) {
+        const gSpanX = Math.max(1, Number(decoded?.spanX) || (maxX - minX));
+        const gSpanZ = Math.max(1, Number(decoded?.spanZ) || (maxZ - minZ));
+        const gCols = Math.max(1, Math.ceil(gSpanX / groundCellSizeM));
+        const gRows = Math.max(1, Math.ceil(gSpanZ / groundCellSizeM));
+        groundGrid = buildCsrTriGrid(groundMeshes, groundCellSizeM, 0, 0, gCols, gRows, { upwardOnly: false });
+    }
+
+    return { wallCount, wallGrid, roofGrid, groundGrid };
+}
+
+// Fast spatial query for building roofs, ground surfaces, and walls inside one decoded baked tile.
+// Consumes prebuilt worker CSR grids in O(1) when present, falling back transparently if called
+// directly on a raw decoded tile in tests or non-worker contexts.
+export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM = 32 } = {}) {
+    const walls = decoded.walls || new Float32Array(0);
+    const supportMeshes = collectSupportMeshes(decoded);
+    const groundMeshes = collectGroundMeshes(decoded);
+    const spatial = decoded.spatialIndex || buildBakedTileSpatialIndex(decoded, { cellSizeM });
+    const wallCount = spatial.wallCount ?? Math.floor(walls.length / 8);
+    const wallGrid = spatial.wallGrid;
+    const roofGrid = spatial.roofGrid;
+    const groundGrid = spatial.groundGrid;
 
     function roofYAt(x, z, maxY = Infinity, { bridgeOnly = false } = {}) {
-        if (supportMeshes.length === 0 || roofBuckets.size === 0) return null;
-        const cx = Math.floor(x / cellSizeM);
-        const cz = Math.floor(z / cellSizeM);
-        const list = roofBuckets.get(`${cx}:${cz}`);
-        if (!list) return null;
+        if (supportMeshes.length === 0 || !roofGrid) return null;
         const lx = x - offsetX;
         const lz = z - offsetZ;
+        const cx = Math.floor((lx - roofGrid.originX) / roofGrid.cellSizeM);
+        const cz = Math.floor((lz - roofGrid.originZ) / roofGrid.cellSizeM);
+        if (cx < 0 || cx >= roofGrid.cols || cz < 0 || cz >= roofGrid.rows) return null;
+        const cell = cz * roofGrid.cols + cx;
+        const start = roofGrid.offsets[cell] * 2;
+        const end = roofGrid.offsets[cell + 1] * 2;
+        if (start >= end) return null;
+        const entries = roofGrid.entries;
         let best = -Infinity;
-        for (let k = 0; k < list.length; k += 2) {
-            const mesh = supportMeshes[list[k]];
+        for (let k = start; k < end; k += 2) {
+            const mesh = supportMeshes[entries[k]];
             if (bridgeOnly && !mesh.isBridge) continue;
             const { pos: bPos, idx: bIdx } = mesh;
-            const tri = list[k + 1];
+            const tri = entries[k + 1];
             const ia = bIdx[tri] * 3;
             const ib = bIdx[tri + 1] * 3;
             const ic = bIdx[tri + 2] * 3;
@@ -758,21 +924,28 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     }
 
     function wallsNear(x, z, radiusM, verticalRange = null, tileTag = '') {
-        if (wallBuckets.size === 0) return [];
-        const minCx = Math.floor((x - radiusM) / cellSizeM);
-        const maxCx = Math.floor((x + radiusM) / cellSizeM);
-        const minCz = Math.floor((z - radiusM) / cellSizeM);
-        const maxCz = Math.floor((z + radiusM) / cellSizeM);
+        if (!wallGrid || wallCount === 0) return [];
+        const lx = x - offsetX;
+        const lz = z - offsetZ;
+        const minCx = Math.max(0, Math.floor((lx - radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+        const maxCx = Math.min(wallGrid.cols - 1, Math.floor((lx + radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+        const minCz = Math.max(0, Math.floor((lz - radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+        const maxCz = Math.min(wallGrid.rows - 1, Math.floor((lz + radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+        if (minCx > maxCx || minCz > maxCz) return [];
         const seen = new Set();
         const minY = verticalRange?.minY ?? -Infinity;
         const maxY = verticalRange?.maxY ?? Infinity;
         const segments = [];
-        for (let cx = minCx; cx <= maxCx; cx += 1) {
-            for (let cz = minCz; cz <= maxCz; cz += 1) {
-                const list = wallBuckets.get(`${cx}:${cz}`);
-                if (!list) continue;
-                for (let k = 0; k < list.length; k += 1) {
-                    const idx = list[k];
+        const offsets = wallGrid.offsets;
+        const entries = wallGrid.entries;
+        for (let cz = minCz; cz <= maxCz; cz += 1) {
+            const rowOff = cz * wallGrid.cols;
+            for (let cx = minCx; cx <= maxCx; cx += 1) {
+                const cell = rowOff + cx;
+                const start = offsets[cell];
+                const end = offsets[cell + 1];
+                for (let k = start; k < end; k += 1) {
+                    const idx = entries[k];
                     if (seen.has(idx)) continue;
                     seen.add(idx);
                     const off = idx * 8;
@@ -807,78 +980,22 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         }];
     }
 
-    // Lazy exact O(1) ground triangle index covering the tile's actual rendered
-    // ground surfaces so render == collision == vehicles == pedestrians with zero drift.
-    // 'platform' is indexed first; all other ground surfaces are mutually disjoint
-    // planar partitions, so the first hit is exact and can early-return immediately.
-    const GROUND_SURFACE_KINDS = new Set([
-        'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
-        'greenery', 'water', 'rail', 'platform',
-    ]);
-    const groundCellM = 6;
-    let groundIndexBuilt = false;
-    let groundMeshes = null;
-    let groundCols = 0;
-    let groundRows = 0;
-    let groundBuckets = null;
-
-    function ensureGroundIndex() {
-        if (groundIndexBuilt) return;
-        groundIndexBuilt = true;
-        groundMeshes = [];
-        for (const s of decoded.surfaces || []) {
-            if (s.kind === 'platform' && s.positions?.length && s.indices?.length) {
-                groundMeshes.push({ kind: s.kind, pos: s.positions, idx: s.indices });
-            }
-        }
-        for (const s of decoded.surfaces || []) {
-            if (s.kind !== 'platform' && GROUND_SURFACE_KINDS.has(s.kind) && s.positions?.length && s.indices?.length) {
-                groundMeshes.push({ kind: s.kind, pos: s.positions, idx: s.indices });
-            }
-        }
-        if (groundMeshes.length === 0) return;
-        groundCols = Math.max(1, Math.ceil((decoded.spanX || 450) / groundCellM));
-        groundRows = Math.max(1, Math.ceil((decoded.spanZ || 450) / groundCellM));
-        groundBuckets = Array.from({ length: groundCols * groundRows }, () => []);
-        const invCell = 1 / groundCellM;
-        for (let m = 0; m < groundMeshes.length; m += 1) {
-            const { pos, idx } = groundMeshes[m];
-            for (let i = 0; i < idx.length; i += 3) {
-                const ia = idx[i] * 3;
-                const ib = idx[i + 1] * 3;
-                const ic = idx[i + 2] * 3;
-                const minX = Math.min(pos[ia], pos[ib], pos[ic]);
-                const maxX = Math.max(pos[ia], pos[ib], pos[ic]);
-                const minZ = Math.min(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
-                const maxZ = Math.max(pos[ia + 2], pos[ib + 2], pos[ic + 2]);
-                const cx0 = Math.max(0, Math.min(groundCols - 1, Math.floor(minX * invCell)));
-                const cx1 = Math.max(0, Math.min(groundCols - 1, Math.floor(maxX * invCell)));
-                const cz0 = Math.max(0, Math.min(groundRows - 1, Math.floor(minZ * invCell)));
-                const cz1 = Math.max(0, Math.min(groundRows - 1, Math.floor(maxZ * invCell)));
-                for (let cz = cz0; cz <= cz1; cz += 1) {
-                    const rowOff = cz * groundCols;
-                    for (let cx = cx0; cx <= cx1; cx += 1) {
-                        groundBuckets[rowOff + cx].push(m, i);
-                    }
-                }
-            }
-        }
-    }
-
     function groundAt(x, z) {
-        ensureGroundIndex();
-        if (!groundBuckets) return null;
+        if (!groundGrid || groundMeshes.length === 0) return null;
         const lx = x - offsetX;
         const lz = z - offsetZ;
         if (lx < -0.25 || lx > decoded.spanX + 0.25 || lz < -0.25 || lz > decoded.spanZ + 0.25) return null;
-        const cx = Math.max(0, Math.min(groundCols - 1, Math.floor(lx / groundCellM)));
-        const cz = Math.max(0, Math.min(groundRows - 1, Math.floor(lz / groundCellM)));
-        const list = groundBuckets[cz * groundCols + cx];
-        if (!list || list.length === 0) return null;
-        for (let k = 0; k < list.length; k += 2) {
-            const mesh = groundMeshes[list[k]];
+        const cx = Math.max(0, Math.min(groundGrid.cols - 1, Math.floor((lx - groundGrid.originX) / groundGrid.cellSizeM)));
+        const cz = Math.max(0, Math.min(groundGrid.rows - 1, Math.floor((lz - groundGrid.originZ) / groundGrid.cellSizeM)));
+        const cell = cz * groundGrid.cols + cx;
+        const start = groundGrid.offsets[cell] * 2;
+        const end = groundGrid.offsets[cell + 1] * 2;
+        if (start >= end) return null;
+        const entries = groundGrid.entries;
+        for (let k = start; k < end; k += 2) {
+            const mesh = groundMeshes[entries[k]];
             const { pos, idx } = mesh;
-            const tri = list[k + 1];
+            const tri = entries[k + 1];
             const ia = idx[tri] * 3;
             const ib = idx[tri + 1] * 3;
             const ic = idx[tri + 2] * 3;
@@ -1210,6 +1327,109 @@ export function buildFarGroundLod(decoded, {
         mapSize,
         triangles: triCount,
     };
+}
+
+// Dark-themed minimap surface palette matching ui/minimap.js.
+const MINIMAP_SURFACE_COLORS = Object.freeze([
+    ['greenery', 29, 59, 43],
+    ['sidewalk', 51, 61, 75],
+    ['footpath', 58, 69, 84],
+    ['water', 20, 60, 92],
+    ['asphalt', 104, 119, 138],
+    ['bridgeDeck', 120, 136, 156],
+    ['rail', 88, 152, 216],
+]);
+
+// Worker-safe 128x128 dark-themed RGBA minimap bitmap rasterizer so the main
+// thread blits tiles via putImageData in <0.1 ms instead of rasterizing 100k+
+// triangles synchronously via Canvas2D.
+export function buildTileMinimapPixels(decoded, { mapSize = 128 } = {}) {
+    const spanX = Math.max(1, Number(decoded?.spanX) || 400);
+    const spanZ = Math.max(1, Number(decoded?.spanZ) || 400);
+    const pixels = new Uint8ClampedArray(mapSize * mapSize * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+        pixels[i] = 35;
+        pixels[i + 1] = 42;
+        pixels[i + 2] = 52;
+        pixels[i + 3] = 255;
+    }
+    const sx = mapSize / spanX;
+    const sz = mapSize / spanZ;
+    const maxPix = mapSize - 1;
+
+    const rasterizeMesh = (pos, idx, cr, cg, cb, norms = null) => {
+        if (!pos?.length || !idx?.length) return;
+        for (let i = 0; i < idx.length; i += 3) {
+            const ia = idx[i] * 3;
+            if (norms && norms[ia + 1] < 0.45) continue;
+            const ib = idx[i + 1] * 3;
+            const ic = idx[i + 2] * 3;
+            const ax = pos[ia] * sx;
+            const az = pos[ia + 2] * sz;
+            let bx = pos[ib] * sx;
+            let bz = pos[ib + 2] * sz;
+            let cx = pos[ic] * sx;
+            let cz = pos[ic + 2] * sz;
+            let area = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+            if (Math.abs(area) < 1e-4) {
+                const mx = Math.floor((ax + bx + cx) / 3);
+                const mz = Math.floor((az + bz + cz) / 3);
+                if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
+                    const out = (mz * mapSize + mx) * 4;
+                    pixels[out] = cr; pixels[out + 1] = cg; pixels[out + 2] = cb;
+                }
+                continue;
+            }
+            if (area < 0) {
+                const tx = bx; bx = cx; cx = tx;
+                const tz = bz; bz = cz; cz = tz;
+            }
+            const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+            const maxX = Math.min(maxPix, Math.floor(Math.max(ax, bx, cx)));
+            const minZ = Math.max(0, Math.floor(Math.min(az, bz, cz)));
+            const maxZ = Math.min(maxPix, Math.floor(Math.max(az, bz, cz)));
+            if (minX > maxX || minZ > maxZ) continue;
+            let hitAny = false;
+            const e0x = bx - ax; const e0z = bz - az;
+            const e1x = cx - bx; const e1z = cz - bz;
+            const e2x = ax - cx; const e2z = az - cz;
+            for (let pz = minZ; pz <= maxZ; pz += 1) {
+                const sampleZ = pz + 0.5;
+                const rowOff = pz * mapSize;
+                for (let px = minX; px <= maxX; px += 1) {
+                    const sampleX = px + 0.5;
+                    if (e0x * (sampleZ - az) - e0z * (sampleX - ax) < -0.001) continue;
+                    if (e1x * (sampleZ - bz) - e1z * (sampleX - bx) < -0.001) continue;
+                    if (e2x * (sampleZ - cz) - e2z * (sampleX - cx) < -0.001) continue;
+                    const out = (rowOff + px) * 4;
+                    pixels[out] = cr; pixels[out + 1] = cg; pixels[out + 2] = cb;
+                    hitAny = true;
+                }
+            }
+            if (!hitAny) {
+                const mx = Math.floor((ax + bx + cx) / 3);
+                const mz = Math.floor((az + bz + cz) / 3);
+                if (mx >= 0 && mx <= maxPix && mz >= 0 && mz <= maxPix) {
+                    const out = (mz * mapSize + mx) * 4;
+                    pixels[out] = cr; pixels[out + 1] = cg; pixels[out + 2] = cb;
+                }
+            }
+        }
+    };
+
+    const byKind = new Map();
+    for (const s of decoded?.surfaces || []) {
+        if (s?.positions?.length && s?.indices?.length) byKind.set(s.kind, s);
+    }
+    for (const [kind, cr, cg, cb] of MINIMAP_SURFACE_COLORS) {
+        const surf = byKind.get(kind);
+        if (surf) rasterizeMesh(surf.positions, surf.indices, cr, cg, cb);
+    }
+    const b = decoded?.buildings;
+    if (b?.positions?.length && b?.normals?.length && b?.indices?.length) {
+        rasterizeMesh(b.positions, b.indices, 60, 71, 87, b.normals);
+    }
+    return { size: mapSize, pixels };
 }
 
 // Pure session policy deciding when Station3D activates the baked S3T1 city

@@ -5,7 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    buildBakedTileSpatialIndex,
     buildFarGroundLod,
+    buildTileMinimapPixels,
     computeBuildingFacadeAttributes,
     createBakedTileCollision,
     decodeBakedCityTile,
@@ -1004,4 +1006,77 @@ test('coastal sea water compiles to a strictly flat horizontal plane at y=0 desp
         maxY = Math.max(maxY, waterMesh.positions[i]);
     }
     assert.ok(Math.abs(minY) < 0.02 && Math.abs(maxY) < 0.02, `expected flat sea level y=0, got ${minY}..${maxY}`);
+});
+
+test('worker-safe buildBakedTileSpatialIndex and buildTileMinimapPixels match direct tile collision and rasterize surfaces', () => {
+    const tile = { z: 16, x: 35761, y: 23955 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const compiled = compileBakedCityTile({
+        tile,
+        geojsonBuildings: [
+            {
+                type: 'Feature',
+                properties: { object_id: 'b-9001', height: 14 },
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[
+                        [midLon - 0.0002, midLat - 0.00015],
+                        [midLon + 0.0002, midLat - 0.00015],
+                        [midLon + 0.0002, midLat + 0.00015],
+                        [midLon - 0.0002, midLat + 0.00015],
+                        [midLon - 0.0002, midLat - 0.00015],
+                    ]],
+                },
+            },
+        ],
+        water: [
+            {
+                type: 'Feature',
+                properties: { osm_id: 9002, natural: 'water' },
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[
+                        [bounds.west, bounds.south],
+                        [bounds.east, bounds.south],
+                        [bounds.east, bounds.south + (bounds.north - bounds.south) * 0.3],
+                        [bounds.west, bounds.south + (bounds.north - bounds.south) * 0.3],
+                        [bounds.west, bounds.south],
+                    ]],
+                },
+            },
+        ],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const spatialIndex = buildBakedTileSpatialIndex(decoded);
+    assert.ok(spatialIndex.groundGrid?.offsets instanceof Int32Array);
+    assert.ok(spatialIndex.groundGrid?.entries instanceof Int32Array);
+    assert.ok(spatialIndex.roofGrid?.entries.length > 0);
+    assert.ok(spatialIndex.wallGrid?.entries.length > 0);
+
+    decoded.spatialIndex = spatialIndex;
+    const col = createBakedTileCollision(decoded, 100, -50);
+    const centerX = 100 + decoded.spanX * 0.5;
+    const centerZ = -50 + decoded.spanZ * 0.5;
+    const roofY = col.roofYAt(centerX, centerZ);
+    assert.ok(Number.isFinite(roofY) && roofY > 12 && roofY < 16, `expected ~14 m roof, got ${roofY}`);
+    const groundHit = col.groundAt(centerX, centerZ);
+    assert.ok(groundHit && Number.isFinite(groundHit.y), 'expected exact ground hit from prebuilt CSR grid');
+    const walls = col.wallsNear(centerX, centerZ, 30, { minY: 0, maxY: 20 }, 't');
+    assert.ok(walls.length === 1 && walls[0].segments.length >= 4, 'expected building walls from prebuilt CSR grid');
+
+    const minimap = buildTileMinimapPixels(decoded, { mapSize: 64 });
+    assert.equal(minimap.size, 64);
+    assert.equal(minimap.pixels.length, 64 * 64 * 4);
+    // Center pixel should be building color (60, 71, 87) and bottom-row pixel water color (20, 60, 92)
+    const cOff = (32 * 64 + 32) * 4;
+    assert.equal(minimap.pixels[cOff], 60);
+    assert.equal(minimap.pixels[cOff + 1], 71);
+    assert.equal(minimap.pixels[cOff + 2], 87);
+    const wOff = (60 * 64 + 32) * 4;
+    assert.equal(minimap.pixels[wOff], 20);
+    assert.equal(minimap.pixels[wOff + 1], 60);
+    assert.equal(minimap.pixels[wOff + 2], 92);
 });

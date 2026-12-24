@@ -48,12 +48,16 @@ export function createCabInterior() {
 
     const frameMat = new THREE.MeshStandardMaterial({
         color: FRAME_COLOR,
+        emissive: 0x16202e,
+        emissiveIntensity: 0.16,
         roughness: 0.76,
         metalness: 0.16,
         envMapIntensity: 0.35,
     });
     const dashMat = new THREE.MeshStandardMaterial({
         color: DASH_COLOR,
+        emissive: 0x1d2c40,
+        emissiveIntensity: 0.22,
         roughness: 0.68,
         metalness: 0.18,
         envMapIntensity: 0.38,
@@ -66,6 +70,8 @@ export function createCabInterior() {
     });
     const trimMetalMat = new THREE.MeshStandardMaterial({
         color: TRIM_METAL_COLOR,
+        emissive: 0x2c3e55,
+        emissiveIntensity: 0.24,
         roughness: 0.34,
         metalness: 0.72,
         envMapIntensity: 0.65,
@@ -424,12 +430,11 @@ export function createCabInterior() {
     backrest.position.set(0, -0.40, 0.55);
     g.add(backrest);
 
-    // Subtle interior cockpit fill light so the sculpted desk, brushed bezels, and chrome
-    // throttle lever stay crisp and dimensional even inside dark tunnels or at night.
-    const cabLight = new THREE.PointLight(0xd8e8ff, 0.35, 3.4, 1.4);
-    cabLight.position.set(0, 0.38, -0.45);
-    g.add(cabLight);
-
+    // Avoid adding a dynamic THREE.PointLight here: adding one mid-session
+    // changes NUM_POINT_LIGHTS (0 -> 1) and forces WebGL to synchronously
+    // recompile all ~80 scene shaders (a multi-second freeze on boarding).
+    // Subtle emissive lift on frameMat/dashMat/trimMetalMat keeps the sculpted
+    // cockpit crisp and dimensional inside tunnels and at night with zero cost.
     g.visible = false;
     g.userData.indicatorMaterial = indicatorMat;
     g.userData.doorLampMaterial = doorLampMat;
@@ -440,7 +445,7 @@ export function createCabInterior() {
     g.userData.mfdMaterial = mfdMat;
     g.userData.leverPivot = leverPivot;
     g.userData.wipers = wipers;
-    g.userData.cabLight = cabLight;
+    g.userData.interiorGlowMaterials = [frameMat, dashMat, trimMetalMat];
     g.userData.ownedMaterials = [doorLampMat, lightLampMat, bellLampMat, indicatorMat, mfdMat];
     return g;
 }

@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { getWorldProvider } from '../core/api.js';
 import {
     buildFarGroundLod,
+    buildTileMinimapPixels,
     createBakedTileCollision,
     lonLatToTile,
     PROP_KINDS,
@@ -29,15 +30,15 @@ import { createBakedCityLife } from './baked-city-life.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
-import { camera, scene } from '../scene/setup.js';
+import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
 const DEFAULT_KEEP_RADIUS = 3;
 const MAX_CONCURRENT_FETCHES = 6;
 const MAX_CONCURRENT_MODEL_FETCHES = 6;
-const MAX_UPLOADS_PER_FRAME = 2;
-const MAX_MODEL_UPLOADS_PER_FRAME = 2;
+const MAX_UPLOADS_PER_FRAME = 1;
+const MAX_MODEL_UPLOADS_PER_FRAME = 1;
 const MODEL_KEEP_MULTIPLIER = 4;
 const TREE_LOD_NEAR_M = 150;
 const TREE_LOD_FAR_M = 185;
@@ -1442,81 +1443,22 @@ export function bakedCityDrivenBoatPose() {
     return active?.cityLife?.getDrivenBoatPose?.() || null;
 }
 
-// Lazily renders a crisp 128x128 dark-themed top-down map tile from a resident baked
-// tile's decoded water, parks, roads, rails, and buildings for O(1) minimap blitting.
+// Blits the worker-precomputed 128x128 dark-themed minimap bitmap into a cached
+// canvas in <0.1 ms (zero main-thread triangle rasterization).
 function getTileMinimapCanvas(entry) {
     if (entry.minimapCanvas) return entry.minimapCanvas;
     if (typeof document === 'undefined' || !entry?.decoded) return null;
-    const size = 128;
+    const mapData = entry.decoded.minimap || buildTileMinimapPixels(entry.decoded, { mapSize: 128 });
+    if (!mapData?.pixels?.length) return null;
+    const size = mapData.size || 128;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const mctx = canvas.getContext('2d');
     if (!mctx) return null;
-    const dec = entry.decoded;
-    const spanX = Math.max(1, dec.spanX || 400);
-    const spanZ = Math.max(1, dec.spanZ || 400);
-    const sx = size / spanX;
-    const sz = size / spanZ;
-
-    mctx.fillStyle = '#232a34';
-    mctx.fillRect(0, 0, size, size);
-
-    const drawTris = (positions, indices, fill) => {
-        if (!positions?.length || !indices?.length) return;
-        mctx.fillStyle = fill;
-        mctx.beginPath();
-        for (let i = 0; i < indices.length; i += 3) {
-            const ia = indices[i] * 3;
-            const ib = indices[i + 1] * 3;
-            const ic = indices[i + 2] * 3;
-            mctx.moveTo(positions[ia] * sx, positions[ia + 2] * sz);
-            mctx.lineTo(positions[ib] * sx, positions[ib + 2] * sz);
-            mctx.lineTo(positions[ic] * sx, positions[ic + 2] * sz);
-            mctx.closePath();
-        }
-        mctx.fill();
-    };
-
-    const byKind = new Map();
-    for (const s of dec.surfaces || []) {
-        if (s?.positions?.length && s?.indices?.length) byKind.set(s.kind, s);
-    }
-    const order = [
-        ['greenery', '#1d3b2b'],
-        ['sidewalk', '#333d4b'],
-        ['footpath', '#3a4554'],
-        ['water', '#143c5c'],
-        ['asphalt', '#68778a'],
-        ['bridgeDeck', '#78889c'],
-        ['rail', '#5898d8'],
-    ];
-    for (const [kind, fill] of order) {
-        const surf = byKind.get(kind);
-        if (surf) drawTris(surf.positions, surf.indices, fill);
-    }
-
-    // Subtle crisp building footprints from upward-facing roof triangles
-    const b = dec.buildings;
-    if (b?.positions?.length && b?.normals?.length && b?.indices?.length) {
-        mctx.fillStyle = '#3c4757';
-        mctx.beginPath();
-        const pos = b.positions;
-        const norm = b.normals;
-        const idx = b.indices;
-        for (let i = 0; i < idx.length; i += 3) {
-            const ia = idx[i] * 3;
-            if (norm[ia + 1] < 0.45) continue;
-            const ib = idx[i + 1] * 3;
-            const ic = idx[i + 2] * 3;
-            mctx.moveTo(pos[ia] * sx, pos[ia + 2] * sz);
-            mctx.lineTo(pos[ib] * sx, pos[ib + 2] * sz);
-            mctx.lineTo(pos[ic] * sx, pos[ic + 2] * sz);
-            mctx.closePath();
-        }
-        mctx.fill();
-    }
-
+    const imgData = mctx.createImageData(size, size);
+    imgData.data.set(mapData.pixels);
+    mctx.putImageData(imgData, 0, 0);
     entry.minimapCanvas = canvas;
     return canvas;
 }
@@ -2495,6 +2437,69 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat, { onDemandTiles 
     return { mesh, geo, mat, uniforms: horizonUniforms };
 }
 
+function prewarmBakedCityShaders(materials) {
+    if (!renderer || typeof renderer.compileAsync !== 'function' || !camera || !scene || !materials) return;
+    const prewarmGroup = new THREE.Group();
+    prewarmGroup.name = 'BakedCityShaderPrewarm';
+    const dummyGeo = new THREE.BufferGeometry();
+    dummyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
+    dummyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    dummyGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
+    dummyGeo.setAttribute('color', new THREE.BufferAttribute(new Uint8Array([255, 255, 255, 255, 255, 255, 255, 255, 255]), 3, true));
+    dummyGeo.setAttribute('aBakedWall', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 4));
+    dummyGeo.setAttribute('aBakedStyle', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 4));
+    dummyGeo.setAttribute('aBakedColor', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
+    dummyGeo.setAttribute('aBakedGlass', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
+    dummyGeo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+
+    const addMesh = (mat, { castShadow = false, receiveShadow = true, instanced = false, instancedColor = false } = {}) => {
+        if (!mat) return;
+        let m;
+        if (instanced) {
+            m = new THREE.InstancedMesh(dummyGeo, mat, 1);
+            m.setMatrixAt(0, new THREE.Matrix4());
+            if (instancedColor) m.setColorAt(0, new THREE.Color(0xffffff));
+        } else {
+            m = new THREE.Mesh(dummyGeo, mat);
+        }
+        m.castShadow = castShadow;
+        m.receiveShadow = receiveShadow;
+        m.frustumCulled = false;
+        prewarmGroup.add(m);
+    };
+
+    addMesh(materials.building, { castShadow: true, receiveShadow: true });
+    for (const mat of Object.values(materials.surfaces || {})) {
+        addMesh(mat, { castShadow: false, receiveShadow: true });
+    }
+    addMesh(materials.landmarkOpaque, { castShadow: true, receiveShadow: true });
+    addMesh(materials.landmarkGlazed, { castShadow: true, receiveShadow: true });
+    addMesh(materials.treeTrunk, { castShadow: false, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(materials.treeTrunkFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
+    addMesh(materials.treeCrown, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(materials.treeCrownFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
+    addMesh(materials.treeConifer, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(materials.lampPole, { castShadow: false, receiveShadow: true, instanced: true });
+    addMesh(materials.lampBulb, { castShadow: false, receiveShadow: false, instanced: true });
+    addMesh(materials.lampHalo, { castShadow: false, receiveShadow: false, instanced: true });
+    addMesh(materials.propOpaque, { castShadow: false, receiveShadow: true, instanced: true });
+    addMesh(materials.propGlass, { castShadow: false, receiveShadow: false, instanced: true });
+
+    const dummyFarTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    dummyFarTex.colorSpace = THREE.SRGBColorSpace;
+    dummyFarTex.needsUpdate = true;
+    const dummyFarMat = new THREE.MeshLambertMaterial({ map: dummyFarTex, side: THREE.DoubleSide });
+    addMesh(dummyFarMat, { castShadow: false, receiveShadow: false });
+
+    renderer.compileAsync(prewarmGroup, camera, scene)
+        .catch(() => {})
+        .finally(() => {
+            dummyGeo.dispose();
+            dummyFarMat.dispose();
+            dummyFarTex.dispose();
+        });
+}
+
 function syncAtmosphere(state) {
     const u = state.materials.facadeUniforms;
     const sunDir = getSunDirection?.();
@@ -2684,6 +2689,7 @@ export const bakedCityLayer = {
         state.initialRevealMs = Math.round(performance.now() - startedAt);
         syncAtmosphere(state);
         state.streetSigns?.update(0, 0, true);
+        prewarmBakedCityShaders(state.materials);
 
         // Kick off surrounding tiles, detailed model LODs, and dynamic city life asynchronously.
         pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
@@ -3013,9 +3019,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             }
         }
 
-        // Upload at most MAX_MODEL_UPLOADS_PER_FRAME decoded custom models per frame.
+        // Upload at most MAX_MODEL_UPLOADS_PER_FRAME decoded custom models per frame,
+        // and never stack a tile upload and a custom model upload in the same frame.
         let modelUploaded = 0;
-        while (state.modelUploadQueue.length > 0 && modelUploaded < MAX_MODEL_UPLOADS_PER_FRAME) {
+        while (uploaded === 0 && state.modelUploadQueue.length > 0 && modelUploaded < MAX_MODEL_UPLOADS_PER_FRAME) {
             const next = state.modelUploadQueue.shift();
             publishDecodedModel(state, next.record, next.level, next.decoded);
             modelUploaded += 1;

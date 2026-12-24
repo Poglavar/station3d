@@ -3,7 +3,7 @@
 // cleanly in Node tests, the offline baker, and the Web Worker.
 
 import { geoToLocal } from './math.js';
-import { createBakedTileCollision, seedOfId } from './baked-city-tile.js';
+import { buildBakedTileSpatialIndex, createBakedTileCollision, seedOfId } from './baked-city-tile.js';
 
 export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
@@ -182,8 +182,9 @@ export function decodeBakedLandmarkModel(input, { anchorLat = null, anchorLon = 
     };
 }
 
-// Extracts 2D wall collision segments + roof triangles from a decoded landmark model.
-export function buildLandmarkCollision(decoded) {
+// Worker-safe landmark wall + spatial-index extractor so mounting a custom 3D
+// model on the main thread does zero triangle scanning.
+export function buildLandmarkCollisionData(decoded) {
     const positions = decoded.positions;
     const indices = decoded.indices;
     const edgeMap = new Map();
@@ -240,8 +241,18 @@ export function buildLandmarkCollision(decoded) {
         walls[wPtr++] = w.nx;
         walls[wPtr++] = w.nz;
     }
-    return createBakedTileCollision(
+    const spatialIndex = buildBakedTileSpatialIndex(
         { buildings: { positions, indices }, walls },
+        { cellSizeM: 24 },
+    );
+    return { walls, spatialIndex };
+}
+
+// Wraps prebuilt (or on-demand) landmark wall + roof collision data for O(1) queries.
+export function buildLandmarkCollision(decoded) {
+    const data = decoded.collisionData || buildLandmarkCollisionData(decoded);
+    return createBakedTileCollision(
+        { buildings: { positions: decoded.positions, indices: decoded.indices }, walls: data.walls, spatialIndex: data.spatialIndex },
         decoded.offsetX,
         decoded.offsetZ,
         { cellSizeM: 24 },

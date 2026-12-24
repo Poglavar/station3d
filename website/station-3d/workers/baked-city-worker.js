@@ -1,8 +1,26 @@
 // Web Worker decoder for S3T1 baked-city tiles and LMD1 custom 3D building models:
-// unpacks quantized binary buffers into GPU-ready typed arrays off the main thread.
+// unpacks quantized binary buffers, builds far-LOD meshes, CSR spatial collision
+// grids, and minimap bitmaps completely off the main thread.
 
-import { buildFarGroundLod, decodeBakedCityTile } from '../core/baked-city-tile.js';
-import { decodeBakedLandmarkModel } from '../core/baked-landmark-model.js';
+import {
+    buildBakedTileSpatialIndex,
+    buildFarGroundLod,
+    buildTileMinimapPixels,
+    decodeBakedCityTile,
+} from '../core/baked-city-tile.js';
+import {
+    buildLandmarkCollisionData,
+    decodeBakedLandmarkModel,
+} from '../core/baked-landmark-model.js';
+
+function addSpatialIndexTransferables(buffers, spatialIndex) {
+    if (!spatialIndex) return;
+    for (const grid of [spatialIndex.wallGrid, spatialIndex.roofGrid, spatialIndex.groundGrid]) {
+        if (!grid) continue;
+        if (grid.offsets?.byteLength) buffers.add(grid.offsets.buffer);
+        if (grid.entries?.byteLength) buffers.add(grid.entries.buffer);
+    }
+}
 
 function collectTileTransferables(decoded) {
     const buffers = new Set();
@@ -19,6 +37,10 @@ function collectTileTransferables(decoded) {
         buffers.add(decoded.farGround.indices.buffer);
         buffers.add(decoded.farGround.colorMap.buffer);
     }
+    if (decoded.minimap?.pixels?.byteLength) {
+        buffers.add(decoded.minimap.pixels.buffer);
+    }
+    addSpatialIndexTransferables(buffers, decoded.spatialIndex);
     if (decoded.buildings) {
         buffers.add(decoded.buildings.positions.buffer);
         buffers.add(decoded.buildings.normals.buffer);
@@ -35,20 +57,29 @@ function collectTileTransferables(decoded) {
 }
 
 function collectModelTransferables(decoded) {
-    const buffers = [decoded.positions.buffer, decoded.colors.buffer, decoded.indices.buffer];
-    if (decoded.glass) buffers.push(decoded.glass.buffer);
-    return buffers;
+    const buffers = new Set([decoded.positions.buffer, decoded.colors.buffer, decoded.indices.buffer]);
+    if (decoded.glass) buffers.add(decoded.glass.buffer);
+    if (decoded.collisionData) {
+        if (decoded.collisionData.walls?.byteLength) buffers.add(decoded.collisionData.walls.buffer);
+        addSpatialIndexTransferables(buffers, decoded.collisionData.spatialIndex);
+    }
+    return [...buffers];
 }
 
 self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon } }) => {
     try {
         if (type === 'model') {
             const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });
+            if (decoded.detail === 'coarse' || decoded.detail === 'far') {
+                decoded.collisionData = buildLandmarkCollisionData(decoded);
+            }
             self.postMessage({ job, decoded }, collectModelTransferables(decoded));
             return;
         }
         const decoded = decodeBakedCityTile(buffer);
         decoded.farGround = buildFarGroundLod(decoded);
+        decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
+        decoded.minimap = buildTileMinimapPixels(decoded);
         self.postMessage({ job, decoded }, collectTileTransferables(decoded));
     } catch (error) {
         self.postMessage({ job, error: error?.message || String(error) });

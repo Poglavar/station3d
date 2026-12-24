@@ -4,13 +4,14 @@
 // smoothly animates the physical 3D master controller lever and windshield wipers,
 // and adapts subtle interior cab lighting for tunnels and night driving.
 
-import { scene } from '../scene/setup.js';
+import { camera, renderer, scene } from '../scene/setup.js';
 import { createCabInterior } from '../models/vehicles/cab-interior.js';
 import { compassReading } from '../core/compass.js';
 import { getCurrentHour } from '../scene/sky.js';
 import { getRainIntensity } from '../core/weather.js';
 
 let group = null;
+let prewarmed = false;
 let leverAngle = 0;
 let lastDrawKey = '';
 let lastDrawMs = 0;
@@ -361,6 +362,29 @@ function drawDualMfd(canvas, data) {
 
 // Per-frame: place the interior at the driver's eye, align with vehicle heading & pitch,
 // animate the 3D master controller lever & wipers, and redraw live MFD screens on change.
+export function prewarmCabInterior() {
+    if (prewarmed || !renderer || typeof renderer.compileAsync !== 'function' || !camera || !scene) return;
+    prewarmed = true;
+    if (!group) {
+        group = createCabInterior();
+    }
+    const target = group;
+    const wasVisible = target.visible;
+    const wasParented = Boolean(target.parent);
+    if (!wasParented) {
+        target.visible = true;
+        renderer.compileAsync(target, camera, scene)
+            .catch(() => {})
+            .finally(() => {
+                if (group !== target) return;
+                if (!target.parent) {
+                    target.visible = wasVisible;
+                    scene.add(target);
+                }
+            });
+    }
+}
+
 export function updateCabInterior({
     x = 0,
     y = 0,
@@ -387,6 +411,8 @@ export function updateCabInterior({
     }
     if (!group) {
         group = createCabInterior();
+        scene.add(group);
+    } else if (!group.parent) {
         scene.add(group);
     }
     group.visible = true;
@@ -437,8 +463,11 @@ export function updateCabInterior({
     if (group.userData.bellLampMaterial) {
         group.userData.bellLampMaterial.emissiveIntensity = dimEnv ? 0.65 : 0.25;
     }
-    if (group.userData.cabLight) {
-        group.userData.cabLight.intensity = dimEnv ? 0.72 : 0.28;
+    if (group.userData.interiorGlowMaterials) {
+        const glow = dimEnv ? 0.58 : 0.20;
+        for (const mat of group.userData.interiorGlowMaterials) {
+            mat.emissiveIntensity = glow;
+        }
     }
 
     // Throttled live MFD redraw (~18 Hz max, skips redraw entirely when telemetry is unchanged)
@@ -494,6 +523,7 @@ export function disposeCabInterior() {
     if (group.userData.mfdTexture) group.userData.mfdTexture.dispose();
     for (const mat of group.userData.ownedMaterials || []) mat.dispose();
     group = null;
+    prewarmed = false;
     lastDrawKey = '';
     lastDrawMs = 0;
     leverAngle = 0;

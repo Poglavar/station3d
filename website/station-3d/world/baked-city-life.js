@@ -961,9 +961,13 @@ export function createBakedCityLife({
         ? new THREE.InstancedMesh(geos.carLightsGeo, lightsMat, MAX_CARS + MAX_PARKED_CARS) : null;
 
     // Elaborated 3-car articulated HŽ 7022 regional commuter train (3 GPU InstancedMeshes:
-    // rear cab, middle coach, lead cab — each car independently tracks curved rails & grades!)
+    // rear cab, middle coach, lead cab — built lazily on the next frame so startup never
+    // stacks pedestrian, tram, and heavy-rail geometry generation into a single tick).
     const trainCarMeshes = [];
-    if (trainPaths.length && typeof document !== 'undefined') {
+    let trainMeshesPending = trainPaths.length > 0 && typeof document !== 'undefined';
+    function ensureTrainCarMeshes() {
+        if (!trainMeshesPending) return;
+        trainMeshesPending = false;
         try {
             const proto = createHz7022Mesh({ railY: 0, articulated: true });
             const cars = proto?.userData?.cars || [];
@@ -1099,7 +1103,9 @@ export function createBakedCityLife({
     lightbarMesh.count = 0;
     group.add(lightbarMesh);
 
-    // 3. Detailed Blender road fleet (near-field <= 148 m) with spinning & steering wheels
+    // 3. Detailed Blender road fleet (near-field <= 148 m) with spinning & steering wheels.
+    // Fetched docs queue into pendingFleetBuilds and compile at most 1 model per frame
+    // inside update() so all 9 fleet models never stall a single microtask frame.
     const roadFleetSlots = ROAD_FLEET_SPECS.map(spec => ({
         spec,
         ready: false,
@@ -1111,7 +1117,44 @@ export function createBakedCityLife({
         drawn: 0,
         wheelsDrawn: 0,
     }));
+    const pendingFleetBuilds = [];
     let disposed = false;
+
+    function buildNextPendingFleetModel() {
+        if (pendingFleetBuilds.length === 0 || disposed || signal?.aborted) return false;
+        const { slot, doc } = pendingFleetBuilds.shift();
+        const built = buildRoadFleetGeometries(doc, slot.spec);
+        if (!built) return true;
+        if (disposed || signal?.aborted) {
+            built.dispose();
+            return true;
+        }
+        const maxFleet = MAX_CARS + MAX_PARKED_CARS;
+        const bodyMesh = new THREE.InstancedMesh(built.bodyGeo, fleetBodyMat, maxFleet);
+        const detailsMesh = new THREE.InstancedMesh(built.detailsGeo, fleetDetailsMat, maxFleet);
+        const lightsMesh = built.lightsGeo
+            ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, maxFleet) : null;
+        const wheelMesh = built.wheelGeo
+            ? new THREE.InstancedMesh(built.wheelGeo, fleetDetailsMat, maxFleet * 4) : null;
+        bodyMesh.name = `BakedFleet:${slot.spec.id}:body`;
+        detailsMesh.name = `BakedFleet:${slot.spec.id}:details`;
+        if (lightsMesh) lightsMesh.name = `BakedFleet:${slot.spec.id}:lights`;
+        if (wheelMesh) wheelMesh.name = `BakedFleet:${slot.spec.id}:wheels`;
+        for (const m of [bodyMesh, detailsMesh, lightsMesh, wheelMesh].filter(Boolean)) {
+            m.frustumCulled = false;
+            m.castShadow = false;
+            m.receiveShadow = true;
+            m.count = 0;
+            group.add(m);
+        }
+        slot.geos = built;
+        slot.bodyMesh = bodyMesh;
+        slot.detailsMesh = detailsMesh;
+        slot.lightsMesh = lightsMesh;
+        slot.wheelMesh = wheelMesh;
+        slot.ready = true;
+        return true;
+    }
 
     if (validRoadIndices.length) {
         const studyFetches = new Map();
@@ -1126,36 +1169,7 @@ export function createBakedCityLife({
             fetchStudyDoc(slot.spec.study || slot.spec.id)
                 .then((doc) => {
                     if (disposed || signal?.aborted || !doc) return;
-                    const built = buildRoadFleetGeometries(doc, slot.spec);
-                    if (!built) return;
-                    if (disposed || signal?.aborted) {
-                        built.dispose();
-                        return;
-                    }
-                    const maxFleet = MAX_CARS + MAX_PARKED_CARS;
-                    const bodyMesh = new THREE.InstancedMesh(built.bodyGeo, fleetBodyMat, maxFleet);
-                    const detailsMesh = new THREE.InstancedMesh(built.detailsGeo, fleetDetailsMat, maxFleet);
-                    const lightsMesh = built.lightsGeo
-                        ? new THREE.InstancedMesh(built.lightsGeo, lightsMat, maxFleet) : null;
-                    const wheelMesh = built.wheelGeo
-                        ? new THREE.InstancedMesh(built.wheelGeo, fleetDetailsMat, maxFleet * 4) : null;
-                    bodyMesh.name = `BakedFleet:${slot.spec.id}:body`;
-                    detailsMesh.name = `BakedFleet:${slot.spec.id}:details`;
-                    if (lightsMesh) lightsMesh.name = `BakedFleet:${slot.spec.id}:lights`;
-                    if (wheelMesh) wheelMesh.name = `BakedFleet:${slot.spec.id}:wheels`;
-                    for (const m of [bodyMesh, detailsMesh, lightsMesh, wheelMesh].filter(Boolean)) {
-                        m.frustumCulled = false;
-                        m.castShadow = false;
-                        m.receiveShadow = true;
-                        m.count = 0;
-                        group.add(m);
-                    }
-                    slot.geos = built;
-                    slot.bodyMesh = bodyMesh;
-                    slot.detailsMesh = detailsMesh;
-                    slot.lightsMesh = lightsMesh;
-                    slot.wheelMesh = wheelMesh;
-                    slot.ready = true;
+                    pendingFleetBuilds.push({ slot, doc });
                 })
                 .catch(() => {});
         }
@@ -1630,6 +1644,13 @@ export function createBakedCityLife({
         lastTimeMs = now;
         const dt = Number.isFinite(simDt) ? Math.max(0, Math.min(0.05, simDt)) : wallDt;
         simTimeAccumSec += dt;
+
+        // Stagger heavy vehicle-model builds to at most 1 per frame (zero microtask bursts).
+        if (trainMeshesPending) {
+            ensureTrainCarMeshes();
+        } else if (pendingFleetBuilds.length > 0) {
+            buildNextPendingFleetModel();
+        }
 
         if (!initializedAroundPlayer) {
             initializedAroundPlayer = true;
@@ -3047,10 +3068,11 @@ export function createBakedCityLife({
                 if (controlledBoatIdx > i) controlledBoatIdx -= 1;
             }
         }
-        if (waterBoats.length >= BOAT_MAX_COUNT) return;
+        if (waterBoats.length >= BOAT_MAX_COUNT) return false;
         const radii = [24, 52, 95, 165, 240, 320];
+        let spawnedAny = false;
         for (const r of radii) {
-            if (waterBoats.length >= BOAT_MAX_COUNT) break;
+            if (waterBoats.length >= BOAT_MAX_COUNT || spawnedAny) break;
             const steps = 16;
             const offset = rng() * Math.PI * 2;
             for (let s = 0; s < steps && waterBoats.length < BOAT_MAX_COUNT; s += 1) {
@@ -3088,18 +3110,22 @@ export function createBakedCityLife({
                     bobPhase: rng() * Math.PI * 2,
                     heel: 0,
                 });
+                // Cap boat mesh construction to at most 1 per frame to avoid multi-boat spikes.
+                spawnedAny = true;
+                break;
             }
         }
+        return spawnedAny;
     };
 
     const updateWaterBoats = (dt, playerX, playerZ) => {
         if (typeof sampleWaterY !== 'function') return;
         const movedFar = Math.hypot(playerX - lastBoatScanX, playerZ - lastBoatScanZ) > 140;
         if (waterBoats.length < BOAT_MAX_COUNT && (simTimeAccumSec >= nextBoatScanAtS || movedFar)) {
-            spawnWaterBoatsNear(playerX, playerZ);
+            const spawned = spawnWaterBoatsNear(playerX, playerZ);
             lastBoatScanX = playerX;
             lastBoatScanZ = playerZ;
-            nextBoatScanAtS = simTimeAccumSec + (waterBoats.length > 0 ? 5.0 : 2.5);
+            nextBoatScanAtS = simTimeAccumSec + (spawned ? 0.35 : (waterBoats.length > 0 ? 5.0 : 4.0));
         }
         for (let i = 0; i < waterBoats.length; i += 1) {
             const b = waterBoats[i];
@@ -3772,6 +3798,8 @@ export function createBakedCityLife({
         },
         dispose() {
             disposed = true;
+            trainMeshesPending = false;
+            pendingFleetBuilds.length = 0;
             updateSirens([]);
             group.parent?.remove(group);
             geos.dispose();
