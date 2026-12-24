@@ -23,6 +23,7 @@ import {
 } from '../core/baked-landmark-model.js';
 import {
     buildBakedTrafficNetwork,
+    enforceRightHandDoubleTrack,
     sampleLocalPolyline,
 } from '../core/baked-traffic-network.js';
 import {
@@ -917,4 +918,44 @@ test('crossing heavy-rail tracks get separated sleeper Y layers to prevent Z-fig
     assert.ok(uniqueYs.size >= 2, `expected >= 2 distinct quantized sleeper Y layers at crossing, got ${[...uniqueYs]}`);
     const sorted = [...uniqueYs].sort((a, b) => a - b);
     assert.ok(sorted[sorted.length - 1] - sorted[0] >= 2, `expected >= 2 cm separation between crossing sleeper layers, got ${sorted}`);
+});
+
+test('enforceRightHandDoubleTrack orients parallel rail corridors for right-hand running', () => {
+    const makePath = (x, z0, z1) => {
+        const pts = new Float32Array([x, z0, x, (z0 + z1) * 0.5, x, z1]);
+        const len = Math.abs(z1 - z0);
+        const cum = new Float32Array([0, len * 0.5, len]);
+        return {
+            pts,
+            cum,
+            total: len,
+            minX: x,
+            maxX: x,
+            minZ: Math.min(z0, z1),
+            maxZ: Math.max(z0, z1),
+            oneway: false,
+            tunnelFlags: new Uint8Array([0, 1, 1]),
+        };
+    };
+    // West track (x=0) and East track (x=+5 m), both initially facing north (+Z -> -Z)
+    const west = makePath(0, 400, 0);
+    const east = makePath(5.0, 400, 0);
+    // Isolated single-track branch 80 m away stays bidirectional
+    const branch = makePath(80.0, 400, 0);
+
+    const pairs = enforceRightHandDoubleTrack([west, east, branch]);
+    assert.equal(pairs, 1);
+    assert.equal(east.oneway, true, 'east track should become one-way northbound (right-hand)');
+    assert.equal(west.oneway, true, 'west track should become one-way southbound (right-hand)');
+    assert.equal(branch.oneway, false, 'single-track branch must stay bidirectional');
+
+    const sEast = { x: 0, z: 0, tx: 0, tz: 0 };
+    const sWest = { x: 0, z: 0, tx: 0, tz: 0 };
+    sampleLocalPolyline(east, 100, sEast);
+    sampleLocalPolyline(west, 100, sWest);
+    // In (+X east, +Z south): north is tz = -1, south is tz = +1
+    assert.ok(sEast.tz < -0.95, `east track should run northbound (tz=-1), got tz=${sEast.tz}`);
+    assert.ok(sWest.tz > 0.95, `west track should run southbound (tz=+1), got tz=${sWest.tz}`);
+    // Verify tunnelFlags reversed along with west track geometry
+    assert.deepEqual([...west.tunnelFlags], [1, 1, 0]);
 });

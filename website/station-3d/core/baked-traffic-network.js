@@ -852,3 +852,134 @@ export function sampleLocalPolyline(path, distanceM, out) {
     out.tz = dz / len;
     return true;
 }
+
+function reverseProjectedPath(path) {
+    const n = path.cum.length;
+    const revPts = new Float32Array(n * 2);
+    const revCum = new Float32Array(n);
+    let total = 0;
+    for (let i = 0; i < n; i += 1) {
+        const src = n - 1 - i;
+        const x = path.pts[src * 2];
+        const z = path.pts[src * 2 + 1];
+        revPts[i * 2] = x;
+        revPts[i * 2 + 1] = z;
+        if (i > 0) {
+            total += Math.hypot(x - revPts[(i - 1) * 2], z - revPts[(i - 1) * 2 + 1]);
+        }
+        revCum[i] = total;
+    }
+    path.pts = revPts;
+    path.cum = revCum;
+    path.total = total;
+    if (path.tunnelFlags && path.tunnelFlags.length === n) {
+        const revFlags = new Uint8Array(n);
+        for (let i = 0; i < n; i += 1) revFlags[i] = path.tunnelFlags[n - 1 - i];
+        path.tunnelFlags = revFlags;
+    }
+}
+
+function closestPointOnProjectedPath(path, px, pz) {
+    const pts = path.pts;
+    const n = path.cum.length;
+    let bestD2 = Infinity;
+    let bx = 0; let bz = 0; let btx = 1; let btz = 0;
+    for (let i = 0; i < n - 1; i += 1) {
+        const ax = pts[i * 2]; const az = pts[i * 2 + 1];
+        const cx = pts[(i + 1) * 2]; const cz = pts[(i + 1) * 2 + 1];
+        const dx = cx - ax; const dz = cz - az;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+        const qx = ax + dx * t; const qz = az + dz * t;
+        const d2 = (px - qx) ** 2 + (pz - qz) ** 2;
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            bx = qx; bz = qz;
+            const len = Math.sqrt(lenSq);
+            btx = dx / len; btz = dz / len;
+        }
+    }
+    return { dist: Math.sqrt(bestD2), x: bx, z: bz, tx: btx, tz: btz };
+}
+
+// Detects parallel double-track railway corridors (2.2-11.5 m separation) and enforces
+// standard right-hand running (oneway = true, forward tangent on the right-hand track)
+// so oncoming trains always pass safely on the opposite parallel track instead of head-on.
+export function enforceRightHandDoubleTrack(trainPaths) {
+    if (!Array.isArray(trainPaths) || trainPaths.length < 2) return 0;
+    const assigned = new Uint8Array(trainPaths.length);
+    const sample = { x: 0, z: 0, tx: 1, tz: 0 };
+    let pairsConfigured = 0;
+
+    // Pair longest mainlines first so short yard sidings never steal a mainline twin
+    const order = trainPaths
+        .map((p, idx) => ({ idx, len: p?.total || 0 }))
+        .sort((a, b) => b.len - a.len)
+        .map(o => o.idx);
+
+    for (let oi = 0; oi < order.length; oi += 1) {
+        const i = order[oi];
+        const a = trainPaths[i];
+        if (!a || assigned[i] || a.total < 80) continue;
+
+        let bestJ = -1;
+        let bestMatches = 0;
+        let bestMeanLat = 0;
+        let bestMeanDot = 0;
+
+        for (let oj = oi + 1; oj < order.length; oj += 1) {
+            const j = order[oj];
+            const b = trainPaths[j];
+            if (!b || assigned[j] || b.total < 80) continue;
+            if (a.maxX + 12 < b.minX || b.maxX + 12 < a.minX
+                || a.maxZ + 12 < b.minZ || b.maxZ + 12 < a.minZ) continue;
+
+            const probePath = a.total <= b.total ? a : b;
+            const otherPath = a.total <= b.total ? b : a;
+            const swapped = probePath === b;
+            const steps = Math.max(8, Math.min(24, Math.floor(probePath.total / 30)));
+            let matches = 0;
+            let latSum = 0;
+            let dotSum = 0;
+            for (let s = 1; s < steps; s += 1) {
+                const d = (s / steps) * probePath.total;
+                if (!sampleLocalPolyline(probePath, d, sample)) continue;
+                const hit = closestPointOnProjectedPath(otherPath, sample.x, sample.z);
+                if (hit.dist < 2.2 || hit.dist > 11.5) continue;
+                const dot = sample.tx * hit.tx + sample.tz * hit.tz;
+                if (Math.abs(dot) < 0.82) continue;
+                // Right-hand perpendicular in (+X east, +Z south): right = (-tz, tx)
+                const latRaw = (hit.x - sample.x) * (-sample.tz) + (hit.z - sample.z) * sample.tx;
+                // Normalize lat to mean "position of B relative to A's forward direction"
+                const latBRelA = swapped ? (dot >= 0 ? -latRaw : latRaw) : latRaw;
+                latSum += latBRelA;
+                dotSum += dot;
+                matches += 1;
+            }
+            if (matches >= 3 && matches >= Math.floor((steps - 1) * 0.35) && matches > bestMatches) {
+                bestMatches = matches;
+                bestJ = j;
+                bestMeanLat = latSum / matches;
+                bestMeanDot = dotSum / matches;
+            }
+        }
+
+        if (bestJ < 0) continue;
+        const b = trainPaths[bestJ];
+        if (bestMeanLat > 0) {
+            // B lies to the RIGHT of A along A's forward tangent -> B runs +A, A runs -A
+            if (bestMeanDot < 0) reverseProjectedPath(b);
+            reverseProjectedPath(a);
+        } else {
+            // A lies to the RIGHT of B along A's forward tangent -> A runs +A, B runs -A
+            if (bestMeanDot > 0) reverseProjectedPath(b);
+        }
+        a.oneway = true;
+        b.oneway = true;
+        assigned[i] = 1;
+        assigned[bestJ] = 1;
+        pairsConfigured += 1;
+    }
+    return pairsConfigured;
+}

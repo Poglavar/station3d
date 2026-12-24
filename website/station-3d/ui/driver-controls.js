@@ -219,6 +219,27 @@ export function updateDriverControls() {
     if (!driverControlsEl) return;
     const cabState = state.cabState;
     const inCab = state.mode === 'cab';
+    const isBakedRailDrive = !!(cabState && cabState.bakedTramDrive);
+    if (isBakedRailDrive) {
+        setDisplay(driverControlsEl, inCab ? 'flex' : 'none');
+        setAutopilotButtonVisible(false);
+        setDisplay(driverModeBtnEl, 'none');
+        setDisplay(driverActiveControlsEl, 'grid');
+        setDisabled(driverAccelBtnEl, false);
+        setDisabled(driverBrakeBtnEl, false);
+        setDisabled(driverLeftBtnEl, false);
+        setDisabled(driverRightBtnEl, false);
+        const speed = Number(cabState.bakedTramDrive.speedMps) || 0;
+        const thr = Number(cabState.bakedTramDrive.throttleInput) || 0;
+        if (driverBrakeBtnEl) {
+            setText(driverBrakeBtnEl, speed <= 0.08 ? t('hud.reverse') : t('hud.brake'));
+        }
+        setButtonActive(driverAccelBtnEl, thr > 0);
+        setButtonActive(driverBrakeBtnEl, thr < 0);
+        setButtonActive(driverLeftBtnEl, false);
+        setButtonActive(driverRightBtnEl, false);
+        return;
+    }
     // Walk mode is hosted inside the cab modal but isn't actually driving
     // a tram — hide the joystick / Drive button entirely.
     const isWalkMode = !!(cabState && cabState.walkMode);

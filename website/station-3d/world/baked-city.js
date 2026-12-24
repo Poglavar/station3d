@@ -2616,12 +2616,19 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
     return false;
 }
 
-function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
+function stitchGeoLines(rawSegments, snapDeg = 0.000022) {
     const segs = rawSegments
         .map(s => (Array.isArray(s) ? { pts: s.slice(), flags: s.map(() => 0) } : (Array.isArray(s?.pts) ? { pts: s.pts.slice(), flags: s.pts.map(() => (s.tunnel ? 1 : 0)) } : null)))
         .filter(s => s && s.pts.length >= 2);
     if (!segs.length) return [];
     const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+    const dir2 = (a, b) => {
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const l = Math.hypot(dx, dy);
+        return l > 1e-9 ? [dx / l, dy / l] : null;
+    };
+    const aligned = (u, v) => Boolean(u && v && (u[0] * v[0] + u[1] * v[1]) >= 0.55);
     const snap2 = snapDeg * snapDeg;
     const used = new Uint8Array(segs.length);
     const out = [];
@@ -2633,33 +2640,37 @@ function stitchGeoLines(rawSegments, snapDeg = 0.00018) {
         let grew = true;
         while (grew) {
             grew = false;
+            const head = chain[0];
+            const tail = chain[chain.length - 1];
+            const headDir = dir2(head, chain[1]);
+            const tailDir = dir2(chain[chain.length - 2], tail);
             for (let j = 0; j < segs.length; j += 1) {
                 if (used[j]) continue;
                 const cand = segs[j].pts;
                 const cFlags = segs[j].flags;
                 const cStart = cand[0];
                 const cEnd = cand[cand.length - 1];
-                const head = chain[0];
-                const tail = chain[chain.length - 1];
-                if (dist2(tail, cStart) <= snap2) {
+                const cStartDir = dir2(cStart, cand[1]);
+                const cEndDir = dir2(cand[cand.length - 2], cEnd);
+                if (dist2(tail, cStart) <= snap2 && aligned(tailDir, cStartDir)) {
                     flags[flags.length - 1] = flags[flags.length - 1] || cFlags[0];
                     chain = chain.concat(cand.slice(1));
                     flags = flags.concat(cFlags.slice(1));
                     used[j] = 1; grew = true; break;
                 }
-                if (dist2(tail, cEnd) <= snap2) {
+                if (dist2(tail, cEnd) <= snap2 && cEndDir && aligned(tailDir, [-cEndDir[0], -cEndDir[1]])) {
                     flags[flags.length - 1] = flags[flags.length - 1] || cFlags[cFlags.length - 1];
                     chain = chain.concat(cand.slice(0, -1).reverse());
                     flags = flags.concat(cFlags.slice(0, -1).reverse());
                     used[j] = 1; grew = true; break;
                 }
-                if (dist2(head, cEnd) <= snap2) {
+                if (dist2(head, cEnd) <= snap2 && aligned(cEndDir, headDir)) {
                     flags[0] = flags[0] || cFlags[cFlags.length - 1];
                     chain = cand.slice(0, -1).concat(chain);
                     flags = cFlags.slice(0, -1).concat(flags);
                     used[j] = 1; grew = true; break;
                 }
-                if (dist2(head, cStart) <= snap2) {
+                if (dist2(head, cStart) <= snap2 && cStartDir && aligned([-cStartDir[0], -cStartDir[1]], headDir)) {
                     flags[0] = flags[0] || cFlags[0];
                     chain = cand.slice(1).reverse().concat(chain);
                     flags = cFlags.slice(1).reverse().concat(flags);

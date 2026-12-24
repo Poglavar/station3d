@@ -540,6 +540,10 @@ import { updateCabInterior, disposeCabInterior } from '../vehicles/cab-interior.
 import {
     setDashboardAltitudeVisible,
     setDashboardHeading,
+    setDashboardInfo,
+    setDashboardMetrics,
+    setDashboardSpeed,
+    setDashboardStation,
     setDashboardVisible,
     setDashboardBellHandler,
     setDashboardDoorHandler,
@@ -2274,7 +2278,22 @@ export function initCabMode() {
     // works in both simulation and game modes.
     setViewButtonHandler(() => {
         const cabState = state.cabState;
-        if (!cabState || cabState.walkMode) return;
+        if (!cabState) return;
+        if (cabState.bakedTramDrive) {
+            const order = ['front', 'rear', 'third'];
+            const curIdx = order.indexOf(cabState.bakedTramDrive.camera);
+            const nextCam = order[(curIdx + 1) % order.length];
+            cabState.bakedTramDrive.camera = nextCam;
+            cabState.cameraMode = nextCam;
+            bakedCitySetTramInput({ cameraMode: nextCam });
+            syncWeaponForCameraMode(cabState);
+            const label = nextCam === 'front' ? (getLang() === 'hr' ? 'Prednja kabina' : 'Front cab')
+                : nextCam === 'rear' ? (getLang() === 'hr' ? 'Stražnja kabina' : 'Rear cab')
+                : (getLang() === 'hr' ? 'Vanjski pogled' : 'External chase');
+            showCabToast(label, 1400);
+            return;
+        }
+        if (cabState.walkMode) return;
         cabState.controllerRouter?.handleAction(SESSION_ACTIONS.CAMERA, 'press');
     });
     // Header campaign button delegates to the generic director facade. The
@@ -2309,6 +2328,17 @@ export function initCabMode() {
         onThrottle: (phase, direction) => {
             const cabState = state.cabState;
             if (!cabState) return;
+            if (cabState.bakedTramDrive) {
+                if (direction > 0) {
+                    bakedCitySetTramInput({ throttle: phase === 'start' });
+                    cabState.bakedTramDrive.throttleInput = phase === 'start' ? 1 : 0;
+                } else {
+                    bakedCitySetTramInput({ brake: phase === 'start' });
+                    cabState.bakedTramDrive.throttleInput = phase === 'start' ? -1 : 0;
+                }
+                updateDriverControls();
+                return;
+            }
             if (cabState.campaignRailDerail) return;
             // Auto-engage manual control on first throttle press. Two
             // sub-cases: no driver state at all (schedule autopilot →
@@ -2337,6 +2367,19 @@ export function initCabMode() {
         onArmTurn: (direction) => {
             const cabState = state.cabState;
             if (!cabState) return;
+            if (cabState.bakedTramDrive) {
+                const res = bakedCitySetTramInput({ armSwitch: direction === 'left' ? -1 : 1 });
+                if (res?.armedDir) {
+                    const label = res.armedDir === 'left' ? 'Skretnica: lijevo'
+                        : res.armedDir === 'right' ? 'Skretnica: desno'
+                        : res.armedDir === 'forward' ? 'Smjer: naprijed'
+                        : res.armedDir === 'reverse' ? 'Smjer: natrag'
+                        : null;
+                    if (label) showCabToast(label, 1400);
+                }
+                updateDriverControls();
+                return;
+            }
             if (cabState.campaignRailDerail) return;
             if (!cabState.driver || !cabState.driver.enabled) {
                 enableDriverMode();
@@ -5487,8 +5530,20 @@ function cabStep() {
             y: cabEyeY,
             z: camZ,
             headingRad: viewHeading,
+            pitchRad: rear ? -posePitch : posePitch,
             visible: !cabState.isTrainSession,
-            night: isSceneNight(),
+            night: isSceneNight() || Boolean(cabState.insideTunnelSpan),
+            speedKmh: Number(pose?.status?.speedKmh) || 0,
+            speedLimitKmh: Number(pose?.status?.speedLimitKmh) || 50,
+            throttle: cabState.driver?.throttleTarget || 0,
+            headingDeg: cabViewHeadingDeg(h, look.yaw, cabState.cameraMode),
+            altitudeM: Number.isFinite(pose?.altitudeM) ? pose.altitudeM : (trackBaseY + railVisualPoseY),
+            gradePct: Number.isFinite(signedGrade) ? signedGrade * 100 : 0,
+            tripM: Number(pose?.chainageM) || 0,
+            doorsOpen: Boolean(cabState.doors?.open),
+            inTunnel: Boolean(cabState.insideTunnelSpan),
+            isTrain: Boolean(cabState.isTrainSession),
+            rear,
         });
     }
 
@@ -5720,6 +5775,9 @@ function cabStep() {
                 w.yaw = Math.atan2(tramPose.fwdX, -tramPose.fwdZ);
             }
             const speedKmh = Math.round(Math.abs(tramPose.speedMps) * 3.6);
+            const speedLimitKmh = Number.isFinite(tramPose.speedLimitKmh)
+                ? tramPose.speedLimitKmh
+                : (tramPose.isTrain ? (tramPose.inTunnel ? 80 : 100) : 50);
             if (pose.status) pose.status.speedKmh = speedKmh;
             renderStatusOverlay(pose);
             const camMode = cabState.bakedTramDrive.camera;
@@ -5727,16 +5785,39 @@ function cabStep() {
             const eyeOffsetY = tramPose.isTrain ? 2.55 : 2.35;
             const baseHeading = Math.atan2(tramPose.fwdX, -tramPose.fwdZ);
             const pitchRad = Number.isFinite(tramPose.pitch) ? tramPose.pitch : 0;
+            const rear = camMode === 'rear';
+            const viewHeading = rear ? baseHeading + Math.PI : baseHeading;
+            const viewHeadingDeg = ((((viewHeading + (cabLook?.yaw || 0)) * 180) / Math.PI) % 360 + 360) % 360;
+            const altM = rear ? (tramPose.tailY ?? tramPose.y) : (tramPose.headY ?? tramPose.y);
+            const gradePct = Math.tan(rear ? -pitchRad : pitchRad) * 100;
+            const tripM = Number(tramPose.tripM) || 0;
+            const throttle = Number(tramPose.throttle) || 0;
+            cabState.bakedTramDrive.speedMps = tramPose.speedMps;
+            cabState.bakedTramDrive.throttleInput = throttle;
+
+            // Synchronize classic Station3D bottom dashboard console gauges & controls
+            setDashboardSpeed(speedKmh, speedLimitKmh, true, speedKmh > speedLimitKmh + 2);
+            setDashboardHeading(viewHeadingDeg);
+            setDashboardMetrics(altM, true, gradePct, `${(tripM / 1000).toFixed(2)} km`);
+            setDashboardDoorState(Boolean(tramPose.doorsOpen));
+            const hr = getLang() === 'hr';
+            const vehLabel = tramPose.isTrain ? 'HŽ 7022' : 'TMK';
+            const camLabel = camMode === 'front' ? (hr ? 'Prednja kabina' : 'Front cab')
+                : camMode === 'rear' ? (hr ? 'Stražnja kabina' : 'Rear cab')
+                : (hr ? 'Vanjski pogled' : 'Chase view');
+            const secLabel = tramPose.inTunnel ? (hr ? ' · Tunel' : ' · Tunnel') : '';
+            const doorLabel = tramPose.doorsOpen ? (hr ? ' · VRATA OTVORENA' : ' · DOORS OPEN') : '';
+            setDashboardStation(`${vehLabel}${secLabel} · ${camLabel}${doorLabel}`);
+            updateDriverControls();
+
             if (camMode === 'front' || camMode === 'rear') {
-                const rear = camMode === 'rear';
-                const viewHeading = rear ? baseHeading + Math.PI : baseHeading;
                 const viewYaw = viewHeading + (cabLook?.yaw || 0);
                 const vFx = Math.sin(viewYaw);
                 const vFz = -Math.cos(viewYaw);
                 const pitchLookY = Math.tan(cabLook?.pitch || 0) * CAB_LOOKAHEAD;
                 const gradeLookY = Math.tan(rear ? -pitchRad : pitchRad) * CAB_LOOKAHEAD;
                 const seatX = rear ? tramPose.tailX : tramPose.x;
-                const seatY = (rear ? (tramPose.tailY ?? tramPose.y) : (tramPose.headY ?? tramPose.y)) + eyeOffsetY;
+                const seatY = altM + eyeOffsetY;
                 const seatZ = rear ? tramPose.tailZ : tramPose.z;
                 camera.position.set(seatX, seatY, seatZ);
                 camera.lookAt(
@@ -5749,8 +5830,20 @@ function cabStep() {
                     y: seatY,
                     z: seatZ,
                     headingRad: viewHeading,
+                    pitchRad: rear ? -pitchRad : pitchRad,
                     visible: true,
                     night: isSceneNight() || Boolean(tramPose.inTunnel),
+                    speedKmh,
+                    speedLimitKmh,
+                    throttle,
+                    headingDeg: viewHeadingDeg,
+                    altitudeM: altM,
+                    gradePct,
+                    tripM,
+                    doorsOpen: Boolean(tramPose.doorsOpen),
+                    inTunnel: Boolean(tramPose.inTunnel),
+                    isTrain: Boolean(tramPose.isTrain),
+                    rear,
                 });
                 updateRailHeadlight({
                     x: seatX,
@@ -8112,6 +8205,14 @@ export function closeCab() {
     if (cabState.bakedTramDrive) {
         bakedCityReleaseTram();
         cabState.bakedTramDrive = null;
+        updateCabInterior({ visible: false });
+        updateRailHeadlight({ on: false });
+        setDashboardVisible(false);
+        setDashboardDoorHandler(null);
+        setDashboardBellHandler(null);
+        setDashboardStation('');
+        setDashboardInfo('');
+        hideViewButton();
     }
     leaveBuildingInterior(cabState);
     setRadioOn(false);
@@ -8358,6 +8459,15 @@ function exitBakedTramDrive(cab) {
     updateRailHeadlight({ on: false });
     const exitPose = bakedCityReleaseTram();
     cab.bakedTramDrive = null;
+    setDashboardVisible(false);
+    setDashboardDoorHandler(null);
+    setDashboardBellHandler(null);
+    setDashboardDoorState(false);
+    setDashboardStation('');
+    setDashboardInfo('');
+    hideViewButton();
+    showWalkControls();
+    updateDriverControls();
     if (exitPose && cab.walkMode) {
         const geo = localToGeo(exitPose.x, exitPose.z, cab.anchorLon, cab.anchorLat);
         Object.assign(cab.walkMode, geo, {
@@ -8544,10 +8654,23 @@ function interactWithWorld(cab) {
     clearWalkKeys();
     if (target.kind === 'baked-tram') {
         if (bakedCityClaimTram(target.tramId)) {
-            cab.bakedTramDrive = { tramId: target.tramId, isTrain: Boolean(target.isTrain), camera: 'front' };
+            cab.bakedTramDrive = { tramId: target.tramId, isTrain: Boolean(target.isTrain), camera: 'front', throttleInput: 0, speedMps: 0 };
             cab.cameraMode = 'front';
             bakedCitySetTramInput({ cameraMode: 'front' });
             resetCameraLook();
+            hideWalkControls();
+            setDashboardVisible(true);
+            setDashboardDoorState(false);
+            setDashboardDoorHandler(() => {
+                const res = bakedCitySetTramInput({ toggleDoors: true });
+                setDashboardDoorState(Boolean(res?.doorsOpen));
+                showCabToast(res?.doorsOpen ? (getLang() === 'hr' ? 'Vrata otvorena' : 'Doors open') : (getLang() === 'hr' ? 'Vrata zatvorena' : 'Doors closed'), 1400);
+            });
+            setDashboardBellHandler(() => {
+                bakedCitySetTramInput({ bell: true });
+            });
+            showViewButton();
+            updateDriverControls();
             preloadWeaponRuntime();
             syncHeaderActionButtons(cab);
             showCabToast('W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz', 4800);

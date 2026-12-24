@@ -12,7 +12,7 @@ import { station3dAssetUrl } from '../core/asset-url.js';
 import { PROP_KINDS } from '../core/baked-city-tile.js';
 import { getLang } from '../core/i18n.js';
 import { geoToLocal } from '../core/math.js';
-import { sampleLocalPolyline } from '../core/baked-traffic-network.js';
+import { enforceRightHandDoubleTrack, sampleLocalPolyline } from '../core/baked-traffic-network.js';
 import {
     DOG_BARK_MAX_DISTANCE_M,
     dogBarkSpatial,
@@ -793,6 +793,7 @@ export function createBakedCityLife({
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
     const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
     const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: 80 }).filter(Boolean);
+    enforceRightHandDoubleTrack(trainPaths);
     const roadEdges = projectNetworkPaths(rawRoadEdges, anchorLon, anchorLat, { minLenM: 12 });
     const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat, { minLenM: 18 }).filter(Boolean);
 
@@ -1403,6 +1404,7 @@ export function createBakedCityLife({
                 fwdX: 1, fwdZ: 0,
                 pitch: 0,
                 inTunnel: false,
+                tripM: 0,
                 heading: 0,
                 lastGroundY: NaN,
                 carBoxes: [],
@@ -1847,6 +1849,7 @@ export function createBakedCityLife({
                     else t.curSpeed = Math.max(targetSpeed, t.curSpeed - accel * dt);
                 }
                 t.dist += t.curSpeed * dt;
+                if (isDriven) t.tripM = (t.tripM || 0) + Math.abs(t.curSpeed * dt);
                 if (t.dist < 0) {
                     if (t.prevEdgeIdx >= 0 && tramEdges[t.prevEdgeIdx]) {
                         t.nextEdgeIdx = t.edgeIdx;
@@ -2440,27 +2443,41 @@ export function createBakedCityLife({
                         // Gentle rail rolling resistance
                         tr.curSpeed = Math.max(0, tr.curSpeed - 0.55 * dt);
                     }
+                    const prevDist = tr.dist;
                     tr.dist += tr.dir * tr.curSpeed * dt;
                     if (tr.dist > path.total) { tr.dist = path.total; tr.curSpeed = 0; }
                     else if (tr.dist < 0) { tr.dist = 0; tr.curSpeed = 0; }
+                    tr.tripM = (tr.tripM || 0) + Math.abs(tr.dist - prevDist);
                 } else {
-                    // Maintain safe headway behind any train ahead on the same track & direction
+                    // Maintain safe headway behind any train ahead on the same track, and yield
+                    // to oncoming trains on single-track lines so trains never pass through each other.
+                    if (path.oneway && tr.dir < 0) tr.dir = 1;
                     let targetSpeed = tr.speed;
                     for (let j = 0; j < trains.length; j += 1) {
                         if (i === j) continue;
                         const other = trains[j];
-                        if (other.pathIdx !== tr.pathIdx || other.dir !== tr.dir) continue;
+                        if (other.pathIdx !== tr.pathIdx) continue;
                         const ahead = (other.dist - tr.dist) * tr.dir;
-                        if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
-                            targetSpeed = Math.min(targetSpeed, ahead < 82 ? 0 : other.curSpeed * 0.8);
+                        if (other.dir === tr.dir) {
+                            if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
+                                targetSpeed = Math.min(targetSpeed, ahead < 84 ? 0 : other.curSpeed * 0.8);
+                            }
+                        } else if (ahead > 0 && ahead < 130) {
+                            // Oncoming train on a single-track line: stop cleanly at safe separation
+                            targetSpeed = 0;
                         }
                     }
                     tr.curSpeed += (targetSpeed - tr.curSpeed) * Math.min(1, dt * 2.5);
                     tr.dist += tr.dir * tr.curSpeed * dt;
                     if (path.oneway) {
                         if (tr.dist > path.total + 45) {
-                            tr.dist = -45;
-                            tr.lastGroundY = NaN;
+                            const startBlocked = trains.some((o, oi) => oi !== i && o.pathIdx === tr.pathIdx && o.dist < 110);
+                            if (!startBlocked) {
+                                tr.dist = -45;
+                                tr.lastGroundY = NaN;
+                            } else {
+                                tr.curSpeed = 0;
+                            }
                         }
                     } else {
                         if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
@@ -3341,6 +3358,7 @@ export function createBakedCityLife({
             if (idx < 0) return false;
             controlledTrainIdx = idx;
             controlledTramIdx = -1;
+            trains[idx].tripM = 0;
             tramInput.throttle = false;
             tramInput.brake = false;
             tramInput.doorsOpen = false;
@@ -3351,6 +3369,7 @@ export function createBakedCityLife({
         if (idx < 0) return false;
         controlledTramIdx = idx;
         controlledTrainIdx = -1;
+        trams[idx].tripM = 0;
         tramInput.throttle = false;
         tramInput.brake = false;
         tramInput.doorsOpen = false;
@@ -3462,6 +3481,9 @@ export function createBakedCityLife({
                 pitch: tr.pitch || 0,
                 inTunnel: Boolean(tr.inTunnel),
                 speedMps: tr.curSpeed,
+                speedLimitKmh: tr.inTunnel ? 80 : 100,
+                throttle: tramInput.throttle ? 1 : (tramInput.brake ? -1 : 0),
+                tripM: tr.tripM || 0,
                 totalLength: HZ_7022_CAR_SPACING_M * 2 + HZ_7022_CAR_LENGTH_M,
                 doorsOpen: tramInput.doorsOpen,
                 hasBranch: false,
@@ -3486,6 +3508,9 @@ export function createBakedCityLife({
             pitch: 0,
             inTunnel: false,
             speedMps: t.curSpeed,
+            speedLimitKmh: 50,
+            throttle: tramInput.throttle ? 1 : (tramInput.brake ? -1 : 0),
+            tripM: t.tripM || 0,
             totalLength: t.totalLength,
             doorsOpen: tramInput.doorsOpen,
             hasBranch: (edge?.next?.length || 0) >= 2,

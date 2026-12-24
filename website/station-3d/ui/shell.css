@@ -849,19 +849,21 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 104px;
-    /* Three columns, two rows. The icon cluster and the drive pad each own a
-       full-height column and lay their own buttons out over the two rows; the
-       centre column carries the instrument gauges on top and the PIS next-stop
-       line under them. */
+    height: 86px;
+    /* Three columns, two rows. Refined glass-cockpit bottom strip: compact enough
+       that the 3D cockpit MFDs & animated throttle lever sit cleanly above it. */
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
     padding: 0 16px;
-    background: linear-gradient(180deg, #2b3037 0%, #1a1e23 35%, #0f1216 100%);
-    border-top: 1px solid rgba(255, 255, 255, 0.10);
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+    background: linear-gradient(180deg, rgba(24, 31, 41, 0.90) 0%, rgba(13, 17, 23, 0.94) 48%, rgba(8, 11, 15, 0.97) 100%);
+    border-top: 1px solid rgba(125, 211, 252, 0.22);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 -10px 28px rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     z-index: 6;
     pointer-events: auto;
     user-select: none;
@@ -918,19 +920,19 @@
 .station-3d-cab-readout--docked .station-3d-dash-speed,
 .station-3d-cab-readout--docked .station-3d-cab-metric,
 .station-3d-cab-readout--docked .station-3d-dash-compass {
-    height: 40px;
+    height: 36px;
     box-sizing: border-box;
     padding-top: 0;
     padding-bottom: 0;
     align-items: center;
 }
-.station-3d-cab-readout--docked .station-3d-dash-speed { align-items: baseline; padding: 7px 12px; }
-.station-3d-cab-readout--docked .station-3d-dash-speed-value { font-size: 22px; }
+.station-3d-cab-readout--docked .station-3d-dash-speed { align-items: baseline; padding: 6px 12px; }
+.station-3d-cab-readout--docked .station-3d-dash-speed-value { font-size: 21px; }
 .station-3d-cab-readout--docked .station-3d-dash-speed-limit { font-size: 13px; }
-.station-3d-cab-readout--docked .station-3d-cab-metric-value { font-size: 14px; }
+.station-3d-cab-readout--docked .station-3d-cab-metric-value { font-size: 13px; }
 .station-3d-cab-readout--docked .station-3d-dash-compass { width: 92px; gap: 6px; }
-.station-3d-cab-readout--docked .station-3d-dash-compass-dial { width: 28px; height: 28px; }
-.station-3d-cab-readout--docked .station-3d-dash-compass-needle { inset: 3px 12px; }
+.station-3d-cab-readout--docked .station-3d-dash-compass-dial { width: 26px; height: 26px; }
+.station-3d-cab-readout--docked .station-3d-dash-compass-needle { inset: 3px 11px; }
 .station-3d-cab-readout--docked .station-3d-dash-compass-point { font-size: 12px; }
 .station-3d-cab-readout--docked .station-3d-dash-compass-degrees { margin-top: 2px; font-size: 10px; }
 /* Walk mode: only the altitude segment is meaningful. */
@@ -1000,20 +1002,21 @@
     flex: none;
     align-self: stretch;
     min-width: 0;
-    height: 40px;
+    height: 30px;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
     padding: 0 14px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 650;
-    color: #ffb454;
+    letter-spacing: 0.02em;
+    color: #fbbf24;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+    text-shadow: 0 0 12px rgba(251, 191, 36, 0.25), 0 1px 2px rgba(0, 0, 0, 0.7);
     pointer-events: none;
 }
 .station-3d-dash-station--empty { opacity: 0; }
@@ -1320,13 +1323,13 @@
 .station-3d-dash-speed,
 .station-3d-cab-metric,
 .station-3d-dash-compass {
-    border: 1px solid rgba(216, 243, 255, 0.22);
+    border: 1px solid rgba(125, 211, 252, 0.24);
     border-radius: 8px;
-    background: linear-gradient(180deg, #111820 0%, #080c10 100%);
+    background: linear-gradient(180deg, #0d1620 0%, #070b10 100%);
     box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.06),
-        inset 0 2px 8px rgba(0, 0, 0, 0.82),
-        0 1px 0 rgba(255, 255, 255, 0.06);
+        inset 0 1px 0 rgba(186, 230, 253, 0.08),
+        inset 0 2px 8px rgba(0, 0, 0, 0.85),
+        0 1px 0 rgba(255, 255, 255, 0.05);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -1335,18 +1338,18 @@
 /* Console control sizing. Driver buttons retain their own operating colours;
    the icon controls below look like raised, short-travel hardware switches. */
 .station-3d-dash-btn {
-    width: 84px;
-    height: 42px;
+    width: 78px;
+    height: 34px;
     flex: none;
-    padding: 4px 8px;
+    padding: 3px 8px;
     font-weight: 600;
-    font-size: 14px;
+    font-size: 13px;
     line-height: 1.05;
 }
-.station-3d-dash-btn-arrow { width: 84px; font-size: 22px; }
+.station-3d-dash-btn-arrow { width: 78px; font-size: 18px; }
 .station-3d-console-button {
-    width: 46px;
-    height: 42px;
+    width: 42px;
+    height: 34px;
     flex: none;
     align-items: center;
     justify-content: center;
@@ -1419,9 +1422,9 @@
     align-content: center;
 }
 /* Lift bottom-anchored pills above the console. */
-.station-3d-has-dashboard .station-3d-toast { bottom: 120px; }
-.station-3d-has-dashboard .station-3d-sound-prompt { bottom: 120px; }
-.station-3d-has-dashboard .station-3d-night-notice { bottom: 176px; }
+.station-3d-has-dashboard .station-3d-toast { bottom: 102px; }
+.station-3d-has-dashboard .station-3d-sound-prompt { bottom: 102px; }
+.station-3d-has-dashboard .station-3d-night-notice { bottom: 158px; }
 @media (max-width: 768px), (orientation: landscape) and (max-height: 500px) {
     .station-3d-dashboard { height: 88px; gap: 5px; padding: 0 6px; }
     .station-3d-cab-readout { top: 50px; gap: 6px; padding: 4px 7px; max-width: calc(100% - 16px); }
