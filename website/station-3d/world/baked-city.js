@@ -1503,6 +1503,47 @@ export function bakedCitySpawnYAtLocal(x, z) {
     return Number.isFinite(y) ? y + 0.14 : null;
 }
 
+// If a free-roam spawn lands inside a solid building footprint (common where coarse
+// Overture footprints cover narrow old-town squares/courtyards), spiral outward to
+// the nearest open street point with no building roof overhead.
+export function bakedCityExteriorSpawnAtLocal(x, z) {
+    const hit0 = findEntryAtLocal(active, x, z);
+    if (!hit0) return null;
+    const g0 = bakedCityTerrainHeightAtLocal(x, z);
+    if (!Number.isFinite(g0)) return null;
+    const isInsideBuilding = (px, pz, gy) => {
+        const h = findEntryAtLocal(active, px, pz);
+        if (!h) return false;
+        const roofY = h.entry.collision.roofYAt(px, pz, Infinity);
+        if (Number.isFinite(roofY) && roofY > gy + 1.8) return true;
+        if (active?.models?.length) {
+            for (const m of active.models) {
+                if (!m.collision) continue;
+                const r = (m.radiusM || 60) + 6;
+                if (Math.abs(px - m.sceneX) > r || Math.abs(pz - m.sceneZ) > r) continue;
+                const lmRoofY = m.collision.roofYAt(px, pz, Infinity);
+                if (Number.isFinite(lmRoofY) && lmRoofY > gy + 1.8) return true;
+            }
+        }
+        return false;
+    };
+    if (!isInsideBuilding(x, z, g0)) return null;
+    for (let rad = 3; rad <= 36; rad += 3) {
+        for (let k = 0; k < 16; k += 1) {
+            const ang = (k / 16) * Math.PI * 2;
+            const px = x + Math.cos(ang) * rad;
+            const pz = z + Math.sin(ang) * rad;
+            const ground = bakedCityGroundAtLocal(px, pz);
+            if (!ground || ground.kind === 'water' || !Number.isFinite(ground.y)) continue;
+            if (Math.abs(ground.y - g0) > 2.8) continue;
+            if (!isInsideBuilding(px, pz, ground.y)) {
+                return { x: px, z: pz, y: ground.y + 0.14 };
+            }
+        }
+    }
+    return null;
+}
+
 export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null) {
     if (!active) return [];
     const out = [];

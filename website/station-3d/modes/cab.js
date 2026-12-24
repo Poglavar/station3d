@@ -80,6 +80,7 @@ import {
     bakedCityClaimTram,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
+    bakedCityExteriorSpawnAtLocal,
     bakedCityHoldDog,
     bakedCityLayer,
     bakedCityNearbyCar,
@@ -1139,6 +1140,25 @@ async function startSessionLayers(cabState, ctx, entries) {
         }
     }
     settleCampaignPackWalkSpawn(cabState, ctx);
+    if (useBakedCity && !cabState.campaignScene) {
+        const walk = cabState.walkMode;
+        if (walk && !walk.airborne) {
+            const safe = bakedCityExteriorSpawnAtLocal(0, 0);
+            if (safe) {
+                const moved = localToGeo(safe.x, safe.z, cabState.anchorLon, cabState.anchorLat);
+                Object.assign(walk, {
+                    lat: moved.lat,
+                    lon: moved.lon,
+                    y: safe.y,
+                    lastDetectedGroundY: safe.y,
+                    spawnY: safe.y,
+                    vy: 0,
+                    airborne: false,
+                });
+            }
+        }
+        recoverAccidentalBuildingSpawn(cabState);
+    }
     startupTrace.milestone('blocking-ready');   // terrain built → first frame can render
     noteWorldPhase('blocking-ready');
     cabState.terrain = ctx.terrain || null;

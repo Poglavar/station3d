@@ -233,6 +233,26 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     assert.ok(decoded.buildings);
     assert.equal(decoded.trees.length, 12);
 
+    // Every GeoJSON building wall triangle must have outward-facing winding matching its normal
+    const bp = decoded.buildings.positions;
+    const bn = decoded.buildings.normals;
+    const bi = decoded.buildings.indices;
+    let wallTriChecked = 0;
+    for (let i = 0; i < bi.length; i += 3) {
+        const ia = bi[i] * 3, ib = bi[i + 1] * 3, ic = bi[i + 2] * 3;
+        const ny = bn[ia + 1];
+        if (Math.abs(ny) >= 0.35) continue;
+        const abx = bp[ib] - bp[ia], aby = bp[ib + 1] - bp[ia + 1], abz = bp[ib + 2] - bp[ia + 2];
+        const acx = bp[ic] - bp[ia], acy = bp[ic + 1] - bp[ia + 1], acz = bp[ic + 2] - bp[ia + 2];
+        const cx = aby * acz - abz * acy;
+        const cy = abz * acx - abx * acz;
+        const cz = abx * acy - aby * acx;
+        const dot = cx * bn[ia] + cy * bn[ia + 1] + cz * bn[ia + 2];
+        assert.ok(dot > 0, `building wall triangle ${i / 3} has inverted inward winding (dot=${dot})`);
+        wallTriChecked += 1;
+    }
+    assert.ok(wallTriChecked >= 8, `expected outward-checked building wall tris, got ${wallTriChecked}`);
+
     // O(1) bilinear height grid lookup matches ~122 m near centre
     const centerY = sampleTileHeightGrid(decoded, decoded.spanX * 0.5, decoded.spanZ * 0.5);
     assert.ok(Number.isFinite(centerY));
@@ -521,4 +541,50 @@ test('shouldUseBakedCitySession activates for free-roam (including ?elevation=1)
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, proposalIds: ['42'] }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, customTrackCorridors: [{}] }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, hasNamedPlan: true }), false);
+});
+
+test('rail tunnel meeting open-air approach emits outward concrete portal and recessed bore', () => {
+    const tile = lonLatToTile(16.442, 43.507, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLat = (bounds.north - bounds.south) * 0.12;
+    const heights = new Float32Array(16).fill(10);
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: 4, height: 4, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 1001,
+                    railway_type: 'rail',
+                    centerline_geometry: {
+                        type: 'LineString',
+                        coordinates: [[midLon, midLat - dLat], [midLon, midLat]],
+                    },
+                },
+                geometry: { type: 'LineString', coordinates: [[midLon, midLat - dLat], [midLon, midLat]] },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 1002,
+                    railway_type: 'rail',
+                    tags: { tunnel: 'yes', layer: '-1' },
+                    centerline_geometry: {
+                        type: 'LineString',
+                        coordinates: [[midLon, midLat], [midLon, midLat + dLat]],
+                    },
+                },
+                geometry: { type: 'LineString', coordinates: [[midLon, midLat], [midLon, midLat + dLat]] },
+            },
+        ],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    const portalStruct = decoded.surfaces.find(s => s.kind === 'bridgeStructure');
+    const portalBore = decoded.surfaces.find(s => s.kind === 'catenaryWire');
+    assert.ok(portalStruct && portalStruct.indices.length >= 60, 'expected concrete portal headwall & wing walls');
+    assert.ok(portalBore && portalBore.indices.length >= 24, 'expected dark recessed tunnel bore');
 });

@@ -797,6 +797,7 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         return [{
             objectId: `baked:${tileTag}`,
             source: 'baked-tiles',
+            closed: true,
             segments,
         }];
     }
