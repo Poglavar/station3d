@@ -9,13 +9,9 @@
 //      dual carriageways, double-track rail bridges) into ONE composite bridge
 //      structure with ONE shared girder box, ONE unified deck elevation profile,
 //      and ONLY TWO outer parapets (zero colliding interior slabs or walls).
-//   3. Computes exact clearance over every lower rail, tram, road, water, and
-//      lower-layer bridge passing underneath, solving smooth grade-limited
-//      longitudinal profiles without roller-coaster arches on short spans.
-//   4. Produces abutment elevation pins fed back into `planCivilFormations` so
-//      connecting ground-level approach roads/rails ramp flush to both abutments
-//      with zero vertical steps, while solid concrete abutment headwalls and
-//      wing walls retain the hillside/embankment on each side.
+//   3. Reads deck heights from the regional elevation solve, which already keeps
+//      headroom over everything below and meets the approaches.
+//   4. Closes the ends that land on the ground with abutments and wing walls.
 //   5. Uses clear single spans for bridges <= 28 m and shifts multi-span viaduct
 //      piers clear of ALL lower railways, carriageways, and tracks.
 
@@ -24,15 +20,6 @@ import { smoothRailPolyline } from './baked-traffic-network.js';
 const SPINE_STEP_M = 3.5;
 const CLEAR_SINGLE_SPAN_MAX_M = 28.0;
 const DEFAULT_PIER_SPACING_M = 24.0;
-
-// Structural headroom (underside of girder above lower surface) & girder depth.
-const CLEARANCE_BY_LOWER_KIND = Object.freeze({
-    rail: 6.0,
-    tram: 5.1,
-    road: 4.7,
-    water: 2.8,
-    ped: 3.2,
-});
 
 function girderDepthForCategory(category, maxHalfW) {
     if (category === 'rail') return 0.85;
@@ -45,12 +32,6 @@ function parapetHeightForCategory(category) {
     if (category === 'ped') return 1.15;
     if (category === 'rail') return 1.05;
     return 1.05;
-}
-
-function maxGradeForCategory(category) {
-    if (category === 'rail') return 0.025;
-    if (category === 'tram') return 0.06;
-    return 0.075;
 }
 
 function categoryPriority(cat) {
@@ -219,6 +200,28 @@ function stitchBridgeSpans(rawEntries) {
     return out;
 }
 
+// Parts of a parallel span that lie before the start or after the end of the spine.
+function partsBeyondSpine(span, spine) {
+    const line = resamplePolyline(span.line, 2.0).pts;
+    const [a0, a1] = [spine.pts[0], spine.pts[1]];
+    const [b0, b1] = [spine.pts[spine.pts.length - 1], spine.pts[spine.pts.length - 2]];
+    const beyond = (p, e, i) => {
+        const l = Math.hypot(e[0] - i[0], e[1] - i[1]) || 1;
+        return ((p[0] - e[0]) * (e[0] - i[0]) + (p[1] - e[1]) * (e[1] - i[1])) / l > 0
+            && Math.hypot(p[0] - e[0], p[1] - e[1]) < Math.hypot(p[0] - i[0], p[1] - i[1]);
+    };
+    const parts = [];
+    for (const [e, i] of [[a0, a1], [b0, b1]]) {
+        let run = [];
+        for (const p of line) {
+            if (beyond(p, e, i) && projectOntoSpine(p[0], p[1], [e, i], [0, Math.hypot(e[0] - i[0], e[1] - i[1])]).s <= 0.01) run.push(p);
+            else if (run.length) { run.push(p); break; }
+        }
+        if (run.length >= 2 && polylineLength(run) > 3.0) parts.push({ ...span, line: run, isRest: true });
+    }
+    return parts;
+}
+
 // Stage 2: Cluster co-layered parallel bridge spans (e.g. road + flanking sidewalks,
 // twin tracks, dual carriageways) into ONE composite bridge structure.
 function clusterCompositeBridges(stitchedSpans) {
@@ -231,7 +234,7 @@ function clusterCompositeBridges(stitchedSpans) {
     });
 
     const clusters = [];
-    const assigned = new Uint8Array(sorted.length);
+    const assigned = [];
 
     for (let i = 0; i < sorted.length; i += 1) {
         if (assigned[i]) continue;
@@ -258,7 +261,7 @@ function clusterCompositeBridges(stitchedSpans) {
             for (let j = 0; j < sorted.length; j += 1) {
                 if (assigned[j]) continue;
                 const cand = sorted[j];
-                if (cand.layer !== primary.layer) continue;
+                if (cand.layer !== primary.layer || cand.isRest) continue;
                 // Don't merge a heavy-rail bridge with a road bridge into one single deck unless
                 // they are literally overlapping; keep parallel tracks together and road+ped together.
                 if ((primary.category === 'rail') !== (cand.category === 'rail')) {
@@ -313,6 +316,11 @@ function clusterCompositeBridges(stitchedSpans) {
                 if (meanDot < 0.76) continue;
                 if (overlap < Math.min(8.0, minLen * 0.45)) continue;
                 if (minGap > maxAllowedGap || meanAbsLat > 16.0) continue;
+
+                // A footway that runs on past the main deck keeps its own deck there.
+                for (const rest of partsBeyondSpine(cand, spine)) {
+                    sorted.push(rest);
+                }
 
                 // Merge member's lateral cross-section into the composite bridge envelope
                 assigned[j] = 1;
@@ -397,369 +405,129 @@ function clusterCompositeBridges(stitchedSpans) {
     return clusters;
 }
 
-// Smooth grade-limited vertical profile solver respecting lower-bound clearance `minDeckY[i]`
-// while anchoring both ends at `yStart`, `yEnd`.
-function solveBridgeVerticalProfile(cum, yStart, yEnd, minDeckY, maxGrade) {
-    const n = cum.length;
-    const totalLen = Math.max(0.1, cum[n - 1]);
-    const y = new Float64Array(n);
-    for (let i = 0; i < n; i += 1) {
-        const frac = cum[i] / totalLen;
-        const chord = yStart + (yEnd - yStart) * frac;
-        y[i] = Math.max(chord, minDeckY[i]);
-    }
-    y[0] = yStart;
-    y[n - 1] = yEnd;
+// Height of the deck surface against the solved street level: a carriageway sits a
+// kerb below it, exactly like the street that leads onto the bridge.
+const ROAD_DECK_DROP_M = -0.12;
+const DECK_SKIN_M = 0.015;
 
-    // Iteratively smooth interior crests while strictly honoring minDeckY[i] and maxGrade
-    for (let iter = 0; iter < 18; iter += 1) {
-        // Gentle Laplacian smoothing of interior points without dropping below clearance envelope
-        for (let i = 1; i < n - 1; i += 1) {
-            const avg = (y[i - 1] + y[i + 1]) * 0.5;
-            if (avg > y[i]) y[i] = avg;
-            else y[i] = Math.max(minDeckY[i], y[i] * 0.55 + avg * 0.45);
-        }
-        // Forward & backward grade-limit propagation (raises neighbors so profile never kinks)
-        for (let i = 1; i < n - 1; i += 1) {
-            const ds = Math.max(0.1, cum[i] - cum[i - 1]);
-            if (y[i] < y[i - 1] - ds * maxGrade) y[i] = y[i - 1] - ds * maxGrade;
-        }
-        for (let i = n - 2; i >= 1; i -= 1) {
-            const ds = Math.max(0.1, cum[i + 1] - cum[i]);
-            if (y[i] < y[i + 1] - ds * maxGrade) y[i] = y[i + 1] - ds * maxGrade;
-        }
-        // Enforce clearance floor strictly
-        for (let i = 1; i < n - 1; i += 1) {
-            if (y[i] < minDeckY[i]) y[i] = minDeckY[i];
-        }
+// Where a point lies on a deck widened by extraM on all sides (narrowed when negative), or null.
+function deckLocation(br, x, z, extraM = 0) {
+    if (x < br.box[0] - extraM || x > br.box[1] + extraM || z < br.box[2] - extraM || z > br.box[3] + extraM) return null;
+    const proj = projectOntoSpine(x, z, br.pts, br.cum);
+    if (extraM < 0 && (proj.s < -extraM || proj.s > br.totalLen + extraM)) return null;
+    const n = br.pts.length;
+    const end = proj.s <= 0.01 ? 0 : (proj.s >= br.totalLen - 0.01 ? n - 1 : -1);
+    if (end >= 0) {
+        const over = ((x - br.pts[end][0]) * br.ux[end] + (z - br.pts[end][1]) * br.uz[end]) * (end ? 1 : -1);
+        if (over > extraM) return null;
     }
-    return y;
+    const i = Math.max(0, Math.min(n - 1, Math.round((proj.s / br.totalLen) * (n - 1))));
+    if (proj.r < br.rMin[i] - extraM || proj.r > br.rMax[i] + extraM) return null;
+    return { y: br.deckAtS(proj.s), s: proj.s };
 }
 
-// Helper: query all lower-layer corridors at point (x, z) to compute required deck elevation.
-function evaluateUnderCrossingAt(x, z, cluster, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM, nearAbutment = false) {
-    let reqY = -Infinity;
-    let lowestUnderY = Infinity;
-    let hitKind = null;
-
-    // 1. Lower ground-level heavy rail / tram formations
-    if (civilFormations?.sampleRailAt) {
-        const railHit = civilFormations.sampleRailAt(x, z, NaN);
-        if (railHit?.owned && finite(railHit.y)) {
-            // Distinguish heavy rail vs tram by clearance (heavy rail needs overhead catenary headroom)
-            const clearH = CLEARANCE_BY_LOWER_KIND.rail;
-            const need = railHit.y + clearH + girderDepthM;
-            if (need > reqY) { reqY = need; hitKind = 'rail'; }
-            if (railHit.y < lowestUnderY) lowestUnderY = railHit.y;
-        }
-    }
-
-    // 2. Lower ground-level drivable road formations
-    //    Skip within 14 m of a road/ped bridge's own abutment so the bridge never mistakes its
-    //    own connecting approach ramp for a lower crossing and self-boosts +5 m into the sky!
-    if (civilFormations?.sampleRoadAt && !(nearAbutment && (cluster.category === 'road' || cluster.category === 'ped'))) {
-        const roadHit = civilFormations.sampleRoadAt(x, z, NaN);
-        if (roadHit?.owned && finite(roadHit.y)) {
-            const clearH = CLEARANCE_BY_LOWER_KIND.road;
-            const need = roadHit.y + clearH + girderDepthM;
-            if (need > reqY) { reqY = need; hitKind = 'road'; }
-            if (roadHit.y < lowestUnderY) lowestUnderY = roadHit.y;
-        }
-    }
-
-    // 3. Lower-layer already-solved bridges (layer < cluster.layer)
-    for (const lb of lowerBridges) {
-        const proj = projectOntoSpine(x, z, lb.pts, lb.cum);
-        if (proj.s < -1.5 || proj.s > lb.totalLen + 1.5) continue;
-        const stIdx = Math.max(0, Math.min(lb.pts.length - 1, Math.round((proj.s / lb.totalLen) * (lb.pts.length - 1))));
-        if (proj.r < lb.rMin[stIdx] - 1.0 || proj.r > lb.rMax[stIdx] + 1.0) continue;
-        const lbY = lb.deckAtS(proj.s);
-        const clearH = lb.category === 'rail' ? CLEARANCE_BY_LOWER_KIND.rail : CLEARANCE_BY_LOWER_KIND.road;
-        const need = lbY + clearH + girderDepthM;
-        if (need > reqY) { reqY = need; hitKind = lb.category; }
-        if (lbY < lowestUnderY) lowestUnderY = lbY;
-    }
-
-    // 4. Water underneath
-    if (typeof waterYAt === 'function') {
-        const wy = waterYAt(x, z);
-        if (finite(wy)) {
-            const need = wy + CLEARANCE_BY_LOWER_KIND.water + girderDepthM;
-            if (need > reqY) { reqY = need; hitKind = 'water'; }
-            if (wy < lowestUnderY) lowestUnderY = wy;
-        }
-    }
-
-    // 5. Fallback terrain clearance (ensures soffit never buries into ground)
-    const gy = sampleTerrainY(x, z);
-    if (finite(gy)) {
-        if (gy < lowestUnderY) lowestUnderY = gy;
-    }
-
-    return { reqY, lowestUnderY, hitKind };
-}
-
-// Samples natural abutment elevation behind a bridge end, stepping outside any
-// lower rail/road cutting so coarse DTM averaging across a cutting never drags
-// an overpass abutment down into the track bed.
-function sampleAbutmentApproachY(endX, endZ, outUx, outUz, category, civilFormations, sampleTerrainY) {
-    const probes = [2.5, 6.0, 11.0, 17.0, 24.0];
-    let bestY = -Infinity;
-    let foundClean = false;
-
-    for (const dist of probes) {
-        const px = endX + outUx * dist;
-        const pz = endZ + outUz * dist;
-        // Skip probes still inside a lower rail cutting when solving a road/ped bridge
-        if (category !== 'rail' && civilFormations?.sampleRailAt) {
-            const rh = civilFormations.sampleRailAt(px, pz, NaN);
-            if (rh?.owned) continue;
-        }
-        // Prefer the matching connecting civil formation's solved elevation
-        if (category === 'rail' && civilFormations?.sampleRailAt) {
-            const rh = civilFormations.sampleRailAt(px, pz, NaN);
-            if (rh?.owned && finite(rh.y)) {
-                if (!foundClean) { bestY = rh.y; foundClean = true; }
-                else bestY = Math.max(bestY, rh.y);
-                if (dist >= 6.0) break;
-                continue;
-            }
-        } else if ((category === 'road' || category === 'ped') && civilFormations?.sampleRoadAt) {
-            const rh = civilFormations.sampleRoadAt(px, pz, NaN);
-            if (rh?.owned && finite(rh.y)) {
-                if (!foundClean) { bestY = rh.y; foundClean = true; }
-                else bestY = Math.max(bestY, rh.y);
-                if (dist >= 6.0) break;
-                continue;
-            }
-        }
-        const gy = sampleTerrainY(px, pz);
-        if (finite(gy) && gy > bestY) {
-            bestY = gy;
-            if (dist >= 11.0) break;
-        }
-    }
-
-    if (!finite(bestY)) {
-        const fallback = sampleTerrainY(endX, endZ);
-        return finite(fallback) ? fallback : 0;
-    }
-    return bestY;
-}
-
-// Main planner: clusters parallel spans, solves layer-ordered clearances and
-// vertical alignments, and outputs abutment pins for ground-level approaches.
+// Plans every deck of a tile. Heights come only from the regional solve, so a deck
+// meets its approaches, its neighbours and the next tile without any local repair.
 export function planGradeSeparations({
     bridgeEntries = [],
-    civilFormations = null,
-    sampleTerrainY,
-    waterYAt = null,
-    querySolvedBridgeY = null,
-    frame,
+    solvedDeckY,
+    bridgeEnds = [],
 }) {
-    const stitched = stitchBridgeSpans(bridgeEntries);
-    const clusters = clusterCompositeBridges(stitched);
-    // Already sorted by ascending layer (1 -> 2 -> 3)
-    const solvedClusters = [];
-    const abutmentPins = [];
-    const underBridgeZones = [];
-
+    const clusters = clusterCompositeBridges(stitchBridgeSpans(bridgeEntries));
+    const bridges = [];
     for (const cl of clusters) {
-        const { pts, cum, totalLen, ux, uz, rx, rz, rMin, rMax, girderDepthM, category } = cl;
+        const { pts, cum, totalLen, category, layer } = cl;
         const n = pts.length;
-        const lowerBridges = solvedClusters.filter(lb => lb.layer < cl.layer);
-
-        // 1. Measure natural approach elevations behind both abutments (preferring unified regional solve)
-        const preY0 = typeof querySolvedBridgeY === 'function' ? querySolvedBridgeY(pts[0][0], pts[0][1], cl.layer) : null;
-        const preY1 = typeof querySolvedBridgeY === 'function' ? querySolvedBridgeY(pts[n - 1][0], pts[n - 1][1], cl.layer) : null;
-        let yStart = finite(preY0)
-            ? preY0
-            : sampleAbutmentApproachY(pts[0][0], pts[0][1], -ux[0], -uz[0], category, civilFormations, sampleTerrainY);
-        let yEnd = finite(preY1)
-            ? preY1
-            : sampleAbutmentApproachY(pts[n - 1][0], pts[n - 1][1], ux[n - 1], uz[n - 1], category, civilFormations, sampleTerrainY);
-
-        // 2. Scan every spine station (center + left/right deck edges) for lower crossings
-        const minDeckY = new Float64Array(n).fill(-Infinity);
-        let maxCrossingReqY = -Infinity;
-        let minUnderY = Infinity;
-        let hasActiveCrossing = false;
-
-        for (let i = 0; i < n; i += 1) {
-            const frac = cum[i] / Math.max(0.1, totalLen);
-            const [sx, sz] = pts[i];
-            const lateralSamples = [0, rMin[i] * 0.65, rMax[i] * 0.65];
-            let stationReq = -Infinity;
-            let stationUnder = Infinity;
-            const nearAbutment = cum[i] < 14.0 || (totalLen - cum[i]) < 14.0;
-            for (const lr of lateralSamples) {
-                const px = sx + rx[i] * lr;
-                const pz = sz + rz[i] * lr;
-                const res = evaluateUnderCrossingAt(
-                    px, pz, cl, lowerBridges, civilFormations, sampleTerrainY, waterYAt, girderDepthM, nearAbutment,
-                );
-                if (res.hitKind && finite(res.reqY)) {
-                    // Only enforce crossing clearance away from the very abutment lip (first/last 2.5 m)
-                    if (cum[i] >= 1.5 && cum[i] <= totalLen - 1.5) {
-                        if (res.reqY > stationReq) stationReq = res.reqY;
-                        hasActiveCrossing = true;
-                    }
-                }
-                if (finite(res.lowestUnderY) && res.lowestUnderY < stationUnder) {
-                    stationUnder = res.lowestUnderY;
-                }
-            }
-            if (finite(stationUnder) && stationUnder < minUnderY) minUnderY = stationUnder;
-            if (finite(stationReq)) {
-                minDeckY[i] = stationReq;
-                if (stationReq > maxCrossingReqY) maxCrossingReqY = stationReq;
-            } else if (frac >= 0.12 && frac <= 0.88 && finite(stationUnder)) {
-                // Keep soffit clear over valley dips even when no vector corridor crosses
-                minDeckY[i] = stationUnder + girderDepthM + 0.35;
-            }
-        }
-
-        if (!finite(minUnderY)) minUnderY = Math.min(yStart, yEnd);
-
-        // 3. Coupled abutment lifting:
-        //    For short/medium bridges (<= 55 m, e.g., 16 m cutting overpass), lift the
-        //    abutment elevations cleanly so the bridge itself is a straight / gently sloped
-        //    structural slab (no cartoon sine-wave bump!), and pin the connecting approach
-        //    roads to ramp smoothly up to the abutments over 25-40 m!
-        const maxGrade = maxGradeForCategory(category);
-        if (hasActiveCrossing && finite(maxCrossingReqY)) {
-            if (totalLen <= 55.0) {
-                const targetMid = maxCrossingReqY;
-                const chordMid = (yStart + yEnd) * 0.5;
-                if (targetMid > chordMid + 0.25) {
-                    const lift = targetMid - chordMid;
-                    // Cap excessive approach lift for realistic grades (road ramps <= 45 m)
-                    const maxLift = category === 'rail' ? 3.5 : 6.5;
-                    const appliedLift = Math.min(lift, maxLift);
-                    // Bring both abutments up evenly so the span stays straight and clean
-                    yStart = Math.max(yStart, targetMid - Math.min(1.2, totalLen * maxGrade * 0.35));
-                    yEnd = Math.max(yEnd, targetMid - Math.min(1.2, totalLen * maxGrade * 0.35));
-                    // Respect natural higher bank if one hillside is already above targetMid
-                    if (yStart < chordMid + appliedLift) yStart = Math.max(yStart, Math.min(targetMid, yStart + appliedLift));
-                    if (yEnd < chordMid + appliedLift) yEnd = Math.max(yEnd, Math.min(targetMid, yEnd + appliedLift));
-                }
-            } else {
-                // Long viaduct: only lift an abutment if a required crossing sits right beside it
-                for (let i = 0; i < n; i += 1) {
-                    if (!finite(minDeckY[i])) continue;
-                    const dStart = cum[i];
-                    const dEnd = totalLen - cum[i];
-                    if (dStart < 24.0) {
-                        const needStart = minDeckY[i] - dStart * maxGrade;
-                        if (needStart > yStart) yStart = needStart;
-                    }
-                    if (dEnd < 24.0) {
-                        const needEnd = minDeckY[i] - dEnd * maxGrade;
-                        if (needEnd > yEnd) yEnd = needEnd;
-                    }
-                }
-            }
-        } else if (!hasActiveCrossing) {
-            // Pure terrain/valley bridge with no detected vector crossing under it:
-            // keep flush abutment-to-abutment grade, ensuring soffit clears the dip.
-            const chordMid = (yStart + yEnd) * 0.5;
-            if (minUnderY > chordMid - girderDepthM - 1.2) {
-                // Flat terrain without detected vector crossing (e.g. unmapped stream):
-                // gentle 3.2 m clearance arch only if abutments are flat.
-                const midIdx = Math.floor(n / 2);
-                minDeckY[midIdx] = Math.max(minDeckY[midIdx], minUnderY + (category === 'ped' ? 3.2 : 4.2));
-            }
-        }
-
-        // 4. Solve the unified structural longitudinal profile deckY[0..n-1]
-        const deckYs = solveBridgeVerticalProfile(cum, yStart, yEnd, minDeckY, maxGrade);
-
+        const drop = category === 'road' ? ROAD_DECK_DROP_M : 0;
+        const solved = pts.map(p => solvedDeckY(p[0], p[1], layer, category));
+        if (!solved.some(finite)) continue;
+        for (let i = 1; i < n; i += 1) if (!finite(solved[i])) solved[i] = solved[i - 1];
+        for (let i = n - 2; i >= 0; i -= 1) if (!finite(solved[i])) solved[i] = solved[i + 1];
+        const deckYs = Float64Array.from(solved, y => y + drop);
         const deckAtS = (s) => {
-            const clamped = Math.max(0, Math.min(totalLen, s));
+            const c = Math.max(0, Math.min(totalLen, s));
             let lo = 0;
             let hi = n - 1;
             while (lo + 1 < hi) {
                 const mid = (lo + hi) >> 1;
-                if (cum[mid] <= clamped) lo = mid;
+                if (cum[mid] <= c) lo = mid;
                 else hi = mid;
             }
-            const span = Math.max(1e-6, cum[hi] - cum[lo]);
-            const t = (clamped - cum[lo]) / span;
+            const t = (c - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo]);
             return deckYs[lo] + (deckYs[hi] - deckYs[lo]) * t;
         };
-
-        const elevAt = (x, z) => {
-            const proj = projectOntoSpine(x, z, pts, cum);
-            return deckAtS(proj.s);
-        };
-
-        const solved = {
+        const reach = Math.max(...Array.from(cl.rMax), ...Array.from(cl.rMin, Math.abs)) + 0.5;
+        const xs = pts.map(p => p[0]);
+        const zs = pts.map(p => p[1]);
+        bridges.push({
             ...cl,
-            yStart,
-            yEnd,
-            minUnderY,
             deckYs,
             deckAtS,
-            elevAt,
-        };
-        solvedClusters.push(solved);
-
-        // 5. Export abutment pins for EVERY member span (carriageway, rail, AND attached sidewalks)
-        //    so connecting ground-level approach corridors ramp flush into the bridge ends!
-        const rampLenM = category === 'rail' ? 42.0 : 28.0;
-        for (const m of cl.members) {
-            const ml = m.line;
-            const mStart = ml[0];
-            const mEnd = ml[ml.length - 1];
-            const dStart = dirUnit(ml[0], ml[1]) || [ux[0], uz[0]];
-            const dEnd = dirUnit(ml[ml.length - 2], ml[ml.length - 1]) || [ux[n - 1], uz[n - 1]];
-            const p0 = projectOntoSpine(mStart[0], mStart[1], pts, cum);
-            const p1 = projectOntoSpine(mEnd[0], mEnd[1], pts, cum);
-            const curbLift = (cl.category === 'road' && m.category === 'ped') ? 0.12 : 0;
-            abutmentPins.push(
-                {
-                    x: mStart[0],
-                    z: mStart[1],
-                    // Outward direction into the ground-level approach
-                    outUx: -dStart[0],
-                    outUz: -dStart[1],
-                    y: deckAtS(p0.s) + curbLift,
-                    halfW: Math.max(2.2, m.halfW + 1.2),
-                    category: m.category,
-                    rampLenM,
-                },
-                {
-                    x: mEnd[0],
-                    z: mEnd[1],
-                    outUx: dEnd[0],
-                    outUz: dEnd[1],
-                    y: deckAtS(p1.s) + curbLift,
-                    halfW: Math.max(2.2, m.halfW + 1.2),
-                    category: m.category,
-                    rampLenM,
-                },
-            );
-        }
-
-        // Record under-bridge clear envelope so terrain grading under the span stays below soffit
-        underBridgeZones.push({
-            pts,
-            cum,
-            totalLen,
-            rMin,
-            rMax,
-            deckAtS,
-            girderDepthM,
-            minUnderY,
+            elevAt: (x, z) => deckAtS(projectOntoSpine(x, z, pts, cum).s),
+            box: [Math.min(...xs) - reach, Math.max(...xs) + reach, Math.min(...zs) - reach, Math.max(...zs) + reach],
+            // An end that carries on as a street on the ground needs an abutment.
+            landsAt: [0, n - 1].map((i) => bridgeEnds.some(e => (
+                Math.hypot(e.x - pts[i][0], e.z - pts[i][1]) < Math.max(3, cl.maxHalfW + 1.5) && Math.abs(e.y + drop - deckYs[i]) < 0.6
+            ))),
         });
     }
 
-    return {
-        bridges: solvedClusters,
-        abutmentPins,
-        underBridgeZones,
-        bridgeCount: solvedClusters.length,
-    };
+    // Highest free height under any deck at a point, or Infinity in the open.
+    function soffitAt(x, z, extraM = 0) {
+        let y = Infinity;
+        for (const br of bridges) {
+            const hit = deckLocation(br, x, z, extraM);
+            if (hit) y = Math.min(y, hit.y - br.girderDepthM);
+        }
+        return y;
+    }
+
+    // A narrow strip along each deck end that rests on the ground. Ground split along it has
+    // vertices at the joint, so it keeps the deck's height to the edge and only then drops away.
+    function landingStrips() {
+        const strips = [];
+        for (const br of bridges) {
+            for (const [lands, i, sign] of [[br.landsAt[0], 0, -1], [br.landsAt[1], br.pts.length - 1, 1]]) {
+                if (!lands) continue;
+                const [x, z] = br.pts[i];
+                const ux = br.ux[i] * sign;
+                const uz = br.uz[i] * sign;
+                const at = (u, r) => [x + ux * u + br.rx[i] * r, z + uz * u + br.rz[i] * r];
+                const [r0, r1] = [br.rMin[i] - 0.4, br.rMax[i] + 0.4];
+                strips.push({ outer: [at(0.05, r0), at(0.05, r1), at(-0.25, r1), at(-0.25, r0)], holes: [] });
+            }
+        }
+        return strips;
+    }
+
+    // Height of the ground at a point, given what it would be without decks. It stays clear of the
+    // girders, but ground that reaches a deck at deck level (an approach, a pavement, a bank)
+    // runs right up to the edge and laps a little under it, so nothing opens at the joint.
+    function groundUnderDecks(x, z, y) {
+        let out = y;
+        for (const br of bridges) {
+            const loc = deckLocation(br, x, z, 0.4);
+            if (!loc) continue;
+            if (Math.abs(y - loc.y) < 0.4 && !deckLocation(br, x, z, -0.3)) {
+                if (deckLocation(br, x, z, 0.03)) out = Math.min(out, loc.y - 0.01);
+            } else {
+                out = Math.min(out, loc.y - br.girderDepthM - 0.3);
+            }
+        }
+        return out;
+    }
+
+    // Deck surface within `tolM` of height y at a point, or null.
+    function deckNear(x, z, y, { extraM = 0, tolM = 0.8, except = null } = {}) {
+        for (const br of bridges) {
+            if (br === except) continue;
+            const hit = deckLocation(br, x, z, extraM);
+            if (hit && Math.abs(hit.y - y) < tolM) return br;
+        }
+        return null;
+    }
+
+    return { bridges, soffitAt, landingStrips, groundUnderDecks, deckNear, bridgeCount: bridges.length };
 }
 
 function pushOrientedTri(col, a, b, c, targetNx, targetNy, targetNz) {
@@ -850,6 +618,9 @@ export function emitGradeSeparations({
     addRailSleeperStripFn = null,
     addSteelRailsFn = null,
     assignSleeperLayersFn = null,
+    streetNearFn = null,
+    // Distance from a point to the next way whose surface lies in a height range.
+    nextEdgeAt = () => Infinity,
 }) {
     if (!plan?.bridges?.length) return;
 
@@ -891,10 +662,10 @@ export function emitGradeSeparations({
                 const y1 = deckYs[i + 1];
 
                 // Walkable/drivable top roadbed surface (+0.02 m above girder top)
-                const d0L = [p0[0] + rx[i] * rMin[i], y0 + 0.02, p0[1] + rz[i] * rMin[i]];
-                const d0R = [p0[0] + rx[i] * rMax[i], y0 + 0.02, p0[1] + rz[i] * rMax[i]];
-                const d1L = [p1[0] + rx[i + 1] * rMin[i + 1], y1 + 0.02, p1[1] + rz[i + 1] * rMin[i + 1]];
-                const d1R = [p1[0] + rx[i + 1] * rMax[i + 1], y1 + 0.02, p1[1] + rz[i + 1] * rMax[i + 1]];
+                const d0L = [p0[0] + rx[i] * rMin[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMin[i]];
+                const d0R = [p0[0] + rx[i] * rMax[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMax[i]];
+                const d1L = [p1[0] + rx[i + 1] * rMin[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMin[i + 1]];
+                const d1R = [p1[0] + rx[i + 1] * rMax[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMax[i + 1]];
                 pushOrientedQuad(deckCollector, d0L, d1L, d1R, d0R, 0, 1, 0);
 
                 // ONE unified structural concrete girder slab with crisp underside soffit
@@ -907,8 +678,13 @@ export function emitGradeSeparations({
                     y1 - girderDepthM, y1,
                 );
 
-                // Left outer parapet + coping cap
-                emitSectionBoxStrip(
+                // Outer parapets, open where another deck or the street joins at this level
+                const open = (r0, r1, sign) => {
+                    const x = (p0[0] + rx[i] * r0 + p1[0] + rx[i + 1] * r1) * 0.5 + (rx[i] + rx[i + 1]) * 0.35 * sign;
+                    const z = (p0[1] + rz[i] * r0 + p1[1] + rz[i + 1] * r1) * 0.5 + (rz[i] + rz[i + 1]) * 0.35 * sign;
+                    return Boolean(plan.deckNear(x, z, (y0 + y1) * 0.5, { except: br })) || Boolean(streetNearFn?.(x, z, (y0 + y1) * 0.5));
+                };
+                if (!open(rMin[i], rMin[i + 1], -1)) emitSectionBoxStrip(
                     structCollector,
                     p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
                     rMin[i] - 0.20, rMin[i] - 0.20 + parapetW,
@@ -916,8 +692,7 @@ export function emitGradeSeparations({
                     y0, y0 + parapetH,
                     y1, y1 + parapetH,
                 );
-                // Right outer parapet + coping cap
-                emitSectionBoxStrip(
+                if (!open(rMax[i], rMax[i + 1], 1)) emitSectionBoxStrip(
                     structCollector,
                     p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
                     rMax[i] + 0.20 - parapetW, rMax[i] + 0.20,
@@ -958,8 +733,14 @@ export function emitGradeSeparations({
                 const midR = (rL + rR) * 0.5;
                 const halfSpanR = (rR - rL) * 0.5;
                 const topY = deckYs[endIdx] - 0.02;
-                const localGround = sampleTerrainY(ep[0], ep[1]);
-                const footY = Math.min(br.minUnderY, finite(localGround) ? localGround : topY) - 2.2;
+                // Foot below the ground just in front of the wall, across the whole width.
+                let footY = topY;
+                for (const r of [rL, midR, rR]) {
+                    for (const d of [0.8, 3.0]) {
+                        footY = Math.min(footY, sampleTerrainY(ep[0] - eUx * d + eRx * r, ep[1] - eUz * d + eRz * r));
+                    }
+                }
+                footY -= 1.0;
                 const wallH = topY - footY;
                 if (wallH < 0.8) return;
                 // Place abutment stem slightly outward into the bank so it NEVER intrudes
@@ -973,16 +754,35 @@ export function emitGradeSeparations({
                         recess += 1.05;
                     }
                 }
-                const cx = ep[0] + eUx * recess + eRx * midR;
-                const cz = ep[1] + eUz * recess + eRz * midR;
-                emitOrientedBox(
-                    structCollector,
-                    cx, footY, cz,
-                    eUx, eUz, eRx, eRz,
-                    stemThick * 0.5, halfSpanR, wallH,
-                );
+                // The top of the wall is level; where the street falls away behind it, it stays under the street.
+                const backU = recess + stemThick * 0.5;
+                const streetY = u => sampleTerrainY(ep[0] + eUx * u + eRx * midR, ep[1] + eUz * u + eRz * midR);
+                const falls = (streetY(0.5) - streetY(backU)) * backU / (backU - 0.5);
+                const stemH = wallH - (falls > 0 ? Math.min(0.3, falls) : 0);
+                // The wall and its wings leave out whatever passes below or beside the deck.
+                const room = topY - 1.4 - footY;
+                const clearAt = (u, r) => room <= 0
+                    || nextEdgeAt(ep[0] + eUx * u + eRx * r, ep[1] + eUz * u + eRz * r, footY + 1, room - 1) > 0.35;
+                const stemClear = r => clearAt(recess - stemThick * 0.5, r) && clearAt(recess + stemThick * 0.5, r);
+                const strips = Math.max(2, Math.ceil((halfSpanR * 2) / 0.6));
+                const stripW = (halfSpanR * 2) / strips;
+                let from = null;
+                for (let k = 0; k <= strips; k += 1) {
+                    const ok = k < strips && stemClear(rL + (k + 0.5) * stripW);
+                    if (ok && from === null) from = k;
+                    if (ok || from === null) continue;
+                    const mr = rL + (from + k) * 0.5 * stripW;
+                    emitOrientedBox(
+                        structCollector,
+                        ep[0] + eUx * recess + eRx * mr, footY, ep[1] + eUz * recess + eRz * mr,
+                        eUx, eUz, eRx, eRz,
+                        stemThick * 0.5, (k - from) * 0.5 * stripW, stemH,
+                    );
+                    from = null;
+                }
                 // Left & right wing walls extending 3.2 m back into the approach embankment
                 for (const sideR of [rL + 0.25, rR - 0.25]) {
+                    if (![0, 1.5, 3].every(u => clearAt(stemThick + u, sideR))) continue;
                     const wx = ep[0] + eUx * (stemThick + 1.5) + eRx * sideR;
                     const wz = ep[1] + eUz * (stemThick + 1.5) + eRz * sideR;
                     emitOrientedBox(
@@ -993,8 +793,8 @@ export function emitGradeSeparations({
                     );
                 }
             };
-            emitAbutment(0, -1);
-            emitAbutment(n - 1, +1);
+            if (br.landsAt[0]) emitAbutment(0, -1);
+            if (br.landsAt[1]) emitAbutment(n - 1, +1);
 
             // 3. Obstacle-free intermediate piers (ONLY for multi-span viaducts > 28 m!)
             if (totalLen > CLEAR_SINGLE_SPAN_MAX_M) {

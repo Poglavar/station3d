@@ -15,3 +15,5 @@
 - Prioritize earlier visible buildings during travel. Measure nearby streets and the distant skyline separately, preserving support, appearance, selection and complete generation handoffs (2026-12-12).
 - Ground cuts are decided and stored on one power-of-two Float32 grid per receiver (snap rounding, Clipper64 at 2 units per grid unit, a fill check against the exact boundary); rounding after deciding topology failed generations in Split, proposals 77 and 42 (2026-12-18).
 - Walking support on a face whose storage flips it upward (strips tens of µm wide on steep overhangs) stays a follow-up: the fix needs a per-triangle source-up flag through road batching, curb tiles and instancing (2026-12-18).
+- Baked worlds get every road, track, deck and tunnel height from one convex solve per z14 block; terrain, decks, portals and abutments only read it, because separate local repairs kept opening steps where two objects met (2026-12-24).
+- Bridge, tunnel and at-grade are decided only in `core/baked-way-regime.js`; the solver, tile builder and live traffic share it so no two of them can disagree about a way (2026-12-24).

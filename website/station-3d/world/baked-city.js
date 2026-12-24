@@ -26,6 +26,8 @@ import {
     getPitchedRoofStyle,
     resolveFacadeWindowStyle,
 } from '../core/building-architectural-style.js';
+import { classifyWayRegime } from '../core/baked-way-regime.js';
+import { stitchRailRoutes } from '../core/baked-traffic-network.js';
 import { createBakedCityLife } from './baked-city-life.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
@@ -1280,15 +1282,17 @@ function resolveTileUrl(state, z, x, y) {
 
 function findEntryAtLocal(state, x, z) {
     if (!state) return null;
+    // The tile that holds the point; a neighbour's exact surfaces end at its border, so one
+    // that only comes within half a metre answers just while the right tile is not loaded.
+    let near = null;
     for (const entry of state.resident.values()) {
+        const { spanX, spanZ } = entry.decoded;
         const lx = x - entry.offsetX;
         const lz = z - entry.offsetZ;
-        if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
-            && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
-            return { entry, lx, lz };
-        }
+        if (lx >= 0 && lx <= spanX && lz >= 0 && lz <= spanZ) return { entry, lx, lz };
+        if (!near && lx >= -0.5 && lx <= spanX + 0.5 && lz >= -0.5 && lz <= spanZ + 0.5) near = { entry, lx, lz };
     }
-    return null;
+    return near;
 }
 
 // Returns all resident tiles whose padded bounds cover (x, z) so wide cross-tile
@@ -2767,87 +2771,6 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
     return false;
 }
 
-function stitchGeoLines(rawSegments, snapDeg = 0.000022) {
-    const segs = rawSegments
-        .map(s => (Array.isArray(s)
-            ? { pts: s.slice(), flags: s.map(() => 0), brFlags: s.map(() => 0) }
-            : (Array.isArray(s?.pts)
-                ? { pts: s.pts.slice(), flags: s.pts.map(() => (s.tunnel ? 1 : 0)), brFlags: s.pts.map(() => (s.bridge ? 1 : 0)) }
-                : null)))
-        .filter(s => s && s.pts.length >= 2);
-    if (!segs.length) return [];
-    const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
-    const dir2 = (a, b) => {
-        const dx = b[0] - a[0];
-        const dy = b[1] - a[1];
-        const l = Math.hypot(dx, dy);
-        return l > 1e-9 ? [dx / l, dy / l] : null;
-    };
-    const aligned = (u, v) => Boolean(u && v && (u[0] * v[0] + u[1] * v[1]) >= 0.55);
-    const snap2 = snapDeg * snapDeg;
-    const used = new Uint8Array(segs.length);
-    const out = [];
-    for (let i = 0; i < segs.length; i += 1) {
-        if (used[i]) continue;
-        used[i] = 1;
-        let chain = segs[i].pts.slice();
-        let flags = segs[i].flags.slice();
-        let brFlags = segs[i].brFlags.slice();
-        let grew = true;
-        while (grew) {
-            grew = false;
-            const head = chain[0];
-            const tail = chain[chain.length - 1];
-            const headDir = dir2(head, chain[1]);
-            const tailDir = dir2(chain[chain.length - 2], tail);
-            for (let j = 0; j < segs.length; j += 1) {
-                if (used[j]) continue;
-                const cand = segs[j].pts;
-                const cFlags = segs[j].flags;
-                const cBr = segs[j].brFlags;
-                const cStart = cand[0];
-                const cEnd = cand[cand.length - 1];
-                const cStartDir = dir2(cStart, cand[1]);
-                const cEndDir = dir2(cand[cand.length - 2], cEnd);
-                if (dist2(tail, cStart) <= snap2 && aligned(tailDir, cStartDir)) {
-                    flags[flags.length - 1] = flags[flags.length - 1] || cFlags[0];
-                    brFlags[brFlags.length - 1] = brFlags[brFlags.length - 1] || cBr[0];
-                    chain = chain.concat(cand.slice(1));
-                    flags = flags.concat(cFlags.slice(1));
-                    brFlags = brFlags.concat(cBr.slice(1));
-                    used[j] = 1; grew = true; break;
-                }
-                if (dist2(tail, cEnd) <= snap2 && cEndDir && aligned(tailDir, [-cEndDir[0], -cEndDir[1]])) {
-                    flags[flags.length - 1] = flags[flags.length - 1] || cFlags[cFlags.length - 1];
-                    brFlags[brFlags.length - 1] = brFlags[brFlags.length - 1] || cBr[cBr.length - 1];
-                    chain = chain.concat(cand.slice(0, -1).reverse());
-                    flags = flags.concat(cFlags.slice(0, -1).reverse());
-                    brFlags = brFlags.concat(cBr.slice(0, -1).reverse());
-                    used[j] = 1; grew = true; break;
-                }
-                if (dist2(head, cEnd) <= snap2 && aligned(cEndDir, headDir)) {
-                    flags[0] = flags[0] || cFlags[cFlags.length - 1];
-                    brFlags[0] = brFlags[0] || cBr[cBr.length - 1];
-                    chain = cand.slice(0, -1).concat(chain);
-                    flags = cFlags.slice(0, -1).concat(flags);
-                    brFlags = cBr.slice(0, -1).concat(brFlags);
-                    used[j] = 1; grew = true; break;
-                }
-                if (dist2(head, cStart) <= snap2 && cStartDir && aligned([-cStartDir[0], -cStartDir[1]], headDir)) {
-                    flags[0] = flags[0] || cFlags[0];
-                    brFlags[0] = brFlags[0] || cBr[0];
-                    chain = cand.slice(1).reverse().concat(chain);
-                    flags = cFlags.slice(1).reverse().concat(flags);
-                    brFlags = cBr.slice(1).reverse().concat(brFlags);
-                    used[j] = 1; grew = true; break;
-                }
-            }
-        }
-        out.push({ coords: chain, tunnelFlags: flags, bridgeFlags: brFlags });
-    }
-    return out;
-}
-
 async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signal) {
     if (!apiBase) return null;
     // Keep bbox tight (~1.6 km × 1.6 km around anchor) so dense cities never hit API row caps
@@ -2881,12 +2804,9 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             : (geom.type === 'MultiLineString' ? geom.coordinates : []);
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
-        const rawTun = String(props.tunnel || props.tags?.tunnel || '').toLowerCase();
-        const rawBr = String(props.bridge || props.tags?.bridge || '').toLowerCase();
-        const layerNum = Number(props.layer ?? props.tags?.layer);
-        const isBridge = Boolean((rawBr && rawBr !== 'no' && rawBr !== 'false' && rawBr !== '0')
-            || (Number.isFinite(layerNum) && layerNum >= 1));
-        const isTunnel = Boolean(rawTun && rawTun !== 'no' && rawTun !== 'false' && rawTun !== '0') && !isBridge;
+        const { regime } = classifyWayRegime(props);
+        const isBridge = regime === 'bridge';
+        const isTunnel = regime === 'tunnel';
         const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
@@ -2944,11 +2864,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         }
         delete e._endK;
     }
-    const trains = stitchGeoLines(railSegs)
-        .filter(item => item.coords.length >= 2)
-        .sort((a, b) => b.coords.length - a.coords.length)
-        .slice(0, 12)
-        .map(item => ({ coords: item.coords, tunnelFlags: item.tunnelFlags, bridgeFlags: item.bridgeFlags, oneway: false }));
+    const trains = stitchRailRoutes(railSegs).slice(0, 12).map(route => ({ ...route, oneway: false }));
     if (!trains.length && !roadEdges.length && !walks.length) return null;
     return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
 }

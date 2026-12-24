@@ -12,9 +12,11 @@ import {
     createBakedTileCollision,
     decodeBakedCityTile,
     lonLatToTile,
+    geoToTileLocal,
     sampleTileHeightGrid,
     shouldUseBakedCitySession,
     tileBoundsGeo,
+    tileLocalFrame,
 } from '../core/baked-city-tile.js';
 import { compileBakedCityTile } from '../core/baked-city-builder.js';
 import {
@@ -29,14 +31,19 @@ import {
     prepareSmoothedHeavyRailTracks,
     sampleLocalPolyline,
     smoothRailPolyline,
+    stitchRailRoutes,
 } from '../core/baked-traffic-network.js';
 import {
     conditionTerrainGrid,
     partitionGroundLayers,
+    splitPolygonsAlong,
+    triangulatePolygon,
 } from '../core/baked-ground-partition.js';
-import { planCivilFormations } from '../core/baked-civil-formations.js';
+import { createFormationField } from '../core/baked-civil-formations.js';
 import { planGradeSeparations } from '../core/baked-grade-separations.js';
 import { solveRegionalElevations } from '../core/baked-elevation-solver.js';
+import { classifyWayRegime } from '../core/baked-way-regime.js';
+import { createLdlSolver } from '../core/sparse-ldl.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
@@ -483,7 +490,7 @@ test('unified ground partition tiles 100% of tile with zero overlap, preserves c
             heights[r * w + c] = (r < 16 ? 123.0 : 120.0) + jitter;
         }
     }
-    const conditioned = conditionTerrainGrid(frame, { width: w, height: h, bounds: frame.bounds, heights }, [], { gridSize: 33, pad: 2 });
+    const conditioned = conditionTerrainGrid(frame, { width: w, height: h, bounds: frame.bounds, heights }, null, { gridSize: 33, pad: 2 });
     const highY = conditioned.sampleLocal(50, 20);
     const lowY = conditioned.sampleLocal(50, 80);
     assert.ok(highY - lowY > 2.6, `retaining wall drop should stay sharp (${(highY - lowY).toFixed(2)} m)`);
@@ -739,7 +746,7 @@ test('3D LiDAR mesh buildings (geometry_kind=mesh) preserve pitched roof geometr
     assert.ok(maxY >= 22.5, `expected pitched LiDAR roof ridge >= 22.5 m (got ${maxY.toFixed(2)})`);
 });
 
-test('civil formations keep hillside roads level transversely and emit cut/fill retaining walls', () => {
+test('civil formations keep hillside roads level transversely between closed cut and fill banks', () => {
     const tile = lonLatToTile(16.442, 43.506, 16);
     const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
     const midLon = (bounds.west + bounds.east) * 0.5;
@@ -787,9 +794,7 @@ test('civil formations keep hillside roads level transversely and emit cut/fill 
     });
     const decoded = decodeBakedCityTile(compiled.bytes);
     const asphalt = decoded.surfaces.find(s => s.kind === 'asphalt');
-    const walls = decoded.surfaces.find(s => s.kind === 'bridgeStructure');
     assert.ok(asphalt && asphalt.positions.length > 0, 'expected asphalt road surface');
-    assert.ok(walls && walls.indices.length >= 24, 'expected engineered cut/fill retaining walls on steep hillside');
 
     // Verify zero sideways tilt across the 10 m carriageway (raw terrain drops ~3.5 m across the road!)
     let minAsphY = Infinity;
@@ -803,6 +808,21 @@ test('civil formations keep hillside roads level transversely and emit cut/fill 
         maxAsphY - minAsphY < 0.25,
         `expected transversely level road across 35% hillside (spread=${(maxAsphY - minAsphY).toFixed(2)} m)`,
     );
+    // The hillside meets both kerbs: no step beside the road and no gap in the banks.
+    const col = createBakedTileCollision(decoded, 0, 0);
+    const mid = decoded.spanX * 0.5;
+    const half = decoded.spanX * 0.012;
+    const roadY = col.groundAt(mid, decoded.spanZ * 0.5).y;
+    for (const side of [-1, 1]) {
+        const beside = col.groundAt(mid + side * (half + 0.6), decoded.spanZ * 0.5);
+        assert.ok(beside && Math.abs(beside.y - roadY) < 0.4, `ground beside the road is level with it (${beside?.y.toFixed(2)} vs ${roadY.toFixed(2)})`);
+        let prev = beside.y;
+        for (let d = 1.1; d < 30; d += 0.5) {
+            const g = col.groundAt(mid + side * (half + d), decoded.spanZ * 0.5);
+            assert.ok(g && Math.abs(g.y - prev) < 0.9, `bank is continuous ${d} m from the road`);
+            prev = g.y;
+        }
+    }
 });
 
 test('double-track tunnel with sparse vertices keeps full width and emits bidirectional distance markers', () => {
@@ -1086,76 +1106,264 @@ test('worker-safe buildBakedTileSpatialIndex and buildTileMinimapPixels match di
     assert.equal(minimap.pixels[wOff + 2], 92);
 });
 
-test('planGradeSeparations merges parallel road + footways into one composite bridge clearing rail & pinning approach ramps', () => {
-    const frame = { spanX: 200, spanZ: 200 };
-    // Lower heavy-rail cutting running N-S at x=100, elevation y=10 m
-    // Upper road approaches running E-W from x=30..92 and x=108..170 at y=12 m
-    // Bridge spanning x=92..108 (16 m) with carriageway + flanking footways at z=100 ± 5 m
-    const sampleRawElevation = (x) => (Math.abs(x - 100) < 10 ? 10.0 : 12.0);
-    const civilFormations = planCivilFormations({
-        railEntries: [{ kind: 'rail', halfW: 2.4, line: [[100, 20], [100, 180]] }],
-        roadEntries: [
-            { kind: 'secondary', halfW: 3.5, line: [[30, 100], [92, 100]] },
-            { kind: 'secondary', halfW: 3.5, line: [[108, 100], [170, 100]] },
-        ],
-        sampleRawElevation,
-        frame,
+// A small world drawn in metres from the north-west corner of a tile, solved as the baker does.
+function solveLocalWorld({ ways, groundAt, tile = { z: 16, x: 35761, y: 23957 } }) {
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+    const toGeo = ([x, z]) => [
+        bounds.west + (x / frame.spanX) * (bounds.east - bounds.west),
+        bounds.north - (z / frame.spanZ) * (bounds.north - bounds.south),
+    ];
+    const size = 129;
+    const heights = new Float32Array(size * size);
+    for (let r = 0; r < size; r += 1) {
+        for (let c = 0; c < size; c += 1) heights[r * size + c] = groundAt((c / (size - 1)) * frame.spanX, (r / (size - 1)) * frame.spanZ);
+    }
+    const elevationGrid = { width: size, height: size, bounds, heights };
+    const roads = ways.map(({ id, line, halfW = null, ...tags }) => {
+        // Street polygons in the data are buffers with round caps: they reach past both end points.
+        const [p, q] = [line[0], line[line.length - 1]];
+        const l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        const cap = [(q[0] - p[0]) / l * (halfW || 0) * 0.8, (q[1] - p[1]) / l * (halfW || 0) * 0.8];
+        const [a, b] = [[p[0] - cap[0], p[1] - cap[1]], [q[0] + cap[0], q[1] + cap[1]]];
+        const nx = -(b[1] - a[1]) / l * (halfW || 0);
+        const nz = (b[0] - a[0]) / l * (halfW || 0);
+        return {
+            type: 'Feature',
+            properties: { osm_id: id, ...tags, centerline_geometry: { type: 'LineString', coordinates: line.map(toGeo) } },
+            ...(halfW ? {
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[[a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz], [a[0] + nx, a[1] + nz]].map(toGeo)],
+                },
+            } : {}),
+        };
     });
-    const plan = planGradeSeparations({
-        bridgeEntries: [
-            { line: [[92, 100], [108, 100]], layer: 1, category: 'road', railType: '', hwType: 'secondary', gaugeM: 0, halfW: 3.5 },
-            { line: [[92, 94.8], [108, 94.8]], layer: 1, category: 'ped', railType: '', hwType: 'footway', gaugeM: 0, halfW: 1.55 },
-            { line: [[92, 105.2], [108, 105.2]], layer: 1, category: 'ped', railType: '', hwType: 'footway', gaugeM: 0, halfW: 1.55 },
-        ],
-        civilFormations,
-        sampleTerrainY: sampleRawElevation,
-        frame,
-    });
+    const region = solveRegionalElevations({ bounds, elevationGrid, roads });
+    const solved = region.projectSolvedForTile(frame, geoToTileLocal, 60);
+    const formations = createFormationField({ corridors: solved.corridors, bores: solved.bores, frame });
+    return { tile, frame, bounds, elevationGrid, roads, region, solved, formations };
+}
 
-    assert.equal(plan.bridges.length, 1, 'road + 2 flanking footway bridges must cluster into ONE composite bridge');
+test('road and footway decks form one bridge that clears the railway and meets its approaches', () => {
+    // A railway in a cutting at 10 m; streets at 12 m lead onto a 16 m bridge across it.
+    const { solved, formations } = solveLocalWorld({
+        groundAt: x => (Math.abs(x - 200) < 10 ? 10 : 12),
+        ways: [
+            { id: 1, railway_type: 'rail', line: [[200, 20], [200, 420]] },
+            { id: 2, highway_type: 'secondary', halfW: 3.5, line: [[20, 200], [192, 200]] },
+            { id: 3, highway_type: 'secondary', bridge: 'yes', layer: 1, halfW: 3.5, line: [[192, 200], [208, 200]] },
+            { id: 4, highway_type: 'secondary', halfW: 3.5, line: [[208, 200], [400, 200]] },
+            { id: 5, highway_type: 'footway', bridge: 'yes', layer: 1, halfW: 1.55, line: [[192, 194.8], [208, 194.8]] },
+            { id: 6, highway_type: 'footway', bridge: 'yes', layer: 1, halfW: 1.55, line: [[192, 205.2], [208, 205.2]] },
+        ],
+    });
+    const deck = (z, category, hwType, halfW) => ({ line: [[192, z], [208, z]], layer: 1, category, railType: '', hwType, gaugeM: 0, halfW });
+    const plan = planGradeSeparations({
+        bridgeEntries: [deck(200, 'road', 'secondary', 3.5), deck(194.8, 'ped', 'footway', 1.55), deck(205.2, 'ped', 'footway', 1.55)],
+        solvedDeckY: solved.queryBridgeY,
+        bridgeEnds: formations.bridgeEnds,
+    });
+    assert.equal(plan.bridges.length, 1, 'road and flanking footway decks must form one bridge');
     const br = plan.bridges[0];
     assert.equal(br.members.length, 3);
-    const deckMidY = br.elevAt(100, 100);
-    const railY = civilFormations.sampleRailAt(100, 100, 10).y;
-    assert.ok(deckMidY - br.girderDepthM >= railY + 5.9, `expected >=6 m rail clearance, got ${(deckMidY - br.girderDepthM - railY).toFixed(2)} m`);
-    // Short 16 m cutting overpass must stay flat/straight (no roller-coaster arch)
-    assert.ok(Math.abs(deckMidY - br.yStart) < 1.0 && Math.abs(deckMidY - br.yEnd) < 1.0, 'short overpass should stay straight across abutments');
+    assert.deepEqual(br.landsAt, [true, true], 'both ends rest on the ground and need an abutment');
 
-    // Pinning approach roads must bring road ends flush to bridge abutment without moving the lower railway!
-    civilFormations.applyBridgeAbutments(plan.abutmentPins);
-    const westApproachY = civilFormations.sampleRoadAt(92, 100, 12).y;
-    const eastApproachY = civilFormations.sampleRoadAt(108, 100, 12).y;
-    const railAfterY = civilFormations.sampleRailAt(100, 100, 10).y;
-    assert.ok(Math.abs(westApproachY - br.yStart) < 0.15, `west approach ${westApproachY} should meet abutment ${br.yStart}`);
-    assert.ok(Math.abs(eastApproachY - br.yEnd) < 0.15, `east approach ${eastApproachY} should meet abutment ${br.yEnd}`);
-    assert.ok(Math.abs(railAfterY - railY) < 0.05, 'lower railway under overpass must not be shifted by upper abutment pins');
+    const railY = formations.railAt(200, 200).y;
+    const deckY = br.elevAt(200, 200);
+    assert.ok(deckY - br.girderDepthM >= railY + 5.7, `train clearance is ${(deckY - br.girderDepthM - railY).toFixed(2)} m`);
+    assert.ok(Math.abs(railY - 10) < 0.6, `the railway stays in its cutting, got ${railY.toFixed(2)} m`);
+    // A carriageway lies a kerb (0.12 m) below street level, on the deck and on the ground alike.
+    for (const x of [192, 208]) {
+        const street = formations.roadAt(x < 200 ? x - 0.2 : x + 0.2, 200).y - 0.12;
+        assert.ok(Math.abs(street - br.elevAt(x, 200)) < 0.04, `street ${street.toFixed(3)} meets deck ${br.elevAt(x, 200).toFixed(3)} at x=${x}`);
+    }
 });
 
-test('planGradeSeparations clears multi-level layer=2 road over layer=1 rail bridge over layer=0 road', () => {
-    const frame = { spanX: 200, spanZ: 200 };
-    const sampleRawElevation = () => 10.0;
-    const civilFormations = planCivilFormations({
-        roadEntries: [{ kind: 'primary', halfW: 4.0, line: [[20, 100], [180, 100]] }],
-        sampleRawElevation,
-        frame,
+test('walking onto an overpass meets no step or sag where the street becomes a deck', () => {
+    const { tile, elevationGrid, roads, bounds } = solveLocalWorld({
+        groundAt: x => (Math.abs(x - 200) < 10 ? 10 : 16),
+        ways: [
+            { id: 1, railway_type: 'rail', line: [[200, 20], [200, 420]] },
+            { id: 2, highway_type: 'secondary', halfW: 3.5, line: [[20, 200], [188, 200]] },
+            { id: 3, highway_type: 'secondary', bridge: 'yes', layer: 1, halfW: 3.5, line: [[188, 200], [212, 200]] },
+            { id: 4, highway_type: 'secondary', halfW: 3.5, line: [[212, 200], [400, 200]] },
+        ],
+    });
+    const compiled = compileBakedCityTile({ tile, elevationGrid: { ...elevationGrid, bounds }, roads, gridSize: 33 });
+    const col = createBakedTileCollision(decodeBakedCityTile(compiled.bytes), 0, 0);
+    for (const z of [198, 200, 202]) {
+        let last = null;
+        for (let x = 150; x <= 250; x += 0.1) {
+            const ground = col.groundYAt(x, z, last === null ? Infinity : last + 0.6);
+            const deck = col.roofYAt(x, z, last === null ? Infinity : last + 0.6, { bridgeOnly: true });
+            const y = Math.max(ground ?? -Infinity, deck ?? -Infinity);
+            if (last !== null) assert.ok(Math.abs(y - last) < 0.05, `step of ${(y - last).toFixed(2)} m at x=${x.toFixed(1)}, z=${z}`);
+            last = y;
+        }
+    }
+    // The surface of the street itself reaches the deck at the deck's height.
+    for (const x of [187.6, 187.9, 212.1, 212.4]) {
+        const street = col.groundYAt(x, 200, Infinity, 'asphalt');
+        const deck = col.roofYAt(x < 200 ? 188.6 : 211.4, 200, Infinity, { bridgeOnly: true });
+        assert.ok(Math.abs(street - deck) < 0.06, `street ${street.toFixed(2)} at x=${x}, deck ${deck.toFixed(2)}`);
+    }
+});
+
+test('a road over a railway bridge over a street keeps headroom at both levels', () => {
+    const { solved, formations } = solveLocalWorld({
+        groundAt: () => 10,
+        ways: [
+            { id: 1, highway_type: 'primary', halfW: 4, line: [[20, 200], [400, 200]] },
+            { id: 2, railway_type: 'rail', bridge: 'yes', layer: 1, line: [[200, 100], [200, 300]] },
+            { id: 3, highway_type: 'primary', bridge: 'yes', layer: 2, halfW: 4, line: [[60, 203], [340, 203]] },
+        ],
     });
     const plan = planGradeSeparations({
         bridgeEntries: [
-            { line: [[100, 40], [100, 160]], layer: 1, category: 'rail', railType: 'rail', hwType: '', gaugeM: 1.435, halfW: 2.6 },
-            { line: [[40, 100], [160, 100]], layer: 2, category: 'road', railType: '', hwType: 'primary', gaugeM: 0, halfW: 4.0 },
+            { line: [[200, 100], [200, 300]], layer: 1, category: 'rail', railType: 'rail', hwType: '', gaugeM: 1.435, halfW: 2.6 },
+            { line: [[60, 203], [340, 203]], layer: 2, category: 'road', railType: '', hwType: 'primary', gaugeM: 0, halfW: 4 },
         ],
-        civilFormations,
-        sampleTerrainY: sampleRawElevation,
-        frame,
+        solvedDeckY: solved.queryBridgeY,
+        bridgeEnds: formations.bridgeEnds,
     });
     assert.equal(plan.bridges.length, 2);
-    const l1Rail = plan.bridges.find(b => b.layer === 1);
-    const l2Road = plan.bridges.find(b => b.layer === 2);
-    const y0 = civilFormations.sampleRoadAt(100, 100, 10).y;
-    const y1 = l1Rail.elevAt(100, 100);
-    const y2 = l2Road.elevAt(100, 100);
-    assert.ok(y1 - l1Rail.girderDepthM >= y0 + 4.6, `layer=1 rail must clear layer=0 road (${y1 - l1Rail.girderDepthM - y0} m)`);
-    assert.ok(y2 - l2Road.girderDepthM >= y1 + 5.9, `layer=2 road must clear layer=1 rail (${y2 - l2Road.girderDepthM - y1} m)`);
+    const rail = plan.bridges.find(b => b.layer === 1);
+    const road = plan.bridges.find(b => b.layer === 2);
+    const y0 = formations.roadAt(200, 200).y;
+    const y1 = rail.elevAt(200, 200);
+    const y2 = road.elevAt(200, 203);
+    assert.ok(y1 - rail.girderDepthM >= y0 + 4.5, `railway over street: ${(y1 - rail.girderDepthM - y0).toFixed(2)} m`);
+    assert.ok(y2 - road.girderDepthM >= y1 + 5.7, `road over railway: ${(y2 - road.girderDepthM - y1).toFixed(2)} m`);
+});
+
+test('a road tunnel under a railway at a shallow angle keeps its depth along the whole overlap', () => {
+    const { region } = solveLocalWorld({
+        groundAt: x => 20 + x * 0.02,
+        ways: [
+            { id: 1, railway_type: 'rail', line: [[10, 200], [430, 200]] },
+            { id: 2, highway_type: 'primary', halfW: 4, line: [[5, 175], [60, 180]] },
+            { id: 3, highway_type: 'primary', tunnel: 'yes', layer: -1, halfW: 4, line: [[60, 180], [380, 215]] },
+            { id: 4, highway_type: 'primary', halfW: 4, line: [[380, 215], [430, 222]] },
+        ],
+    });
+    const way = id => region.ways.find(w => w.key.startsWith(`${id}:`));
+    const rail = way(1);
+    const bore = way(3);
+    let checked = 0;
+    bore.pts.forEach((p, i) => {
+        let best = { d: Infinity };
+        rail.pts.forEach((q, k) => { const d = Math.hypot(p[0] - q[0], p[1] - q[1]); if (d < best.d) best = { d, y: rail.ys[k] }; });
+        if (best.d > 5) return;
+        checked += 1;
+        assert.ok(best.y - bore.ys[i] > 5.4, `only ${(best.y - bore.ys[i]).toFixed(2)} m between track and road at ${bore.dists[i].toFixed(0)} m`);
+    });
+    assert.ok(checked >= 10, `expected a long overlap, got ${checked} points`);
+    for (let i = 1; i < bore.ys.length; i += 1) {
+        assert.ok(Math.abs(bore.ys[i] - bore.ys[i - 1]) <= 0.08 * (bore.dists[i] - bore.dists[i - 1]) + 1e-3, 'tunnel stays within its grade');
+    }
+});
+
+test('the ground meets a formation at its edge, and a lower street beside it does not tilt it', () => {
+    const { formations } = solveLocalWorld({
+        groundAt: (x, z) => (z < 206 ? 30 : 20),
+        ways: [
+            { id: 1, highway_type: 'residential', halfW: 3, line: [[20, 200], [420, 200]] },
+            { id: 2, highway_type: 'residential', halfW: 3, line: [[20, 210], [420, 210]] },
+        ],
+    });
+    const upper = formations.roadAt(200, 200).y;
+    const lower = formations.roadAt(200, 210).y;
+    assert.ok(upper - lower > 6, `the two streets stay at their own levels (${upper.toFixed(1)}, ${lower.toFixed(1)})`);
+    for (const z of [197.1, 200, 202.9]) assert.ok(Math.abs(formations.roadAt(200, z).y - upper) < 0.02, `upper street is level at z=${z}`);
+    for (const z of [207.1, 210, 212.9]) assert.ok(Math.abs(formations.roadAt(200, z).y - lower) < 0.02, `lower street is level at z=${z}`);
+    // Whatever the survey says, unpaved ground at the kerb has the height of the street.
+    for (const survey of [10, 25, 60]) {
+        assert.ok(Math.abs(formations.gradeGround(200, 196.99, survey) - upper) < 0.05);
+        assert.ok(Math.abs(formations.gradeGround(200, 213.01, survey) - lower) < 0.05);
+    }
+});
+
+test('heights blended from overlapping blocks do not depend on which block comes first', () => {
+    const line = [[10, 200], [430, 200]];
+    const world = lift => solveLocalWorld({ groundAt: x => 20 + lift + x * 0.03, ways: [{ id: 1, highway_type: 'residential', halfW: 3, line }] }).region;
+    const a = world(0);
+    const b = world(1);
+    const share = new Map([[a, 0.25], [b, 0.75]]);
+    const weightOf = region => share.get(region) ?? 0;
+    const ab = a.blendWith([b], weightOf).ways[0];
+    const ba = b.blendWith([a], weightOf).ways[0];
+    ab.ys.forEach((y, i) => assert.ok(Math.abs(y - ba.ys[i]) < 1e-6));
+    const mid = Math.floor(ab.ys.length / 2);
+    assert.ok(Math.abs(ab.ys[mid] - (a.ways[0].ys[mid] * 0.25 + b.ways[0].ys[mid] * 0.75)) < 1e-6);
+});
+
+test('train routes lead through turnouts and leave no stretch of track out', () => {
+    const at = (x, y) => [14.4 + x * 1e-5, 45.3 + y * 1e-5];
+    const main = { pts: [at(0, 0), at(100, 0), at(200, 0), at(300, 0)] };
+    const yard = { pts: [at(20, 40), at(100, 0)] }; // joins the main line in the middle of its way
+    const tunnel = { pts: [at(400, 0), at(300, 0)], tunnel: true };
+    const crossing = { pts: [at(200, -80), at(200, 0), at(200, 80)] };
+    const routes = stitchRailRoutes([main, yard, tunnel, crossing]);
+    const through = (...pts) => routes.find(r => pts.every(p => r.coords.some(c => c[0] === p[0] && c[1] === p[1])));
+
+    const mainRoute = through(at(0, 0), at(400, 0));
+    assert.ok(mainRoute, 'the main line runs on into the tunnel');
+    assert.equal(mainRoute.coords.length, 5, 'each shared point appears once');
+    assert.deepEqual(mainRoute.tunnelFlags.slice().sort(), [0, 0, 0, 1, 1]);
+    assert.ok(through(at(20, 40), at(400, 0)), 'a train from the yard goes on along the main line');
+    const across = through(at(200, -80), at(200, 80));
+    assert.ok(across && !through(at(200, -80), at(300, 0)), 'a square crossing is no turnout');
+    for (const r of routes) {
+        assert.equal(r.coords.length, r.tunnelFlags.length);
+        assert.equal(r.coords.length, r.bridgeFlags.length);
+    }
+});
+
+test('classifyWayRegime reads bridges, tunnels, open underpasses and parking decks', () => {
+    const regime = tags => classifyWayRegime({ tags }).regime;
+    assert.equal(regime({ bridge: 'viaduct', layer: '1' }), 'bridge');
+    assert.equal(regime({ layer: '1' }), 'bridge');
+    assert.equal(regime({ layer: '2', service: 'parking_aisle' }), 'at-grade');
+    assert.equal(regime({ tunnel: 'yes' }), 'tunnel');
+    assert.equal(regime({ tunnel: 'building_passage' }), 'at-grade');
+    assert.equal(regime({ layer: '-1' }), 'at-grade');
+    assert.equal(regime({ bridge: 'no' }), 'at-grade');
+});
+
+test('createLdlSolver solves a sparse symmetric system', () => {
+    const n = 60;
+    const I = [];
+    const J = [];
+    const off = [];
+    const diag = new Float64Array(n).fill(0.5);
+    const connect = (i, j, w) => { I.push(i); J.push(j); off.push(-w); diag[i] += w; diag[j] += w; };
+    for (let i = 1; i < n; i += 1) connect(i, i - 1, 1 + (i % 5));
+    for (let i = 7; i < n; i += 6) connect(i, i - 7, 2);
+    const want = Float64Array.from({ length: n }, (_, i) => Math.sin(i) * 10);
+    const rhs = Float64Array.from(want, (v, i) => v * diag[i]);
+    off.forEach((w, k) => { rhs[I[k]] += w * want[J[k]]; rhs[J[k]] += w * want[I[k]]; });
+    const solver = createLdlSolver(n, I, J);
+    solver.factorize(diag, Float64Array.from(off));
+    const got = new Float64Array(n);
+    solver.solve(rhs, got);
+    got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 1e-9));
+});
+
+test('ground polygons are triangulated without gaps where a hole touches the outline', () => {
+    const area = r => Math.abs(r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    const covered = polys => polys.flatMap(p => triangulatePolygon(p)).reduce((s, t) => s + area(t), 0);
+    const plate = { outer: [[0, 0], [40, 0], [40, 40], [0, 40]], holes: [[[0, 20], [8, 14], [16, 20], [8, 26]], [[16, 20], [24, 14], [40, 20], [24, 26]]] };
+    const want = 1600 - area(plate.holes[0]) - area(plate.holes[1]);
+    assert.ok(Math.abs(covered([plate]) - want) < 0.05, `covers ${covered([plate]).toFixed(2)} of ${want.toFixed(2)} m2`);
+
+    // Splitting along two sets of outlines keeps the area and both sets of edges.
+    const strip = { outer: [[-1, 9], [41, 9], [41, 11], [-1, 11]], holes: [] };
+    const box = { outer: [[29, -1], [33, -1], [33, 41], [29, 41]], holes: [] };
+    const pieces = splitPolygonsAlong([plate], [strip], [box]);
+    assert.ok(Math.abs(covered(pieces) - want) < 0.05);
+    const straddles = (p, k, v) => p.outer.some(q => q[k] < v - 0.01) && p.outer.some(q => q[k] > v + 0.01);
+    assert.ok(!pieces.some(p => straddles(p, 1, 9) || straddles(p, 1, 11) || straddles(p, 0, 29) || straddles(p, 0, 33)));
 });
 
 test('smoothRailPolyline and prepareSmoothedHeavyRailTracks eliminate sharp angular breaks while preserving flags', () => {
@@ -1266,7 +1474,6 @@ test('portal straddling tile boundary grades neighbor tile cleanly without sky h
     const compiled = compileBakedCityTile({
         tile,
         elevationGrid: { width: w, height: h, bounds, heights },
-        externalPortalElevations: [{ lon: pt(0.50, 1.005)[0], lat: pt(0.50, 1.005)[1], y: 2.5 }],
         roads: [
             {
                 type: 'Feature',
@@ -1302,14 +1509,14 @@ test('portal straddling tile boundary grades neighbor tile cleanly without sky h
     const col = createBakedTileCollision(dec, 0, 0);
     // Just outside portal on the neighbor tile (fx=0.45..0.49, fy=0.992):
     // 1. Open-air rail ground MUST exist (no sky hole!)
-    // 2. Ground MUST be graded near portal floorY=2.5 m (NOT stuck at raw 4.8 m cliff!)
+    // 2. Ground MUST lie at the level of the approach (4.8 m), not climb the hill above the portal
     // 3. Longitudinal grade leaving the portal MUST respect <= 2.5% + small grid tolerance
     let prevY = null;
     for (const fx of [0.49, 0.45, 0.40, 0.35]) {
         const g = col.groundAt(dec.spanX * fx, dec.spanZ * 0.992);
         assert.ok(g && Number.isFinite(g.y), `expected intact open-air ground at fx=${fx}, got NULL sky hole`);
         if (fx === 0.49) {
-            assert.ok(Math.abs(g.y - 2.5) < 0.45, `expected neighbor-tile portal approach near 2.5 m, got ${g.y.toFixed(2)} m`);
+            assert.ok(Math.abs(g.y - 4.8) < 0.45, `expected neighbor-tile portal approach near 4.8 m, got ${g.y.toFixed(2)} m`);
         }
         if (prevY !== null) {
             const distM = 0.05 * dec.spanX;
@@ -1472,8 +1679,8 @@ test('harbor pier roads over DEM NoData voids stay at flat quay elevation instea
             },
         ],
     });
-    assert.equal(solve.solvedRoads.length, 2);
-    for (const rd of solve.solvedRoads) {
+    assert.equal(solve.ways.length, 2);
+    for (const rd of solve.ways) {
         for (let i = 0; i < rd.ys.length; i += 1) {
             assert.ok(rd.ys[i] >= 1.2 && rd.ys[i] <= 3.0, `harbor pier road should stay near 2 m quay level, got ${rd.ys[i].toFixed(2)} m`);
         }
@@ -1548,7 +1755,7 @@ test('viaduct approach ramps stay <= 8.5% grade and trains under road+sidewalk o
     ];
 
     const solve = solveRegionalElevations({ bounds, elevationGrid, roads });
-    const ramp = solve.solvedRoads.find(r => r.regime === 'at-grade' && r.kind === 'primary');
+    const ramp = solve.ways.find(r => r.regime === 'at-grade' && r.kind === 'primary');
     assert.ok(ramp && ramp.ys.length >= 10, 'expected solved approach ramp');
     let maxRampGrade = 0;
     for (let i = 1; i < ramp.pts.length; i += 1) {

@@ -2,6 +2,7 @@
 // for pre-baked Station3D cities. City-agnostic, zero Three.js or DOM dependencies.
 
 import { DEG_TO_RAD, EARTH_RADIUS_M } from './math.js';
+import { classifyWayRegime } from './baked-way-regime.js';
 
 const DRIVABLE_TRAFFIC_HIGHWAYS = new Set([
     'primary', 'primary_link',
@@ -558,6 +559,91 @@ export function stitchPolylines(segments, {
     return stitched.slice(0, maxPaths);
 }
 
+// Joins railway segments into routes a train can follow from buffer to buffer. Tracks meet at
+// shared nodes, often in the middle of another way (a turnout), so segments are first cut at
+// every such node. Each route then takes the straightest track onwards at both ends, preferring
+// one no other route uses yet and otherwise sharing it. Segments: { pts, tunnel, bridge }.
+export function stitchRailRoutes(segments, { minCosAngle = 0.55 } = {}) {
+    const key = pt => `${Math.round(pt[0] * 1e6)}:${Math.round(pt[1] * 1e6)}`;
+    const valid = (segments || []).filter(s => s?.pts?.length >= 2);
+    const ends = new Set();
+    for (const s of valid) { ends.add(key(s.pts[0])); ends.add(key(s.pts[s.pts.length - 1])); }
+    const edges = [];
+    const atNode = new Map();
+    for (const s of valid) {
+        let from = 0;
+        for (let i = 1; i < s.pts.length; i += 1) {
+            if (i < s.pts.length - 1 && !ends.has(key(s.pts[i]))) continue;
+            const coords = s.pts.slice(from, i + 1);
+            from = i;
+            const lengthM = polylineLengthM(coords);
+            if (!(lengthM > 0.01)) continue;
+            const id = edges.length;
+            edges.push({ coords, lengthM, tunnel: Boolean(s.tunnel), bridge: Boolean(s.bridge), used: false });
+            for (const [pt, reversed] of [[coords[0], false], [coords[coords.length - 1], true]]) {
+                const k = key(pt);
+                if (!atNode.has(k)) atNode.set(k, []);
+                atNode.get(k).push({ id, reversed });
+            }
+        }
+    }
+    const oriented = ({ id, reversed }) => (reversed ? edges[id].coords.slice().reverse() : edges[id].coords);
+    // The straightest edge leading on from the end of `coords` that this route does not hold yet.
+    const next = (coords, held) => {
+        const end = coords[coords.length - 1];
+        const dir = geoDirXZ(coords[coords.length - 2], end);
+        let best = null;
+        for (const cand of atNode.get(key(end)) || []) {
+            if (held.has(cand.id) || !dir) continue;
+            const c = oriented(cand);
+            const out = geoDirXZ(c[0], c[1]);
+            const cos = out ? dir[0] * out[0] + dir[1] * out[1] : -1;
+            if (cos < minCosAngle) continue;
+            const score = cos - (edges[cand.id].used ? 1 : 0);
+            if (!best || score > best.score) best = { ...cand, score };
+        }
+        return best;
+    };
+    const routes = [];
+    const order = edges.map((_, i) => i).sort((a, b) => edges[b].lengthM - edges[a].lengthM);
+    for (const seed of order) {
+        if (edges[seed].used) continue;
+        edges[seed].used = true;
+        const held = new Set([seed]);
+        const grow = (start) => {
+            const run = [start];
+            for (let hit = next(oriented(start), held); hit; hit = next(oriented(hit), held)) {
+                held.add(hit.id);
+                edges[hit.id].used = true;
+                run.push(hit);
+            }
+            return run;
+        };
+        const forward = grow({ id: seed, reversed: false });
+        const backward = grow({ id: seed, reversed: true }).slice(1)
+            .reverse().map(e => ({ id: e.id, reversed: !e.reversed }));
+        const coords = [];
+        const tunnelFlags = [];
+        const bridgeFlags = [];
+        for (const e of [...backward, ...forward]) {
+            const { tunnel, bridge } = edges[e.id];
+            oriented(e).forEach((pt, i) => {
+                if (i === 0 && coords.length) {
+                    // A shared vertex belongs to both sides; a stretch counts when both its ends do.
+                    if (tunnel) tunnelFlags[tunnelFlags.length - 1] = 1;
+                    if (bridge) bridgeFlags[bridgeFlags.length - 1] = 1;
+                    return;
+                }
+                coords.push(pt);
+                tunnelFlags.push(tunnel ? 1 : 0);
+                bridgeFlags.push(bridge ? 1 : 0);
+            });
+        }
+        routes.push({ coords, tunnelFlags, bridgeFlags, lengthM: polylineLengthM(coords) });
+    }
+    return routes.sort((a, b) => b.lengthM - a.lengthM);
+}
+
 // Extracts directed tram graph, directed road graph, and stitched pedestrian
 // walkways from road GeoJSON features.
 export function buildBakedTrafficNetwork(roadFeatures, {
@@ -580,19 +666,11 @@ export function buildBakedTrafficNetwork(roadFeatures, {
         const tags = props.tags || {};
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
-        const tunTag = String(props.tunnel || tags.tunnel || '').toLowerCase();
-        const brTag = String(props.bridge || tags.bridge || '').toLowerCase();
-        const layerNum = Number(props.layer ?? tags.layer);
-        if ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage')
-            || (Number.isFinite(layerNum) && layerNum <= -1)) {
-            continue;
-        }
+        const { regime } = classifyWayRegime(props);
+        if (regime === 'tunnel') continue;
         // Keep heavy-rail bridges/overpasses connected so regional trains run continuously
         // across viaducts instead of dead-ending at every street underpass.
-        if (railType !== 'rail'
-            && ((brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1))) {
-            continue;
-        }
+        if (railType !== 'rail' && regime === 'bridge') continue;
 
         const cl = props.centerline_geometry;
         if (!cl) continue;

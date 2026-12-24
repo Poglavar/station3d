@@ -19,23 +19,27 @@ import {
     buildAdaptiveTerrainField,
     bufferPolylineToPolygons,
     conditionTerrainGrid,
+    splitPolygonsAlong,
+    subtractPolygons,
     emitCivilFormationBoundaryWalls,
-    emitConformingBoundaryWall,
     emitConformingGroundSurface,
     partitionGroundLayers,
     sampleElevationGrid,
 } from './baked-ground-partition.js';
 import { planEngineeredTunnels } from './baked-tunnel-engineering.js';
-import { planCivilFormations } from './baked-civil-formations.js';
+import { createFormationField } from './baked-civil-formations.js';
 import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separations.js';
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
+import { classifyWayRegime, drawnHalfWidthM } from './baked-way-regime.js';
 
 export { sampleElevationGrid };
 
 const DEFAULT_GRID_SIZE = 129;
 const CARRIAGEWAY_RECESS_M = -0.12;
 const WATER_RECESS_M = -0.35;
+// Streets and trackbeds reach this far under the deck or bore floor that takes over.
+const END_LAP_M = 0.15;
 const GROUND_PRIORITY_ORDER = Object.freeze([
     'rail',
     'asphalt',
@@ -463,14 +467,16 @@ function clipPoly3D(poly, evalFn) {
     return out.length >= 3 ? out : [];
 }
 
-function buildPassageCorridors(roads, frame, sampleLocal) {
+function buildPassageCorridors(roads, frame, sampleLocal, openedTunnels) {
     const corridors = [];
     const seen = new Set();
     for (const f of roads || []) {
         const props = f?.properties || {};
         const tags = props.tags || {};
         const tun = String(props.tunnel || tags.tunnel || '').toLowerCase();
-        if (tun !== 'building_passage' && tun !== 'covered') continue;
+        if (tun !== 'building_passage' && tun !== 'covered' && String(tags.covered || '').toLowerCase() !== 'yes'
+            && !openedTunnels.has(String(props.osm_id))) continue;
+        if (classifyWayRegime(props).regime !== 'at-grade' && !openedTunnels.has(String(props.osm_id))) continue;
         const lines = extractCenterlines(f, frame);
         for (const line of lines) {
             for (let i = 0; i < line.length - 1; i += 1) {
@@ -2655,7 +2661,7 @@ function pointInWaterPoly(px, pz, poly) {
     return true;
 }
 
-function buildFlatWaterEvaluator(waterPolys, sampleLocal) {
+function buildFlatWaterEvaluator(waterPolys, sampleLocal, hasSea = false) {
     if (!waterPolys || !waterPolys.length) {
         return { polyEvaluators: [], waterYAt: null };
     }
@@ -2698,7 +2704,8 @@ function buildFlatWaterEvaluator(waterPolys, sampleLocal) {
         const p15 = samples[Math.floor((samples.length - 1) * 0.15)];
         const p85 = samples[Math.floor((samples.length - 1) * 0.85)];
         let evalY;
-        if (p15 <= 1.2) {
+        // Quay edges stand well above the sea, so near a coast the lowest samples decide.
+        if (p15 <= 1.2 || (hasSea && samples[Math.floor((samples.length - 1) * 0.04)] <= 1.2)) {
             // Sea / coastal harbor: strictly flat horizontal plane at exact sea level y = 0.0 m
             const seaY = 0.0;
             evalY = () => seaY;
@@ -2801,21 +2808,30 @@ export function compileBakedCityTile({
     mst1Buildings = [],
     geojsonBuildings = [],
     hiddenFeatureIds = null,
-    externalPortalElevations = [],
     regionalElevationSolve = null,
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
 
+    // Heights of every way: from the regional block solve, or solved here when a tile is
+    // compiled on its own (tests, single-tile callers).
+    const region = regionalElevationSolve || solveRegionalElevations({
+        bounds: elevationGrid?.bounds || frame.bounds,
+        elevationGrid,
+        roads,
+        water,
+    });
+    const regimeOf = (props) => {
+        const r = classifyWayRegime(props);
+        return r.regime === 'tunnel' && region.openedTunnels.has(String(props?.osm_id)) ? { regime: 'at-grade', layer: 0 } : r;
+    };
+
     // 1. Pre-scan ground-level road/rail corridors, elevated bridges, underground tunnels,
     //    surface endpoints, and custom models so civil formations, tunnels, and grade
     //    separations solve as ONE coupled system BEFORE terrain meshing.
-    const railFormationEntries = [];
-    const roadFormationEntries = [];
     const bridgeEntries = [];
     const tunnelEntries = [];
-    const surfaceEndpoints = [];
     const localCustomModels = (customModels || []).map((m) => {
         const pt = geoToTileLocal(m.lon, m.lat, frame);
         return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
@@ -2826,27 +2842,22 @@ export function compileBakedCityTile({
     const preSeenIds = new Set();
     for (const f of roads) {
         const props = f?.properties || {};
-        const tags = props.tags || {};
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
-        const brTag = String(props.bridge || tags.bridge || '').toLowerCase();
-        const tunTag = String(props.tunnel || tags.tunnel || '').toLowerCase();
-        const layerNum = Number(props.layer ?? tags.layer);
-        const isBridge = (brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1);
-        const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage' && tunTag !== 'covered')
-            || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
+        const { regime, layer: level } = regimeOf(props);
+        const isBridge = regime === 'bridge';
+        const isUnderground = regime === 'tunnel';
         if (isBridge) {
             const bKey = `${props.osm_id ?? ''}:${railType || hwType}:b`;
             if (props.osm_id != null && preSeenIds.has(bKey)) continue;
             if (props.osm_id != null) preSeenIds.add(bKey);
             const bLines = extractCenterlines(f, frame);
             if (!bLines.length) continue;
-            const level = Number.isFinite(layerNum) && layerNum >= 1 ? Math.min(3, Math.round(layerNum)) : 1;
             const isRailBr = railType === 'rail' || railType === 'light_rail';
             const isTramBr = railType === 'tram';
             const isPedBr = !railType && (hwType === 'footway' || hwType === 'pedestrian' || hwType === 'steps' || hwType === 'path' || hwType === 'cycleway');
             const category = isRailBr ? 'rail' : (isTramBr ? 'tram' : (isPedBr ? 'ped' : 'road'));
-            const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (isPedBr ? 1.55 : roadHalfWidthM(props)));
+            const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (drawnHalfWidthM(f) ?? (isPedBr ? 1.55 : roadHalfWidthM(props))));
             const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
             for (const line of bLines) {
                 bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW });
@@ -2858,7 +2869,7 @@ export function compileBakedCityTile({
             const isRoadTun = DRIVABLE_HIGHWAYS.has(hwType) && !railType;
             if (isRailTun || isRoadTun) {
                 const tLines = extractCenterlines(f, frame);
-                const halfW = isRailTun ? (railType === 'tram' ? 1.8 : 2.6) : roadHalfWidthM(props);
+                const halfW = isRailTun ? (railType === 'tram' ? 1.8 : 2.6) : (drawnHalfWidthM(f) ?? roadHalfWidthM(props));
                 const category = isRailTun ? 'rail' : 'road';
                 const gaugeM = isRailTun ? railGaugeMeters(props, railType) : 0;
                 for (const line of tLines) {
@@ -2867,121 +2878,78 @@ export function compileBakedCityTile({
             }
             continue;
         }
-        const isRail = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
-        if (!isRail && !DRIVABLE_HIGHWAYS.has(hwType)) continue;
-        const key = `${props.osm_id ?? ''}:${railType || hwType}`;
+        if (railType !== 'rail') continue;
+        const key = `${props.osm_id ?? ''}:${railType}`;
         if (props.osm_id != null && preSeenIds.has(key)) continue;
         if (props.osm_id != null) preSeenIds.add(key);
-        const lines = extractCenterlines(f, frame);
-        const halfW = isRail ? (railType === 'rail' ? 2.4 : 1.8) : roadHalfWidthM(props);
-        const epCat = isRail ? 'rail' : 'road';
-        for (const line of lines) {
-            if (railType === 'rail') {
-                rawHeavyRailEntries.push({ kind: railType, halfW, line, gaugeM: railGaugeMeters(props, railType) });
-            } else if (isRail) {
-                railFormationEntries.push({ kind: railType, halfW, line });
-            } else {
-                roadFormationEntries.push({ kind: hwType, halfW, line });
-            }
-            surfaceEndpoints.push(
-                { x: line[0][0], z: line[0][1], category: epCat },
-                { x: line[line.length - 1][0], z: line[line.length - 1][1], category: epCat },
-            );
+        for (const line of extractCenterlines(f, frame)) {
+            rawHeavyRailEntries.push({ kind: railType, halfW: 2.4, line, gaugeM: railGaugeMeters(props, railType) });
         }
     }
     const smoothedHeavyRail = prepareSmoothedHeavyRailTracks(rawHeavyRailEntries);
-    for (const hr of smoothedHeavyRail) {
-        railFormationEntries.push({ kind: hr.kind, halfW: hr.halfW, line: hr.line });
-    }
 
-    const lonSpan = frame.bounds.east - frame.bounds.west;
-    const latSpan = frame.bounds.north - frame.bounds.south;
-    const sampleRawElevation = (x, z) => {
-        const lon = frame.bounds.west + (x / frame.spanX) * lonSpan;
-        const lat = frame.bounds.north - (z / frame.spanZ) * latSpan;
-        const h = sampleElevationGrid(elevationGrid, lon, lat);
-        return finite(h) ? h : 0;
-    };
-
-    // Unified Stage-1 regional elevation solve: consumes pre-solved z=14 macro-block graph
-    // from city-tile-baker (guaranteeing 0.00 m cross-tile seam agreement), or runs the exact
-    // same solver inline for standalone single-tile callers and unit tests.
-    const activeRegionalSolve = regionalElevationSolve || solveRegionalElevations({
-        bounds: elevationGrid?.bounds || frame.bounds,
-        elevationGrid,
-        roads,
-        water,
-        anchors: (externalPortalElevations || []).map(ep => ({
-            lon: ep.lon,
-            lat: ep.lat,
-            y: Number(ep.y),
-            category: ep.category || null,
-            matchPortal: true,
-            forcePortalPin: true,
-            radiusM: 6.5,
-        })),
-    });
-    const preSolvedTile = activeRegionalSolve.projectSolvedForTile(frame, geoToTileLocal, 44.0);
-
-    const mergedExternalPortals = [
-        ...(externalPortalElevations || []),
-        ...(preSolvedTile.portalsGeo || []),
-    ];
-    const localExternalPortals = mergedExternalPortals.map((ep) => {
-        const pt = geoToTileLocal(ep.lon, ep.lat, frame);
-        return { x: pt.x, z: pt.z, y: Number(ep.y) };
-    }).filter(ep => Number.isFinite(ep.y));
-
-    const tunnelPlan = planEngineeredTunnels({
-        tunnelEntries,
-        surfaceEndpoints,
-        sampleRawElevation,
-        frame,
-        localCustomModels,
-        externalPortalElevations: localExternalPortals,
-        querySolvedTunnelY: preSolvedTile.queryTunnelY,
-    });
-    const civilFormations = planCivilFormations({
-        railEntries: railFormationEntries,
-        roadEntries: roadFormationEntries,
-        tunnelPortals: tunnelPlan.portals,
-        sampleRawElevation,
-        frame,
-        preSolvedRailCorridors: preSolvedTile.railCorridors,
-        preSolvedRoadCorridors: preSolvedTile.roadCorridors,
-    });
+    const solved = region.projectSolvedForTile(frame, geoToTileLocal, 60.0);
+    const formations = createFormationField({ corridors: solved.corridors, bores: solved.bores, frame });
     const bridgePlan = planGradeSeparations({
         bridgeEntries,
-        civilFormations,
-        sampleTerrainY: sampleRawElevation,
-        querySolvedBridgeY: preSolvedTile.queryBridgeY,
-        frame,
+        solvedDeckY: solved.queryBridgeY,
+        bridgeEnds: formations.bridgeEnds,
     });
-    if (bridgePlan.abutmentPins.length > 0) {
-        civilFormations.applyBridgeAbutments(bridgePlan.abutmentPins);
-    }
-    const gradingCorridors = [
-        ...civilFormations.terrainGradingCorridors,
-        ...tunnelPlan.approachGradingCorridors,
-    ];
+    // Ground never rises into a deck, and falls away beside it.
+    const gradeAt = (x, z, natural) => {
+        const base = region.hasSea ? Math.max(natural, 0.35) : natural;
+        const y = formations.gradeGround(x, z, base);
+        return bridgePlan.groundUnderDecks(x, z, y);
+    };
 
-    // 2. Condition high-res LiDAR heightfield + build watertight 2:1 adaptive terrain triangulation
-    const terrain = conditionTerrainGrid(frame, elevationGrid, gradingCorridors, { gridSize, cliffGuardM: 1.25 });
+    // 2. Condition the survey heightfield and build a watertight adaptive triangulation.
+    const terrain = conditionTerrainGrid(frame, elevationGrid, gradeAt, { gridSize, voidY: region.voidY });
     const { baseY, heightGrid } = terrain;
     const terrainField = buildAdaptiveTerrainField(terrain, frame.spanX, frame.spanZ, {
-        flatErrorM: 0.22,
-        slopeErrorM: 0.16,
+        flatErrorM: 0.12,
+        slopeErrorM: 0.12,
         slopeDropM: 1.6,
-        maxLeafCells: 16,
+        maxLeafCells: 8,
     });
-    const sampleLocal = (x, z) => terrainField.heightAt(x, z);
-    const railFormationHeightAt = (x, z) => civilFormations.sampleRailAt(x, z, sampleLocal(x, z)).y;
-    const railFormationNormalAt = (x, z) => civilFormations.sampleRailAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
-    const roadFormationTopAt = (x, z) => civilFormations.sampleRoadAt(x, z, sampleLocal(x, z)).y;
-    const roadFormationAsphaltAt = (x, z) => roadFormationTopAt(x, z) + CARRIAGEWAY_RECESS_M;
-    const roadFormationNormalAt = (x, z) => civilFormations.sampleRoadAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
-    const sidewalkFormationHeightAt = (x, z) => civilFormations.sampleSidewalkAt(x, z, sampleLocal(x, z)).y;
-    const sidewalkFormationNormalAt = (x, z) => civilFormations.sampleSidewalkAt(x, z, sampleLocal(x, z), terrainField.sampleNormal(x, z)).normal;
+    // Survey height without any grading; no data near a coast means open sea.
+    const sampleSurvey = (x, z) => {
+        const b = frame.bounds;
+        const h = sampleElevationGrid(elevationGrid, b.west + (x / frame.spanX) * (b.east - b.west), b.north - (z / frame.spanZ) * (b.north - b.south));
+        return finite(h) ? h : (region.hasSea ? 0 : region.voidY);
+    };
+    // The one ground height: the mesh between formations, exact where it meets them.
+    const groundAt = (x, z) => gradeAt(x, z, terrainField.heightAt(x, z));
+    const sampleLocal = groundAt;
+    const tunnelPlan = planEngineeredTunnels({
+        tunnelEntries,
+        solvedPortals: solved.portals,
+        solvedTunnelY: solved.queryTunnelY,
+        sampleGround: groundAt,
+        frame,
+        localCustomModels,
+        nextEdgeAt: formations.edgeDistAt,
+        undersideAt: (x, z, y) => Math.min(
+            bridgePlan.soffitAt(x, z, 0.3),
+            formations.lowestAbove(x, z, y) - 0.1,
+        ),
+    });
+    const railFormationAt = (x, z) => formations.railAt(x, z) || { y: groundAt(x, z), normal: terrainField.sampleNormal(x, z) };
+    const railFormationHeightAt = (x, z) => railFormationAt(x, z).y;
+    const railFormationNormalAt = (x, z) => railFormationAt(x, z).normal;
+    // Carriageway level before the kerb drop; lots and yards away from any road lie on the ground.
+    const roadFormationTopAt = (x, z) => {
+        const road = formations.roadAt(x, z);
+        if (!road || road.edgeDist > 3.5) return groundAt(x, z);
+        if (road.edgeDist <= 1.0) return road.y;
+        const t = (road.edgeDist - 1.0) / 2.5;
+        return road.y + (groundAt(x, z) - road.y) * t * t * (3 - 2 * t);
+    };
+    const roadFormationAsphaltAt = (x, z) => roadFormationTopAt(x, z) + formations.kerbDropAt(x, z, CARRIAGEWAY_RECESS_M);
+    const roadFormationNormalAt = (x, z) => {
+        const road = formations.roadAt(x, z);
+        return road && road.edgeDist <= 1.0 ? road.normal : terrainField.sampleNormal(x, z);
+    };
+    const roadMarkingAt = (x, z) => roadFormationAsphaltAt(x, z) - CARRIAGEWAY_RECESS_M;
 
     const collectors = {
         terrain: createMeshCollector(),
@@ -3023,9 +2991,26 @@ export function compileBakedCityTile({
             const outer = geoRingToTileLocal(poly[0], frame);
             if (outer.length < 3) continue;
             const holes = poly.slice(1).map(r => geoRingToTileLocal(r, frame)).filter(r => r.length >= 3);
-            bucket.push({ outer, holes });
+            const cuts = wayEndCuts(feature);
+            if (cuts.length) bucket.push(...subtractPolygons({ outer, holes }, cuts));
+            else bucket.push({ outer, holes });
         }
     };
+    // Street polygons have rounded ends; where the way goes on as a deck or a bore the
+    // surface must stop square at that line.
+    const structureEnds = [...formations.bridgeEnds, ...formations.portalEnds];
+    const endsByWay = new Map();
+    for (const e of structureEnds) {
+        const id = e.key.split(':')[0];
+        endsByWay.set(id, [...(endsByWay.get(id) || []), e]);
+    }
+    const endBox = (e, fromM, toM, halfM) => ({
+        outer: [[fromM, -halfM], [toM, -halfM], [toM, halfM], [fromM, halfM]]
+            .map(([u, r]) => [e.x + e.ux * u - e.uz * r, e.z + e.uz * u + e.ux * r]),
+        holes: [],
+    });
+    const wayEndCuts = feature => (endsByWay.get(String(feature?.properties?.osm_id)) || [])
+        .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
 
     const parkingPolys = [];
     for (const f of decor) {
@@ -3070,15 +3055,8 @@ export function compileBakedCityTile({
         const tags = props.tags || {};
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
-        const brTag = String(props.bridge || tags.bridge || '').toLowerCase();
-        const tunTag = String(props.tunnel || tags.tunnel || '').toLowerCase();
-        const layerNum = Number(props.layer ?? tags.layer);
-        const isBridge = (brTag && brTag !== 'no' && brTag !== 'false') || (Number.isFinite(layerNum) && layerNum >= 1);
-        const isUnderground = ((tunTag && tunTag !== 'no' && tunTag !== 'false' && tunTag !== 'building_passage' && tunTag !== 'covered')
-            || (Number.isFinite(layerNum) && layerNum <= -1)) && !isBridge;
-
-        // Elevated bridges & underground tunnels are compiled by planGradeSeparations / planEngineeredTunnels.
-        if (isUnderground || isBridge) continue;
+        // Decks and bores are compiled by their own planners.
+        if (regimeOf(props).regime !== 'at-grade') continue;
 
         const kind = classifyRoadSurface(f);
         if (kind && kind !== 'rail') {
@@ -3140,7 +3118,11 @@ export function compileBakedCityTile({
     // Emit smooth curved ballast beds & heavy-rail tracks from the Bézier-smoothed polylines
     for (const hr of smoothedHeavyRail) {
         const ballastPolys = bufferPolylineToPolygons(hr.line, 2.25);
-        for (const bp of ballastPolys) rawGroundLayers.rail.push(bp);
+        const near = structureEnds.filter(e => e.category === 'rail' && pointToPolylineDistM(e.x, e.z, hr.line) < 1.5);
+        for (const bp of ballastPolys) {
+            if (near.length) rawGroundLayers.rail.push(...subtractPolygons(bp, near.map(e => endBox(e, END_LAP_M, 5, 4))));
+            else rawGroundLayers.rail.push(bp);
+        }
         heavyRailLines.push({ line: hr.line, gaugeM: hr.gaugeM });
     }
 
@@ -3149,74 +3131,62 @@ export function compileBakedCityTile({
     const excludePortalMouth = tunnelPlan.createGroundExcluder(sampleLocal);
 
     // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
-    const partitioned = partitionGroundLayers(frame, rawGroundLayers, GROUND_PRIORITY_ORDER);
+    //    A sliver behind each portal headwall splits the ground there, so the hill and the
+    //    cutting in front of it never share a triangle.
+    rawGroundLayers.portalLine = tunnelPlan.portals.map(p => ({
+        outer: [[0.02, -p.clearHalfW - p.pierW[0]], [0.4, -p.clearHalfW - p.pierW[0]], [0.4, p.clearHalfW + p.pierW[1]], [0.02, p.clearHalfW + p.pierW[1]]]
+            .map(([u, r]) => [p.x + p.ux * u + p.rx * r, p.z + p.uz * u + p.rz * r]),
+        holes: [],
+    }));
+    const partitioned = partitionGroundLayers(frame, rawGroundLayers, ['portalLine', ...GROUND_PRIORITY_ORDER]);
+
+    // Banks start on a mesh edge, not somewhere inside a triangle, and portal openings end on one.
+    const banks = formations.bankStrips(sampleSurvey)
+        .flatMap(b => bufferPolylineToPolygons(b.line, b.halfW));
+    const mouths = tunnelPlan.mouthOutlines(sampleLocal);
+    const joints = [...mouths, ...bridgePlan.landingStrips()];
+    for (const kind of ['terrain', 'greenery', 'sidewalk']) partitioned[kind] = splitPolygonsAlong(partitioned[kind], banks, joints);
+    for (const kind of ['footpath', 'cycleway']) partitioned[kind] = splitPolygonsAlong(partitioned[kind], joints);
+    // Kerbs and walls follow the true outlines of carriageways and trackbeds, not these cuts.
+    const splitRail = splitPolygonsAlong(partitioned.rail, mouths);
+    const splitAsphalt = splitPolygonsAlong(partitioned.asphalt, mouths);
 
     // 5. Emit every ground surface conformed to the adaptive terrain triangulation, with
     //    rail, road, and roadside sidewalks evaluated on their level engineered civil formations.
-    emitConformingGroundSurface(collectors.terrain, partitioned.terrain, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.greenery, partitioned.greenery, terrainField, { verticalOffsetM: 0, excludePolygon: excludePortalMouth });
-    emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, {
-        fixedHeightAt: sidewalkFormationHeightAt,
-        fixedNormalAt: sidewalkFormationNormalAt,
-        excludePolygon: excludePortalMouth,
-    });
-    emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, {
-        fixedHeightAt: sidewalkFormationHeightAt,
-        fixedNormalAt: sidewalkFormationNormalAt,
-        excludePolygon: excludePortalMouth,
-    });
-    emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, {
-        fixedHeightAt: sidewalkFormationHeightAt,
-        fixedNormalAt: sidewalkFormationNormalAt,
-        excludePolygon: excludePortalMouth,
-    });
-    emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, {
+    for (const kind of ['terrain', 'greenery', 'sidewalk', 'footpath', 'cycleway']) {
+        emitConformingGroundSurface(collectors[kind], partitioned[kind], terrainField, {
+            fixedHeightAt: groundAt,
+            excludePolygon: excludePortalMouth,
+        });
+    }
+    emitConformingGroundSurface(collectors.rail, splitRail, terrainField, {
         fixedHeightAt: railFormationHeightAt,
         fixedNormalAt: railFormationNormalAt,
         excludePolygon: excludePortalMouth,
     });
-    emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, {
+    emitConformingGroundSurface(collectors.asphalt, splitAsphalt, terrainField, {
         fixedHeightAt: roadFormationAsphaltAt,
         fixedNormalAt: roadFormationNormalAt,
         excludePolygon: excludePortalMouth,
     });
-    const { polyEvaluators: waterEntries, waterYAt } = buildFlatWaterEvaluator(partitioned.water, sampleLocal);
+    const { polyEvaluators: waterEntries, waterYAt } = buildFlatWaterEvaluator(partitioned.water, sampleSurvey, region.hasSea);
     emitFlatWaterSurface(collectors.water, waterEntries);
 
     // 6. Emit watertight physical stone curbs on at-grade streets AND solid concrete/stone
     //    retaining walls + coping caps wherever engineered formations cut or rise above terrain.
     const indexedRail = buildIndexedPolygons(partitioned.rail);
     const indexedAsphalt = buildIndexedPolygons(partitioned.asphalt);
-    const indexedSidewalk = buildIndexedPolygons(partitioned.sidewalk);
-    const indexedFootpath = buildIndexedPolygons(partitioned.footpath);
-    const indexedCycleway = buildIndexedPolygons(partitioned.cycleway);
     const indexedWater = buildIndexedPolygons(partitioned.water);
 
     const exactPartitionSurfaceYAt = (x, z) => {
         if (pointInIndexedPolygons(x, z, indexedRail)) return railFormationHeightAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedAsphalt)) return roadFormationAsphaltAt(x, z);
-        if (pointInIndexedPolygons(x, z, indexedCycleway)) return sidewalkFormationHeightAt(x, z);
-        if (pointInIndexedPolygons(x, z, indexedSidewalk)) return sidewalkFormationHeightAt(x, z);
-        if (pointInIndexedPolygons(x, z, indexedFootpath)) return sidewalkFormationHeightAt(x, z);
         if (pointInIndexedPolygons(x, z, indexedWater)) {
             const wy = waterYAt ? waterYAt(x, z) : null;
             return Number.isFinite(wy) ? wy : (sampleLocal(x, z) + WATER_RECESS_M);
         }
         return sampleLocal(x, z);
     };
-    // Seal shoreline / quay drops where promenade, sidewalk, or terrain meets the flat water plane
-    if (waterEntries.length) {
-        emitConformingBoundaryWall(collectors.curb, partitioned.water, terrainField, {
-            innerHeightAt: (x, z) => {
-                const wy = waterYAt ? waterYAt(x, z) : null;
-                return Number.isFinite(wy) ? wy - 0.15 : (sampleLocal(x, z) + WATER_RECESS_M);
-            },
-            outerHeightAt: (x, z, nx, nz) => exactPartitionSurfaceYAt(x + nx * 0.22, z + nz * 0.22),
-            minDropM: 0.08,
-            bevelWidthM: 0,
-            topOffsetM: 0,
-        });
-    }
     const outerLayerHeightAt = (px, pz, outNx, outNz) => exactPartitionSurfaceYAt(px + outNx * 0.14, pz + outNz * 0.14);
     const emittedCivilEdges = new Set();
     const civilWalls = [];
@@ -3225,88 +3195,36 @@ export function compileBakedCityTile({
         ? (x, z) => tunnelPlan.ceilingAt(x, z, sampleLocal)
         : null;
 
-    emitCivilFormationBoundaryWalls({
+    // The three surfaces that do not lie on the common ground: carriageways, trackbeds, water.
+    const openEdgeAt = (x, z, nx, nz, y) => tunnelPlan.onThreshold(x, z, y) || Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.3 }));
+    const wallsAround = (polygons, innerHeightAt, extra) => emitCivilFormationBoundaryWalls({
         curbCollector: collectors.curb,
         wallCollector: collectors.bridgeStructure,
-        polygons: partitioned.asphalt,
+        polygons,
         terrainField,
         frame,
-        innerHeightAt: roadFormationAsphaltAt,
+        innerHeightAt,
         outerHeightAt: outerLayerHeightAt,
-        allowCurb: true,
-        allowGuardrail: true,
-        bevelWidthM: CURB_WIDTH_M,
-        bevelLiftM: 0.008,
         excludePolygon: excludePortalMouth,
         tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
+        openEdgeAt,
         outWalls: civilWalls,
+        ...extra,
     });
-    emitCivilFormationBoundaryWalls({
-        curbCollector: collectors.curb,
-        wallCollector: collectors.bridgeStructure,
-        polygons: partitioned.rail,
-        terrainField,
-        frame,
-        innerHeightAt: railFormationHeightAt,
-        outerHeightAt: outerLayerHeightAt,
-        allowCurb: false,
-        allowGuardrail: true,
-        excludePolygon: excludePortalMouth,
-        tunnelCeilingAt,
-        emittedEdgeKeys: emittedCivilEdges,
-        outWalls: civilWalls,
+    wallsAround(partitioned.asphalt, roadFormationAsphaltAt, {
+        allowCurb: true, allowGuardrail: true, bevelWidthM: CURB_WIDTH_M, bevelLiftM: 0.008,
     });
-    emitCivilFormationBoundaryWalls({
-        curbCollector: collectors.curb,
-        wallCollector: collectors.bridgeStructure,
-        polygons: partitioned.sidewalk,
-        terrainField,
-        frame,
-        innerHeightAt: sidewalkFormationHeightAt,
-        outerHeightAt: outerLayerHeightAt,
-        allowCurb: false,
-        allowGuardrail: true,
-        excludePolygon: excludePortalMouth,
-        tunnelCeilingAt,
-        emittedEdgeKeys: emittedCivilEdges,
-        outWalls: civilWalls,
-    });
-    emitCivilFormationBoundaryWalls({
-        curbCollector: collectors.curb,
-        wallCollector: collectors.bridgeStructure,
-        polygons: partitioned.footpath,
-        terrainField,
-        frame,
-        innerHeightAt: sidewalkFormationHeightAt,
-        outerHeightAt: outerLayerHeightAt,
-        allowCurb: false,
-        allowGuardrail: true,
-        excludePolygon: excludePortalMouth,
-        tunnelCeilingAt,
-        emittedEdgeKeys: emittedCivilEdges,
-        outWalls: civilWalls,
-    });
-    emitCivilFormationBoundaryWalls({
-        curbCollector: collectors.curb,
-        wallCollector: collectors.bridgeStructure,
-        polygons: partitioned.cycleway,
-        terrainField,
-        frame,
-        innerHeightAt: sidewalkFormationHeightAt,
-        outerHeightAt: outerLayerHeightAt,
-        allowCurb: false,
-        allowGuardrail: true,
-        excludePolygon: excludePortalMouth,
-        tunnelCeilingAt,
-        emittedEdgeKeys: emittedCivilEdges,
-        outWalls: civilWalls,
-    });
-    emitConformingBoundaryWall(collectors.curb, partitioned.water, terrainField, frame, {
-        bottomOffsetM: WATER_RECESS_M,
-        topOffsetM: 0,
-        bevelWidthM: 0,
-    });
+    wallsAround(partitioned.rail, railFormationHeightAt, { allowCurb: false, allowGuardrail: true });
+    // A point on the shoreline itself belongs to neither side, so look just around it.
+    const shoreWaterAt = (x, z) => {
+        for (const [dx, dz] of [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.1, 0.1], [-0.1, -0.1], [0.1, -0.1], [-0.1, 0.1]]) {
+            const y = waterYAt?.(x + dx, z + dz);
+            if (Number.isFinite(y)) return y - 0.1;
+        }
+        return groundAt(x, z) + WATER_RECESS_M;
+    };
+    wallsAround(partitioned.water, shoreWaterAt, { allowCurb: false });
 
     for (const lr of lampRoads) {
         placeStreetLampsForRoad(lr.line, lr.halfW, exactPartitionSurfaceYAt, frame, lampGrid, packedLampCoords, 160);
@@ -3355,6 +3273,8 @@ export function compileBakedCityTile({
         addRailSleeperStripFn: addRailSleeperStrip,
         addSteelRailsFn: addSteelRails,
         assignSleeperLayersFn: assignTrackSleeperLayers,
+        nextEdgeAt: formations.edgeDistAt,
+        streetNearFn: (x, z, y) => pointInIndexedPolygons(x, z, indexedAsphalt) && Math.abs(roadFormationAsphaltAt(x, z) - y) < 0.5,
     });
 
     // 8b. Emit monumental arched concrete tunnel portals, cut-and-cover overburden hoods,
@@ -3410,14 +3330,14 @@ export function compileBakedCityTile({
                 arm.dx,
                 arm.dz,
                 arm.halfW,
-                roadFormationTopAt,
+                roadMarkingAt,
                 frame,
             );
         }
     }
 
     for (const road of drivableRoads) {
-        addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadFormationTopAt, frame, clearZones);
+        addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadMarkingAt, frame, clearZones);
     }
 
     // Procedural European parking stall lines on OSM parking bays & surface lots
@@ -3436,7 +3356,7 @@ export function compileBakedCityTile({
         if (dup) continue;
         placedZebras.push([p.x, p.z]);
         const rad = (Number(item[2]) || 0) * Math.PI / 180;
-        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, roadFormationTopAt, frame);
+        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, roadMarkingAt, frame);
     }
 
     // Bake 3D hedges (park footpaths are already part of the exact planar ground partition above).
@@ -3521,7 +3441,7 @@ export function compileBakedCityTile({
         packedProps.push(PROP_KINDS.FOUNTAIN, p.x, y, p.z, 0, radius);
     }
 
-    const passages = buildPassageCorridors(roads, frame, exactPartitionSurfaceYAt);
+    const passages = buildPassageCorridors(roads, frame, exactPartitionSurfaceYAt, region.openedTunnels);
     const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
 
     const builtBuildings = mst1Buildings.length > 0

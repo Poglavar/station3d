@@ -41,6 +41,7 @@ import {
     HZ_7022_CAR_COUNT,
     HZ_7022_CAR_LENGTH_M,
     HZ_7022_CAR_SPACING_M,
+    HZ_7022_HALF_LENGTH_M,
     HZ_7022_HALF_WIDTH_M,
 } from '../models/vehicles/hz-7022.js';
 import {
@@ -779,6 +780,11 @@ function createInstancedStyleMesh(geometry, material, maxCount, name) {
     return { mesh, geo, skinAttr, hairAttr };
 }
 
+// The middle of a train keeps half its length from the end of the track, so every car stays on it.
+const trainDistWithin = (path, dist) => (path.total <= HZ_7022_HALF_LENGTH_M * 2
+    ? path.total * 0.5
+    : Math.max(HZ_7022_HALF_LENGTH_M, Math.min(path.total - HZ_7022_HALF_LENGTH_M, dist)));
+
 export function createBakedCityLife({
     network,
     tramModels = null,
@@ -801,7 +807,7 @@ export function createBakedCityLife({
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
     const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
-    const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: 80 }).filter(Boolean);
+    const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: HZ_7022_HALF_LENGTH_M * 2 + 10 }).filter(Boolean);
     // Smooth live train trajectories with the exact same quadratic Bézier curve fillets as the baked rails!
     for (const tp of trainPaths) {
         const n = tp.cum.length;
@@ -1446,9 +1452,10 @@ export function createBakedCityLife({
             let dist = ((slotOnPath + rng() * 0.35) / Math.max(1, countOnPath)) * path.total;
             let initSpeed = 14.0 + rng() * 5.0;
             if (i === 0 && anchorTrainDist !== null && anchorBestD2 < 240 * 240) {
-                dist = Math.max(35, Math.min(path.total - 35, anchorTrainDist));
+                dist = anchorTrainDist;
                 initSpeed = 6.5;
             }
+            dist = trainDistWithin(path, dist);
             trains.push({
                 id: TRAIN_ID_OFFSET + i,
                 pathIdx,
@@ -1465,6 +1472,8 @@ export function createBakedCityLife({
                 inTunnel: false,
                 tripM: 0,
                 heading: 0,
+                blockedSec: 0,
+                turnedBack: false,
                 lastGroundY: NaN,
                 carBoxes: [],
             });
@@ -2502,31 +2511,45 @@ export function createBakedCityLife({
                     if (tramInput.throttle) {
                         tr.curSpeed = Math.min(MAX_TRAIN_SPEED, tr.curSpeed + 5.2 * dt);
                     } else if (tramInput.brake) {
-                        if (tr.curSpeed > 0.15) {
+                        if (tr.turnedBack) {
+                            // Holding on after turning round: creep along the corridor
+                            tr.curSpeed = Math.min(1.2, tr.curSpeed + 1.5 * dt);
+                        } else if (tr.curSpeed > 0.15) {
                             tr.curSpeed = Math.max(0, tr.curSpeed - 8.5 * dt);
                         } else {
-                            // Holding S while stopped reverses gently along the corridor
+                            // The driver changes ends once per press, not on every frame S is held
                             tr.dir = -tr.dir;
-                            tr.curSpeed = 1.2;
+                            tr.curSpeed = 0;
+                            tr.turnedBack = true;
                         }
                     } else {
                         // Gentle rail rolling resistance
                         tr.curSpeed = Math.max(0, tr.curSpeed - 0.55 * dt);
                     }
+                    if (!tramInput.brake) tr.turnedBack = false;
                     const prevDist = tr.dist;
                     tr.dist += tr.dir * tr.curSpeed * dt;
-                    if (tr.dist > path.total) { tr.dist = path.total; tr.curSpeed = 0; }
-                    else if (tr.dist < 0) { tr.dist = 0; tr.curSpeed = 0; }
+                    const onRails = trainDistWithin(path, tr.dist);
+                    if (onRails !== tr.dist) { tr.dist = onRails; tr.curSpeed = 0; }
                     tr.tripM = (tr.tripM || 0) + Math.abs(tr.dist - prevDist);
                 } else {
                     // Maintain safe headway behind any train ahead on the same track, and yield
                     // to oncoming trains on single-track lines so trains never pass through each other.
                     if (path.oneway && tr.dir < 0) tr.dir = 1;
                     let targetSpeed = tr.speed;
+                    let blocked = false;
                     for (let j = 0; j < trains.length; j += 1) {
                         if (i === j) continue;
                         const other = trains[j];
-                        if (other.pathIdx !== tr.pathIdx) continue;
+                        if (other.pathIdx !== tr.pathIdx) {
+                            // Routes share track beyond a turnout: give way to a train standing on it.
+                            if (!other.active || !tr.active) continue;
+                            const dx = other.x - tr.x;
+                            const dz = other.z - tr.z;
+                            const along = dx * tr.fwdX + dz * tr.fwdZ;
+                            if (along > 0 && along < 110 && Math.abs(dx * tr.fwdZ - dz * tr.fwdX) < 2.2) blocked = true;
+                            continue;
+                        }
                         const ahead = (other.dist - tr.dist) * tr.dir;
                         if (other.dir === tr.dir) {
                             if (ahead > 0 && ahead < TRAIN_HEADWAY_M) {
@@ -2534,24 +2557,33 @@ export function createBakedCityLife({
                             }
                         } else if (ahead > 0 && ahead < 130) {
                             // Oncoming train on a single-track line: stop cleanly at safe separation
-                            targetSpeed = 0;
+                            blocked = true;
                         }
                     }
+                    if (blocked) targetSpeed = 0;
                     tr.curSpeed += (targetSpeed - tr.curSpeed) * Math.min(1, dt * 2.5);
+                    // Two trains facing each other would stand forever: after a while the one free to do so turns back.
+                    tr.blockedSec = blocked ? tr.blockedSec + dt : 0;
+                    if (tr.blockedSec > 6 && !path.oneway) { tr.dir = -tr.dir; tr.blockedSec = 0; }
                     tr.dist += tr.dir * tr.curSpeed * dt;
-                    if (path.oneway) {
-                        if (tr.dist > path.total + 45) {
-                            const startBlocked = trains.some((o, oi) => oi !== i && o.pathIdx === tr.pathIdx && o.dist < 110);
-                            if (!startBlocked) {
-                                tr.dist = -45;
+                    const onRails = trainDistWithin(path, tr.dist);
+                    if (onRails !== tr.dist) {
+                        tr.dist = onRails;
+                        if (!path.oneway) {
+                            tr.dir = -tr.dir;
+                        } else {
+                            // Wait at the end of the line, and start over once nobody can see it.
+                            const start = trainDistWithin(path, 0);
+                            const startBlocked = trains.some((o, oi) => oi !== i && o.pathIdx === tr.pathIdx && o.dist < start + 110);
+                            const farFrom = (d) => sampleTrainPt(path, d, sample)
+                                && (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 > 500 * 500;
+                            if (!startBlocked && farFrom(start) && farFrom(tr.dist)) {
+                                tr.dist = start;
                                 tr.lastGroundY = NaN;
                             } else {
                                 tr.curSpeed = 0;
                             }
                         }
-                    } else {
-                        if (tr.dist > path.total) { tr.dist = path.total; tr.dir = -1; }
-                        else if (tr.dist < 0) { tr.dist = 0; tr.dir = 1; }
                     }
                 }
                 if (!sampleTrainPt(path, tr.dist, sample)) { tr.active = false; tr.carBoxes.length = 0; continue; }
