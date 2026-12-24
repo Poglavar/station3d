@@ -3158,6 +3158,7 @@ export function compileBakedCityTile({
     emitConformingGroundSurface(collectors.sidewalk, partitioned.sidewalk, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
+        excludePolygon: excludePortalMouth,
     });
     emitConformingGroundSurface(collectors.footpath, partitioned.footpath, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
@@ -3167,6 +3168,7 @@ export function compileBakedCityTile({
     emitConformingGroundSurface(collectors.cycleway, partitioned.cycleway, terrainField, {
         fixedHeightAt: sidewalkFormationHeightAt,
         fixedNormalAt: sidewalkFormationNormalAt,
+        excludePolygon: excludePortalMouth,
     });
     emitConformingGroundSurface(collectors.rail, partitioned.rail, terrainField, {
         fixedHeightAt: railFormationHeightAt,
@@ -3176,6 +3178,7 @@ export function compileBakedCityTile({
     emitConformingGroundSurface(collectors.asphalt, partitioned.asphalt, terrainField, {
         fixedHeightAt: roadFormationAsphaltAt,
         fixedNormalAt: roadFormationNormalAt,
+        excludePolygon: excludePortalMouth,
     });
     const { polyEvaluators: waterEntries, waterYAt } = buildFlatWaterEvaluator(partitioned.water, sampleLocal);
     emitFlatWaterSurface(collectors.water, waterEntries);

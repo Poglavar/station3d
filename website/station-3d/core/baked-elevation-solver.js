@@ -170,8 +170,22 @@ function createDemPrior(elevationGrid, frame, water = []) {
     const gradStepM = Math.max(6.0, demCellM * 0.85);
     const coarsenessFactor = clamp(1.0 / (1.0 + Math.max(0, demCellM - 3.0) * 0.045), 0.38, 1.0);
 
-    // Detect if region touches sea-level water (`p15 <= 1.2 m`)
+    // Detect if region touches sea-level water (`p15 <= 1.2 m` or DEM has coastal lows <= 2.5 m with NaN sea voids)
     let hasSeaLevel = false;
+    let hasNanVoid = false;
+    let minFiniteElev = Infinity;
+    if (elevationGrid?.heights?.length) {
+        const step = Math.max(1, Math.floor(elevationGrid.heights.length / 512));
+        for (let i = 0; i < elevationGrid.heights.length; i += step) {
+            const v = elevationGrid.heights[i];
+            if (Number.isFinite(v)) {
+                if (v < minFiniteElev) minFiniteElev = v;
+            } else {
+                hasNanVoid = true;
+            }
+        }
+    }
+    if (hasNanVoid && minFiniteElev <= 3.0) hasSeaLevel = true;
     for (const wf of water || []) {
         const ring = wf?.geometry?.type === 'Polygon'
             ? wf.geometry.coordinates?.[0]
@@ -179,21 +193,13 @@ function createDemPrior(elevationGrid, frame, water = []) {
         if (!Array.isArray(ring) || ring.length < 3) continue;
         const c = ring[0];
         const eh = sampleElevationGrid(elevationGrid, c[0], c[1]);
-        if (eh !== null && eh <= 1.2) { hasSeaLevel = true; break; }
+        if (eh === null || eh <= 1.2) { hasSeaLevel = true; break; }
     }
 
-    // Fallback median elevation if DEM has isolated voids
-    let fallbackY = 0;
-    if (elevationGrid?.heights?.length) {
-        let sum = 0;
-        let cnt = 0;
-        const step = Math.max(1, Math.floor(elevationGrid.heights.length / 256));
-        for (let i = 0; i < elevationGrid.heights.length; i += step) {
-            const v = elevationGrid.heights[i];
-            if (Number.isFinite(v)) { sum += v; cnt += 1; }
-        }
-        if (cnt > 0) fallbackY = sum / cnt;
-    }
+    // Nearest-known DEM fallback for NoData voids (e.g. reclaimed coastal piers / jetties).
+    // NEVER use the macro-block's global mean height (a 300 m mountain behind a harbor would
+    // otherwise launch flat sea-level pier roads 50 m into the sky!).
+    const fallbackY = hasSeaLevel ? 1.8 : (Number.isFinite(minFiniteElev) ? minFiniteElev : 0);
 
     const rawAtLocal = (x, z) => {
         const [lon, lat] = frame.toGeo(x, z);
@@ -201,9 +207,36 @@ function createDemPrior(elevationGrid, frame, water = []) {
         return finiteOrNull(val);
     };
 
+    const nearestKnownElev = (x, z) => {
+        for (const r of [25, 60, 120, 240]) {
+            let best = Infinity;
+            for (let a = 0; a < 8; a += 1) {
+                const ang = (a * Math.PI) / 4;
+                const v = rawAtLocal(x + Math.cos(ang) * r, z + Math.sin(ang) * r);
+                if (v !== null && v < best) best = v;
+            }
+            if (Number.isFinite(best)) {
+                return hasSeaLevel ? Math.min(best, 3.0) : best;
+            }
+        }
+        return fallbackY;
+    };
+
     function sample(x, z) {
         const c = rawAtLocal(x, z);
-        const elev = c !== null ? c : fallbackY;
+        if (c === null) {
+            // DEM NoData void: zero DEM attraction weight so connected roads/rails extend
+            // smoothly from their known landward shore elevation without drifting up to hills!
+            const seedY = hasSeaLevel ? Math.max(1.4, nearestKnownElev(x, z)) : nearestKnownElev(x, z);
+            return {
+                elev: seedY,
+                rawElev: seedY,
+                slope: 0,
+                weight: 0.0,
+                known: false,
+            };
+        }
+        const elev = c;
         const eL = rawAtLocal(x - gradStepM, z) ?? elev;
         const eR = rawAtLocal(x + gradStepM, z) ?? elev;
         const eU = rawAtLocal(x, z - gradStepM) ?? elev;
@@ -217,7 +250,7 @@ function createDemPrior(elevationGrid, frame, water = []) {
             rawElev: elev,
             slope,
             weight,
-            known: c !== null,
+            known: true,
         };
     }
 
@@ -787,7 +820,8 @@ function solveCoupledRoadNetwork({
             z,
             layer,
             demY: initY,
-            demWeight: dem.weight,
+            demWeight: dem.known ? dem.weight : 0.0,
+            demKnown: dem.known,
             y: initY,
             minY: -Infinity,
             maxY: Infinity,
@@ -984,8 +1018,10 @@ function solveCoupledRoadNetwork({
                 const nd = nodes[activeSet[k]];
                 if (nd.pinnedY !== null) { nd.y = nd.pinnedY; continue; }
                 const pureBridgeInterior = nd.hasBridge && !nd.hasAtGrade;
-                const wDem = pureBridgeInterior ? 0.0 : (nd.demWeight * (nd.isTram ? 0.35 : (nd.isMajor ? 0.55 : 0.85)));
-                const wSmooth = pureBridgeInterior ? 3.2 : (nd.isTram ? 2.4 : (nd.isMajor ? 1.6 : 0.95));
+                const wDem = (pureBridgeInterior || !nd.demKnown)
+                    ? 0.0
+                    : (nd.demWeight * (nd.isTram ? 0.35 : (nd.isMajor ? 0.55 : 0.85)));
+                const wSmooth = pureBridgeInterior ? 3.2 : (!nd.demKnown ? 2.5 : (nd.isTram ? 2.4 : (nd.isMajor ? 1.6 : 0.95)));
                 let num = wDem * nd.demY;
                 let den = wDem;
                 for (let e = 0; e < nd.edges.length; e += 1) {

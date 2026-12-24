@@ -1433,3 +1433,49 @@ test('solveRegionalElevations unifies cross-tile seams to 0.00 m and keeps 270-d
         assert.ok(stepM < 0.08, `expected <8 cm cross-tile seam step at fy=${fy}, got ${stepM.toFixed(3)} m (${gw.y.toFixed(2)} vs ${ge.y.toFixed(2)})`);
     }
 });
+
+test('harbor pier roads over DEM NoData voids stay at flat quay elevation instead of climbing mountain mean', () => {
+    const bounds = tileBoundsGeo(15, 17699, 11746);
+    const lonSpan = bounds.east - bounds.west;
+    const latSpan = bounds.north - bounds.south;
+    const pt = (fx, fy) => [bounds.west + lonSpan * fx, bounds.north - latSpan * fy];
+    // Steep 200 m mountain in the north half, flat 2 m shore at middle, and NaN NoData over reclaimed harbor pier in south half!
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < w; c += 1) {
+            if (r >= 10) heights[r * w + c] = Number.NaN;
+            else if (r >= 8) heights[r * w + c] = 2.0;
+            else heights[r * w + c] = 2.0 + (8 - r) * 28.0;
+        }
+    }
+    const solve = solveRegionalElevations({
+        bounds,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 4101,
+                    highway_type: 'service',
+                    centerline_geometry: { type: 'LineString', coordinates: [pt(0.5, 0.52), pt(0.5, 0.88)] },
+                },
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    osm_id: 4102,
+                    highway_type: 'service',
+                    centerline_geometry: { type: 'LineString', coordinates: [pt(0.3, 0.88), pt(0.7, 0.88)] },
+                },
+            },
+        ],
+    });
+    assert.equal(solve.solvedRoads.length, 2);
+    for (const rd of solve.solvedRoads) {
+        for (let i = 0; i < rd.ys.length; i += 1) {
+            assert.ok(rd.ys[i] >= 1.2 && rd.ys[i] <= 3.0, `harbor pier road should stay near 2 m quay level, got ${rd.ys[i].toFixed(2)} m`);
+        }
+    }
+});
