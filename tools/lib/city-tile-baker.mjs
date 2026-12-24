@@ -3,6 +3,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import {
@@ -15,6 +16,20 @@ import {
 } from '../../website/station-3d/core/baked-landmark-model.js';
 import { compileBakedCityTile } from '../../website/station-3d/core/baked-city-builder.js';
 import { terrainGridApiUrl } from '../../website/station-3d/core/terrain-api-grid.js';
+
+const BAKER_THIS_DIR = dirname(fileURLToPath(import.meta.url));
+export const BAKER_VERSION = (() => {
+    const hash = createHash('sha256');
+    for (const rel of [
+        '../../website/station-3d/core/baked-city-builder.js',
+        '../../website/station-3d/core/baked-city-tile.js',
+        '../../website/station-3d/core/baked-ground-partition.js',
+    ]) {
+        const p = resolve(BAKER_THIS_DIR, rel);
+        if (existsSync(p)) hash.update(readFileSync(p));
+    }
+    return hash.digest('hex').slice(0, 10);
+})();
 
 export function sha256(bytes) {
     return createHash('sha256').update(bytes).digest('hex');
@@ -452,6 +467,7 @@ export function createCityTileBaker({
                 x,
                 y,
                 path: relPath,
+                bakerVersion: BAKER_VERSION,
                 sha256: sha256(compiled.bytes),
                 rawBytes: compiled.bytes.byteLength,
                 brBytes: brBytes.byteLength,
@@ -547,6 +563,7 @@ export function createCityTileBaker({
     }
 
     return {
+        bakerVersion: BAKER_VERSION,
         ensureInitialized,
         bakeTile,
         bakeModelLevel,
