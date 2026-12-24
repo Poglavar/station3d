@@ -32,6 +32,15 @@ function normalizeApiBaseUrl(value = '/api') {
     return normalized;
 }
 
+// Address of an ion-shaped endpoint for the photo world's tileset, or null for the engine's own Cesium ion token.
+function normalizeRealityMeshEndpoint(value = null) {
+    if (value == null || value === '') return null;
+    if (typeof value !== 'string' || !/^(\/(?!\/)|https?:\/\/)/i.test(value.trim())) {
+        throw new TypeError('World provider realityMeshEndpoint must be root-relative or HTTP(S)');
+    }
+    return value.trim();
+}
+
 function optionalText(value, field) {
     if (value == null || value === '') return null;
     if (typeof value !== 'string' || !value.trim()) {
@@ -101,6 +110,7 @@ export function createWorldProviderConfiguration(options = {}) {
         apiBaseUrl: normalizeApiBaseUrl(options.apiBaseUrl),
         attributions: normalizeAttributions(options.attributions),
         bounds: normalizeBounds(options.bounds),
+        realityMeshEndpoint: normalizeRealityMeshEndpoint(options.realityMeshEndpoint),
         worldProfile: options.worldProfile == null
             ? null
             : cloneConfigurationValue(options.worldProfile, 'worldProfile'),
