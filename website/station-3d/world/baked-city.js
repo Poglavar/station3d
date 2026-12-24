@@ -1436,9 +1436,11 @@ export function bakedCitySoundSurfaceAt(x, z) {
     return { surface: 'stone', major: false };
 }
 
-export function bakedCityEntrancesNear(x, z, radiusM = 2.6) {
+export function bakedCityEntrancesNear(x, z, radiusM = 2.6, walkerY = null) {
     if (!active) return [];
     const gy = bakedCityTerrainHeightAtLocal(x, z);
+    // When underground inside a tunnel bore, surface buildings overhead must never offer a street door.
+    if (Number.isFinite(walkerY) && Number.isFinite(gy) && walkerY < gy - 2.2) return [];
     const baseHint = Number.isFinite(gy) ? gy : 0;
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM + 2.5, {
         minY: baseHint - 1.5,

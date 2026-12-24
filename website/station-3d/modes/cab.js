@@ -8360,7 +8360,7 @@ function nearbyWorldInteraction(cab) {
     const shop = getNearbyJetpackShop(p.x, p.z, w.y);
     if (shop) return { ...shop, kind: 'shop' };
     if (cab.buildingInterior) return null;
-    const door = nearestBuildingDoor(p.x, p.z);
+    const door = nearestBuildingDoor(p.x, p.z, w.y);
     if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, bakedSource: door.bakedSource || null, kind: 'enter', nameKey: 'world.enterBuilding' };
     // A planned building is entered wherever the walker stands at it: its
     // street door, or a balcony reached with the jetpack.
@@ -8377,9 +8377,9 @@ const PLANNED_BUILDING_REACH_M = 2.5;
 // A building's street door within reach (one indexed lookup; the interior
 // itself is loaded only when the player presses E there).
 const BUILDING_DOOR_REACH_M = 2.5;
-function nearestBuildingDoor(x, z) {
+function nearestBuildingDoor(x, z, walkerY = null) {
     const candidates = isBakedCityActive()
-        ? bakedCityEntrancesNear(x, z, BUILDING_DOOR_REACH_M)
+        ? bakedCityEntrancesNear(x, z, BUILDING_DOOR_REACH_M, walkerY)
         : getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M);
     let nearest = null;
     let best = Infinity;

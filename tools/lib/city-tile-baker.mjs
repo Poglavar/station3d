@@ -24,6 +24,7 @@ export const BAKER_VERSION = (() => {
         '../../website/station-3d/core/baked-city-builder.js',
         '../../website/station-3d/core/baked-city-tile.js',
         '../../website/station-3d/core/baked-ground-partition.js',
+        '../../website/station-3d/core/baked-tunnel-engineering.js',
     ]) {
         const p = resolve(BAKER_THIS_DIR, rel);
         if (existsSync(p)) hash.update(readFileSync(p));

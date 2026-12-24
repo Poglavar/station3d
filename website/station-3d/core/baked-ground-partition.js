@@ -141,7 +141,10 @@ export function conditionTerrainGrid(frame, elevationGrid, corridors = [], {
         const minExtZ = -pad * stepZ;
         const maxExtZ = (gridSize - 1 + pad) * stepZ;
 
-        for (const cor of corridors) {
+        const regularCorridors = corridors.filter(c => !finite(c?.fixedY));
+        const fixedCorridors = corridors.filter(c => finite(c?.fixedY));
+
+        for (const cor of regularCorridors) {
             const line = cor?.line;
             if (!Array.isArray(line) || line.length < 2) continue;
             const halfW = Math.max(1.2, Math.min(18, Number(cor.halfW) || 3.2));
@@ -244,6 +247,74 @@ export function conditionTerrainGrid(frame, elevationGrid, corridors = [], {
             if (sw > 0.001) {
                 const target = sumWeightedY[i] / sw;
                 graded[i] = denoised[i] + (target - denoised[i]) * maxStrength[i];
+            }
+        }
+
+        // Pass 2b: Fixed-grade civil cuttings (e.g. open-air tunnel portal approaches)
+        // Applied cleanly after regular road corridors without cliffGuardM rejection so
+        // rails/roads enter portals completely level rather than climbing hillside LiDAR spikes.
+        if (fixedCorridors.length > 0) {
+            const cutSumY = new Float32Array(extSize * extSize);
+            const cutSumW = new Float32Array(extSize * extSize);
+            const cutMaxW = new Float32Array(extSize * extSize);
+            for (const cor of fixedCorridors) {
+                const line = cor?.line;
+                if (!Array.isArray(line) || line.length < 2) continue;
+                const halfW = Math.max(1.2, Math.min(18, Number(cor.halfW) || 3.5));
+                const corShoulder = finite(cor.shoulderM) ? Math.max(0.5, cor.shoulderM) : 1.5;
+                const influenceR = halfW + corShoulder;
+                const targetY = cor.fixedY;
+
+                for (let i = 0; i < line.length - 1; i += 1) {
+                    const ax = line[i][0];
+                    const az = line[i][1];
+                    const bx = line[i + 1][0];
+                    const bz = line[i + 1][1];
+                    const sMinX = Math.min(ax, bx) - influenceR;
+                    const sMaxX = Math.max(ax, bx) + influenceR;
+                    const sMinZ = Math.min(az, bz) - influenceR;
+                    const sMaxZ = Math.max(az, bz) + influenceR;
+                    if (sMaxX < minExtX || sMinX > maxExtX || sMaxZ < minExtZ || sMinZ > maxExtZ) continue;
+
+                    const cStart = Math.max(0, Math.floor((sMinX / stepX) + pad));
+                    const cEnd = Math.min(extSize - 1, Math.ceil((sMaxX / stepX) + pad));
+                    const rStart = Math.max(0, Math.floor((sMinZ / stepZ) + pad));
+                    const rEnd = Math.min(extSize - 1, Math.ceil((sMaxZ / stepZ) + pad));
+                    const dx = bx - ax;
+                    const dz = bz - az;
+                    const lenSq = dx * dx + dz * dz;
+                    if (lenSq < 1e-4) continue;
+
+                    for (let er = rStart; er <= rEnd; er += 1) {
+                        const gz = (er - pad) * stepZ;
+                        for (let ec = cStart; ec <= cEnd; ec += 1) {
+                            const gx = (ec - pad) * stepX;
+                            const t = Math.max(0, Math.min(1, ((gx - ax) * dx + (gz - az) * dz) / lenSq));
+                            const px = ax + dx * t;
+                            const pz = az + dz * t;
+                            const dist = Math.hypot(gx - px, gz - pz);
+                            if (dist >= influenceR) continue;
+                            let radial = 1;
+                            if (dist > halfW) {
+                                const s = (dist - halfW) / corShoulder;
+                                radial = 1 - s * s * (3 - 2 * s);
+                            }
+                            const strength = 0.99 * radial;
+                            if (strength <= 0.001) continue;
+                            const idx = er * extSize + ec;
+                            cutSumY[idx] += targetY * strength;
+                            cutSumW[idx] += strength;
+                            if (strength > cutMaxW[idx]) cutMaxW[idx] = strength;
+                        }
+                    }
+                }
+            }
+            for (let i = 0; i < graded.length; i += 1) {
+                const sw = cutSumW[i];
+                if (sw > 0.001) {
+                    const target = cutSumY[i] / sw;
+                    graded[i] = graded[i] + (target - graded[i]) * cutMaxW[i];
+                }
             }
         }
     }

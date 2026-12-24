@@ -591,6 +591,80 @@ test('rail tunnel meeting open-air approach emits concrete portal, hollow arched
     assert.ok(tunnelLining && tunnelLining.indices.length >= 60, 'expected hollow arched tunnel lining');
     assert.ok(tunnelFloor && tunnelFloor.indices.length >= 12, 'expected walkable/drivable tunnel floor');
     assert.ok(tunnelRails && tunnelRails.indices.length >= 24, 'expected twin steel rails through tunnel');
+    const tunnelCatenary = decoded.surfaces.find(s => s.kind === 'catenaryWire');
+    assert.ok(tunnelCatenary && tunnelCatenary.indices.length >= 12, 'expected overhead catenary wire through rail tunnel');
+});
+
+test('engineered tunnel grades level approach cutting and clips intruding building basements', () => {
+    const tile = lonLatToTile(16.442, 43.507, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.025;
+    const dLat = (bounds.north - bounds.south) * 0.25;
+    // South half is 2 m coastal yard, north half jumps to 11 m hillside right at midLat
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h);
+    for (let r = 0; r < h; r += 1) {
+        const yVal = r < 9 ? 11.0 : 2.0; // row 0 is north, row 16 is south
+        for (let c = 0; c < w; c += 1) heights[r * w + c] = yVal;
+    }
+    // Building directly above the tunnel with a rogue basement extending down to y = 3.0 m
+    const bLat0 = midLat + dLat * 0.35;
+    const bLat1 = midLat + dLat * 0.55;
+    const sw = [midLon - dLon, bLat0];
+    const se = [midLon + dLon, bLat0];
+    const ne = [midLon + dLon, bLat1];
+    const nw = [midLon - dLon, bLat1];
+    const intrudingBldg = {
+        type: 'Feature',
+        properties: { source: 'lidar', geometry_kind: 'mesh', object_id: 'over-tunnel-1', eave_height_m: 12 },
+        geometry: {
+            type: 'MultiPolygon',
+            coordinates: [
+                [[[...sw, 3.0], [...se, 3.0], [...se, 20.0], [...sw, 20.0], [...sw, 3.0]]],
+                [[[...se, 3.0], [...ne, 3.0], [...ne, 20.0], [...se, 20.0], [...se, 3.0]]],
+                [[[...ne, 3.0], [...nw, 3.0], [...nw, 20.0], [...ne, 20.0], [...ne, 3.0]]],
+                [[[...nw, 3.0], [...sw, 3.0], [...sw, 20.0], [...nw, 20.0], [...nw, 3.0]]],
+            ],
+        },
+    };
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: { osm_id: 101, railway_type: 'rail' },
+                geometry: { type: 'LineString', coordinates: [[midLon, midLat - dLat], [midLon, midLat]] },
+            },
+            {
+                type: 'Feature',
+                properties: { osm_id: 102, railway_type: 'rail', tunnel: 'yes', layer: -1 },
+                geometry: { type: 'LineString', coordinates: [[midLon, midLat], [midLon, midLat + dLat]] },
+            },
+        ],
+        geojsonBuildings: [intrudingBldg],
+        gridSize: 33,
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    assert.ok(decoded.buildings && decoded.buildings.indices.length > 0, 'upper portion of building above tunnel remains');
+    // Confirm NO building vertex INSIDE the tunnel width (|x - midX| < 3.0 m) intrudes below tunnel crown
+    const midX = decoded.spanX * 0.5;
+    let minInsideTunnelY = Infinity;
+    let minOutsideTunnelY = Infinity;
+    for (let i = 0; i < decoded.buildings.positions.length; i += 3) {
+        const vx = decoded.buildings.positions[i];
+        const vy = decoded.buildings.positions[i + 1];
+        if (Math.abs(vx - midX) < 3.0) {
+            if (vy < minInsideTunnelY) minInsideTunnelY = vy;
+        } else if (Math.abs(vx - midX) > 6.0) {
+            if (vy < minOutsideTunnelY) minOutsideTunnelY = vy;
+        }
+    }
+    assert.ok(minInsideTunnelY >= 7.5, `expected intruding basement inside tunnel clipped >= 7.5 m (got ${minInsideTunnelY.toFixed(2)})`);
+    assert.ok(minOutsideTunnelY <= 3.2, `expected outer building walls outside tunnel preserved (got ${minOutsideTunnelY.toFixed(2)})`);
 });
 
 test('3D LiDAR mesh buildings (geometry_kind=mesh) preserve pitched roof geometry and skip stated-material landmarks', () => {
