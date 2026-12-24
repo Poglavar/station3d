@@ -90,20 +90,26 @@ function archProfileOffsets(hw, clearH) {
     return pts;
 }
 
-function pushOrientedQuad(col, a, b, c, d, targetNx, targetNy, targetNz) {
+function pushOrientedTri(col, a, b, c, targetNx, targetNy, targetNz) {
     const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
     const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
+    if (nx * nx + ny * ny + nz * nz < 1e-10) return;
     const dot = nx * targetNx + ny * targetNy + nz * targetNz;
     if (dot >= 0) {
         col.pushFlatTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-        col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
     } else {
         col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
-        col.pushFlatTri(a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2]);
     }
+}
+
+function pushOrientedQuad(col, a, b, c, d, targetNx, targetNy, targetNz) {
+    // Orient BOTH triangles independently so a slightly skewed or curved wide quad
+    // can NEVER emit an upside-down (backface-culled / non-walkable) second triangle.
+    pushOrientedTri(col, a, b, c, targetNx, targetNy, targetNz);
+    pushOrientedTri(col, a, c, d, targetNx, targetNy, targetNz);
 }
 
 function emitBox(col, cx, baseY, cz, ux, uz, rx, rz, halfU, halfR, heightM) {
@@ -661,8 +667,14 @@ export function planEngineeredTunnels({
                 for (const p of resampleLine(tr.line, 4.0)) otherPts.push(p);
             }
             const halfWidths = new Float64Array(pts.length);
+            const rawShifts = new Float64Array(pts.length);
+            const origRx = new Float64Array(pts.length);
+            const origRz = new Float64Array(pts.length);
             const trackClear = grp.category === 'rail' ? 2.4 : Math.max(2.15, grp.maxHalfW + 0.45);
             const minHalfW = Math.max(3.0, trackClear + WALKWAY_WIDTH_M);
+            // Pass A: compute lateral shifts & widths from the UNMODIFIED centerline
+            // (never mutate `pts[i]` in-place during tangent evaluation, which created
+            // sawtooth zig-zags and bow-tie floor gaps on wide curving bores!).
             for (let i = 0; i < pts.length; i += 1) {
                 const prev = pts[Math.max(0, i - 1)];
                 const next = pts[Math.min(pts.length - 1, i + 1)];
@@ -673,6 +685,8 @@ export function planEngineeredTunnels({
                 const uz = tz / tLen;
                 const rx = -uz;
                 const rz = ux;
+                origRx[i] = rx;
+                origRz[i] = rz;
                 let minR = -minHalfW;
                 let maxR = minHalfW;
                 for (const tp of otherPts) {
@@ -685,27 +699,27 @@ export function planEngineeredTunnels({
                     if (lat + (trackClear + WALKWAY_WIDTH_M) > maxR) maxR = lat + (trackClear + WALKWAY_WIDTH_M);
                 }
                 // Match exact portal clearHalfW right at the headwall so lining seats flush
-                const nearStart = startPortal && cumDist[i] <= PORTAL_FLOOR_SKIRT_M + 22.0;
-                const nearEnd = endPortal && (totalLen - cumDist[i]) <= PORTAL_FLOOR_SKIRT_M + 22.0;
+                const nearStart = startPortal && cumDist[i] <= PORTAL_FLOOR_SKIRT_M + 26.0;
+                const nearEnd = endPortal && (totalLen - cumDist[i]) <= PORTAL_FLOOR_SKIRT_M + 26.0;
+                let portalW = 0;
                 if (nearStart) {
-                    const dInto = Math.max(0, cumDist[i] - PORTAL_FLOOR_SKIRT_M);
-                    const w = Math.max(0, 1 - dInto / 22.0);
+                    const dInto = Math.max(0, cumDist[i] - (PORTAL_FLOOR_SKIRT_M + 1.6));
+                    portalW = Math.max(0, 1 - dInto / 24.0);
+                    portalW = portalW * portalW * (3 - 2 * portalW);
                     const pLat = (startPortal.x - pts[i][0]) * rx + (startPortal.z - pts[i][1]) * rz;
-                    minR = minR * (1 - w) + (pLat - startPortal.clearHalfW) * w;
-                    maxR = maxR * (1 - w) + (pLat + startPortal.clearHalfW) * w;
+                    minR = minR * (1 - portalW) + (pLat - startPortal.clearHalfW) * portalW;
+                    maxR = maxR * (1 - portalW) + (pLat + startPortal.clearHalfW) * portalW;
                 } else if (nearEnd) {
-                    const dInto = Math.max(0, (totalLen - cumDist[i]) - PORTAL_FLOOR_SKIRT_M);
-                    const w = Math.max(0, 1 - dInto / 22.0);
+                    const dInto = Math.max(0, (totalLen - cumDist[i]) - (PORTAL_FLOOR_SKIRT_M + 1.6));
+                    portalW = Math.max(0, 1 - dInto / 24.0);
+                    portalW = portalW * portalW * (3 - 2 * portalW);
                     const pLat = (endPortal.x - pts[i][0]) * rx + (endPortal.z - pts[i][1]) * rz;
-                    minR = minR * (1 - w) + (pLat - endPortal.clearHalfW) * w;
-                    maxR = maxR * (1 - w) + (pLat + endPortal.clearHalfW) * w;
+                    minR = minR * (1 - portalW) + (pLat - endPortal.clearHalfW) * portalW;
+                    maxR = maxR * (1 - portalW) + (pLat + endPortal.clearHalfW) * portalW;
                 }
-                const shift = 0.5 * (minR + maxR);
                 const pinnedStart = startPortal && i <= 2;
                 const pinnedEnd = endPortal && i >= pts.length - 3;
-                if (!pinnedStart && !pinnedEnd) {
-                    pts[i] = [pts[i][0] + rx * shift, pts[i][1] + rz * shift];
-                }
+                rawShifts[i] = (pinnedStart || pinnedEnd) ? 0 : 0.5 * (minR + maxR) * (1 - portalW);
                 halfWidths[i] = Math.min(9.0, Math.max(minHalfW, 0.5 * (maxR - minR)));
             }
             // Pin exact portal mouth widths across the entire headwall throat (u = -8 .. +1.6 m)
@@ -719,16 +733,31 @@ export function planEngineeredTunnels({
                 halfWidths[pts.length - 2] = endPortal.clearHalfW;
                 halfWidths[pts.length - 3] = endPortal.clearHalfW;
             }
-            const smoothStart = startPortal ? 3 : 2;
-            const smoothEnd = endPortal ? pts.length - 3 : pts.length - 2;
-            for (let pass = 0; pass < 2; pass += 1) {
-                const pCopy = pts.map(p => [p[0], p[1]]);
+            const smoothStart = startPortal ? 3 : 1;
+            const smoothEnd = endPortal ? pts.length - 3 : pts.length - 1;
+            // Smooth shifts & halfWidths BEFORE applying shifts so the bore never kinks
+            for (let pass = 0; pass < 4; pass += 1) {
+                const sCopy = Float64Array.from(rawShifts);
                 const wCopy = Float64Array.from(halfWidths);
+                for (let i = smoothStart; i < smoothEnd; i += 1) {
+                    rawShifts[i] = sCopy[i - 1] * 0.25 + sCopy[i] * 0.5 + sCopy[i + 1] * 0.25;
+                    halfWidths[i] = wCopy[i - 1] * 0.25 + wCopy[i] * 0.5 + wCopy[i + 1] * 0.25;
+                }
+            }
+            for (let i = smoothStart; i < smoothEnd; i += 1) {
+                pts[i] = [pts[i][0] + origRx[i] * rawShifts[i], pts[i][1] + origRz[i] * rawShifts[i]];
+            }
+            for (let pass = 0; pass < 3; pass += 1) {
+                const pCopy = pts.map(p => [p[0], p[1]]);
                 for (let i = smoothStart; i < smoothEnd; i += 1) {
                     pts[i][0] = pCopy[i - 1][0] * 0.25 + pCopy[i][0] * 0.5 + pCopy[i + 1][0] * 0.25;
                     pts[i][1] = pCopy[i - 1][1] * 0.25 + pCopy[i][1] * 0.5 + pCopy[i + 1][1] * 0.25;
-                    halfWidths[i] = wCopy[i - 1] * 0.25 + wCopy[i] * 0.5 + wCopy[i + 1] * 0.25;
                 }
+            }
+            // Recompute cumulative chainage after lateral centering & smoothing
+            cumDist[0] = 0;
+            for (let i = 1; i < pts.length; i += 1) {
+                cumDist[i] = cumDist[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
             }
 
             // Compute a straight, realistic civil longitudinal grade from portal to portal
@@ -812,9 +841,9 @@ export function planEngineeredTunnels({
                 }
             }
 
-            // Compute station right-vectors and bbox for fast clearance checks
+            // Compute smooth station right-vectors and enforce monotonic forward progression
+            // along both outer walls so wide curved bores can never bow-tie on inner bends.
             const rights = [];
-            let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
             for (let i = 0; i < pts.length; i += 1) {
                 const prev = pts[Math.max(0, i - 1)];
                 const next = pts[Math.min(pts.length - 1, i + 1)];
@@ -822,6 +851,20 @@ export function planEngineeredTunnels({
                 const tz = next[1] - prev[1];
                 const tLen = Math.hypot(tx, tz) || 1;
                 rights.push([-tz / tLen, tx / tLen]);
+            }
+            // Gently smooth right-vectors along interior stations so rapid curvature transitions
+            // never cause consecutive cross-section rings to cross on the inner radius.
+            for (let pass = 0; pass < 2; pass += 1) {
+                const rCopy = rights.map(r => [r[0], r[1]]);
+                for (let i = smoothStart; i < smoothEnd; i += 1) {
+                    const rx = rCopy[i - 1][0] * 0.25 + rCopy[i][0] * 0.5 + rCopy[i + 1][0] * 0.25;
+                    const rz = rCopy[i - 1][1] * 0.25 + rCopy[i][1] * 0.5 + rCopy[i + 1][1] * 0.25;
+                    const l = Math.hypot(rx, rz) || 1;
+                    rights[i] = [rx / l, rz / l];
+                }
+            }
+            let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+            for (let i = 0; i < pts.length; i += 1) {
                 const pad = halfWidths[i] + 2.0;
                 if (pts[i][0] - pad < minX) minX = pts[i][0] - pad;
                 if (pts[i][0] + pad > maxX) maxX = pts[i][0] + pad;
@@ -1264,8 +1307,8 @@ export function planEngineeredTunnels({
                 for (let ti = 0; ti < resampledTracks.length; ti += 1) {
                     const { track, tPts } = resampledTracks[ti];
                     const layer = sleeperLayers[ti] || 0;
-                    const sleeperLiftM = 0.01 + layer * 0.02;
-                    const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
+                    const sleeperLiftM = 0.04 + layer * 0.02;
+                    const railLiftM = Math.max(0.06, sleeperLiftM + 0.018);
                     if (sleeperCollector && addRailSleeperStripFn) {
                         addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, sleeperLiftM);
                     }

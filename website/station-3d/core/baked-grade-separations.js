@@ -752,20 +752,24 @@ export function planGradeSeparations({
     };
 }
 
-function pushOrientedQuad(col, a, b, c, d, targetNx, targetNy, targetNz) {
+function pushOrientedTri(col, a, b, c, targetNx, targetNy, targetNz) {
     const e1x = b[0] - a[0]; const e1y = b[1] - a[1]; const e1z = b[2] - a[2];
     const e2x = c[0] - a[0]; const e2y = c[1] - a[1]; const e2z = c[2] - a[2];
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
+    if (nx * nx + ny * ny + nz * nz < 1e-10) return;
     const dot = nx * targetNx + ny * targetNy + nz * targetNz;
     if (dot >= 0) {
         col.pushFlatTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-        col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
     } else {
         col.pushFlatTri(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
-        col.pushFlatTri(a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2]);
     }
+}
+
+function pushOrientedQuad(col, a, b, c, d, targetNx, targetNy, targetNz) {
+    pushOrientedTri(col, a, b, c, targetNx, targetNy, targetNz);
+    pushOrientedTri(col, a, c, d, targetNx, targetNy, targetNz);
 }
 
 function emitOrientedBox(col, cx, baseY, cz, ux, uz, rx, rz, halfU, halfR, heightM) {

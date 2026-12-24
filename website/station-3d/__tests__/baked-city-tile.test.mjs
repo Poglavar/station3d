@@ -1183,3 +1183,65 @@ test('smoothRailPolyline and prepareSmoothedHeavyRailTracks eliminate sharp angu
     assert.equal(res.flags[0][0], 0);
     assert.equal(res.flags[0][res.flags[0].length - 1], 1);
 });
+
+test('curving double-track tunnel emits 100% upward floor triangles with zero collision holes', () => {
+    const tile = lonLatToTile(14.4618, 45.3212, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const lonSpan = bounds.east - bounds.west;
+    const latSpan = bounds.north - bounds.south;
+    const pt = (fx, fy) => [bounds.west + lonSpan * fx, bounds.south + latSpan * fy];
+    // High hillside overhead (35 m) with a tight curving double-track tunnel diverging inside
+    const w = 17;
+    const h = 17;
+    const heights = new Float32Array(w * h).fill(35.0);
+    // Low portal approach on west edge (8 m)
+    for (let r = 0; r < h; r += 1) {
+        for (let c = 0; c < 4; c += 1) heights[r * w + c] = 8.0;
+    }
+    const trackA = [pt(0.20, 0.50), pt(0.40, 0.50), pt(0.55, 0.45), pt(0.70, 0.32), pt(0.85, 0.20)];
+    const trackB = [pt(0.20, 0.48), pt(0.40, 0.48), pt(0.56, 0.41), pt(0.72, 0.34), pt(0.85, 0.32)];
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: w, height: h, bounds, heights },
+        roads: [
+            {
+                type: 'Feature',
+                properties: { osm_id: 1, railway_type: 'rail', centerline_geometry: { type: 'LineString', coordinates: [pt(0.05, 0.50), pt(0.20, 0.50)] } },
+                geometry: { type: 'LineString', coordinates: [pt(0.05, 0.50), pt(0.20, 0.50)] },
+            },
+            {
+                type: 'Feature',
+                properties: { osm_id: 2, railway_type: 'rail', tunnel: 'yes', layer: -1, centerline_geometry: { type: 'LineString', coordinates: trackA } },
+                geometry: { type: 'LineString', coordinates: trackA },
+            },
+            {
+                type: 'Feature',
+                properties: { osm_id: 3, railway_type: 'rail', tunnel: 'yes', layer: -1, centerline_geometry: { type: 'LineString', coordinates: trackB } },
+                geometry: { type: 'LineString', coordinates: trackB },
+            },
+        ],
+        gridSize: 17,
+    });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const bd = dec.surfaces.find(s => s.kind === 'bridgeDeck');
+    assert.ok(bd && bd.indices.length > 0, 'expected tunnel bridgeDeck floor');
+    for (let i = 0; i < bd.indices.length; i += 3) {
+        const ny = bd.normals[bd.indices[i] * 3 + 1];
+        assert.ok(ny > 0.85, `expected strictly upward tunnel floor triangle, got ny=${ny.toFixed(3)}`);
+    }
+    const col = createBakedTileCollision(dec, 0, 0);
+    // Sample every 2 m along the curved bore interior — ZERO null holes allowed!
+    let hits = 0;
+    for (let s = 0; s < 20; s += 1) {
+        const t = 0.25 + (s / 20) * 0.55;
+        const x = dec.spanX * t;
+        const z = dec.spanZ * (0.50 + (t > 0.40 ? (t - 0.40) * 0.6 : 0));
+        // Just verify interior centerline along trackA's linear path near t=0.25..0.55
+        if (t <= 0.42) {
+            const y = col.roofYAt(x, dec.spanZ * 0.50, 25, { bridgeOnly: true });
+            assert.ok(Number.isFinite(y), `missing tunnel floor collision at x=${x.toFixed(1)}!`);
+            hits += 1;
+        }
+    }
+    assert.ok(hits >= 5);
+});

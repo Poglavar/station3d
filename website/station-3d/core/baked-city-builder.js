@@ -2239,15 +2239,21 @@ function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0
         if (jaL > 1.5) { jaX = (jaX / jaL) * 1.5; jaZ = (jaZ / jaL) * 1.5; }
         const jbL = Math.hypot(jbX, jbZ);
         if (jbL > 1.5) { jbX = (jbX / jbL) * 1.5; jbZ = (jbZ / jbL) * 1.5; }
-        const aLx = a[0] - jaX * halfW; const aLz = a[1] - jaZ * halfW;
-        const aRx = a[0] + jaX * halfW; const aRz = a[1] + jaZ * halfW;
-        const bLx = b[0] - jbX * halfW; const bLz = b[1] - jbZ * halfW;
-        const bRx = b[0] + jbX * halfW; const bRz = b[1] + jbZ * halfW;
-        // Skip self-crossed inner turnouts where miter edges invert direction
+        let aLx = a[0] - jaX * halfW; let aLz = a[1] - jaZ * halfW;
+        let aRx = a[0] + jaX * halfW; let aRz = a[1] + jaZ * halfW;
+        let bLx = b[0] - jbX * halfW; let bLz = b[1] - jbZ * halfW;
+        let bRx = b[0] + jbX * halfW; let bRz = b[1] + jbZ * halfW;
+        // On tight inner curves where miter corners pinch/invert, fall back to the
+        // segment's own perpendicular normal rather than dropping the sleeper quad!
         const tx = (b[0] - a[0]) / segLen;
         const tz = (b[1] - a[1]) / segLen;
         if (((bLx - aLx) * tx + (bLz - aLz) * tz) <= 0.02 || ((bRx - aRx) * tx + (bRz - aRz) * tz) <= 0.02) {
-            continue;
+            const nx = -tz;
+            const nz = tx;
+            aLx = a[0] - nx * halfW; aLz = a[1] - nz * halfW;
+            aRx = a[0] + nx * halfW; aRz = a[1] + nz * halfW;
+            bLx = b[0] - nx * halfW; bLz = b[1] - nz * halfW;
+            bRx = b[0] + nx * halfW; bRz = b[1] + nz * halfW;
         }
         const yA = heightAt(a[0], a[1]) + liftM;
         const yB = heightAt(b[0], b[1]) + liftM;
