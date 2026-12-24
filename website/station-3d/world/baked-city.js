@@ -13,6 +13,7 @@ import {
     sampleTileHeightGrid,
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
+import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availability.js';
 import {
     buildLandmarkCollision,
     DEFAULT_MODEL_TRIANGLE_BUDGET,
@@ -88,9 +89,9 @@ function tileKey(z, x, y) {
 }
 
 export function getBakedTilesConfig() {
-    const cfg = getWorldProvider()?.worldProfile?.bakedTiles || null;
-    if (!cfg || typeof cfg !== 'object' || !cfg.manifestUrl) return null;
-    return cfg;
+    // Only what was settled for the provider in force: a session opened without asking streams.
+    const { config } = settledBakedTiles();
+    return config && config === bakedTilesConfigOf(getWorldProvider()) ? config : null;
 }
 
 export function isBakedCityActive() {
@@ -2549,15 +2550,7 @@ export const bakedCityLayer = {
         this.endSession();
         const startedAt = performance.now();
 
-        const rawManifest = String(cfg.manifestUrl || '').trim();
-        const apiBase = getWorldProvider()?.apiBaseUrl;
-        const manifestBase = (!rawManifest.startsWith('/') && !/^[a-z]+:/i.test(rawManifest) && !rawManifest.startsWith('.') && apiBase)
-            ? new URL(`${String(apiBase).replace(/\/+$/, '')}/`, document.baseURI).href
-            : document.baseURI;
-        const manifestUrl = new URL(rawManifest, manifestBase).href;
-        const manifestRes = await fetch(manifestUrl, { signal: ctx.fetchController?.signal });
-        if (!manifestRes.ok) throw new Error(`Baked city manifest HTTP ${manifestRes.status}: ${manifestUrl}`);
-        const manifest = await manifestRes.json();
+        const { manifest, url: manifestUrl } = settledBakedTiles();
 
         const rawLoc = getLocation();
         const loc = rawLoc?.styleCityId

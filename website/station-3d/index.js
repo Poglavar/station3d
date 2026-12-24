@@ -93,6 +93,7 @@ import { isCampaignFeatureEnabled } from './core/campaign-feature.js';
 import { getLocation } from './core/locations.js';
 import { terrainRequested } from './core/terrain-request.js';
 import { resolvePerfProfilerMode } from './core/perf-run-contract.js';
+import { settleBakedTiles } from './core/baked-availability.js';
 import { getWeatherSnapshot, setWeatherPreset } from './core/weather.js';
 import { getLiveWeatherSnapshot, refreshLiveWeather } from './core/live-weather-client.js';
 import { getBackgroundActivitySnapshot } from './core/background-activity.js';
@@ -363,7 +364,8 @@ function queueCabOpen(method, args, { gta = false, weapons = false } = {}) {
     // (modes/cab.js drops it); a host has usually raised it already.
     raiseLoadingCurtain();
     showModal();
-    loadCabMode({ gta, weapons }).then((module) => {
+    const [lat, lon] = method === 'openCab' ? [] : args;
+    Promise.all([loadCabMode({ gta, weapons }), settleBakedTiles(getWorldProvider(), { lat, lon })]).then(([module]) => {
         if (generation !== openGeneration) return;
         initializeCabMode(module);
         const opened = module[method]?.(...args);
