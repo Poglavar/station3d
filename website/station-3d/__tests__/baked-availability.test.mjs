@@ -25,3 +25,12 @@ test('without an answer the session streams, and never fails to open', async (t)
     assert.equal(settledBakedTiles().manifest, null);
     assert.equal(await settleBakedTiles({ worldProfile: {} }, {}, answer({})), false);
 });
+
+test('a late answer for a closed session does not decide the next one', async () => {
+    let answerFirst;
+    const first = settleBakedTiles(provider, {}, { ...answer({}), fetchImpl: () => new Promise((resolve) => { answerFirst = () => resolve(new Response('{}')); }) });
+    assert.equal(await settleBakedTiles({ worldProfile: {} }, {}, answer({})), false);
+    answerFirst();
+    assert.equal(await first, false);
+    assert.equal(settledBakedTiles().config, null);
+});

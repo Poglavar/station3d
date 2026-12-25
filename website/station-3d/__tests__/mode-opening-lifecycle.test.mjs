@@ -33,6 +33,7 @@ function harness() {
         dropLoadingCurtain: () => { calls.dropped += 1; },
         hideModal: () => { calls.hidden += 1; },
         loadCabMode: () => loaded, loadStaticMode: () => loaded,
+        settleBakedTiles: async () => false, getWorldProvider: () => null,
         initializeCabMode: () => { calls.initialized += 1; },
         startLoop: () => { calls.started += 1; }, stopLoop: noop,
         unbindSceneResize: noop, setTitleText: noop, getSessionHost: () => ({}),

@@ -95,7 +95,7 @@ test('cab sessions apply the story pace and closeCab releases it', () => {
     assert.ok(applied > -1 && live > -1 && applied < live,
         'openCab must set the pace before the session goes live');
     const closeCab = source.slice(source.indexOf('export function closeCab()'));
-    assert.match(closeCab.slice(0, 800), /setWalkSpeed\(FREE_ROAM_WALK_SPEED_MPS\)/);
+    assert.match(closeCab.slice(0, closeCab.indexOf('\n}\n')), /setWalkSpeed\(FREE_ROAM_WALK_SPEED_MPS\)/);
 });
 
 test('holding Shift boosts real walking, releases normally and clears on blur', () => {

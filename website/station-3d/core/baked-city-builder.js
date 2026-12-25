@@ -32,6 +32,7 @@ import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separa
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
 import { classifyWayRegime, drawnHalfWidthM } from './baked-way-regime.js';
+import { finiteOrNull } from './math.js';
 
 export { sampleElevationGrid };
 
@@ -1377,7 +1378,7 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
                 firstIndex,
                 indexCount: count,
                 surveyed: false,
-                measuredRoof: Number.isFinite(Number(feature?.properties?.height ?? feature?.properties?.eave_height_m)),
+                measuredRoof: finiteOrNull(feature?.properties?.height ?? feature?.properties?.eave_height_m) != null,
                 measuredRgb: parseHexRgb(feature?.properties?.facade_color),
             });
         }

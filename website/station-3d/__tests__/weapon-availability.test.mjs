@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../modes/cab.js', import.meta.url), 'utf8');
 
 test('the on-foot question has one definition, and it is not the session flag', () => {
-    assert.match(source, /function isPlayerOnFoot\(cabState\) \{\s*\n\s*return !!cabState\?\.walkMode && !isDrivingGtaVehicle\(cabState\);/);
+    assert.match(source, /function isPlayerOnFoot\(cabState\) \{\s*\n\s*return !!cabState\?\.walkMode && !isDrivingGtaVehicle\(cabState\) && !cabState\?\.bakedTramDrive && !cabState\?\.bakedBoatDrive;/);
     assert.match(source, /const GTA_VEHICLE_CONTROLLER_IDS = new Set\(\['road', 'boat', 'aircraft'\]\);/);
     // The frame loop derives its own flag from the same set rather than a
     // second inline list that can drift.
@@ -84,7 +84,7 @@ test('entering or leaving a vehicle re-syncs the header', () => {
     const openCab = source.slice(source.indexOf('export function openCab('));
     assert.match(openCab.slice(0, 3000), /headerSyncedOnFoot = null;/);
     const closeCab = source.slice(source.indexOf('export function closeCab()'));
-    assert.match(closeCab.slice(0, 900), /headerSyncedOnFoot = null;/);
+    assert.match(closeCab.slice(0, closeCab.indexOf('\n}\n')), /headerSyncedOnFoot = null;/);
 });
 
 test('the gun hint only promises a key that will be accepted', () => {

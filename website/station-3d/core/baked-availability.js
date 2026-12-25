@@ -5,6 +5,7 @@
 const MANIFEST_TIMEOUT_MS = 12000;
 
 let settled = { config: null, manifest: null };
+let latest = 0;
 
 export function bakedTilesConfigOf(provider) {
     const config = provider?.worldProfile?.bakedTiles || null;
@@ -23,9 +24,11 @@ export function bakedAreaCovers(manifest, lat, lon) {
     return lon >= b.west && lon <= b.east && lat >= b.south && lat <= b.north;
 }
 
-// Asks for the list. Never rejects: no answer means no baked tiles this session.
+// Asks for the list. Never rejects: no answer means no baked tiles this session. The answer to an
+// earlier question that comes late, after its session was closed, changes nothing.
 export async function settleBakedTiles(provider, { lat = NaN, lon = NaN } = {}, { fetchImpl = fetch, documentBase = globalThis.document?.baseURI } = {}) {
     const config = bakedTilesConfigOf(provider);
+    const question = ++latest;
     settled = { config: null, manifest: null };
     if (!config) return false;
     try {
@@ -33,7 +36,7 @@ export async function settleBakedTiles(provider, { lat = NaN, lon = NaN } = {}, 
         const response = await fetchImpl(url, { signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const manifest = await response.json();
-        if (!bakedAreaCovers(manifest, Number(lat), Number(lon))) return false;
+        if (question !== latest || !bakedAreaCovers(manifest, Number(lat), Number(lon))) return false;
         settled = { config, manifest, url };
         return true;
     } catch (error) {
