@@ -25,7 +25,6 @@ import { getLocation, resolveRegionalLocation } from '../core/locations.js';
 import {
     getLowRiseFacadeStyle,
     getPitchedRoofStyle,
-    resolveFacadeWindowStyle,
 } from '../core/building-architectural-style.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
 import { stitchRailRoutes } from '../core/baked-traffic-network.js';
@@ -1340,7 +1339,7 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
-    const exactY = hit ? hit.entry.collision.groundYAt(x, z) : null;
+    const exactY = hit ? hit.entry.collision.groundYAt(x, z, maxY) : null;
     // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
@@ -2560,16 +2559,12 @@ export const bakedCityLayer = {
         const styleLocationId = loc?.styleCityId || loc?.regionalLocationId || loc?.id;
         const roofStyle = getPitchedRoofStyle(styleLocationId);
         const lowRiseStone = getLowRiseFacadeStyle(styleLocationId, 2);
-        const windowStyle = resolveFacadeWindowStyle(styleLocationId, { frame: '#c8c4bc' }, 0);
         const useStoneFacade = Boolean(lowRiseStone || roofStyle?.profile === 'kanalica');
         const facadeTheme = useStoneFacade
             ? {
                 stoneFacade: true,
-                walls: [0xece5d5, 0xe2d7c2, 0xd7cab3, 0xf0eadc],
                 roofTile: roofStyle?.palette?.[0] ?? 0xc65f36,
                 roofTileDark: roofStyle?.palette?.[5] ?? 0xa54829,
-                frame: 0xd8d1c2,
-                shutter: windowStyle?.frame || '#4f7659',
             }
             : null;
 
@@ -2897,7 +2892,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         root: state.root,
                         facadeUniforms: state.materials.facadeUniforms,
                         sampleGroundY: bakedCityTerrainHeightAtLocal,
-                        sampleBridgeY: (x, z) => queryRoofAcrossResident(active, x, z, Infinity, { bridgeOnly: true }),
+                        sampleBridgeY: (x, z, maxY = Infinity) => queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: true }),
                         sampleRailY: (x, z, maxY = Infinity, isTunnel = false, isBridge = false) => {
                             const hit = findEntryAtLocal(active, x, z);
                             const exactY = hit ? hit.entry.collision.groundYAt(x, z, maxY, 'rail') : null;

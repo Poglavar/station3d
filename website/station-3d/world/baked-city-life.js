@@ -762,6 +762,7 @@ function buildTurnConnector(edgeA, edgeB, targetDist, outArc) {
     }
     outArc.total = total;
     outArc.resumeDist = Math.max(targetDist, endB);
+    outArc.isBridge = Boolean(edgeA.isBridge || edgeB.isBridge);
     return total >= 0.8;
 }
 
@@ -802,6 +803,35 @@ export function createBakedCityLife({
 }) {
     if (!network) return null;
     const sampleTrainRailY = typeof sampleRailY === 'function' ? sampleRailY : sampleGroundY;
+    // Unified surface-height sampler for cars, trams, cyclists, pedestrians, and dogs.
+    // Keeps traffic riding/walking solidly on overpass bridgeDecks (including turn arcs
+    // and bridge approach seams) without pulling traffic passing underneath upward.
+    const sampleRoadSurfaceY = (x, z, isBridge, prevY, fallbackX = x, fallbackZ = z) => {
+        const maxY = Number.isFinite(prevY) ? prevY + 2.8 : Infinity;
+        const bY = sampleBridgeY
+            ? (sampleBridgeY(x, z, maxY)
+                ?? ((fallbackX !== x || fallbackZ !== z) ? sampleBridgeY(fallbackX, fallbackZ, maxY) : null))
+            : null;
+        const gY = sampleGroundY(x, z);
+        if (isBridge) {
+            if (Number.isFinite(bY)) return bY;
+            // Never plunge > 2.5 m off an overpass onto lower tracks if one probe grazes a joint.
+            if (Number.isFinite(prevY) && Number.isFinite(gY) && prevY - gY > 2.5) return prevY;
+            return gY;
+        }
+        if (Number.isFinite(bY)) {
+            // Beneath an abutment/deck overhang where headroom < 4.2 m, `gY` is the sloped
+            // under-girder earth bank, not a separate lower roadway — always ride the deck!
+            if (!Number.isFinite(gY) || (bY >= gY - 0.25 && bY - gY < 4.2)) return bY;
+            // Across full-clearance spans, stay on the deck if it continues our current elevation.
+            if (Number.isFinite(prevY)) {
+                const db = Math.abs(bY - prevY);
+                const dg = Math.abs(gY - prevY);
+                if (db < 2.5 && db + 0.35 < dg) return bY;
+            }
+        }
+        return gY;
+    };
 
     // Prefer v2 directed tramGraph / roadGraph; fall back gracefully to v1 polylines.
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
@@ -1992,8 +2022,7 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = (edge.isBridge && sampleBridgeY ? sampleBridgeY(sample.x, sample.z) : null)
-                    ?? sampleGroundY(sample.x, sample.z);
+                const sampledGy = sampleRoadSurfaceY(sample.x, sample.z, edge.isBridge, t.lastGroundY);
                 if (Number.isFinite(sampledGy)) t.lastGroundY = sampledGy;
                 if (!Number.isFinite(t.lastGroundY)) { t.active = false; continue; }
 
@@ -2033,7 +2062,7 @@ export function createBakedCityLife({
                         } else {
                             fx /= fLen; fz /= fLen;
                         }
-                        const gy = sampleGroundY(cx, cz);
+                        const gy = sampleRoadSurfaceY(cx, cz, edge.isBridge, t.lastGroundY);
                         const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
                         const yaw = Math.atan2(-fz, fx);
                         const hideSection = isDriven && (
@@ -2278,8 +2307,7 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = (activePath.isBridge && sampleBridgeY ? sampleBridgeY(sample.x, sample.z) : null)
-                    ?? sampleGroundY(sample.x, sample.z);
+                const sampledGy = sampleRoadSurfaceY(sample.x, sample.z, activePath.isBridge, c.lastGroundY);
                 if (Number.isFinite(sampledGy)) c.lastGroundY = sampledGy;
                 if (!Number.isFinite(c.lastGroundY)) { c.active = false; continue; }
 
@@ -2389,7 +2417,7 @@ export function createBakedCityLife({
                 if (pc.hijacked) continue;
                 const dSq = (pc.x - playerX) ** 2 + (pc.z - playerZ) ** 2;
                 if (dSq > rSq) continue;
-                const sGy = sampleGroundY(pc.x, pc.z);
+                const sGy = sampleRoadSurfaceY(pc.x, pc.z, false, pc.lastGroundY);
                 if (Number.isFinite(sGy)) pc.lastGroundY = sGy;
                 if (!Number.isFinite(pc.lastGroundY)) continue;
                 const slot = roadFleetSlots[pc.specIdx];
@@ -2727,7 +2755,7 @@ export function createBakedCityLife({
                 const bx = sample.x + rx * 0.85;
                 const bz = sample.z + rz * 0.85;
                 if ((bx - playerX) ** 2 + (bz - playerZ) ** 2 > cyRSq) continue;
-                const sampledGy = sampleGroundY(bx, bz);
+                const sampledGy = sampleRoadSurfaceY(bx, bz, edge.isBridge, cy.lastGroundY, sample.x, sample.z);
                 if (Number.isFinite(sampledGy)) cy.lastGroundY = sampledGy;
                 if (!Number.isFinite(cy.lastGroundY)) continue;
 
@@ -2798,8 +2826,9 @@ export function createBakedCityLife({
                 if (!sampleLocalPolyline(path, p.dist, sample)) { p.dogActive = false; continue; }
                 const fx = sample.tx * p.dir;
                 const fz = sample.tz * p.dir;
-                let wx = sample.x - fz * p.lateralOff;
-                let wz = sample.z + fx * p.lateralOff;
+                const latOff = path.isBridge ? Math.max(-0.35, Math.min(0.35, p.lateralOff)) : p.lateralOff;
+                let wx = sample.x - fz * latOff;
+                let wz = sample.z + fx * latOff;
                 let yaw = Math.atan2(-fz, fx);
                 if (p.isConversing) {
                     // Stand 0.56 m apart facing each other along the sidewalk tangent
@@ -2825,8 +2854,7 @@ export function createBakedCityLife({
                     continue;
                 }
 
-                const sampledGy = (path.isBridge && sampleBridgeY ? sampleBridgeY(wx, wz) : null)
-                    ?? sampleGroundY(wx, wz);
+                const sampledGy = sampleRoadSurfaceY(wx, wz, path.isBridge, p.lastGroundY, sample.x, sample.z);
                 if (Number.isFinite(sampledGy)) p.lastGroundY = sampledGy;
                 if (!Number.isFinite(p.lastGroundY)) { p.dogActive = false; continue; }
                 const gy = p.lastGroundY;
@@ -2889,8 +2917,8 @@ export function createBakedCityLife({
                         const dogFwdOff = p.dogLeadM;
                         const dx = wx + fx * dogFwdOff + rightX * dogSideOff;
                         const dz = wz + fz * dogFwdOff + rightZ * dogSideOff;
-                        const dogGyRaw = sampleGroundY(dx, dz);
-                        const dogGy = Number.isFinite(dogGyRaw) ? dogGyRaw : gy;
+                        const dogGyRaw = sampleRoadSurfaceY(dx, dz, path.isBridge, gy, wx, wz);
+                        const dogGy = (Number.isFinite(dogGyRaw) && Math.abs(dogGyRaw - gy) <= 1.2) ? dogGyRaw : gy;
                         const dogBaseY = dogGy;
                         const dogPhase = p.phase * 2.1;
                         const excitedPet = now < p.dogPetUntilMs;

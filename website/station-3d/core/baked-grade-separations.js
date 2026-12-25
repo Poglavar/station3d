@@ -190,6 +190,9 @@ function stitchBridgeSpans(rawEntries) {
                     continue;
                 }
                 cur.halfW = Math.max(cur.halfW, cand.halfW);
+                if ((!cur.laneOffsets || !cur.laneOffsets.length) && cand.laneOffsets?.length) {
+                    cur.laneOffsets = cand.laneOffsets;
+                }
                 used[j] = 1;
                 grew = true;
                 break;
@@ -618,6 +621,9 @@ export function emitGradeSeparations({
     addRailSleeperStripFn = null,
     addSteelRailsFn = null,
     assignSleeperLayersFn = null,
+    roadMarkingCollector = null,
+    addDashedLaneMarkingsFn = null,
+    markingBaseOffsetM = 0.12,
     streetNearFn = null,
     // Distance from a point to the next way whose surface lies in a height range.
     nextEdgeAt = () => Infinity,
@@ -916,8 +922,13 @@ export function emitGradeSeparations({
             }
         }
 
-        // 4. Emit sleepers & steel rails on all rail/tram bridge members at exact composite deckY
+        // 4. Emit sleepers & steel rails on rail/tram decks and dashed lane markings on road decks
+        const bridgeMarkingHeightAt = (x, z) => br.elevAt(x, z) + DECK_SKIN_M + markingBaseOffsetM;
         for (const m of br.members) {
+            if (!coveredByCustomModel && m.category === 'road' && m.laneOffsets?.length
+                && roadMarkingCollector && addDashedLaneMarkingsFn) {
+                addDashedLaneMarkingsFn(roadMarkingCollector, m.line, m.laneOffsets, bridgeMarkingHeightAt, frame);
+            }
             if (!(m.gaugeM > 0)) continue;
             const smoothLine = smoothRailPolyline(m.line, {
                 maxFilletM: 14.0,

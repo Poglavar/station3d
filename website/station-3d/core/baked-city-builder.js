@@ -1497,7 +1497,7 @@ function emitRibbonQuad(collector, ax, az, bx, bz, halfW, heightAt, liftM, heigh
 function laneOffsetsForRoad(props) {
     const hw = String(props?.highway_type || props?.highway || '').toLowerCase();
     const tags = props?.tags || props || {};
-    const lanes = Number(tags.lanes);
+    const lanes = Number(props?.lanes ?? tags.lanes);
     const laneW = 3.1;
     if (Number.isFinite(lanes) && lanes >= 2 && lanes <= 8) {
         const count = Math.round(lanes);
@@ -2860,8 +2860,9 @@ export function compileBakedCityTile({
             const category = isRailBr ? 'rail' : (isTramBr ? 'tram' : (isPedBr ? 'ped' : 'road'));
             const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (drawnHalfWidthM(f) ?? (isPedBr ? 1.55 : roadHalfWidthM(props))));
             const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
+            const laneOffsets = (!railType && DRIVABLE_HIGHWAYS.has(hwType)) ? laneOffsetsForRoad(props) : [];
             for (const line of bLines) {
-                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW });
+                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets });
             }
             continue;
         }
@@ -3273,6 +3274,9 @@ export function compileBakedCityTile({
         addRailSleeperStripFn: addRailSleeperStrip,
         addSteelRailsFn: addSteelRails,
         assignSleeperLayersFn: assignTrackSleeperLayers,
+        roadMarkingCollector: collectors.roadMarking,
+        addDashedLaneMarkingsFn: addDashedLaneMarkings,
+        markingBaseOffsetM: -CARRIAGEWAY_RECESS_M,
         nextEdgeAt: formations.edgeDistAt,
         streetNearFn: (x, z, y) => pointInIndexedPolygons(x, z, indexedAsphalt) && Math.abs(roadFormationAsphaltAt(x, z) - y) < 0.5,
     });

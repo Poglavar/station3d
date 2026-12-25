@@ -1846,3 +1846,36 @@ test('multi-span viaduct piers stay clear of lower roads and lower bridge decks'
     }
     assert.equal(intruding, 0, `expected 0 bridgeStructure pier triangles blocking the lower road, got ${intruding}`);
 });
+
+test('road overpasses continue dashed lane markings across bridge decks at exact deck height', () => {
+    const { tile, elevationGrid, roads, bounds } = solveLocalWorld({
+        groundAt: x => (Math.abs(x - 200) < 10 ? 10 : 16),
+        ways: [
+            { id: 1, railway_type: 'rail', line: [[200, 40], [200, 380]] },
+            { id: 2, highway_type: 'secondary', lanes: 2, halfW: 3.5, line: [[40, 200], [186, 200]] },
+            { id: 3, highway_type: 'secondary', lanes: 2, bridge: 'yes', layer: 1, halfW: 3.5, line: [[186, 200], [214, 200]] },
+            { id: 4, highway_type: 'secondary', lanes: 2, halfW: 3.5, line: [[214, 200], [360, 200]] },
+        ],
+    });
+    const compiled = compileBakedCityTile({ tile, elevationGrid: { ...elevationGrid, bounds }, roads, gridSize: 33 });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const col = createBakedTileCollision(dec, 0, 0);
+    const deckY = col.roofYAt(200, 200, Infinity, { bridgeOnly: true });
+    assert.ok(Number.isFinite(deckY) && deckY > 15, `expected hard bridgeDeck support above rail, got ${deckY}`);
+
+    const markings = dec.surfaces.find(s => s.kind === 'roadMarking');
+    assert.ok(markings, 'expected roadMarking surface');
+    let onDeckCount = 0;
+    for (let i = 0; i < markings.indices.length; i += 3) {
+        const a = markings.indices[i] * 3;
+        const b = markings.indices[i + 1] * 3;
+        const c = markings.indices[i + 2] * 3;
+        const cx = (markings.positions[a] + markings.positions[b] + markings.positions[c]) / 3;
+        const cy = (markings.positions[a + 1] + markings.positions[b + 1] + markings.positions[c + 1]) / 3;
+        const cz = (markings.positions[a + 2] + markings.positions[b + 2] + markings.positions[c + 2]) / 3;
+        if (cx > 188 && cx < 212 && Math.abs(cz - 200) < 1.5 && cy > deckY - 0.02 && cy < deckY + 0.08) {
+            onDeckCount += 1;
+        }
+    }
+    assert.ok(onDeckCount >= 4, `expected dashed lane markings across the 28 m overpass deck, got ${onDeckCount} tris`);
+});
