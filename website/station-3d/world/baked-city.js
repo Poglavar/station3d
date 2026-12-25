@@ -2551,6 +2551,7 @@ export const bakedCityLayer = {
         const startedAt = performance.now();
 
         const { manifest, url: manifestUrl } = settledBakedTiles();
+        const apiBase = getWorldProvider()?.apiBaseUrl;
 
         const rawLoc = getLocation();
         const loc = rawLoc?.styleCityId
