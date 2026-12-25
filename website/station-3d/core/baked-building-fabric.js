@@ -17,6 +17,9 @@ const NEIGHBOUR_REACH_M = 100;
 const PARTY_GAPS_M = [0.8, 1.6]; // surveyed walls of attached houses rarely touch exactly
 const PARTY_SHARE = 0.6;
 const PARTY_MIN_HEIGHT_SHARE = 0.45; // a garage does not take the windows of the tower beside it
+// A building hemmed in on all sides keeps windows wherever it rises above its neighbours.
+const HEMMED_IN_HEIGHT_SHARE = 0.9;
+const MIN_FREE_SHARE = 0.2;
 const MIN_WALL_M = 2.5;
 const END_MAX_WIDTH_M = 17;
 const END_MIN_SLENDERNESS = 1.8;
@@ -102,6 +105,8 @@ export function classifyBuildingFabric({ positions, indices, buildings }) {
     }
 
     buildings.forEach((b, id) => {
+        let perimeter = 0, free = 0;
+        const attachedFaces = [];
         for (const face of b.faces) {
             face.flags = 0;
             const length = face.finish - face.start;
@@ -114,23 +119,29 @@ export function classifyBuildingFabric({ positions, indices, buildings }) {
             if (length < MIN_WALL_M || face.top - face.low < MIN_WALL_M || face.low > b.base + 1.5) continue;
 
             const samples = Math.max(2, Math.round(length / 1.5));
-            let touching = 0;
+            let touching = 0, hidden = 0;
             for (let i = 0; i < samples; i += 1) {
                 const along = face.start + length * (i + 0.5) / samples;
-                touching += PARTY_GAPS_M.some((gap) => {
+                let share = 0; // of the wall's height that the neighbour covers here
+                for (const gap of PARTY_GAPS_M) {
                     const cell = grid.cellAt(...at(along, gap));
-                    return cell >= 0 && grid.owner[cell] >= 0 && grid.owner[cell] !== id
-                        && grid.top[cell] - face.low >= PARTY_MIN_HEIGHT_SHARE * (face.top - face.low);
-                });
+                    if (cell < 0 || grid.owner[cell] < 0 || grid.owner[cell] === id) continue;
+                    share = Math.max(share, (grid.top[cell] - face.low) / (face.top - face.low));
+                }
+                if (share >= PARTY_MIN_HEIGHT_SHARE) touching += 1;
+                if (share >= HEMMED_IN_HEIGHT_SHARE) hidden += 1;
             }
             const [mx, mz] = at((face.start + face.finish) / 2, 0);
             const k = blockAt(mx, mz);
             wallM[k] += length;
+            perimeter += length;
             if (touching >= samples * PARTY_SHARE) {
                 face.flags |= FACADE_FLAGS.PARTY;
                 partyM[k] += length;
+                attachedFaces.push([face, hidden >= samples * PARTY_SHARE]);
                 continue;
             }
+            free += length;
 
             // The end of a slab is as wide as the slab, lies at its far edge, and the slab runs deep behind it.
             let near = Infinity, far = -Infinity, left = Infinity, right = -Infinity;
@@ -144,6 +155,10 @@ export function classifyBuildingFabric({ positions, indices, buildings }) {
             const width = right - left;
             if (width <= END_MAX_WIDTH_M && length >= width * 0.7 && far - near >= width * END_MIN_SLENDERNESS
                 && face.plane >= far - 1.2) face.flags |= FACADE_FLAGS.END;
+        }
+        b.attachedItself = attachedFaces.length > 0;
+        if (free < perimeter * MIN_FREE_SHARE) {
+            for (const [face, covered] of attachedFaces) if (!covered) face.flags &= ~FACADE_FLAGS.PARTY;
         }
     });
 
@@ -161,8 +176,7 @@ export function classifyBuildingFabric({ positions, indices, buildings }) {
         b.coverage = area > 0 ? covered / area : 0;
         b.attached = walls > 0 ? party / walls : 0;
         const score = b.coverage + b.attached;
-        const attachedItself = b.faces.some(face => face.flags & FACADE_FLAGS.PARTY);
         b.oldFabric = b.coverage >= OLD_MIN_COVERAGE && b.attached >= OLD_MIN_ATTACHED
-            && (score >= OLD_CORE_SCORE || (score >= OLD_EDGE_SCORE && attachedItself));
+            && (score >= OLD_CORE_SCORE || (score >= OLD_EDGE_SCORE && b.attachedItself));
     }
 }

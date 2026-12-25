@@ -73,3 +73,22 @@ test('a sliver of low wall beside a passage does not make a tower half a metre t
     tower.box('tower', 0, 0, 40, 14, 32, [[[10, 0, 14.1], [12, 0, 14.1], [12, 0.5, 14.1], [10, 0.5, 14.1]]]);
     assert.equal(tower.height(0), 32);
 });
+
+test('a tower on a low base counts as a tower, a gabled house up to its eaves', () => {
+    const podium = mesh();
+    podium.box('podium', 0, 0, 20, 20, 30, [[[20, 0, 40], [60, 0, 40], [60, 5, 40], [20, 5, 40]], [[60, 0, 0], [20, 0, 0], [20, 5, 0], [60, 5, 0]]]);
+    assert.equal(podium.height(0), 30);
+    const house = mesh();
+    house.box('house', 0, 0, 12, 9, 6, [[[0, 6, 0], [0, 6, 9], [0, 9, 5], [0, 9, 4]]]);
+    assert.equal(house.height(0), 6);
+});
+
+test('a building hemmed in by lower neighbours keeps its windows', () => {
+    const block = mesh();
+    block.box('tall', 20, 20, 40, 40, 30);
+    block.box('n', 20, 0, 40, 19.6, 16);
+    block.box('s', 20, 40.4, 40, 60, 16);
+    block.box('w', 0, 20, 19.6, 40, 16);
+    block.box('e', 40.4, 20, 60, 40, 29);
+    assert.deepEqual(block.flags(0).map(f => Boolean(f & FACADE_FLAGS.PARTY)), [false, false, false, true]);
+});

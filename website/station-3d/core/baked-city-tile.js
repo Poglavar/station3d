@@ -237,12 +237,17 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
         }
 
         // Without a survey the eaves count, not the ridge. A sliver beside a passage or a porch is
-        // not the eaves, so the lowest tenth of the wall's area has no say.
+        // not the eaves, so the lowest tenth of the wall's area has no say; nor is a low base the
+        // eaves of the tower on it, so walls mostly much taller than that decide instead.
         let height = top - base;
         if (!surveyed && wallTops.length) {
             wallTops.sort((p, q) => p[0] - q[0]);
-            let below = 0;
-            height = wallTops.find(([, area]) => (below += area) > wallArea * 0.1)[0] - base;
+            const reaching = (share) => {
+                let below = 0;
+                return wallTops.find(([, area]) => (below += area) >= wallArea * share)[0] - base;
+            };
+            const eaves = reaching(0.1), usual = reaching(0.5);
+            height = eaves < usual * 0.6 ? usual : eaves;
         }
         const heightCode = halfMetres(height);
         const columnsNeeded = surveyed === 1 || lowestWallTop < top - LEVEL_M;
