@@ -50,7 +50,7 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.6.1** can draw a world from baked tiles (`worldProfile.bakedTiles`):
+> **Station3D v1.6.2** can draw a world from baked tiles (`worldProfile.bakedTiles`):
 > streets, tracks, bridges, tunnels and terrain are solved together when a tile
 > is made, by the baker the package exports as `station3d/city-tile-baker`.
 > Worlds may name their own photo tileset and water sounds.
@@ -88,19 +88,19 @@ available on the build machine for this step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.6.1
+  git+https://github.com/Poglavar/station3d.git#v1.6.2
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.6.1
+# In Station3D at v1.6.2
 pnpm install --frozen-lockfile
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.6.1.tgz
+npm install --save-exact /absolute/path/to/station3d-1.6.2.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and
