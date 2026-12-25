@@ -3,6 +3,7 @@
 // and trees into quantized, merged GPU-ready tile buffers.
 
 import earcut from 'earcut';
+import { FACADE_FLAGS } from './baked-building-fabric.js';
 import {
     computeBuildingFacadeAttributes,
     encodeBakedCityTile,
@@ -793,7 +794,8 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
 
         const fSeed = style[sampleVert * 4];
         const fHeightCode = style[sampleVert * 4 + 1];
-        const fSurveyed = style[sampleVert * 4 + 2];
+        // The ground below a wall is no party wall or slab end of its own.
+        const fFlags = style[sampleVert * 4 + 2] & ~(FACADE_FLAGS.PARTY | FACADE_FLAGS.END);
         const fMeasured = style[sampleVert * 4 + 3];
         const fR = color ? color[sampleVert * 4] : 0;
         const fG = color ? color[sampleVert * 4 + 1] : 0;
@@ -894,7 +896,7 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
             for (let k = 0; k < 4; k += 1) {
                 extraNorm.push(e.nx, 0, e.nz);
                 extraWall.push(showWindows ? hVals[k] : 0, alongVals[k], segLenCm, winTopCm);
-                extraStyle.push(fSeed, Math.max(fHeightCode, 16), fSurveyed, fMeasured);
+                extraStyle.push(fSeed, Math.max(fHeightCode, 16), fFlags, fMeasured);
                 if (extraColor) {
                     extraColor.push(fR, fG, fB, fA);
                 }

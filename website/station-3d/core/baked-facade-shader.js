@@ -56,6 +56,7 @@ flat varying vec4 vBakedAccent; // accent colour, shutters
 flat varying vec4 vBakedLeaf;   // shutter or blind colour, share of loggias
 flat varying vec4 vBakedGrid;   // bay pitch, half window, sill, head (m)
 flat varying vec4 vBakedPlan;   // storey (m), rhythm, ground floor, window layout
+flat varying vec4 vBakedFacts;  // party wall, end of a slab, old town fabric, -
 
 float bakedTrait(float index) {
     return fract(sin(dot(vec2(aBakedStyle.x, index), vec2(12.9898, 78.233))) * 43758.5453);
@@ -70,7 +71,11 @@ export const FACADE_VERTEX_ASSIGN = `
 {
     float tall = aBakedStyle.y * 0.5;
     float draw = bakedTrait(1.0);
-    float era = tall < 7.5 ? (draw < 0.86 ? 0.0 : 3.0)
+    // FACADE_FLAGS, which the baker reads off the geometry (baked-building-fabric.js).
+    vec4 facts = step(0.5, mod(floor(vec4(aBakedStyle.z) / vec4(2.0, 4.0, 8.0, 16.0)), 2.0));
+    bool oldTown = facts.z > 0.5;
+    float era = oldTown && tall < 34.0 ? (tall < 7.5 ? 0.0 : 1.0)
+        : tall < 7.5 ? (draw < 0.86 ? 0.0 : 3.0)
         : tall < 25.0 ? (draw < mix(0.46, 0.60, uBakedStoneMix) ? 1.0 : draw < 0.82 ? 2.0 : 3.0)
         : (draw < 0.78 ? 2.0 : 3.0);
     bool house = era < 0.5, old = era > 0.5 && era < 1.5, block = era > 1.5 && era < 2.5;
@@ -124,6 +129,7 @@ export const FACADE_VERTEX_ASSIGN = `
     vBakedAccent = vec4(uBakedAccents[int(bakedTrait(17.0) * 7.99)], shuttered);
     vBakedLeaf = vec4(leaf, loggias);
     vBakedGrid = vec4(pitch, halfWidth, sill, head);
+    vBakedFacts = facts;
     vBakedPlan = vec4(storey, floor(bakedTrait(19.0) * 4.0), ground, floor(bakedTrait(22.0) * 4.0));
 }
 `;
@@ -147,6 +153,7 @@ flat varying vec4 vBakedAccent;
 flat varying vec4 vBakedLeaf;
 flat varying vec4 vBakedGrid;
 flat varying vec4 vBakedPlan;
+flat varying vec4 vBakedFacts;
 vec3 gBakedWindowGlow;
 
 float bakedHash(vec2 p) {
@@ -219,7 +226,8 @@ vec3 bakedWindow(BakedOpening o, vec2 p, vec2 k, vec2 pixel, float detail, float
     float blindEdge = o.high - o.blind * tallness;
     if (o.blind > 0.0 && abs(front.x) < o.halfWidth && front.y > blindEdge) {
         float slat = abs(fract(front.y * 19.0) - 0.5) * 2.0;
-        float shade = 1.0 - 0.20 * slat * detail - 0.35 * (1.0 - smoothstep(0.0, 0.05, front.y - blindEdge)) * detail;
+        // Slats finer than two pixels would only shimmer.
+        float shade = 1.0 - 0.10 * detail - 0.20 * (slat - 0.5) * (1.0 - smoothstep(0.008, 0.022, pixel.y)) - 0.35 * (1.0 - smoothstep(0.0, 0.05, front.y - blindEdge)) * detail;
         vec3 blind = b.w < 0.8 ? vBakedLeaf.rgb : mix(vec3(0.66, 0.64, 0.58), vec3(0.34, 0.30, 0.25), step(0.9, b.w));
         if (vBakedAccent.w > 0.5) blind = vec3(0.60, 0.57, 0.50);
         return blind * shade * (0.84 + 0.2 * a.w);
@@ -372,7 +380,8 @@ vec3 bakedCityFacade() {
     float detail = 1.0 - smoothstep(0.05, 0.20, coarse);
     float depthFade = 1.0 - smoothstep(0.12, 0.40, coarse);
     float age = vBakedTone.a;
-    float belowEave = abs(wallTop - height);
+    // Eaves, their shadow and the soot below them; party walls, slab ends and gables above the eaves have none.
+    float belowEave = vBakedFacts.x + vBakedFacts.y > 0.5 || height > wallTop + 0.1 ? 50.0 : max(wallTop - height, 0.0);
     // Which wall of the building this is; the opposite wall is as long but decides for itself.
     vec4 face = bakedHash4(vec2(floor(wallLength * 10.0 + 0.05) + seed * 3.7, seed * 1.3 + 17.0 * step(0.0, n.x + n.z * 0.31)));
 
@@ -470,9 +479,10 @@ vec3 bakedCityFacade() {
     float y = level - row * storey;
     if (row < 0.0) return color;
 
-    // The narrow end of a block is often left blind.
-    float blindShare = era < 0.5 ? 0.18 : era < 1.5 ? 0.30 : era < 2.5 ? 0.45 : 0.12;
-    bool gable = !curved && wallLength < 13.5 && face.x < blindShare;
+    // A wall against a neighbour has no windows, and the narrow end of a slab is often left blind too.
+    if (vBakedFacts.x > 0.5) return color;
+    float blindShare = era < 0.5 ? 0.18 : era < 1.5 ? 0.30 : era < 2.5 ? 0.55 : 0.15;
+    bool gable = vBakedFacts.y > 0.5 && face.x < blindShare;
     if (gable && !(face.y < 0.45 && col == floor(face.z * bays))) return color;
     if (gable) halfWidth *= 0.6;
 
@@ -493,7 +503,7 @@ vec3 bakedCityFacade() {
     vec2 k = clamp(vec2(dot(eye.xz, tangent), eye.y) / outward, -5.0, 5.0) * depthFade;
 
     float groundUse = row < 0.5 && !stairs ? vBakedPlan.z : 0.0;
-    bool doorway = row < 0.5 && !curved && !gable && col == floor(face.y * bays) && wallLength > 5.0 && groundUse < 0.5;
+    bool doorway = row < 0.5 && !curved && !gable && col == floor(face.y * bays) && wallLength > 5.0 && face.w < 0.5 && groundUse < 0.5;
     bool loggia = vBakedLeaf.w > 0.0 && row > 0.5 && !stairs && !gable && !curved && bayWidth > 2.3 && wallLength > 8.0 && column.x < vBakedLeaf.w;
     bool balcony = era > 0.5 && era < 1.5 && row > 0.5 && !stairs && column.z < 0.24;
     if (balcony) low = 0.06;
@@ -584,7 +594,7 @@ vec3 bakedCityFacade() {
             if (abs(q.x) > openHalf || q.y > openHigh || q.y < openLow) {
                 inside = color * 0.5;
             } else if (c.y < 0.16) {
-                inside = vec3(0.36, 0.37, 0.37) * (1.0 - 0.25 * abs(fract(q.y * 11.0) - 0.5) * 2.0 * detail);
+                inside = vec3(0.36, 0.37, 0.37) * (1.0 - 0.25 * abs(fract(q.y * 11.0) - 0.5) * 2.0 * (1.0 - smoothstep(0.014, 0.038, pixel.y)));
             } else {
                 vec2 shelf = q - k * 0.9;
                 // Goods stand on shelves up to eye height, of every width and height.

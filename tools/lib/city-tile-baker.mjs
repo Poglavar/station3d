@@ -26,6 +26,7 @@ export const BAKER_VERSION = (() => {
         './city-tile-baker.mjs',
         '../../website/station-3d/core/baked-city-builder.js',
         '../../website/station-3d/core/baked-city-tile.js',
+        '../../website/station-3d/core/baked-building-fabric.js',
         '../../website/station-3d/core/baked-ground-partition.js',
         '../../website/station-3d/core/baked-tunnel-engineering.js',
         '../../website/station-3d/core/baked-civil-formations.js',

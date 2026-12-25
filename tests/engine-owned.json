@@ -28,6 +28,7 @@
     "__tests__/audio-output-contract.test.mjs",
     "__tests__/background-activity.test.mjs",
     "__tests__/baked-availability.test.mjs",
+    "__tests__/baked-building-fabric.test.mjs",
     "__tests__/baked-city-tile.test.mjs",
     "__tests__/baked-facade-shader.test.mjs",
     "__tests__/baked-far-authority.test.mjs",
