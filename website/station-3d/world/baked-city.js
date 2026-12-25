@@ -28,7 +28,13 @@ import {
 } from '../core/building-architectural-style.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
 import { stitchRailRoutes } from '../core/baked-traffic-network.js';
+import {
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
 import { createBakedCityLife } from './baked-city-life.js';
+import { getExternalControlledOrParkedVehiclesNear } from './cars.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -1429,6 +1435,26 @@ export function bakedCityNearbyCar(x, z, maxDistM = 5.4) {
 
 export function bakedCityClaimCar(id) {
     return active?.cityLife?.claimCar?.(id) || false;
+}
+
+export function bakedCityTrafficObstaclesNear(x, z, radiusM = 120, excludeId = null) {
+    return active?.cityLife?.getTrafficObstaclesNear?.(x, z, radiusM, excludeId) || [];
+}
+
+export function bakedCityClaimTrafficCarForPhysics(id) {
+    return active?.cityLife?.claimTrafficCarForPhysics?.(id) || null;
+}
+
+export function bakedCityGetPromotedTrafficTarget(id) {
+    return active?.cityLife?.getPromotedTrafficTarget?.(id) || null;
+}
+
+export function bakedCitySyncPromotedTrafficCar(id, pose) {
+    return active?.cityLife?.syncPromotedTrafficCar?.(id, pose) || false;
+}
+
+export function bakedCityReleaseTrafficCarFromPhysics(id, pose) {
+    return active?.cityLife?.releaseTrafficCarFromPhysics?.(id, pose) || false;
 }
 
 export function bakedCityNearbyTram(x, z, maxDistM = 5.6) {
@@ -2951,9 +2977,19 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const bbox = [anchorLon - dLon, anchorLat - dLat, anchorLon + dLon, anchorLat + dLat]
         .map(v => v.toFixed(5)).join(',');
     const base = String(apiBase).replace(/\/+$/, '');
-    const res = await fetch(`${base}/roads/cab?bbox=${bbox}`, { signal });
+    const laneTopoEndpoint = getLaneTopologyEndpoint(getWorldProvider());
+    const [res, topoBody] = await Promise.all([
+        fetch(`${base}/roads/cab?bbox=${bbox}`, { signal }),
+        laneTopoEndpoint
+            ? fetch(`${base}/${laneTopoEndpoint}?bbox=${bbox}`, { signal })
+                .then(r => (r.ok ? r.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+    ]);
     if (!res.ok) return null;
     const fc = await res.json();
+    const topoTile = topoBody ? decodeLaneTopologyTileBody(topoBody)?.features?.[0] || null : null;
+    const coveredWayIds = new Set((topoTile?.coveredWayIds || []).map(String));
     const features = Array.isArray(fc?.features) ? fc.features : [];
     const railSegs = [];
     const rawRoads = [];
@@ -2979,6 +3015,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const isBridge = regime === 'bridge';
         const isTunnel = regime === 'tunnel';
         const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
+        const isTopoCovered = props.osm_id != null && coveredWayIds.has(String(props.osm_id));
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
             const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
@@ -2987,7 +3024,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 // Keep open-air, bridge, and tunnel rail segments tagged separately so trains
                 // follow tunnel slabs & rail bridges without ever snapping up onto road overpasses!
                 railSegs.push({ pts, tunnel: isTunnel, bridge: isBridge });
-            } else if (!isTunnel && DRIVABLE.has(hwType)) {
+            } else if (!isTunnel && DRIVABLE.has(hwType) && !isTopoCovered) {
                 rawRoads.push({ pts, hw: hwType, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
                 rawWalks.push({ pts, isBridge, d2: dist2ToAnchor(pts) });
@@ -2998,10 +3035,46 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     rawWalks.sort((a, b) => a.d2 - b.d2);
     const roads = rawRoads.slice(0, 650);
     const walks = rawWalks.slice(0, 360).map(w => ({ coords: w.pts, isBridge: Boolean(w.isBridge) }));
-    // Build a lightweight connected directed roadGraph so local traffic cruises seamlessly through junctions
+    // Build a connected directed roadGraph using exact tapered lane topology where solved
+    // and OSM centerlines only on uncovered perimeter ways.
     const nodeKey = (pt) => `${Math.round(pt[0] * 12000)}:${Math.round(pt[1] * 12000)}`;
     const roadEdges = [];
     const outgoingByNode = new Map();
+    if (topoTile) {
+        const compiled = compileLaneTopologyGeometry(
+            topoTile,
+            (lon, lat) => {
+                const p = geoToLocal(lon, lat, anchorLon, anchorLat);
+                return [p.x, p.z];
+            },
+            { includeMarkings: false, includeCurbs: false },
+        );
+        const toGeoPair = (pt) => {
+            const g = localToGeo(pt[0], pt[1], anchorLon, anchorLat);
+            return [g.lon, g.lat];
+        };
+        const laneIdxById = new Map();
+        for (const lane of compiled.lanes || []) {
+            if (!lane?.id || lane.kind === 'foot' || lane.kind === 'cycle' || lane.points?.length < 2) continue;
+            const idx = roadEdges.length;
+            laneIdxById.set(String(lane.id), idx);
+            roadEdges.push({
+                coords: lane.points.map(toGeoPair),
+                hw: lane.highway || 'secondary',
+                isBridge: Boolean(lane.tags?.bridge && lane.tags.bridge !== 'no'),
+                next: [],
+                _topoOnly: true,
+            });
+        }
+        for (const conn of compiled.connections || []) {
+            const fromIdx = laneIdxById.get(String(conn?.fromLaneId || ''));
+            const toIdx = laneIdxById.get(String(conn?.toLaneId || ''));
+            if (fromIdx == null || toIdx == null) continue;
+            if (!roadEdges[fromIdx].next.includes(toIdx)) {
+                roadEdges[fromIdx].next.push(toIdx);
+            }
+        }
+    }
     const pushDirEdge = (pts, hw, isBridge) => {
         const idx = roadEdges.length;
         const startK = nodeKey(pts[0]);
@@ -3017,6 +3090,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     }
     for (let i = 0; i < roadEdges.length; i += 1) {
         const e = roadEdges[i];
+        if (e._topoOnly) {
+            delete e._topoOnly;
+            continue;
+        }
         const cands = outgoingByNode.get(e._endK);
         if (cands) {
             for (const j of cands) {
@@ -3115,6 +3192,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                             return best > -Infinity ? best : null;
                         },
                         getNearbyProps: bakedCityPropsNear,
+                        getExternalVehiclesNear: getExternalControlledOrParkedVehiclesNear,
                         sampleWaterY: bakedCityWaterYAtLocal,
                         signal: state.lifeAbort.signal,
                     });

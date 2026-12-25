@@ -109,6 +109,7 @@ import {
     trafficSignalBrakeFactor,
     trafficSignalPhase,
 } from '../core/traffic-signal-cycle.js';
+import { coordinateSignalProps } from '../core/traffic-signal-controller.js';
 import {
     findTrafficSignalPolePlacement,
     trafficSignalLampFacePositions,
@@ -4773,6 +4774,7 @@ async function buildTrafficLightsGroup(
     signals.sort((left, right) => left.distanceSq - right.distanceSq || left.id.localeCompare(right.id));
     signals.length = Math.min(signals.length, MAX_TRAFFIC_LIGHTS);
     if (signals.length === 0) return null;
+    coordinateSignalProps(signals);
 
     const poleMesh = createInstancedMesh(
         new THREE.CylinderGeometry(0.075, 0.095, 2.5, 8),
@@ -5167,7 +5169,7 @@ function rebuildTrafficSignalCells() {
     }
 }
 
-export function trafficSignalSpeedFactorAt(localX, localZ, heading) {
+export function trafficSignalSpeedFactorAt(localX, localZ, heading, options = {}) {
     if (!trafficLightsEnabled || trafficSignalCells.size === 0) return 1;
     const cellX = Math.floor(Number(localX) / TRAFFIC_SIGNAL_CELL_M);
     const cellZ = Math.floor(Number(localZ) / TRAFFIC_SIGNAL_CELL_M);
@@ -5182,6 +5184,7 @@ export function trafficSignalSpeedFactorAt(localX, localZ, heading) {
                     heading,
                     signal,
                     elapsedSeconds: trafficSignalElapsedSeconds,
+                    ...options,
                 }));
             }
         }

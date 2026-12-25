@@ -78,11 +78,13 @@ import {
     bakedCityBuildingFootprintsNear,
     bakedCityClaimBoat,
     bakedCityClaimCar,
+    bakedCityClaimTrafficCarForPhysics,
     bakedCityClaimTram,
     bakedCityDrivenBoatPose,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
     bakedCityExteriorSpawnAtLocal,
+    bakedCityGetPromotedTrafficTarget,
     bakedCityHoldDog,
     bakedCityLayer,
     bakedCityNearbyBoat,
@@ -91,12 +93,15 @@ import {
     bakedCityNearbyTram,
     bakedCityPetDog,
     bakedCityReleaseBoat,
+    bakedCityReleaseTrafficCarFromPhysics,
     bakedCityReleaseTram,
     bakedCitySetBoatInput,
     bakedCitySetTramInput,
     bakedCitySoundSurfaceAt,
     bakedCitySpawnYAtLocal,
     bakedCitySupportYAtLocal,
+    bakedCitySyncPromotedTrafficCar,
+    bakedCityTrafficObstaclesNear,
     bakedCityVehicleRoofAtLocal,
     bakedCityWaterYAtLocal,
     getBakedTilesConfig,
@@ -542,6 +547,11 @@ import { ROLLING_STOCK_HZ_7022, selectRollingStock } from '../core/rolling-stock
 import { disposeGroup } from '../core/dispose.js';
 import { smoothRailTrackFeatures } from '../world/rail-track-smoothing.js';
 import { updateCabInterior, prewarmCabInterior, disposeCabInterior } from '../vehicles/cab-interior.js';
+import { updateCarCabInterior, disposeCarCabInterior } from '../vehicles/car-cab-interior.js';
+
+const carCabQuatScratch = new THREE.Quaternion();
+const carCabGazeScratch = new THREE.Vector3();
+const carCabUpScratch = new THREE.Vector3();
 import {
     setDashboardAltitudeVisible,
     setDashboardHeading,
@@ -932,11 +942,28 @@ function settleCampaignPackWalkSpawn(cabState, ctx) {
     return true;
 }
 
+function maybeDropSessionLoadingCurtain(cabState) {
+    if (!cabState || state.cabState !== cabState || cabState.worldBuildFailed || cabState.campaignScene) return;
+    if (cabState.initialVehicleClaimPending) {
+        cabState.loadingCurtainDeferredForInitialVehicle = true;
+        cabState.initialVehicleClaimDeadlineMs = Math.min(
+            cabState.initialVehicleClaimDeadlineMs ?? Infinity,
+            performance.now() + 6500,
+        );
+        return;
+    }
+    cabState.loadingCurtainDeferredForInitialVehicle = false;
+    dropLoadingCurtain();
+}
+
 async function startSessionLayers(cabState, ctx, entries) {
     // Readiness and presentation are independent: a campaign pack uses its
     // chapter curtain, but input still waits for publication and a real frame.
     cabState.initialWorldPending = true;
     cabState.pendingCampaignReadyReason = null;
+    if (cabState.initialVehicleClaimPending) {
+        cabState.initialVehicleClaimDeadlineMs = performance.now() + 45000;
+    }
     resetFrameChunkSessionStatistics();
     resetFrameChunkObserver();
     // Keep the baseline dynamic: the blocking terrain layer publishes onto the
@@ -1048,7 +1075,7 @@ async function startSessionLayers(cabState, ctx, entries) {
             // A free-roam world takes the loading screen away now; a campaign
             // chapter leaves it to the director, which drops it once the scene
             // has opened (core/campaign-director.js).
-            if (!cabState.campaignScene) dropLoadingCurtain();
+            if (!cabState.campaignScene) maybeDropSessionLoadingCurtain(cabState);
             recoverAccidentalBuildingSpawn(cabState);
             offerDaylightIfNight(cabState);
             if (state.cabState === cabState) cabState.pendingCampaignReadyReason = reason;
@@ -1202,11 +1229,11 @@ async function startSessionLayers(cabState, ctx, entries) {
                     if (state.cabState !== cabState || cabState.worldBuildFailed) return;
                     requestAnimationFrame(() => {
                         if (state.cabState !== cabState || cabState.worldBuildFailed) return;
-                        dropLoadingCurtain();
+                        maybeDropSessionLoadingCurtain(cabState);
                     });
                 });
             } else {
-                dropLoadingCurtain();
+                maybeDropSessionLoadingCurtain(cabState);
             }
         }
     }
@@ -3055,8 +3082,17 @@ function toggleGtaVehicle(cabState) {
     return changed;
 }
 
+function releaseDeferredInitialVehicleCurtain(cabState) {
+    if (!cabState?.loadingCurtainDeferredForInitialVehicle) return;
+    cabState.loadingCurtainDeferredForInitialVehicle = false;
+    if (state.cabState === cabState && !cabState.worldBuildFailed && !cabState.campaignScene) {
+        dropLoadingCurtain();
+    }
+}
+
 function activateClaimedGtaVehicle(cabState, reason) {
     cabState.initialVehicleClaimPending = false;
+    releaseDeferredInitialVehicleCurtain(cabState);
     cabState.controllerRouter?.activate(
         cabState.gtaSession?.getControllerKind?.() || 'road',
         cabState,
@@ -3069,23 +3105,30 @@ function activateClaimedGtaVehicle(cabState, reason) {
 
 function claimInitialGtaVehicle(cabState, local) {
     if (!cabState?.initialVehicleClaimPending || !cabState.initialVehicleId) return false;
+    if (Number.isFinite(cabState.initialVehicleClaimDeadlineMs)
+        && performance.now() >= cabState.initialVehicleClaimDeadlineMs) {
+        cabState.initialVehicleClaimPending = false;
+        releaseDeferredInitialVehicleCurtain(cabState);
+        return false;
+    }
     const provider = cabState.gtaSession?.vehicleProvider;
     if (!provider) return false;
     if (cabState.gtaSession.isDriving()) {
         cabState.initialVehicleClaimPending = false;
+        releaseDeferredInitialVehicleCurtain(cabState);
         return false;
     }
     if (cabState.occupant?.state !== OCCUPANT_STATES.ON_FOOT) return false;
-    const candidate = provider.findNearest(local);
-    if (!candidate || String(candidate.id) !== cabState.initialVehicleId) return false;
-    // A campaign checkpoint restores the player directly into its canonical
-    // vehicle. It does not represent an on-foot approach, so open-water boats
-    // may bypass the ordinary walk-path reachability guard here only.
+    // A campaign checkpoint or driving-sim launch restores the player directly
+    // into its canonical vehicle by ID without requiring an on-foot approach.
     const requested = provider.requestBoarding(cabState.initialVehicleId, local, {
         allowUnreachable: true,
     });
     const claimed = requested && !!provider.claim(cabState.initialVehicleId);
     if (!claimed || !cabState.gtaSession.isDriving()) return false;
+    if (cabState.initialCameraMode) {
+        cabState.gtaSession.setCameraMode?.(cabState.initialCameraMode);
+    }
     activateClaimedGtaVehicle(cabState, 'campaign-vehicle-resume');
     return true;
 }
@@ -5501,13 +5544,56 @@ function cabStep() {
     if (['road', 'boat', 'aircraft'].includes(controllerCameraProfile.kind)) {
         updateCabInterior({ visible: false });
         const chase = controllerCameraProfile.pose || cabState.gtaSession.getCameraPose();
-        if (chase) {
+        if (chase?.isCab && controllerCameraProfile.kind === 'road') {
+            const cabPitch = look.pitch - 0.035;
+            const cosPitch = Math.cos(cabPitch);
+            const lx = -Math.sin(look.yaw) * cosPitch;
+            const ly = Math.sin(cabPitch);
+            const lz = Math.cos(look.yaw) * cosPitch;
+            if (chase.quaternion && Number.isFinite(chase.quaternion.w)) {
+                carCabQuatScratch.set(
+                    chase.quaternion.x,
+                    chase.quaternion.y,
+                    chase.quaternion.z,
+                    chase.quaternion.w,
+                );
+                carCabGazeScratch.set(lx, ly, lz).applyQuaternion(carCabQuatScratch);
+                carCabUpScratch.set(0, 1, 0).applyQuaternion(carCabQuatScratch);
+                camera.up.copy(carCabUpScratch);
+            } else {
+                carCabGazeScratch.set(
+                    chase.lookX - chase.x,
+                    chase.lookY - chase.y,
+                    chase.lookZ - chase.z,
+                ).normalize();
+            }
             camera.position.set(chase.x, chase.y, chase.z);
-            camera.lookAt(chase.lookX, chase.lookY, chase.lookZ);
+            camera.lookAt(
+                chase.x + carCabGazeScratch.x * CAB_LOOKAHEAD,
+                chase.y + carCabGazeScratch.y * CAB_LOOKAHEAD,
+                chase.z + carCabGazeScratch.z * CAB_LOOKAHEAD,
+            );
+            updateCarCabInterior({
+                visible: true,
+                x: chase.x,
+                y: chase.y,
+                z: chase.z,
+                quaternion: chase.quaternion,
+                headingRad: chase.heading || 0,
+                night: isSceneNight() || Boolean(cabState.insideTunnelSpan),
+                telemetry: cabState.gtaSession?.getCabTelemetry?.() || null,
+            });
+        } else {
+            updateCarCabInterior({ visible: false });
+            if (chase) {
+                camera.position.set(chase.x, chase.y, chase.z);
+                camera.lookAt(chase.lookX, chase.lookY, chase.lookZ);
+            }
         }
     } else if (controllerCameraProfile.kind === 'foot'
         && controllerCameraProfile.mode === 'third') {
         updateCabInterior({ visible: false });
+        updateCarCabInterior({ visible: false });
         const desiredChase = thirdPersonWalkCameraPose({
             x: local.x,
             feetY: Number(pose.y) || 0,
@@ -5532,6 +5618,7 @@ function cabStep() {
     } else if (controllerCameraProfile.kind === 'rail'
         && controllerCameraProfile.mode === 'third') {
         updateCabInterior({ visible: false });
+        updateCarCabInterior({ visible: false });
         // Bird's-eye chase camera. Elevation is mouse-wheel-adjustable
         // (cabState.birdHeight); back-offset and look-ahead scale with
         // it so the apparent tilt stays consistent at any height.
@@ -5548,6 +5635,7 @@ function cabStep() {
         );
     } else if (controllerCameraProfile.kind === 'foot') {
         updateCabInterior({ visible: false });
+        updateCarCabInterior({ visible: false });
         // Walk mode: camera at the player's eye height above their current
         // y (which may be on the street, on a rooftop, or hovering on the
         // jetpack). No forward offset — the eye sits above the avatar's
@@ -5599,6 +5687,7 @@ function cabStep() {
             isTrain: Boolean(cabState.isTrainSession),
             rear,
         });
+        updateCarCabInterior({ visible: false });
     }
 
     // Speed-coupled FOV. Driver mode pushes wider as throttle builds; in
@@ -7080,6 +7169,8 @@ function openFreeRoam(lat, lon, options, presetId) {
         trafficKeepClear: options?.campaignScene?.authored?.trafficKeepClear || [],
         boatExitBerth: (options && options.boatExitBerth) || null,
         initialVehicleId: (options && options.initialVehicleId) || '',
+        initialCameraMode: (options && options.initialCameraMode) || '',
+        startUnlatched: options?.startUnlatched === true,
         isUndergroundSession: options?.isUndergroundSession === true,
         campaignScene: (options && options.campaignScene) || null,
         campaignDefinition: (options && options.campaignDefinition) || null,
@@ -7376,6 +7467,13 @@ function installVehicleControllers(cabState, ctx) {
             groundYAt: (x, z, hintY) => getWalkGroundY(x, z, hintY),
             physicsGroundYAt: (x, z, hintY) => getGtaPhysicsGroundY(x, z, hintY),
             specialVehicles: gtaSpecialVehicleProvider,
+            externalTrafficProvider: ctx.useBakedCity ? {
+                getObstaclesNear: bakedCityTrafficObstaclesNear,
+                claimForPhysics: bakedCityClaimTrafficCarForPhysics,
+                getPromotedTarget: bakedCityGetPromotedTrafficTarget,
+                syncPromoted: bakedCitySyncPromotedTrafficCar,
+                releaseFromPhysics: bakedCityReleaseTrafficCarFromPhysics,
+            } : null,
             enabledControllerKinds: vehicleControllerKinds,
             enterableRoadVehicleIds: cabState.campaignScene?.authored?.enterableVehicleIds || null,
             // Authored in degrees; the session works in scene metres.
@@ -7383,6 +7481,8 @@ function installVehicleControllers(cabState, ctx) {
                 const local = geoToLocal(ctx.boatExitBerth.lon, ctx.boatExitBerth.lat, sceneAnchorLon, sceneAnchorLat);
                 return { x: local.x, z: local.z, radiusM: ctx.boatExitBerth.radiusM };
             })() : null,
+            initialCameraMode: cabState.initialCameraMode || 'chase',
+            startUnlatched: cabState.startUnlatched === true,
             occupant: cabState.occupant,
             toast: key => showCabToast(t(key), 2600),
             onAutomaticExit: () => {
@@ -8442,6 +8542,7 @@ export function closeCab() {
     delete window.__gtaCroatiaDebug;
 
     disposeCabInterior();
+    disposeCarCabInterior();
     setDashboardVisible(false);
     setDashboardAltitudeVisible(false);
     setPhotoLoading(false);

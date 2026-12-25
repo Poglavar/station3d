@@ -112,6 +112,12 @@ import {
 } from './core/entity-interaction.js';
 import { installTelemetry } from './core/telemetry.js';
 import { dropLoadingCurtain, raiseLoadingCurtain } from './ui/loading-curtain.js';
+import {
+    getNpcDriverPolicy,
+    listNpcDriverPolicies,
+    registerNpcDriverPolicy,
+    setNpcDriverPolicy,
+} from './core/npc-vehicle-controller.js';
 
 bindGlobalAudioUnlock();
 // Fire-and-forget funnel telemetry. Subscribes to the station3d:* window events
@@ -676,6 +682,12 @@ publicApi.flight = {
     },
     stop: stopFlight,
     active: () => (flightState ? flightState.kind : null),
+};
+publicApi.npc = {
+    registerPolicy: registerNpcDriverPolicy,
+    setPolicy: setNpcDriverPolicy,
+    getPolicy: getNpcDriverPolicy,
+    listPolicies: listNpcDriverPolicies,
 };
 
 window.Station3D = publicApi;

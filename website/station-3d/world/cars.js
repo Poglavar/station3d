@@ -11,7 +11,21 @@
 import * as THREE from 'three';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull, geoToLocal } from '../core/math.js';
 import { disposeGroup, registerShared, unregisterShared } from '../core/dispose.js';
-import { getApiBase } from '../core/api.js';
+import { getApiBase, getWorldProvider } from '../core/api.js';
+import {
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+    mergeLaneTopologyTiles,
+} from '../core/lane-topology-surface.js';
+import {
+    buildTopologySignalPlan,
+    coordinatedSignalBrakeFactor,
+} from '../core/traffic-signal-controller.js';
+import {
+    computeCirculationRegions,
+    getNpcDriverPolicy,
+} from '../core/npc-vehicle-controller.js';
 import { choosePursuitExit, pursuitTopUp } from '../core/enemy-pursuit.js';
 import { createFrameChunkQueue } from '../core/frame-chunk-queue.js';
 import { createFixedStepAccumulator } from '../core/fixed-step.js';
@@ -20,6 +34,10 @@ import { createTrafficGraphOwnership } from '../core/traffic-graph-ownership.js'
 import { navigationMapContext } from '../core/navigation-map-context.js';
 import { pointInsideKeepClear } from '../core/campaign-vehicle-policy.js';
 import { trafficObstaclePopulation } from '../core/traffic-obstacle-population.js';
+import {
+    VehicleSpatialIndex,
+    vehicleBumperHeadwayM,
+} from '../core/vehicle-obb-collision.js';
 import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
 import {
     promotedTrafficRouteMayAdvance,
@@ -868,8 +886,40 @@ function parkedCarBodyReachM(car) {
 
 export function findEnterableParkedCar(localX, localZ, radiusM = 3.2, options = {}) {
     const allowedIds = options.allowedIds instanceof Set ? options.allowedIds : null;
+    const expectedId = options.expectedId != null ? String(options.expectedId).trim() : '';
+    if (expectedId) {
+        if (allowedIds && !allowedIds.has(expectedId)) return null;
+        const direct = parkedCars.get(expectedId);
+        if (direct && direct.available && !direct.controlled && !direct.destroyed && direct.terrainReady !== false) {
+            const dx = direct.x - localX;
+            const dz = direct.z - localZ;
+            const distanceM = Math.hypot(dx, dz);
+            const reach = radiusM + parkedCarBodyReachM(direct);
+            if (!options.ignoreDistance && distanceM > reach) return null;
+            return { ...direct, distanceM };
+        }
+        if (!allowedIds) {
+            const ambient = globalCars.find(c => (
+                String(c.id) === expectedId
+                && !c.enemy
+                && !c.wrecked
+                && c.terrainReady !== false
+                && c.type?.kind !== 'bicycle'
+                && (Number(c.speed) || 0) <= 1.5
+            ));
+            if (ambient) {
+                const distanceM = Math.hypot(ambient.x - localX, ambient.z - localZ);
+                const reach = radiusM + parkedCarBodyReachM(ambient);
+                if (options.ignoreDistance || distanceM <= reach) {
+                    return { ...ambient, parked: true, available: true, distanceM };
+                }
+            }
+        }
+        return null;
+    }
     let best = null;
     let bestDistanceSq = Infinity;
+    let bestIsAmbient = false;
     for (const car of parkedCars.values()) {
         if (allowedIds && !allowedIds.has(String(car.id))) continue;
         if (!car.available || car.controlled || car.destroyed || car.terrainReady === false) continue;
@@ -882,19 +932,61 @@ export function findEnterableParkedCar(localX, localZ, radiusM = 3.2, options = 
         best = car;
         bestDistanceSq = distanceSq;
     }
-    return best ? { ...best, distanceM: Math.sqrt(bestDistanceSq) } : null;
+    if (!allowedIds) {
+        for (const car of globalCars) {
+            if (car.enemy || car.wrecked || car.terrainReady === false || car.type?.kind === 'bicycle') continue;
+            if ((Number(car.speed) || 0) > 1.5) continue;
+            const reach = radiusM + parkedCarBodyReachM(car);
+            const dx = car.x - localX;
+            const dz = car.z - localZ;
+            const distanceSq = dx * dx + dz * dz;
+            if (distanceSq > reach * reach || distanceSq >= bestDistanceSq) continue;
+            best = car;
+            bestDistanceSq = distanceSq;
+            bestIsAmbient = true;
+        }
+    }
+    if (!best) return null;
+    return bestIsAmbient
+        ? { ...best, parked: true, available: true, distanceM: Math.sqrt(bestDistanceSq) }
+        : { ...best, distanceM: Math.sqrt(bestDistanceSq) };
 }
 
 export function claimParkedCar(id) {
-    const car = parkedCars.get(id);
-    if (!car || !car.available || car.controlled || car.destroyed
-        || car.terrainReady === false) return null;
-    car.controlled = true;
-    car.available = false;
-    return car;
+    const key = String(id ?? '');
+    const car = parkedCars.get(key);
+    if (car) {
+        if (!car.available || car.controlled || car.destroyed
+            || car.terrainReady === false) return null;
+        car.controlled = true;
+        car.available = false;
+        return car;
+    }
+    const ambientIdx = globalCars.findIndex(c => (
+        String(c.id) === key
+        && !c.enemy
+        && !c.wrecked
+        && c.terrainReady !== false
+        && c.type?.kind !== 'bicycle'
+    ));
+    if (ambientIdx < 0) return null;
+    const [ambient] = globalCars.splice(ambientIdx, 1);
+    const converted = {
+        ...ambient,
+        id: String(ambient.id),
+        parked: true,
+        available: false,
+        controlled: true,
+        destroyed: false,
+        abandoned: true,
+        physicsControlled: false,
+        tileOwners: new Set(),
+    };
+    parkedCars.set(converted.id, converted);
+    return converted;
 }
 
-export function syncControlledParkedCar(id, { x, y, z, heading, quaternion } = {}) {
+export function syncControlledParkedCar(id, { x, y, z, heading, quaternion, hideExterior = false } = {}) {
     const car = parkedCars.get(id);
     if (!car || !car.controlled) return false;
     const nextX = Number(x);
@@ -911,6 +1003,7 @@ export function syncControlledParkedCar(id, { x, y, z, heading, quaternion } = {
     );
     if (quaternion) car.mesh.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
     else car.mesh.rotation.set(0, car.heading, 0);
+    car.mesh.visible = !hideExterior;
     return true;
 }
 
@@ -939,7 +1032,9 @@ export function releaseControlledParkedCar(id, pose = {}) {
     const poseX = finiteOrNull(pose.x);
     const poseZ = finiteOrNull(pose.z);
     if (poseX !== null && poseZ !== null) {
-        syncControlledParkedCar(id, pose);
+        syncControlledParkedCar(id, { ...pose, hideExterior: false });
+    } else if (car.mesh) {
+        car.mesh.visible = true;
     }
     car.controlled = false;
     car.available = !car.destroyed;
@@ -964,6 +1059,32 @@ export function getTrafficWorldDebugState() {
         parkedRailRejectCount,
         ...trafficGraphOwnership.snapshot(),
     };
+}
+
+export function getExternalControlledOrParkedVehiclesNear(localX, localZ, radiusM = 160) {
+    const radiusSq = Math.max(0, Number(radiusM) || 0) ** 2;
+    const out = [];
+    for (const car of parkedCars.values()) {
+        if (!car || car.destroyed || !car.mesh || car.terrainReady === false) continue;
+        const x = Number(car.x ?? car.mesh.position.x);
+        const z = Number(car.z ?? car.mesh.position.z);
+        if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+        const dx = x - localX;
+        const dz = z - localZ;
+        if (dx * dx + dz * dz > radiusSq) continue;
+        const dims = trafficVehicleDimensions(car.type);
+        out.push({
+            id: `parked:${car.id}`,
+            x,
+            y: Number(car.mesh.position.y) || 0,
+            z,
+            heading: Number(car.heading) || 0,
+            speedMps: 0,
+            isStatic: true,
+            ...dims,
+        });
+    }
+    return out;
 }
 
 export function getTrafficObstaclesNear(localX, localZ, radiusM = 120, excludeId = null, { movingOnly = false } = {}) {
@@ -1824,6 +1945,10 @@ function applyAutopilotTramStalls() {
     for (const wreck of wreckedCars) {
         autopilotVehicleIndex.add(wreck, wreck.mesh?.position.x, wreck.mesh?.position.z);
     }
+    for (const parked of parkedCars.values()) {
+        if (parked.destroyed || parked.terrainReady === false || !parked.mesh) continue;
+        autopilotVehicleIndex.add(parked, parked.mesh.position.x, parked.mesh.position.z);
+    }
     autopilotTramIndex.clear();
     let maxTramExtentM = 0;
     for (const tram of _tramBoxes) {
@@ -1889,6 +2014,32 @@ function applyAutopilotTramStalls() {
                     return true;
                 },
             );
+        }
+        if (!blocked) {
+            const tramHeading = Math.atan2(t.sin, -t.cos);
+            const noseX = t.x + t.sin * Math.max(0, t.frontM - 2.0);
+            const noseZ = t.z - t.cos * Math.max(0, t.frontM - 2.0);
+            const decorSignalFactor = trafficSignalSpeedFactorAt(noseX, noseZ, tramHeading, {
+                detectDistanceM: 18,
+                stopLineOffsetM: 2.2,
+                lateralToleranceM: 5.2,
+            });
+            const topoSignalFactor = activeTopologySignalPlan?.signals?.length
+                ? coordinatedSignalBrakeFactor({
+                    vehicleX: noseX,
+                    vehicleZ: noseZ,
+                    fwdX: t.sin,
+                    fwdZ: -t.cos,
+                    signals: activeTopologySignalPlan.signals,
+                    elapsedSeconds: performance.now() / 1000,
+                    detectDistanceM: 18,
+                    stopLineOffsetM: 2.2,
+                    lateralToleranceM: 5.4,
+                })
+                : 1;
+            if (Math.min(decorSignalFactor, topoSignalFactor) < 0.35) {
+                blocked = true;
+            }
         }
         phys.obstacleStall = blocked;
     }
@@ -3146,6 +3297,7 @@ function appendGraphSegment({
     x0, z0, x1, z1, speed, osmId, canForward, canBackward,
     highway = null, chordIndex = null, formationOsmId = null, surface = null,
     laneCentersForward = [LANE_OFFSET_M], laneCentersBackward = [LANE_OFFSET_M],
+    explicitStartKey = null, explicitEndKey = null, topologyLaneId = null,
 }) {
     const dx = x1 - x0;
     const dz = z1 - z0;
@@ -3162,12 +3314,13 @@ function appendGraphSegment({
         }
         segIdx = globalGraph.segments.length;
     }
-    const startKey = nodeKey(x0, z0);
-    const endKey = nodeKey(x1, z1);
+    const startKey = explicitStartKey || nodeKey(x0, z0);
+    const endKey = explicitEndKey || nodeKey(x1, z1);
     globalGraph.segments[segIdx] = {
         x0, z0, x1, z1, dx, dz, length, speed,
         startKey, endKey,
         osmId, highway, chordIndex, formationOsmId, surface,
+        topologyLaneId,
         laneCentersForward: [...laneCentersForward],
         laneCentersBackward: [...laneCentersBackward],
         retired: false,
@@ -3175,6 +3328,7 @@ function appendGraphSegment({
     };
     if (canForward) addOutgoing(startKey, segIdx, true);
     if (canBackward) addOutgoing(endKey, segIdx, false);
+    graphRegionsDirty = true;
     return segIdx;
 }
 
@@ -3336,6 +3490,9 @@ function spliceProposalFeatureConnections(features) {
 function appendFeatureToGlobalGraph(feature, segIndicesInBatch, ownerKey = 'proposal:session') {
     const f = feature;
     const props = f.properties || {};
+    if (props.osm_id != null && topologyCoveredWayIds.has(String(props.osm_id))) {
+        return;
+    }
     const geom = f.geometry;
     if (!geom || geom.type !== 'LineString') return;
     const coords = geom.coordinates;
@@ -3887,9 +4044,42 @@ export function getCarGraphDebugSegmentCounts() {
     };
 }
 
+let graphRegionsDirty = true;
+let cachedGraphRegions = null;
+const topologyTrafficTiles = new Map();
+let topologyCoveredWayIds = new Set();
+let activeTopologySignalPlan = null;
+let topologyTileSource = null;
+let topologyTileSubscription = null;
+
+function ensureGraphCirculationRegions(graph) {
+    if (!graphRegionsDirty && cachedGraphRegions) return cachedGraphRegions;
+    graphRegionsDirty = false;
+    const dirKeys = [];
+    for (let i = 0; i < graph.segments.length; i += 1) {
+        const seg = graph.segments[i];
+        if (!seg || seg.retired) continue;
+        if (segmentAllowsDirection(i, true)) dirKeys.push(`${i}:F`);
+        if (segmentAllowsDirection(i, false)) dirKeys.push(`${i}:B`);
+    }
+    cachedGraphRegions = computeCirculationRegions(dirKeys, (key) => {
+        const sep = key.lastIndexOf(':');
+        const idx = Number(key.slice(0, sep));
+        const fwd = key.slice(sep + 1) === 'F';
+        const seg = graph.segments[idx];
+        if (!seg || seg.retired) return [];
+        const exitNode = graph.nodes.get(fwd ? seg.endKey : seg.startKey);
+        if (!exitNode) return [];
+        return getActiveOutgoing(exitNode)
+            .filter(o => o.segIdx !== idx)
+            .map(o => `${o.segIdx}:${o.forward ? 'F' : 'B'}`);
+    });
+    return cachedGraphRegions;
+}
+
 // Returns null when the only "next segment" would be a U-turn back onto
 // the segment we just came from — caller despawns the car in that case.
-function pickNextSegment(currentSegIdx, currentForward, graph, pursuitTarget = null) {
+function pickNextSegment(currentSegIdx, currentForward, graph, pursuitTarget = null, car = null) {
     const seg = graph.segments[currentSegIdx];
     const exitKey = currentForward ? seg.endKey : seg.startKey;
     const node = graph.nodes.get(exitKey);
@@ -3909,7 +4099,37 @@ function pickNextSegment(currentSegIdx, currentForward, graph, pursuitTarget = n
         const chosen = choosePursuitExit(exits, pursuitTarget, { spread: PURSUIT_SPREAD_M });
         if (chosen) return chosen.entry;
     }
-    return candidates[Math.floor(Math.random() * candidates.length)];
+    const policy = getNpcDriverPolicy(car?.npcPolicyId || null, { domain: 'road' });
+    const inHeading = Math.atan2(currentForward ? seg.dx : -seg.dx, currentForward ? seg.dz : -seg.dz);
+    const regions = ensureGraphCirculationRegions(graph);
+    const enriched = candidates.map((entry) => {
+        const next = graph.segments[entry.segIdx];
+        const outHeading = Math.atan2(entry.forward ? next.dx : -next.dx, entry.forward ? next.dz : -next.dz);
+        const nextExitNode = graph.nodes.get(entry.forward ? next.endKey : next.startKey);
+        return {
+            id: `${entry.segIdx}:${entry.forward ? 'F' : 'B'}`,
+            entry,
+            endX: entry.forward ? next.x1 : next.x0,
+            endZ: entry.forward ? next.z1 : next.z0,
+            turnAngleRad: Math.atan2(Math.sin(outHeading - inHeading), Math.cos(outHeading - inHeading)),
+            hasContinuation: !!nextExitNode && getActiveOutgoing(nextExitNode).some(o => o.segIdx !== entry.segIdx),
+        };
+    });
+    const picked = policy.chooseNextEdge({
+        currentEdgeId: `${currentSegIdx}:${currentForward ? 'F' : 'B'}`,
+        candidates: enriched,
+        regions,
+        isBus: car?.type?.name === 'bus',
+        driver: car?.npcDriver || null,
+        sampleRandomDestination: (rng) => {
+            for (let tries = 0; tries < 8; tries += 1) {
+                const s = graph.segments[Math.floor(rng() * graph.segments.length)];
+                if (s && !s.retired) return { x: s.x1, z: s.z1 };
+            }
+            return null;
+        },
+    });
+    return picked?.entry || candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 // Cache the upcoming segment on the car so the path-fillet logic can
@@ -3923,6 +4143,7 @@ function pickAndCacheNext(car, graph) {
         car.forward,
         graph,
         car.enemy && car.encounterId ? getPlayerTramTarget() : null,
+        car,
     );
     if (next) {
         car.nextSegIdx = next.segIdx;
@@ -4274,7 +4495,8 @@ function updateGlobalCars(dt, localX, localZ) {
                 continue;
             }
             const next = arr[i + 1];
-            const gap = next.posM - me.posM - CAR_BUFFER_M;
+            const requiredHeadwayM = vehicleBumperHeadwayM(me.car, next.car, 2.0, 0.35);
+            const gap = next.posM - me.posM - requiredHeadwayM;
             const factor = gap >= BRAKE_RAMP_M ? 1
                           : gap <= 0 ? 0
                           : gap / BRAKE_RAMP_M;
@@ -4285,7 +4507,8 @@ function updateGlobalCars(dt, localX, localZ) {
             // about the wreck so they all start swerving together.
             for (let j = i + 1; j < arr.length; j++) {
                 if (arr[j].isWreck) {
-                    const wgap = arr[j].posM - me.posM - CAR_BUFFER_M;
+                    const wreckHeadwayM = vehicleBumperHeadwayM(me.car, arr[j].car, 1.8, 0);
+                    const wgap = arr[j].posM - me.posM - wreckHeadwayM;
                     if (wgap <= SWERVE_DETECT_M) wreckAheadGap.set(me.car, Math.max(0, wgap));
                     break;
                 }
@@ -4293,106 +4516,152 @@ function updateGlobalCars(dt, localX, localZ) {
         }
     }
 
-    // Cross-lane proximity brake. The per-lane gap above only sees cars
-    // queueing on the SAME segment+direction, so cars on intersecting
-    // segments (a 90° intersection, a swerver crossing into oncoming) used
-    // to drive through each other. Treat every other car/wreck as a ~5 m
-    // box centred on its (x, z); for each car, brake if any other box
-    // sits in our forward arc within CROSS_BRAKE_DIST_M.
-    //
-    // Spatial grid: bin all obstacles into 10 m cells once per fixed step, then
-    // each car only checks its own cell + 8 neighbours instead of every
-    // other car. For ~50 cars across a city radius, this drops the per-
-    // frame cost from O(n²) ≈ 2500 to roughly O(n × k) ≈ 50×3 = 150 tests.
-    const CROSS_BRAKE_DIST_M = 5.0;       // forward look-ahead for box test
+    // Oriented-OBB + 3D vertical-band proximity brake across lanes and junctions.
+    // Replaces the legacy axis-fixed 3.2 × 5.0 m box so 10.8 m buses, trucks,
+    // parked cars, and player-driven vehicles occupy their true oriented footprint
+    // while overpasses and underpasses never false-collide.
+    const CROSS_BRAKE_DIST_M = 7.0;
     notePass('carsUpd:laneGaps');
-    const CROSS_BOX_HALF_WIDTH_M = 1.6;   // perpendicular tolerance (≈ car width)
-    const CROSS_BOX_HALF_LENGTH_M = 2.5;  // half-length of each car's "box"
-    // Cell size must be ≥ search radius so a single layer of neighbour
-    // cells captures every candidate. Search radius = forward look-ahead
-    // + both half-lengths = 5 + 5 = 10 m.
+    const obbSpatialIndex = new VehicleSpatialIndex();
     trafficObstacleIndex.clear();
-    // Authored parked cars used to be absent here. Ambient cars therefore
-    // drove into the campaign getaway sedan and Rapier promoted the overlap
-    // into a hard collision before the player could leave the station.
+    let fallbackObsSeq = 0;
     for (const obstacle of trafficObstaclePopulation({
         moving: globalCars,
         wrecked: wreckedCars,
         parked: parkedCars.values(),
     })) {
         trafficObstacleIndex.add(obstacle, obstacle.x, obstacle.z);
+        const obsId = obstacle.id != null ? String(obstacle.id) : `obs:${fallbackObsSeq++}`;
+        obstacle._obbKey = obsId;
+        obbSpatialIndex.set(obsId, {
+            x: obstacle.x,
+            y: Number.isFinite(obstacle.mesh?.position?.y) ? obstacle.mesh.position.y : obstacle.y,
+            z: obstacle.z,
+            heading: obstacle.heading,
+            type: obstacle.type,
+            speedMps: obstacle.controlled ? 0 : (Number(obstacle.speed) || 0),
+            isStatic: Boolean(obstacle.parked || obstacle.wrecked || obstacle.controlled),
+        });
     }
 
-    const obstacleSearchRadiusM = CROSS_BRAKE_DIST_M + CROSS_BOX_HALF_LENGTH_M * 2;
+    const forwardConflictByCar = new Map();
     for (const car of globalCars) {
         if (car.terrainReady === false) continue;
         if (!Number.isFinite(car.heading)) continue;
-        const fx = Math.sin(car.heading);
-        const fz = Math.cos(car.heading);
-        let nearestGap = Infinity;
-        trafficObstacleIndex.forEachInBounds(
-            car.x - obstacleSearchRadiusM,
-            car.z - obstacleSearchRadiusM,
-            car.x + obstacleSearchRadiusM,
-            car.z + obstacleSearchRadiusM,
-            (other) => {
-                if (other === car) return false;
-                const odx = other.x - car.x;
-                const odz = other.z - car.z;
-                const along = odx * fx + odz * fz;
-                if (along < CROSS_BOX_HALF_LENGTH_M) return false;
-                if (along > CROSS_BRAKE_DIST_M + CROSS_BOX_HALF_LENGTH_M * 2) return false;
-                const right = odx * fz - odz * fx;
-                if (Math.abs(right) > CROSS_BOX_HALF_WIDTH_M * 2) return false;
-                const gap = along - CROSS_BOX_HALF_LENGTH_M * 2;
-                if (gap < nearestGap) nearestGap = gap;
-                return false;
+        const conflict = obbSpatialIndex.nearestForwardConflict(
+            {
+                x: car.x,
+                y: Number.isFinite(car.mesh?.position?.y) ? car.mesh.position.y : car.y,
+                z: car.z,
+                heading: car.heading,
+                type: car.type,
+            },
+            {
+                selfId: car._obbKey || car.id,
+                lookaheadM: CROSS_BRAKE_DIST_M,
+                lateralMarginM: 0.26,
             },
         );
-        if (nearestGap !== Infinity) {
-            const factor = nearestGap <= 0 ? 0
-                : nearestGap >= BRAKE_RAMP_M ? 1
-                : nearestGap / BRAKE_RAMP_M;
+        if (conflict) {
+            forwardConflictByCar.set(car, conflict);
+            const stopBufferM = 1.1;
+            const effectiveGap = conflict.gapM - stopBufferM;
+            const factor = effectiveGap <= 0 ? 0
+                : effectiveGap >= BRAKE_RAMP_M ? 1
+                : effectiveGap / BRAKE_RAMP_M;
             const existing = speedFactor.has(car) ? speedFactor.get(car) : 1;
             if (factor < existing) speedFactor.set(car, factor);
         }
     }
 
-    // Drive each car's swerveOffset toward its target. Wrecks ahead OR a
-    // crossing tram trigger the swerve; a player tram directly ahead is a
-    // lead vehicle and never a passing target. Once the
-    // offset is wide enough to clear the obstacle, allow the car to
-    // creep past at reduced speed instead of being held stationary by
-    // the spacing brake.
     const lateralStep = SWERVE_RATE_MPS * dt;
     notePass('carsUpd:crossBrake');
+    const nowSimSec = performance.now() / 1000;
+    const rawSignalFactor = new Map();
     for (const car of globalCars) {
         if (car.terrainReady === false) continue;
-        const signalFactor = trafficSignalSpeedFactorAt(car.x, car.z, car.heading);
+        let signalFactor = trafficSignalSpeedFactorAt(car.x, car.z, car.heading);
+        if (activeTopologySignalPlan?.signals?.length) {
+            signalFactor = Math.min(signalFactor, coordinatedSignalBrakeFactor({
+                vehicleX: car.x,
+                vehicleZ: car.z,
+                heading: car.heading,
+                signals: activeTopologySignalPlan.signals,
+                elapsedSeconds: nowSimSec,
+                isEmergency: Boolean(car.emergency),
+            }));
+        }
+        rawSignalFactor.set(car, signalFactor);
         if (signalFactor >= 1) continue;
         const existing = speedFactor.has(car) ? speedFactor.get(car) : 1;
         if (signalFactor < existing) speedFactor.set(car, signalFactor);
     }
     notePass('carsUpd:signals');
     const tramBrakeGaps = new Map();
+    const policy = getNpcDriverPolicy(null, { domain: 'road' });
     for (const car of globalCars) {
         if (car.terrainReady === false) continue;
         const tramGap = tramAheadBrakeGap(car);
         const followsPlayerTram = tramGap !== Infinity;
         if (followsPlayerTram) tramBrakeGaps.set(car, tramGap);
-        const seesObstacle = wreckAheadGap.has(car) || (!followsPlayerTram && carSeesTramAhead(car));
-        const target = seesObstacle ? SWERVE_OFFSET_M : 0;
-        const cur = car.swerveOffset || 0;
-        const delta = target - cur;
-        car.swerveOffset = Math.abs(delta) <= lateralStep
-            ? target
-            : cur + Math.sign(delta) * lateralStep;
-        if (seesObstacle && Math.abs(car.swerveOffset) >= SWERVE_PASS_THRESHOLD) {
-            const f = speedFactor.has(car) ? speedFactor.get(car) : 1;
-            if (f < SWERVE_PASS_FACTOR) speedFactor.set(car, SWERVE_PASS_FACTOR);
+
+        if (!car.npcDriver && typeof policy.createDriverState === 'function') {
+            car.npcDriver = policy.createDriverState(car, Math.random, nowSimSec);
+        }
+        const seg = globalGraph.segments[car.segIdx];
+        const cruiseSpeed = (seg?.speed || DEFAULT_SPEED) * (Number(car.type?.speedFactor) || 1);
+        const sigFactor = rawSignalFactor.get(car) ?? 1;
+        const conflict = forwardConflictByCar.get(car) || null;
+        const seesTramOrWreck = wreckAheadGap.has(car) || (!followsPlayerTram && carSeesTramAhead(car));
+
+        if (typeof policy.decideMotion === 'function' && !followsPlayerTram) {
+            const decision = policy.decideMotion({
+                vehicleId: car._obbKey || car.id,
+                pose: {
+                    x: car.x,
+                    y: Number.isFinite(car.mesh?.position?.y) ? car.mesh.position.y : car.y,
+                    z: car.z,
+                    heading: car.heading,
+                    type: car.type,
+                },
+                cruiseSpeedMps: cruiseSpeed,
+                currentSpeedMps: car.speed || 0,
+                signalFactor: sigFactor,
+                forwardConflict: seesTramOrWreck && !conflict
+                    ? { id: 'wreck-or-tram', gapM: wreckAheadGap.get(car) ?? 4.0, isStatic: true, otherSpeedMps: 0 }
+                    : conflict,
+                obbIndex: obbSpatialIndex,
+                isEmergency: Boolean(car.emergency),
+                driver: car.npcDriver,
+                nowS: nowSimSec,
+            }, dt);
+            car.swerveOffset = decision.lateralOffsetM;
+            if (decision.shouldHonk) {
+                const distM = Math.hypot(car.x - localX, car.z - localZ);
+                if (distM < 36) playHonk({ gain: Math.max(0.15, 0.75 * (1 - distM / 36)) });
+            }
+            if (decision.reverseSpeedMps > 0 && !car.physicsControlled) {
+                car.x -= Math.sin(car.heading) * decision.reverseSpeedMps * dt;
+                car.z -= Math.cos(car.heading) * decision.reverseSpeedMps * dt;
+                speedFactor.set(car, 0);
+            } else if (Math.abs(car.swerveOffset) >= SWERVE_PASS_THRESHOLD && sigFactor >= 0.45) {
+                const f = speedFactor.has(car) ? speedFactor.get(car) : 1;
+                if (f < SWERVE_PASS_FACTOR) speedFactor.set(car, SWERVE_PASS_FACTOR);
+            }
+        } else {
+            const seesObstacle = seesTramOrWreck;
+            const target = seesObstacle ? SWERVE_OFFSET_M : 0;
+            const cur = car.swerveOffset || 0;
+            const delta = target - cur;
+            car.swerveOffset = Math.abs(delta) <= lateralStep
+                ? target
+                : cur + Math.sign(delta) * lateralStep;
+            if (seesObstacle && Math.abs(car.swerveOffset) >= SWERVE_PASS_THRESHOLD) {
+                const f = speedFactor.has(car) ? speedFactor.get(car) : 1;
+                if (f < SWERVE_PASS_FACTOR) speedFactor.set(car, SWERVE_PASS_FACTOR);
+            }
         }
         if (followsPlayerTram) {
-            const seg = globalGraph.segments[car.segIdx];
             const roadSpeed = seg && seg.speed > 0 ? seg.speed : DEFAULT_SPEED;
             const matchTramFactor = Math.min(1, Math.max(0, playerTramSpeedKmh / 3.6) / roadSpeed);
             const blend = Math.max(0, Math.min(1, tramGap / TRAM_FOLLOW_BRAKE_RAMP_M));
@@ -4714,11 +4983,149 @@ export const carsLayer = {
             url: (bb) => `${getApiBase()}/roads?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
             ...NEAR_ROAD_STREAM_OPTIONS,
         });
+function rebuildTopologyTrafficGraph() {
+    if (topologyTrafficTiles.size === 0) {
+        topologyCoveredWayIds = new Set();
+        activeTopologySignalPlan = null;
+        return;
+    }
+    const merged = mergeLaneTopologyTiles([...topologyTrafficTiles.values()]);
+    topologyCoveredWayIds = new Set((merged.coveredWayIds || []).map(String));
+
+    // Retire previously streamed generic OSM centerlines now superseded by exact lane topology
+    for (const wayId of topologyCoveredWayIds) {
+        for (const candidateKey of [wayId, Number(wayId)]) {
+            if (loadedOsmIds.has(candidateKey)) {
+                retireTrafficSource(candidateKey);
+            }
+        }
+    }
+
+    const compiled = compileLaneTopologyGeometry(
+        merged,
+        (lon, lat) => {
+            const p = geoToGraphLocal(lat, lon);
+            return [p.x, p.z];
+        },
+        { includeMarkings: false, includeCurbs: false },
+    );
+    activeTopologySignalPlan = buildTopologySignalPlan(compiled, merged.signals);
+
+    const newSpawnSegments = [];
+    for (const lane of compiled.lanes || []) {
+        if (!lane?.id || lane.kind === 'foot' || lane.kind === 'cycle') continue;
+        const topoKey = `topo:lane:${lane.id}`;
+        if (loadedOsmIds.has(topoKey)) continue;
+        const pts = lane.points;
+        if (!Array.isArray(pts) || pts.length < 2) continue;
+        const highway = lane.highway || 'secondary';
+        const speed = Number.isFinite(lane.speedKph) && lane.speedKph > 5
+            ? Math.min(24, (lane.speedKph / 3.6) * 0.85)
+            : (SPEED_BY_HIGHWAY[highway] || DEFAULT_SPEED);
+        const idxs = [];
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const startKey = i === 0 ? `topo-in:${lane.id}` : `topo-mid:${lane.id}:${i}`;
+            const endKey = i === pts.length - 2 ? `topo-out:${lane.id}` : `topo-mid:${lane.id}:${i + 1}`;
+            const segIdx = appendGraphSegment({
+                x0: pts[i][0],
+                z0: pts[i][1],
+                x1: pts[i + 1][0],
+                z1: pts[i + 1][1],
+                speed,
+                osmId: topoKey,
+                formationOsmId: lane.sourceWayId ?? null,
+                highway,
+                chordIndex: i,
+                canForward: true,
+                canBackward: false,
+                laneCentersForward: [0],
+                laneCentersBackward: [0],
+                explicitStartKey: startKey,
+                explicitEndKey: endKey,
+                topologyLaneId: String(lane.id),
+            });
+            if (Number.isInteger(segIdx)) {
+                idxs.push(segIdx);
+                newSpawnSegments.push(segIdx);
+            }
+        }
+        if (idxs.length > 0) {
+            loadedOsmIds.add(topoKey);
+            osmIdToSegIndices.set(topoKey, idxs);
+        }
+    }
+
+    for (const conn of compiled.connections || []) {
+        if (!conn?.id || !conn.fromLaneId || !conn.toLaneId) continue;
+        const topoConnKey = `topo:conn:${conn.id}`;
+        if (loadedOsmIds.has(topoConnKey)) continue;
+        const pts = conn.points;
+        if (!Array.isArray(pts) || pts.length < 2) continue;
+        const idxs = [];
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const startKey = i === 0 ? `topo-out:${conn.fromLaneId}` : `topo-cmid:${conn.id}:${i}`;
+            const endKey = i === pts.length - 2 ? `topo-in:${conn.toLaneId}` : `topo-cmid:${conn.id}:${i + 1}`;
+            const segIdx = appendGraphSegment({
+                x0: pts[i][0],
+                z0: pts[i][1],
+                x1: pts[i + 1][0],
+                z1: pts[i + 1][1],
+                speed: 7.5,
+                osmId: topoConnKey,
+                highway: 'secondary',
+                chordIndex: i,
+                canForward: true,
+                canBackward: false,
+                laneCentersForward: [0],
+                laneCentersBackward: [0],
+                explicitStartKey: startKey,
+                explicitEndKey: endKey,
+            });
+            if (Number.isInteger(segIdx)) idxs.push(segIdx);
+        }
+        if (idxs.length > 0) {
+            loadedOsmIds.add(topoConnKey);
+            osmIdToSegIndices.set(topoConnKey, idxs);
+        }
+    }
+
+    if (newSpawnSegments.length > 0 && globalCars.length < MAX_TOTAL_CARS) {
+        baseRoadGraphPrimed = true;
+        for (const waiter of trafficRoadReadinessWaiters) waiter.check();
+        spawnCarsOnSegments(newSpawnSegments, Math.min(18, Math.ceil(newSpawnSegments.length / 16)));
+    }
+}
+
         tileSubscription = tileSource.subscribe({
             deliveryLabel: 'cars:road-graph',
             onFetch: (features, tileKey) => enqueueTileGraphAppend(tileKey, features),
             onEvict: onTileEvict,
         });
+        const laneTopologyEndpoint = getLaneTopologyEndpoint(getWorldProvider());
+        if (laneTopologyEndpoint) {
+            topologyTileSource = sharedTileSession.getSource({
+                key: 'roads:lane-topology',
+                label: 'lane-topology',
+                url: (bb) => `${getApiBase()}/${laneTopologyEndpoint}?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
+                decodeBody: decodeLaneTopologyTileBody,
+                ...NEAR_ROAD_STREAM_OPTIONS,
+            });
+            topologyTileSubscription = topologyTileSource.subscribe({
+                deliveryLabel: 'cars:lane-topology',
+                onFetch: (payload, tileKey) => {
+                    const tile = payload?.[0];
+                    if (!tile) return;
+                    topologyTrafficTiles.set(tileKey, tile);
+                    rebuildTopologyTrafficGraph();
+                },
+                onEvict: (tileKey) => {
+                    if (topologyTrafficTiles.delete(tileKey)) {
+                        rebuildTopologyTrafficGraph();
+                    }
+                },
+            });
+            topologyTileSource.ensureAround(0, 0);
+        }
         tileSource.ensureAround(0, 0);
     },
     onFrame(pose, local, dt) {
@@ -4736,6 +5143,12 @@ export const carsLayer = {
         trafficBuildFovDeg = finiteOrNull(pose?.viewFovDeg) ?? 90;
         if (tileSource) {
             tileSource.ensureAround(local.x, local.z, {
+                headingDeg: trafficBuildHeadingDeg,
+                fovDeg: trafficBuildFovDeg,
+            });
+        }
+        if (topologyTileSource) {
+            topologyTileSource.ensureAround(local.x, local.z, {
                 headingDeg: trafficBuildHeadingDeg,
                 fovDeg: trafficBuildFovDeg,
             });
@@ -4803,6 +5216,14 @@ export const carsLayer = {
         if (tileSubscription) tileSubscription();
         tileSubscription = null;
         tileSource = null;
+        if (topologyTileSubscription) topologyTileSubscription();
+        topologyTileSubscription = null;
+        topologyTileSource = null;
+        topologyTrafficTiles.clear();
+        topologyCoveredWayIds = new Set();
+        activeTopologySignalPlan = null;
+        graphRegionsDirty = true;
+        cachedGraphRegions = null;
         graphBuildQueue.clear();
         // Pending wreck dressing would otherwise add meshes to a torn-down group.
         wreckDressingQueue.clear();

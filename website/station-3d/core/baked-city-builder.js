@@ -32,6 +32,7 @@ import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separa
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
 import { classifyWayRegime, drawnHalfWidthM } from './baked-way-regime.js';
+import { compileLaneTopologyGeometry } from './lane-topology-surface.js';
 import { finiteOrNull } from './math.js';
 
 export { sampleElevationGrid };
@@ -1599,6 +1600,65 @@ function addDashedLaneMarkings(collector, line, offsets, heightAt, frame, clearZ
     }
 }
 
+function addTopologyMarkingPath(collector, pathItem, heightAt, frame) {
+    const geoPoints = pathItem?.geoPoints;
+    if (!Array.isArray(geoPoints) || geoPoints.length < 2) return;
+    const pts = geoPoints.map(([lon, lat]) => {
+        const local = geoToTileLocal(lon, lat, frame);
+        return [local.x, local.z];
+    });
+    const halfW = Math.max(0.055, (Number(pathItem.widthM) || 0.14) * 0.5);
+    if (pathItem.dashed !== false) {
+        const dashLen = 3.0;
+        const period = 6.0;
+        let accum = 0;
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const a = pts[i];
+            const b = pts[i + 1];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const segLen = Math.hypot(dx, dz);
+            if (segLen < 0.12) continue;
+            const ux = dx / segLen;
+            const uz = dz / segLen;
+            let pos = 0;
+            while (pos < segLen) {
+                const phase = (accum + pos) % period;
+                if (phase < dashLen) {
+                    const take = Math.min(dashLen - phase, segLen - pos);
+                    if (take >= 0.35) {
+                        const sx = a[0] + ux * pos;
+                        const sz = a[1] + uz * pos;
+                        const ex = a[0] + ux * (pos + take);
+                        const ez = a[1] + uz * (pos + take);
+                        const mx = (sx + ex) * 0.5;
+                        const mz = (sz + ez) * 0.5;
+                        if (insideTile(mx, mz, frame, 0.5)) {
+                            emitRibbonQuad(collector, sx, sz, ex, ez, halfW, heightAt, SURFACE_LIFT_M.roadMarking, 0);
+                        }
+                    }
+                    pos += Math.max(0.1, dashLen - phase);
+                } else {
+                    pos += period - phase;
+                }
+            }
+            accum += segLen;
+        }
+        return;
+    }
+
+    for (let i = 0; i < pts.length - 1; i += 1) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.06) continue;
+        const mx = (a[0] + b[0]) * 0.5;
+        const mz = (a[1] + b[1]) * 0.5;
+        if (insideTile(mx, mz, frame, 0.5)) {
+            emitRibbonQuad(collector, a[0], a[1], b[0], b[1], halfW, heightAt, SURFACE_LIFT_M.roadMarking, 0);
+        }
+    }
+}
+
 function addParkingBayMarkings(collector, parkingPolys, heightAt, frame) {
     if (!parkingPolys || parkingPolys.length === 0) return;
     const lineHalfW = 0.055; // 11 cm crisp European parking stall line
@@ -2810,10 +2870,18 @@ export function compileBakedCityTile({
     geojsonBuildings = [],
     hiddenFeatureIds = null,
     regionalElevationSolve = null,
+    laneTopology = null,
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+    const compiledTopology = (laneTopology && (laneTopology.surfaceLanes?.length || laneTopology.lanes?.length))
+        ? compileLaneTopologyGeometry(laneTopology, {
+            centerLon: (frame.bounds.west + frame.bounds.east) * 0.5,
+            centerLat: (frame.bounds.south + frame.bounds.north) * 0.5,
+        })
+        : null;
+    const topologyCoveredWays = compiledTopology?.coveredWayIds || new Set();
 
     // Heights of every way: from the regional block solve, or solved here when a tile is
     // compiled on its own (tests, single-tile callers).
@@ -3052,6 +3120,33 @@ export function compileBakedCityTile({
     const lampRoads = [];
     const seenCenterlineIds = new Set();
 
+    if (compiledTopology) {
+        const allStructureCuts = structureEnds
+            .filter(e => e.category !== 'rail')
+            .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
+        for (const [wayId, polys] of compiledTopology.polygonsByWayId.entries()) {
+            if (!topologyCoveredWays.has(wayId)) continue;
+            const wayCuts = (endsByWay.get(wayId) || [])
+                .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
+            const cuts = wayCuts.length > 0 ? wayCuts : allStructureCuts;
+            for (const poly of polys) {
+                const outer = poly.outer.map((pt) => {
+                    const geo = compiledTopology.unprojectPlanarToGeo(pt);
+                    const local = geoToTileLocal(geo[0], geo[1], frame);
+                    return [local.x, local.z];
+                });
+                if (outer.length < 3) continue;
+                const holes = (poly.holes || []).map(h => h.map((pt) => {
+                    const geo = compiledTopology.unprojectPlanarToGeo(pt);
+                    const local = geoToTileLocal(geo[0], geo[1], frame);
+                    return [local.x, local.z];
+                })).filter(r => r.length >= 3);
+                if (cuts.length) rawGroundLayers.asphalt.push(...subtractPolygons({ outer, holes }, cuts));
+                else rawGroundLayers.asphalt.push({ outer, holes });
+            }
+        }
+    }
+
     for (const f of roads) {
         const props = f?.properties || {};
         const tags = props.tags || {};
@@ -3060,8 +3155,11 @@ export function compileBakedCityTile({
         // Decks and bores are compiled by their own planners.
         if (regimeOf(props).regime !== 'at-grade') continue;
 
+        const isTopologyCoveredRoad = props.osm_id != null
+            && !railType
+            && topologyCoveredWays.has(String(props.osm_id));
         const kind = classifyRoadSurface(f);
-        if (kind && kind !== 'rail') {
+        if (kind && kind !== 'rail' && !(kind === 'asphalt' && isTopologyCoveredRoad)) {
             pushFeatureToLayer(f, kind);
         }
 
@@ -3081,7 +3179,7 @@ export function compileBakedCityTile({
         }
 
         if (DRIVABLE_HIGHWAYS.has(hwType) && !railType) {
-            const offsets = laneOffsetsForRoad(props);
+            const offsets = isTopologyCoveredRoad ? [] : laneOffsetsForRoad(props);
             const halfW = roadHalfWidthM(props);
             for (const line of lines) {
                 roadCenterlines.push(line);
@@ -3343,6 +3441,16 @@ export function compileBakedCityTile({
     for (const road of drivableRoads) {
         addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadMarkingAt, frame, clearZones);
     }
+    if (compiledTopology?.markingPaths?.length) {
+        for (const pathItem of compiledTopology.markingPaths) {
+            if (pathItem.geoPoints?.length >= 2) {
+                const midGeo = pathItem.geoPoints[Math.floor(pathItem.geoPoints.length * 0.5)];
+                const midLocal = geoToTileLocal(midGeo[0], midGeo[1], frame);
+                if (tunnelPlan.isInPortalCutout2D(midLocal.x, midLocal.z)) continue;
+            }
+            addTopologyMarkingPath(collectors.roadMarking, pathItem, roadMarkingAt, frame);
+        }
+    }
 
     // Procedural European parking stall lines on OSM parking bays & surface lots
     addParkingBayMarkings(collectors.roadMarking, parkingPolys, tramSurfaceHeightAt, frame);
@@ -3409,10 +3517,12 @@ export function compileBakedCityTile({
                     const cx = sx + rx * d;
                     const cz = sz + rz * d;
                     if (!pointInIndexedPolygons(cx, cz, indexedAsphalt)) {
+                        // Local +X of BakedTrafficLights points out of the lens face:
+                        // sigFace = (cos(yaw), -sin(yaw)). Face oncoming traffic (-fx * side, -fz * side).
                         snapped = {
                             x: cx + rx * 0.45,
                             z: cz + rz * 0.45,
-                            yaw: Math.atan2(rz, -rx),
+                            yaw: Math.atan2(fz * side, -fx * side),
                         };
                         break;
                     }

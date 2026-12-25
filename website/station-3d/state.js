@@ -88,6 +88,10 @@ export function createCabState(initialPose, options) {
         // claims it once its authored spawn and physics provider are ready.
         initialVehicleId: String(options && options.initialVehicleId || '').trim(),
         initialVehicleClaimPending: !!String(options && options.initialVehicleId || '').trim(),
+        initialVehicleClaimDeadlineMs: null,
+        loadingCurtainDeferredForInitialVehicle: false,
+        initialCameraMode: String(options && options.initialCameraMode || '').trim().toLowerCase(),
+        startUnlatched: Boolean(options && options.startUnlatched),
 
         // Cab/game presentation. Campaign encounters can opt into the existing
         // combat presentation without owning a parallel quest state machine.

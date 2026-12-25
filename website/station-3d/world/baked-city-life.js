@@ -11,7 +11,18 @@ import * as THREE from 'three';
 import { station3dAssetUrl } from '../core/asset-url.js';
 import { PROP_KINDS } from '../core/baked-city-tile.js';
 import { getLang } from '../core/i18n.js';
-import { geoToLocal } from '../core/math.js';
+import { finiteOrNull, geoToLocal } from '../core/math.js';
+import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
+import { promotedTrafficRouteMayAdvance } from '../core/gta-traffic-promotion.js';
+import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
+import {
+    coordinateSignalProps,
+    coordinatedSignalStateCode,
+} from '../core/traffic-signal-controller.js';
+import {
+    computeCirculationRegions,
+    getNpcDriverPolicy,
+} from '../core/npc-vehicle-controller.js';
 import {
     enforceRightHandDoubleTrack,
     sampleLocalPolyline,
@@ -799,6 +810,7 @@ export function createBakedCityLife({
     sampleRailY = null,
     sampleWaterY = null,
     getNearbyProps = null,
+    getExternalVehiclesNear = null,
     signal = null,
 }) {
     if (!network) return null;
@@ -1350,20 +1362,55 @@ export function createBakedCityLife({
         return pool[Math.floor(rng() * pool.length)];
     }
 
-    function pickNextRoadTransition(edgeIdx) {
-        const next = roadEdges[edgeIdx]?.next;
+    const roadCirculationRegions = computeCirculationRegions(
+        validRoadIndices,
+        (idx) => (roadEdges[idx]?.next || []).map(item => (Array.isArray(item) ? item[0] : item)),
+    );
+
+    function pickNextRoadTransition(edgeIdx, car = null) {
+        const curEdge = roadEdges[edgeIdx];
+        const next = curEdge?.next;
         if (!next || !next.length) return null;
         const valid = [];
+        const curEndSample = { x: 0, z: 0, tx: 1, tz: 0 };
+        const hasCurEnd = sampleLocalPolyline(curEdge, curEdge.total, curEndSample);
+        const inHeading = hasCurEnd ? Math.atan2(curEndSample.tx, curEndSample.tz) : 0;
+        const candSample = { x: 0, z: 0, tx: 1, tz: 0 };
+
         for (const item of next) {
             const targetIdx = Array.isArray(item) ? item[0] : item;
             const targetDist = Array.isArray(item) ? item[1] : 0;
-            if (roadEdges[targetIdx]) valid.push({ edgeIdx: targetIdx, dist: targetDist });
+            const targetEdge = roadEdges[targetIdx];
+            if (!targetEdge) continue;
+            sampleLocalPolyline(targetEdge, targetDist, candSample);
+            const outHeading = Math.atan2(candSample.tx, candSample.tz);
+            const endPtIdx = Math.max(0, targetEdge.pts.length - 2);
+            valid.push({
+                id: targetIdx,
+                edgeIdx: targetIdx,
+                dist: targetDist,
+                endX: targetEdge.pts[endPtIdx],
+                endZ: targetEdge.pts[endPtIdx + 1],
+                turnAngleRad: Math.atan2(Math.sin(outHeading - inHeading), Math.cos(outHeading - inHeading)),
+                hasContinuation: targetEdge.next.length > 0,
+            });
         }
         if (!valid.length) return null;
-        const continuing = valid.filter(v => roadEdges[v.edgeIdx].next.length > 0);
-        const pool = continuing.length ? continuing : valid;
-        // Favor continuing straight slightly more often than sharp side turns.
-        return pool[rng() < 0.55 ? 0 : Math.floor(rng() * pool.length)];
+        const policy = getNpcDriverPolicy(car?.npcPolicyId || null, { domain: 'road' });
+        const picked = policy.chooseNextEdge({
+            currentEdgeId: edgeIdx,
+            candidates: valid,
+            regions: roadCirculationRegions,
+            isBus: Boolean(car?.isBus),
+            driver: car?.npcDriver || null,
+            sampleRandomDestination: (r) => {
+                const idx = validRoadIndices[Math.floor(r() * validRoadIndices.length)];
+                const e = roadEdges[idx];
+                if (!e || e.pts.length < 2) return null;
+                return { x: e.pts[e.pts.length - 2], z: e.pts[e.pts.length - 1] };
+            },
+        }, rng);
+        return picked || valid[Math.floor(rng() * valid.length)];
     }
 
     // 5. Initialize agent pools
@@ -1683,6 +1730,7 @@ export function createBakedCityLife({
     let controlledTramIdx = -1;
     let controlledTrainIdx = -1;
     const tramInput = { throttle: false, brake: false, doorsOpen: false, cameraMode: 'front' };
+    const roadObbIndex = new VehicleSpatialIndex();
 
     function selectPermittedSwitchBranch(edgeIdx, directionSign) {
         const edge = tramEdges[edgeIdx];
@@ -1807,8 +1855,63 @@ export function createBakedCityLife({
             lastPropQueryX = playerX;
             lastPropQueryZ = playerZ;
             lastPropQueryMs = now;
-            cachedSignals = getNearbyProps(PROP_KINDS.TRAFFIC_LIGHT, playerX, playerZ, 220);
+            cachedSignals = coordinateSignalProps(
+                getNearbyProps(PROP_KINDS.TRAFFIC_LIGHT, playerX, playerZ, 220),
+            );
             cachedBenches = getNearbyProps(PROP_KINDS.BENCH, playerX, playerZ, 165);
+        }
+
+        // Rebuild shared road/parked/player OBB spatial index BEFORE tram & car passes
+        // so both trams and road vehicles yield to each other and to the player's car.
+        roadObbIndex.clear();
+        for (let j = 0; j < cars.length; j += 1) {
+            const o = cars[j];
+            if (!o.active || o.hijacked) continue;
+            const ox = o.physicsControlled && Number.isFinite(o.physicsX) ? o.physicsX : o.x;
+            const oy = o.physicsControlled && Number.isFinite(o.physicsY) ? o.physicsY : o.y;
+            const oz = o.physicsControlled && Number.isFinite(o.physicsZ) ? o.physicsZ : o.z;
+            const ofx = o.physicsControlled && Number.isFinite(o.physicsHeading)
+                ? Math.sin(o.physicsHeading)
+                : o.fwdX;
+            const ofz = o.physicsControlled && Number.isFinite(o.physicsHeading)
+                ? Math.cos(o.physicsHeading)
+                : o.fwdZ;
+            roadObbIndex.set(`car:${o.id}`, {
+                x: ox,
+                y: oy,
+                z: oz,
+                fwdX: ofx,
+                fwdZ: ofz,
+                lengthM: o.lengthM,
+                widthM: o.widthM,
+                heightM: o.roofH || 1.5,
+                speedMps: o.physicsControlled ? (o.physicsSpeed || 0) : o.curSpeed,
+                isStatic: false,
+            });
+        }
+        for (let j = 0; j < parkedCurbCars.length; j += 1) {
+            const pc = parkedCurbCars[j];
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            if ((pc.x - playerX) ** 2 + (pc.z - playerZ) ** 2 > 165 * 165) continue;
+            roadObbIndex.set(`parked:${pc.id}`, {
+                x: pc.x,
+                y: pc.lastGroundY,
+                z: pc.z,
+                fwdX: pc.fwdX,
+                fwdZ: pc.fwdZ,
+                lengthM: pc.lengthM,
+                widthM: pc.widthM,
+                heightM: 1.5,
+                speedMps: 0,
+                isStatic: true,
+            });
+        }
+        const externalVehicles = typeof getExternalVehiclesNear === 'function'
+            ? getExternalVehiclesNear(playerX, playerZ, 175)
+            : [];
+        for (let j = 0; j < externalVehicles.length; j += 1) {
+            const ext = externalVehicles[j];
+            roadObbIndex.set(`ext:${ext.id}`, ext);
         }
 
         // Update active glowing traffic-light lenses (1 shared InstancedMesh)
@@ -1816,7 +1919,7 @@ export function createBakedCityLife({
             let lensesDrawn = 0;
             for (let i = 0; i < cachedSignals.length && lensesDrawn < MAX_TRAFFIC_SIGNALS; i += 1) {
                 const sig = cachedSignals[i];
-                const state = signalStateForYaw(sig.yaw, simSec);
+                const state = coordinatedSignalStateCode(sig, simSec);
                 sig.state = state;
                 const lensY = state === 0 ? 3.92 : state === 1 ? 3.65 : 3.38;
                 const col = state === 0 ? SIGNAL_RED : state === 1 ? SIGNAL_YELLOW : SIGNAL_GREEN;
@@ -1919,6 +2022,34 @@ export function createBakedCityLife({
 
                 // Subtle bell when starting from a stop near the player
                 t.bellCooldown = Math.max(0, t.bellCooldown - dt);
+                if (!isDriven && t.active && targetSpeed > 0) {
+                    const tramPolicy = getNpcDriverPolicy(null, { domain: 'tram' });
+                    if (typeof tramPolicy?.decideTramMotion === 'function') {
+                        const tramDecision = tramPolicy.decideTramMotion({
+                            tramX: t.headX,
+                            tramY: Number.isFinite(t.lastGroundY) ? t.lastGroundY + TRAM_RAIL_TOP_LIFT_M : null,
+                            tramZ: t.headZ,
+                            fwdX: t.fwdX,
+                            fwdZ: t.fwdZ,
+                            cruiseSpeedMps: targetSpeed,
+                            currentSpeedMps: t.curSpeed,
+                            signals: cachedSignals,
+                            elapsedSeconds: simSec,
+                            obbIndex: roadObbIndex,
+                            selfId: `tram:${t.id}`,
+                            tramWidthM: 2.42,
+                            bellCooldownS: t.bellCooldown,
+                        });
+                        targetSpeed = Math.min(targetSpeed, tramDecision.targetSpeedMps);
+                        if (tramDecision.shouldRingBell) {
+                            const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
+                            if (pDistSq < 58 * 58) {
+                                playTramBell();
+                                t.bellCooldown = 7.5;
+                            }
+                        }
+                    }
+                }
                 if (!isDriven && t.dwellLeft > 0) {
                     t.dwellLeft -= dt;
                     targetSpeed = 0;
@@ -2144,6 +2275,7 @@ export function createBakedCityLife({
             }
             const rSq = CAR_ACTIVE_RADIUS_M * CAR_ACTIVE_RADIUS_M;
             const detailRSq = CAR_DETAIL_RADIUS_M * CAR_DETAIL_RADIUS_M;
+            const roadPolicy = getNpcDriverPolicy(null, { domain: 'road' });
 
             for (let i = 0; i < cars.length; i += 1) {
                 const c = cars[i];
@@ -2152,13 +2284,14 @@ export function createBakedCityLife({
                 if (!edge) continue;
 
                 // Only recycle far-away cars into outer spawn ring [195..340 m] (never pop-in!).
-                if (!c.inTurn && !pathNearPoint(edge, playerX, playerZ, CAR_ACTIVE_RADIUS_M)) {
+                if (!c.physicsControlled && !c.inTurn && !pathNearPoint(edge, playerX, playerZ, CAR_ACTIVE_RADIUS_M)) {
                     const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
                     if (!pick) { c.active = false; continue; }
                     c.edgeIdx = pick.edgeIdx;
                     c.dist = pick.dist;
                     c.inTurn = false;
                     c.yawInit = false;
+                    c.lateralBypassM = 0;
                     edge = roadEdges[c.edgeIdx];
                 }
 
@@ -2166,27 +2299,63 @@ export function createBakedCityLife({
                 let targetSpeed = c.inTurn ? Math.min(c.speed, c.isBus ? 4.6 : 5.8) : c.speed;
 
                 if (c.active) {
-                    // Spatial car-to-car conflict check (same-lane + crossing/merging traffic)
-                    for (let j = 0; j < cars.length; j += 1) {
-                        if (i === j || !cars[j].active) continue;
-                        const o = cars[j];
-                        const dx = o.x - c.x;
-                        const dz = o.z - c.z;
-                        const distSq = dx * dx + dz * dz;
-                        const checkR = (c.lengthM + o.lengthM) * 0.75 + 9.0;
-                        if (distSq > checkR * checkR) continue;
-                        const fwd = dx * c.fwdX + dz * c.fwdZ;
-                        const lat = Math.abs(-dx * c.fwdZ + dz * c.fwdX);
-                        if (fwd > -1.0 && lat < (c.widthM + o.widthM) * 0.56) {
-                            const stopDist = (c.lengthM + o.lengthM) * 0.5 + 2.2;
-                            const slowDist = stopDist + 8.5;
-                            if (fwd < stopDist) {
-                                // Yield smoothly (tie-break if overlapping so one pulls ahead cleanly)
-                                if (fwd > 0.2 || c.id > o.id) targetSpeed = 0;
-                            } else if (fwd < slowDist) {
-                                const frac = Math.max(0, (fwd - stopDist) / Math.max(1, slowDist - stopDist));
-                                targetSpeed = Math.min(targetSpeed, Math.min(o.curSpeed, c.speed) * frac);
-                            }
+                    if (!c.npcDriver && typeof roadPolicy.createDriverState === 'function') {
+                        c.npcDriver = roadPolicy.createDriverState(c, rng, simSec);
+                    }
+                    // Exact oriented-OBB + 3D vertical-band conflict check (same-lane, buses, parked & player car)
+                    const conflict = roadObbIndex.nearestForwardConflict(
+                        {
+                            x: c.x,
+                            y: c.y,
+                            z: c.z,
+                            fwdX: c.fwdX,
+                            fwdZ: c.fwdZ,
+                            lengthM: c.lengthM,
+                            widthM: c.widthM,
+                            heightM: c.roofH || 1.5,
+                            heading: Math.atan2(c.fwdX, c.fwdZ),
+                        },
+                        {
+                            selfId: `car:${c.id}`,
+                            lookaheadM: 10.5,
+                            lateralMarginM: 0.28,
+                        },
+                    );
+                    const decision = roadPolicy.decideMotion({
+                        vehicleId: `car:${c.id}`,
+                        pose: {
+                            x: c.x,
+                            y: c.y,
+                            z: c.z,
+                            fwdX: c.fwdX,
+                            fwdZ: c.fwdZ,
+                            heading: Math.atan2(c.fwdX, c.fwdZ),
+                            lengthM: c.lengthM,
+                            widthM: c.widthM,
+                            heightM: c.roofH || 1.5,
+                        },
+                        cruiseSpeedMps: targetSpeed,
+                        currentSpeedMps: c.curSpeed,
+                        signals: c.inTurn ? null : cachedSignals,
+                        elapsedSeconds: simSec,
+                        forwardConflict: conflict,
+                        obbIndex: roadObbIndex,
+                        isEmergency: c.isEmergency,
+                        driver: c.npcDriver,
+                        rng,
+                        nowS: simSec,
+                    }, dt);
+                    targetSpeed = Math.min(targetSpeed, decision.targetSpeedMps);
+                    c.lateralBypassM = decision.lateralOffsetM || 0;
+                    c.reverseStepMps = decision.reverseSpeedMps || 0;
+                    if (decision.shouldHonk && c.honkCooldown <= 0) {
+                        const distM = Math.hypot(playerX - c.x, playerZ - c.z);
+                        if (distM < 34) {
+                            c.honkCooldown = 5.5 + rng() * 3.0;
+                            playHonk({
+                                gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 34)),
+                                playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                            });
                         }
                     }
                     // Yield cleanly to crossing/adjacent trams
@@ -2199,27 +2368,6 @@ export function createBakedCityLife({
                         if (dSq < 4.2 * 4.2) {
                             targetSpeed = 0;
                             break;
-                        }
-                    }
-                    // Stop cleanly for RED / YELLOW traffic signals ahead (emergency vehicles may proceed)
-                    if (!c.isEmergency && targetSpeed > 0 && cachedSignals.length > 0 && !c.inTurn) {
-                        for (let sIdx = 0; sIdx < cachedSignals.length; sIdx += 1) {
-                            const sig = cachedSignals[sIdx];
-                            if (sig.state === 2) continue; // GREEN
-                            const sdx = sig.x - c.x;
-                            const sdz = sig.z - c.z;
-                            const fwd = sdx * c.fwdX + sdz * c.fwdZ;
-                            if (fwd < 3.5 || fwd > 16.0) continue;
-                            const lat = Math.abs(-sdx * c.fwdZ + sdz * c.fwdX);
-                            if (lat > 7.5) continue;
-                            // Signal head faces (+cos(yaw), -sin(yaw)); oncoming traffic faces opposite
-                            const sigFaceX = Math.cos(sig.yaw);
-                            const sigFaceZ = -Math.sin(sig.yaw);
-                            if (c.fwdX * sigFaceX + c.fwdZ * sigFaceZ < -0.45) {
-                                if (fwd < 7.5) targetSpeed = 0;
-                                else targetSpeed = Math.min(targetSpeed, c.speed * ((fwd - 7.5) / 8.5));
-                                break;
-                            }
                         }
                     }
                     // Brake and honk if player steps directly into the lane ahead!
@@ -2246,9 +2394,16 @@ export function createBakedCityLife({
                 if (c.curSpeed < targetSpeed) c.curSpeed = Math.min(targetSpeed, c.curSpeed + accel * dt);
                 else c.curSpeed = Math.max(targetSpeed, c.curSpeed - accel * dt);
 
-                const stepM = c.curSpeed * dt;
+                const routeMayStep = !c.physicsControlled || promotedTrafficRouteMayAdvance({
+                    actual: { x: c.physicsX, z: c.physicsZ, speedMps: c.physicsSpeed ?? c.curSpeed },
+                    target: { x: c.x, z: c.z },
+                    tuning: GTA_TRAFFIC_TUNING,
+                });
+                const signedStepM = routeMayStep
+                    ? (c.reverseStepMps > 0 ? -c.reverseStepMps * dt : c.curSpeed * dt)
+                    : 0;
                 if (c.inTurn) {
-                    c.turnDist += stepM;
+                    c.turnDist = Math.max(0, c.turnDist + signedStepM);
                     if (c.turnDist >= c.turnArc.total) {
                         const overflow = c.turnDist - c.turnArc.total;
                         c.edgeIdx = c.turnNextEdge;
@@ -2257,10 +2412,10 @@ export function createBakedCityLife({
                         edge = roadEdges[c.edgeIdx];
                     }
                 } else {
-                    c.dist += stepM;
+                    c.dist = Math.max(0, c.dist + signedStepM);
                     const turnTrigger = Math.max(0, edge.total - Math.min(5.0, edge.total * 0.28));
                     if (c.dist >= turnTrigger && edge.next.length > 0) {
-                        const nextTr = pickNextRoadTransition(c.edgeIdx);
+                        const nextTr = pickNextRoadTransition(c.edgeIdx, c);
                         if (nextTr && buildTurnConnector(edge, roadEdges[nextTr.edgeIdx], nextTr.dist, c.turnArc)) {
                             c.inTurn = true;
                             c.turnDist = Math.max(0, c.dist - turnTrigger);
@@ -2339,15 +2494,23 @@ export function createBakedCityLife({
                 const wheelR = slot.geos?.wheelMeta?.wheelRadius || 0.34;
                 c.wheelSpin = (c.wheelSpin + (c.curSpeed * dt) / Math.max(0.2, wheelR)) % (Math.PI * 2);
 
-                c.x = sample.x;
+                const latBypass = Number(c.lateralBypassM) || 0;
+                c.x = sample.x - sample.tz * latBypass;
                 c.y = c.lastGroundY;
-                c.z = sample.z;
+                c.z = sample.z + sample.tx * latBypass;
                 c.fwdX = Math.cos(c.yaw);
                 c.fwdZ = -Math.sin(c.yaw);
                 c.active = true;
 
-                pos.set(c.x, c.y, c.z);
-                quat.setFromAxisAngle(UP_AXIS, c.yaw);
+                const drawX = c.physicsControlled && Number.isFinite(c.physicsX) ? c.physicsX : c.x;
+                const drawY = c.physicsControlled && Number.isFinite(c.physicsY) ? c.physicsY : c.y;
+                const drawZ = c.physicsControlled && Number.isFinite(c.physicsZ) ? c.physicsZ : c.z;
+                const drawYaw = c.physicsControlled && Number.isFinite(c.physicsHeading)
+                    ? Math.atan2(-Math.cos(c.physicsHeading), Math.sin(c.physicsHeading))
+                    : c.yaw;
+
+                pos.set(drawX, drawY, drawZ);
+                quat.setFromAxisAngle(UP_AXIS, drawYaw);
 
                 if (dSq <= detailRSq && slot.ready) {
                     scaleVec.set(1, 1, 1);
@@ -2362,13 +2525,13 @@ export function createBakedCityLife({
                     // Flashing roof lightbar & proximity siren for police / ambulance
                     if (c.isEmergency && lightbarsDrawn < 32) {
                         const lbColor = ((c.id + (flashPhase ? 1 : 0)) % 2 === 0) ? LIGHTBAR_BLUE : LIGHTBAR_RED;
-                        pos.set(c.x, c.y + c.roofH, c.z);
+                        pos.set(drawX, drawY + c.roofH, drawZ);
                         mat4.compose(pos, quat, scaleVec);
                         lightbarMesh.setMatrixAt(lightbarsDrawn, mat4);
                         lightbarMesh.setColorAt(lightbarsDrawn, lbColor);
                         lightbarsDrawn += 1;
                         // Restore vehicle transform for wheel composition
-                        pos.set(c.x, c.y, c.z);
+                        pos.set(drawX, drawY, drawZ);
                         mat4.compose(pos, quat, scaleVec);
                     }
 
@@ -3869,6 +4032,215 @@ export function createBakedCityLife({
         return best;
     }
 
+    // Physical vehicle obstacle feed + dynamic promotion hooks for Rapier GTA physics
+    // so baked-city moving cars, buses, curbside parked cars, trams, and trains are solid.
+    function getTrafficObstaclesNear(x, z, radiusM = 120, excludeId = null) {
+        const rSq = Math.max(0, Number(radiusM) || 0) ** 2;
+        const out = [];
+        for (let i = 0; i < cars.length; i += 1) {
+            const c = cars[i];
+            if (!c.active || c.hijacked) continue;
+            const id = `baked:car:${c.id}`;
+            if (id === excludeId) continue;
+            const cx = c.physicsControlled && Number.isFinite(c.physicsX) ? c.physicsX : c.x;
+            const cy = c.physicsControlled && Number.isFinite(c.physicsY) ? c.physicsY : c.y;
+            const cz = c.physicsControlled && Number.isFinite(c.physicsZ) ? c.physicsZ : c.z;
+            if (!Number.isFinite(cx) || !Number.isFinite(cz) || !Number.isFinite(cy)) continue;
+            if ((cx - x) ** 2 + (cz - z) ** 2 > rSq) continue;
+            const spec = ROAD_FLEET_SPECS[c.specIdx];
+            out.push({
+                id,
+                kind: 'vehicle',
+                state: 'moving',
+                x: cx,
+                y: cy,
+                z: cz,
+                heading: c.physicsControlled && Number.isFinite(c.physicsHeading)
+                    ? c.physicsHeading
+                    : Math.atan2(c.fwdX, c.fwdZ),
+                speedMps: Math.max(0, Number(c.physicsControlled ? c.physicsSpeed : c.curSpeed) || 0),
+                physicsControlled: Boolean(c.physicsControlled),
+                widthM: c.widthM,
+                lengthM: c.lengthM,
+                heightM: c.roofH || spec?.roofH || 1.5,
+            });
+        }
+        for (let i = 0; i < parkedCurbCars.length; i += 1) {
+            const pc = parkedCurbCars[i];
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            const id = `baked:parked:${pc.id}`;
+            if (id === excludeId) continue;
+            if ((pc.x - x) ** 2 + (pc.z - z) ** 2 > rSq) continue;
+            const spec = ROAD_FLEET_SPECS[pc.specIdx];
+            out.push({
+                id,
+                kind: 'vehicle',
+                state: 'parked',
+                x: pc.x,
+                y: pc.lastGroundY,
+                z: pc.z,
+                heading: Math.atan2(pc.fwdX, pc.fwdZ),
+                speedMps: 0,
+                physicsControlled: false,
+                widthM: pc.widthM,
+                lengthM: pc.lengthM,
+                heightM: spec?.roofH || 1.48,
+            });
+        }
+        for (let i = 0; i < trams.length; i += 1) {
+            const t = trams[i];
+            if (!t.active || i === controlledTramIdx) continue;
+            if (t.roofSections?.length) {
+                for (let s = 0; s < t.roofSections.length; s += 1) {
+                    const sec = t.roofSections[s];
+                    if ((sec.cx - x) ** 2 + (sec.cz - z) ** 2 > rSq) continue;
+                    const id = `baked:tram:${t.id}:${s}`;
+                    if (id === excludeId) continue;
+                    out.push({
+                        id,
+                        kind: 'vehicle',
+                        state: 'rail-moving',
+                        x: sec.cx,
+                        y: Math.max(0, sec.roofY - 3.25),
+                        z: sec.cz,
+                        heading: Math.atan2(sec.fx, sec.fz),
+                        speedMps: Math.max(0, Number(t.curSpeed) || 0),
+                        physicsControlled: false,
+                        widthM: sec.halfW * 2,
+                        lengthM: sec.halfLen * 2,
+                        heightM: 3.3,
+                    });
+                }
+            } else {
+                const mx = (t.headX + t.tailX) * 0.5;
+                const mz = (t.headZ + t.tailZ) * 0.5;
+                if ((mx - x) ** 2 + (mz - z) ** 2 > rSq) continue;
+                const id = `baked:tram:${t.id}:0`;
+                if (id === excludeId) continue;
+                out.push({
+                    id,
+                    kind: 'vehicle',
+                    state: 'rail-moving',
+                    x: mx,
+                    y: (t.lastGroundY || 0) + TRAM_RAIL_TOP_LIFT_M,
+                    z: mz,
+                    heading: Math.atan2(t.fwdX, t.fwdZ),
+                    speedMps: Math.max(0, Number(t.curSpeed) || 0),
+                    physicsControlled: false,
+                    widthM: 2.38,
+                    lengthM: t.totalLength,
+                    heightM: 3.3,
+                });
+            }
+        }
+        for (let i = 0; i < trains.length; i += 1) {
+            const tr = trains[i];
+            if (!tr.active || i === controlledTrainIdx || !tr.carBoxes?.length) continue;
+            for (let ci = 0; ci < tr.carBoxes.length; ci += 1) {
+                const cb = tr.carBoxes[ci];
+                if ((cb.cx - x) ** 2 + (cb.cz - z) ** 2 > rSq) continue;
+                const id = `baked:train:${tr.id}:${ci}`;
+                if (id === excludeId) continue;
+                out.push({
+                    id,
+                    kind: 'vehicle',
+                    state: 'rail-moving',
+                    x: cb.cx,
+                    y: cb.roofY - 3.85,
+                    z: cb.cz,
+                    heading: Math.atan2(cb.fx, cb.fz),
+                    speedMps: Math.max(0, Number(tr.curSpeed) || 0),
+                    physicsControlled: false,
+                    widthM: HZ_7022_HALF_WIDTH_M * 2,
+                    lengthM: HZ_7022_CAR_LENGTH_M,
+                    heightM: 3.85,
+                });
+            }
+        }
+        return out;
+    }
+
+    function findBakedCarByPhysicsId(id) {
+        const prefix = 'baked:car:';
+        const raw = String(id || '');
+        if (!raw.startsWith(prefix)) return null;
+        const numId = Number(raw.slice(prefix.length));
+        if (!Number.isFinite(numId)) return null;
+        return cars.find(item => item.id === numId && !item.hijacked) || null;
+    }
+
+    function claimTrafficCarForPhysics(id) {
+        const c = findBakedCarByPhysicsId(id);
+        if (!c || !c.active || c.physicsControlled || !Number.isFinite(c.y)) return null;
+        const spec = ROAD_FLEET_SPECS[c.specIdx];
+        const heading = Math.atan2(c.fwdX, c.fwdZ);
+        c.physicsControlled = true;
+        c.physicsX = c.x;
+        c.physicsY = c.y;
+        c.physicsZ = c.z;
+        c.physicsHeading = heading;
+        c.physicsSpeed = Math.max(0, Number(c.curSpeed) || 0);
+        return {
+            id: `baked:car:${c.id}`,
+            x: c.x,
+            y: c.y,
+            z: c.z,
+            heading,
+            speedMps: c.physicsSpeed,
+            widthM: c.widthM,
+            lengthM: c.lengthM,
+            heightM: c.roofH || spec?.roofH || 1.5,
+        };
+    }
+
+    function getPromotedTrafficTarget(id) {
+        const c = findBakedCarByPhysicsId(id);
+        if (!c || !c.physicsControlled || !Number.isFinite(c.y)) return null;
+        return {
+            id: `baked:car:${c.id}`,
+            x: c.x,
+            y: c.y,
+            z: c.z,
+            heading: Math.atan2(c.fwdX, c.fwdZ),
+            speedMps: Math.max(0, Number(c.curSpeed) || 0),
+        };
+    }
+
+    function syncPromotedTrafficCar(id, pose = {}) {
+        const c = findBakedCarByPhysicsId(id);
+        if (!c || !c.physicsControlled) return false;
+        const nextX = finiteOrNull(pose.meshX) ?? finiteOrNull(pose.x);
+        const nextY = finiteOrNull(pose.meshY) ?? finiteOrNull(pose.y);
+        const nextZ = finiteOrNull(pose.meshZ) ?? finiteOrNull(pose.z);
+        const nextH = finiteOrNull(pose.heading);
+        const nextS = finiteOrNull(pose.speedMps);
+        if (nextX !== null) c.physicsX = nextX;
+        if (nextY !== null) c.physicsY = nextY;
+        if (nextZ !== null) c.physicsZ = nextZ;
+        if (nextH !== null) c.physicsHeading = nextH;
+        if (nextS !== null) c.physicsSpeed = Math.max(0, nextS);
+        return true;
+    }
+
+    function releaseTrafficCarFromPhysics(id, pose = {}) {
+        const c = findBakedCarByPhysicsId(id);
+        if (!c || !c.physicsControlled) return false;
+        syncPromotedTrafficCar(id, pose);
+        if (Number.isFinite(c.physicsX)) c.x = c.physicsX;
+        if (Number.isFinite(c.physicsY)) {
+            c.y = c.physicsY;
+            c.lastGroundY = c.physicsY;
+        }
+        if (Number.isFinite(c.physicsZ)) c.z = c.physicsZ;
+        if (Number.isFinite(c.physicsHeading)) {
+            c.fwdX = Math.sin(c.physicsHeading);
+            c.fwdZ = Math.cos(c.physicsHeading);
+            c.yaw = Math.atan2(-c.fwdZ, c.fwdX);
+        }
+        c.physicsControlled = false;
+        return true;
+    }
+
     return {
         update,
         getAudioObstaclesNear,
@@ -3889,6 +4261,11 @@ export function createBakedCityLife({
         setBoatDriveInput,
         getDrivenBoatPose,
         getVehicleRoofSupportAt,
+        getTrafficObstaclesNear,
+        claimTrafficCarForPhysics,
+        getPromotedTrafficTarget,
+        syncPromotedTrafficCar,
+        releaseTrafficCarFromPhysics,
         stats() {
             return {
                 trams: drawnTramTotal,

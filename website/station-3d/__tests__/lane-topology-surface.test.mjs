@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+    compileBakedCityTile,
+} from '../core/baked-city-builder.js';
+import {
+    decodeBakedCityTile,
+    PROP_KINDS,
+    tileBoundsGeo,
+} from '../core/baked-city-tile.js';
+import {
+    buildTopologyCurbFeatures,
+    buildTopologyRoadSurfaceFeatures,
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
+import { localToGeo } from '../core/math.js';
+
+function meterPoint(eastM, northM, centerLon = 10.0, centerLat = 48.0) {
+    const geo = localToGeo(eastM, -northM, centerLon, centerLat);
+    return [geo.lon, geo.lat];
+}
+
+test('getLaneTopologyEndpoint normalizes optional worldProfile.laneTopology config and provider wrappers', () => {
+    assert.equal(getLaneTopologyEndpoint(null), null);
+    assert.equal(getLaneTopologyEndpoint({ laneTopology: false }), null);
+    assert.equal(getLaneTopologyEndpoint({ laneTopology: true }), 'roads/lane-topology');
+    assert.equal(getLaneTopologyEndpoint({ laneTopology: '/custom/tile/' }), 'custom/tile');
+    assert.equal(getLaneTopologyEndpoint({ laneTopology: { endpoint: '/sim/tile/' } }), 'sim/tile');
+    assert.equal(
+        getLaneTopologyEndpoint({ id: 'croatia-driving', worldProfile: { laneTopology: { endpoint: 'promet/simulator/tile' } } }),
+        'promet/simulator/tile',
+    );
+});
+
+test('decodeLaneTopologyTileBody returns SharedTileSession-compatible { features: [tile] } envelope', () => {
+    const sample = { coveredWayIds: [42], lanes: [{ id: 'l1' }], surfaceLanes: [] };
+    const bytes = new TextEncoder().encode(JSON.stringify(sample));
+    const fromBytes = decodeLaneTopologyTileBody(bytes.buffer);
+    assert.equal(Array.isArray(fromBytes.features), true);
+    assert.equal(fromBytes.features.length, 1);
+    assert.deepEqual(fromBytes.features[0], sample);
+
+    const fromObj = decodeLaneTopologyTileBody(sample);
+    assert.equal(Array.isArray(fromObj.features), true);
+    assert.deepEqual(fromObj.features[0], sample);
+});
+
+test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval bulging and emits clipped dividers, stop lines and turn arrows', () => {
+    const centerLon = 10.0;
+    const centerLat = 48.0;
+    // Eastbound avenue: 2 lanes (y = +1.5, -1.5) from x = -80..0 expanding to 3 lanes
+    // (y = +1.5, -1.5, -4.5 — adding a right-hand turn pocket on the south edge) from x = 0..80.
+    const makeLane = (id, sectionId, wayId, fromNode, toNode, ordinal, stripIndex, yM, x0, x1, extra = {}) => ({
+        id,
+        sectionId,
+        sourceWayId: wayId,
+        fromNode,
+        toNode,
+        direction: 'forward',
+        type: 'driving',
+        ordinal,
+        stripIndex,
+        width: 3.0,
+        highway: 'secondary',
+        tags: { highway: 'secondary', oneway: 'yes' },
+        points: [meterPoint(x0, yM, centerLon, centerLat), meterPoint(x1, yM, centerLon, centerLat)],
+        ...extra,
+    });
+
+    const beforeLanes = [
+        makeLane('l-in-0', 'sec-1', 101, 'n0', 'n1', 0, 0, 1.5, -80, 0),
+        makeLane('l-in-1', 'sec-1', 101, 'n0', 'n1', 1, 1, -1.5, -80, 0),
+    ];
+    const afterLanes = [
+        makeLane('l-out-0', 'sec-2', 102, 'n1', 'n2', 0, 0, 1.5, 0, 80, { turn: 'through' }),
+        makeLane('l-out-1', 'sec-2', 102, 'n1', 'n2', 1, 1, -1.5, 0, 80, { turn: 'through' }),
+        makeLane('l-out-2', 'sec-2', 102, 'n1', 'n2', 2, 2, -4.5, 0, 80, { turn: 'right' }),
+    ];
+    const connections = [
+        {
+            id: 'c-0-0',
+            fromLaneId: 'l-in-0',
+            toLaneId: 'l-out-0',
+            nodeId: 'n1',
+            type: 'continue',
+            points: [meterPoint(0, 1.5, centerLon, centerLat), meterPoint(0.05, 1.5, centerLon, centerLat)],
+        },
+        {
+            id: 'c-1-1',
+            fromLaneId: 'l-in-1',
+            toLaneId: 'l-out-1',
+            nodeId: 'n1',
+            type: 'split',
+            points: [meterPoint(0, -1.5, centerLon, centerLat), meterPoint(0.05, -1.5, centerLon, centerLat)],
+        },
+        {
+            id: 'c-1-2',
+            fromLaneId: 'l-in-1',
+            toLaneId: 'l-out-2',
+            nodeId: 'n1',
+            type: 'split',
+            points: [meterPoint(0, -1.5, centerLon, centerLat), meterPoint(0.05, -4.5, centerLon, centerLat)],
+        },
+    ];
+    const nodes = [
+        { id: 'n0', point: meterPoint(-80, 0, centerLon, centerLat), degree: 1 },
+        { id: 'n1', point: meterPoint(0, 0, centerLon, centerLat), degree: 2 },
+        { id: 'n2', point: meterPoint(80, -1.5, centerLon, centerLat), degree: 4 },
+    ];
+    const signals = [
+        {
+            id: 'sig-n2',
+            point: meterPoint(78, -1.5, centerLon, centerLat),
+            direction: 'forward',
+            kind: 'traffic_signals',
+            sourceWayIds: ['102'],
+            controls: [
+                { laneId: 'l-out-0', fraction: 0.96 },
+                { laneId: 'l-out-1', fraction: 0.96 },
+                { laneId: 'l-out-2', fraction: 0.96 },
+            ],
+        },
+    ];
+
+    const tile = {
+        coveredWayIds: [101, 102],
+        surfaceLanes: [...beforeLanes, ...afterLanes],
+        lanes: [...beforeLanes, ...afterLanes],
+        connections,
+        nodes,
+        signals,
+    };
+
+    const compiled = compileLaneTopologyGeometry(tile, { centerLon, centerLat });
+
+    // Degree-2 split connections must become a quintic taper borrowing from both sections.
+    assert.equal(compiled.network.connections.get('c-1-2')?.geometryKind, 'taper');
+    assert.ok(compiled.network.lanes.get('l-in-1').endTrim >= 12);
+    assert.ok(compiled.network.lanes.get('l-out-2').startTrim >= 12);
+
+    const layer0 = compiled.unionedByLayer.get(0);
+    assert.ok(layer0 && layer0.polygons.length === 1);
+    const outer = layer0.polygons[0].outer;
+
+    // North curb stays straight along y ≈ +3.0 m (zero symmetric oval bulge above +3.05 m),
+    // while the south curb tapers smoothly from y ≈ -3.0 m down to y ≈ -6.0 m across the transition.
+    const maxNorthY = Math.max(...outer.map(p => p[1]));
+    const minSouthWest = Math.min(...outer.filter(p => p[0] < -30).map(p => p[1]));
+    const minSouthMid = Math.min(...outer.filter(p => p[0] > -2 && p[0] < 2).map(p => p[1]));
+    const minSouthEast = Math.min(...outer.filter(p => p[0] > 30).map(p => p[1]));
+
+    assert.ok(maxNorthY <= 3.05 && maxNorthY >= 2.98, `north curb stayed straight: ${maxNorthY}`);
+    assert.ok(Math.abs(minSouthWest - (-3.015)) < 0.06, `west south curb at -3m: ${minSouthWest}`);
+    assert.ok(minSouthMid < -3.8 && minSouthMid > -5.2, `diagonal mid-taper south curb: ${minSouthMid}`);
+    assert.ok(Math.abs(minSouthEast - (-6.015)) < 0.06, `east south curb at -6m: ${minSouthEast}`);
+
+    // Markings include dashed lane dividers, 3 stop lines, and painted turn arrows.
+    assert.ok(compiled.markingPaths.some(m => m.kind === 'divider' && m.dashed === true));
+    assert.equal(compiled.markingPaths.filter(m => m.kind === 'stop-line').length, 3);
+    assert.ok(compiled.markingPaths.filter(m => m.kind === 'turn-arrow').length >= 9);
+
+    // Road-surface replacement swaps covered at-grade round-buffered polygons while preserving uncovered features.
+    const fallbackCab = [
+        {
+            type: 'Feature',
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    meterPoint(-85, -5, centerLon, centerLat),
+                    meterPoint(5, -5, centerLon, centerLat),
+                    meterPoint(5, 5, centerLon, centerLat),
+                    meterPoint(-85, 5, centerLon, centerLat),
+                    meterPoint(-85, -5, centerLon, centerLat),
+                ]],
+            },
+            properties: { osm_id: 101, highway_type: 'secondary', tags: { highway: 'secondary' } },
+        },
+        {
+            type: 'Feature',
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    meterPoint(-10, 10, centerLon, centerLat),
+                    meterPoint(10, 10, centerLon, centerLat),
+                    meterPoint(10, 12, centerLon, centerLat),
+                    meterPoint(-10, 12, centerLon, centerLat),
+                    meterPoint(-10, 10, centerLon, centerLat),
+                ]],
+            },
+            properties: { osm_id: 999, highway_type: 'footway', tags: { highway: 'footway' } },
+        },
+    ];
+    const replaced = buildTopologyRoadSurfaceFeatures(compiled, fallbackCab);
+    assert.equal(replaced.filter(f => f.properties.osm_id === 999).length, 1);
+    assert.equal(replaced.filter(f => f.properties.osm_id === 101 && f.properties.topologySurface).length, 1);
+    const curbs = buildTopologyCurbFeatures(compiled, fallbackCab);
+    assert.equal(curbs.length, 1);
+    assert.deepEqual(curbs[0].properties.osm_ids, [101, 102]);
+});
+
+test('compileBakedCityTile consumes laneTopology and faces snapped traffic-light poles toward oncoming traffic', () => {
+    const tile = { z: 16, x: 35675, y: 23090 };
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const elevationGrid = {
+        bounds,
+        width: 4,
+        height: 4,
+        heights: new Float32Array(16).fill(120),
+    };
+    const pSouth = [midLon, midLat - 0.0005];
+    const pNorth = [midLon, midLat + 0.0005];
+    const roads = [{
+        type: 'Feature',
+        geometry: {
+            type: 'Polygon',
+            coordinates: [[
+                [midLon - 0.00008, midLat - 0.0005],
+                [midLon + 0.00008, midLat - 0.0005],
+                [midLon + 0.00008, midLat + 0.0005],
+                [midLon - 0.00008, midLat + 0.0005],
+                [midLon - 0.00008, midLat - 0.0005],
+            ]],
+        },
+        properties: {
+            osm_id: 500,
+            highway_type: 'primary',
+            tags: { highway: 'primary', oneway: 'yes', lanes: '2' },
+            centerline_geometry: { type: 'LineString', coordinates: [pSouth, pNorth] },
+        },
+    }];
+    const laneTopology = {
+        coveredWayIds: [500],
+        surfaceLanes: [
+            {
+                id: 'lane-500-0',
+                sectionId: 'sec-500',
+                sourceWayId: 500,
+                fromNode: 'a',
+                toNode: 'b',
+                direction: 'forward',
+                ordinal: 0,
+                stripIndex: 0,
+                width: 3.25,
+                type: 'driving',
+                highway: 'primary',
+                tags: { highway: 'primary', oneway: 'yes' },
+                points: [[midLon - 0.00002, pSouth[1]], [midLon - 0.00002, pNorth[1]]],
+            },
+            {
+                id: 'lane-500-1',
+                sectionId: 'sec-500',
+                sourceWayId: 500,
+                fromNode: 'a',
+                toNode: 'b',
+                direction: 'forward',
+                ordinal: 1,
+                stripIndex: 1,
+                width: 3.25,
+                type: 'driving',
+                highway: 'primary',
+                tags: { highway: 'primary', oneway: 'yes' },
+                points: [[midLon + 0.00002, pSouth[1]], [midLon + 0.00002, pNorth[1]]],
+            },
+        ],
+        lanes: [
+            {
+                id: 'lane-500-0',
+                sectionId: 'sec-500',
+                sourceWayId: 500,
+                fromNode: 'a',
+                toNode: 'b',
+                direction: 'forward',
+                ordinal: 0,
+                stripIndex: 0,
+                width: 3.25,
+                type: 'driving',
+                highway: 'primary',
+                tags: { highway: 'primary', oneway: 'yes' },
+                points: [[midLon - 0.00002, pSouth[1]], [midLon - 0.00002, pNorth[1]]],
+            },
+            {
+                id: 'lane-500-1',
+                sectionId: 'sec-500',
+                sourceWayId: 500,
+                fromNode: 'a',
+                toNode: 'b',
+                direction: 'forward',
+                ordinal: 1,
+                stripIndex: 1,
+                width: 3.25,
+                type: 'driving',
+                highway: 'primary',
+                tags: { highway: 'primary', oneway: 'yes' },
+                points: [[midLon + 0.00002, pSouth[1]], [midLon + 0.00002, pNorth[1]]],
+            },
+        ],
+        connections: [],
+        nodes: [
+            { id: 'a', point: pSouth, degree: 1 },
+            { id: 'b', point: pNorth, degree: 1 },
+        ],
+        signals: [],
+    };
+
+    const baked = compileBakedCityTile({
+        tile,
+        elevationGrid,
+        roads,
+        laneTopology,
+        trafficLights: [[midLat, midLon, 0, 'sig-500']],
+        gridSize: 17,
+    });
+    const decoded = decodeBakedCityTile(baked.bytes);
+    assert.ok(decoded.surfaces.some(s => s.kind === 'asphalt'), 'expected topology asphalt surface');
+    assert.ok(decoded.surfaces.some(s => s.kind === 'curb'), 'expected curb surface around topology asphalt');
+    assert.ok(decoded.surfaces.some(s => s.kind === 'roadMarking'), 'expected topology road markings');
+    assert.ok(decoded.props.length >= 6);
+    let foundSignal = false;
+    for (let i = 0; i + 5 < decoded.props.length; i += 6) {
+        if (Math.round(decoded.props[i]) !== PROP_KINDS.TRAFFIC_LIGHT) continue;
+        foundSignal = true;
+        const yaw = decoded.props[i + 4];
+        // Northbound road has forward = (0, -1). Snapped right-curb pole must face south (0, +1):
+        // sigFace = (cos(yaw), -sin(yaw)) -> dot(forward, sigFace) < -0.95.
+        const faceX = Math.cos(yaw);
+        const faceZ = -Math.sin(yaw);
+        const dotNorthbound = 0 * faceX + (-1) * faceZ;
+        assert.ok(dotNorthbound < -0.95, `expected snapped signal to face oncoming northbound traffic, got (${faceX}, ${faceZ})`);
+    }
+    assert.equal(foundSignal, true);
+});

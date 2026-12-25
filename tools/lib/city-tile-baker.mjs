@@ -32,6 +32,7 @@ export const BAKER_VERSION = (() => {
         '../../website/station-3d/core/baked-grade-separations.js',
         '../../website/station-3d/core/baked-elevation-solver.js',
         '../../website/station-3d/core/baked-way-regime.js',
+        '../../website/station-3d/core/lane-topology-surface.js',
         '../../website/station-3d/core/sparse-ldl.js',
     ]) {
         const p = resolve(BAKER_THIS_DIR, rel);
@@ -198,6 +199,7 @@ export function createCityTileBaker({
     massingRelease: initialMassingRelease = null,
     buildingsMode = 'auto',
     terrainSource = 'best-available',
+    laneTopologyEndpoint = null,
     outDir,
     routesUrl = null,
     skipModels = false,
@@ -208,6 +210,9 @@ export function createCityTileBaker({
 }) {
     const cleanApiBase = String(apiBase).replace(/\/+$/, '');
     const cleanMassingBase = String(massingApiBase || cleanApiBase).replace(/\/+$/, '');
+    const cleanLaneTopologyEndpoint = typeof laneTopologyEndpoint === 'string' && laneTopologyEndpoint.trim()
+        ? laneTopologyEndpoint.trim().replace(/^\/+|\/+$/g, '')
+        : null;
     const cacheDir = resolve(outDir);
     const sem = createSemaphore(Math.max(1, Math.min(8, Number(maxConcurrency) || 3)));
 
@@ -638,13 +643,16 @@ export function createCityTileBaker({
             }
 
             const [
-                terrainRes, roadsRes, decorRes, waterRes, treesRes,
+                terrainRes, roadsRes, laneTopologyRes, decorRes, waterRes, treesRes,
                 footpathsRes, hedgesRes, crossingsRes, benchesRes, trafficLightsRes, fountainsRes,
                 lod1ColorRes,
                 ...mst1Parts
             ] = await Promise.all([
                 fetchJson(terrainUrl, { optional: false, timeoutMs: 20000 }),
                 fetchJson(`${cleanApiBase}/roads/cab?bbox=${bboxStr}`, { optional: false, timeoutMs: 20000 }),
+                cleanLaneTopologyEndpoint
+                    ? fetchJson(`${cleanApiBase}/${cleanLaneTopologyEndpoint}?bbox=${bboxStr}`, { optional: true, timeoutMs: 20000 })
+                    : Promise.resolve(null),
                 fetchJson(`${cleanApiBase}/decor?kind=greenery&bbox=${bboxStr}`, { optional: true }),
                 fetchJson(`${cleanApiBase}/water?bbox=${bboxStr}`, { optional: true }),
                 z === 16 ? fetchJson(`${cleanApiBase}/trees/tiles/16/${x}/${y}`, { optional: true }) : Promise.resolve(null),
@@ -747,6 +755,7 @@ export function createCityTileBaker({
                 geojsonBuildings,
                 hiddenFeatureIds,
                 regionalElevationSolve: macroCtx.regionalSolve,
+                laneTopology: laneTopologyRes,
                 trees: parseTreeTile(treesRes),
             });
 
