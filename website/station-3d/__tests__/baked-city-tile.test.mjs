@@ -439,6 +439,40 @@ test('planBakedModels upgrades nearby models within triangle budget and keeps fa
     assert.equal(byId['out-d'], undefined);
 });
 
+test('planBakedModels never lets dense distant landmarks starve foreground buildings out of fine LOD', () => {
+    // Reproduces Trg bana Jelacica: 120+ models within 1.1 km with empty levelTriangles
+    // whose combined `far` estimate exceeds the budget, while 8 foreground landmarks sit
+    // 20-70 m from the player and must receive crisp `fine` detail.
+    const models = [];
+    for (let i = 0; i < 8; i += 1) {
+        models.push({
+            id: `fg-${i}`,
+            sceneX: 25 + i * 7,
+            sceneZ: 0,
+            radiusM: 20,
+            triangles: 30000,
+            levelTriangles: {},
+        });
+    }
+    for (let i = 0; i < 120; i += 1) {
+        const ang = (i / 120) * Math.PI * 2;
+        const dist = 220 + (i % 40) * 20;
+        models.push({
+            id: `bg-${i}`,
+            sceneX: Math.cos(ang) * dist,
+            sceneZ: Math.sin(ang) * dist,
+            radiusM: 25,
+            triangles: 90000,
+            levelTriangles: {},
+        });
+    }
+    const plan = planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 600_000 });
+    const byId = Object.fromEntries(plan.map(p => [p.model.id, p.level]));
+    for (let i = 0; i < 8; i += 1) {
+        assert.equal(byId[`fg-${i}`], 'fine', `foreground building fg-${i} must not stay stuck in far LOD`);
+    }
+});
+
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {
     const features = [
         {
