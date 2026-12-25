@@ -2907,10 +2907,10 @@ export function compileBakedCityTile({
     const terrain = conditionTerrainGrid(frame, elevationGrid, gradeAt, { gridSize, voidY: region.voidY });
     const { baseY, heightGrid } = terrain;
     const terrainField = buildAdaptiveTerrainField(terrain, frame.spanX, frame.spanZ, {
-        flatErrorM: 0.12,
-        slopeErrorM: 0.12,
+        flatErrorM: 0.20,
+        slopeErrorM: 0.16,
         slopeDropM: 1.6,
-        maxLeafCells: 8,
+        maxLeafCells: 16,
     });
     // Survey height without any grading; no data near a coast means open sea.
     const sampleSurvey = (x, z) => {
@@ -3132,20 +3132,19 @@ export function compileBakedCityTile({
     const excludePortalMouth = tunnelPlan.createGroundExcluder(sampleLocal);
 
     // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
-    //    A sliver behind each portal headwall splits the ground there, so the hill and the
-    //    cutting in front of it never share a triangle.
-    rawGroundLayers.portalLine = tunnelPlan.portals.map(p => ({
+    const partitioned = partitionGroundLayers(frame, rawGroundLayers, GROUND_PRIORITY_ORDER);
+
+    // Split ground cleanly along portal headwall lines (without deleting the strip from
+    // hillside/streets overhead), bank edges, portal mouths, and bridge landings.
+    const portalLines = tunnelPlan.portals.map(p => ({
         outer: [[0.02, -p.clearHalfW - p.pierW[0]], [0.4, -p.clearHalfW - p.pierW[0]], [0.4, p.clearHalfW + p.pierW[1]], [0.02, p.clearHalfW + p.pierW[1]]]
             .map(([u, r]) => [p.x + p.ux * u + p.rx * r, p.z + p.uz * u + p.rz * r]),
         holes: [],
     }));
-    const partitioned = partitionGroundLayers(frame, rawGroundLayers, ['portalLine', ...GROUND_PRIORITY_ORDER]);
-
-    // Banks start on a mesh edge, not somewhere inside a triangle, and portal openings end on one.
     const banks = formations.bankStrips(sampleSurvey)
         .flatMap(b => bufferPolylineToPolygons(b.line, b.halfW));
     const mouths = tunnelPlan.mouthOutlines(sampleLocal);
-    const joints = [...mouths, ...bridgePlan.landingStrips()];
+    const joints = [...mouths, ...portalLines, ...bridgePlan.landingStrips()];
     for (const kind of ['terrain', 'greenery', 'sidewalk']) partitioned[kind] = splitPolygonsAlong(partitioned[kind], banks, joints);
     for (const kind of ['footpath', 'cycleway']) partitioned[kind] = splitPolygonsAlong(partitioned[kind], joints);
     // Kerbs and walls follow the true outlines of carriageways and trackbeds, not these cuts.

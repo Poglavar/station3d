@@ -2542,8 +2542,9 @@ export function createBakedCityLife({
                         if (i === j) continue;
                         const other = trains[j];
                         if (other.pathIdx !== tr.pathIdx) {
-                            // Routes share track beyond a turnout: give way to a train standing on it.
+                            // Routes share track beyond a turnout: give way to a train on the same vertical level.
                             if (!other.active || !tr.active) continue;
+                            if (Number.isFinite(other.y) && Number.isFinite(tr.y) && Math.abs(other.y - tr.y) > 4.5) continue;
                             const dx = other.x - tr.x;
                             const dz = other.z - tr.z;
                             const along = dx * tr.fwdX + dz * tr.fwdZ;

@@ -902,6 +902,74 @@ function clipTriangleToTerrainTri(p0, p1, p2, tri) {
     return poly.length >= 3 ? poly : null;
 }
 
+// Slices each large or hole-bearing polygon independently along coarse quadtree grid
+// lines (span / slices) so Earcut never creates tile-spanning chords that chop every
+// quadtree triangle into redundant fragments, while preserving splitPolygonsAlong seams.
+function slicePolygonsForQuadtree(polygons, spanX, spanZ, slices = 16) {
+    if (!polygons?.length || !(spanX > 0) || !(spanZ > 0) || slices < 2) return polygons;
+    const cellX = spanX / slices;
+    const cellZ = spanZ / slices;
+
+    const clipRect = (list, x0, z0, x1, z1) => {
+        const subject = polygonsToPaths(list);
+        if (!subject.length) return [];
+        const clip = polygonsToPaths([{ outer: [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], holes: [] }]);
+        return extractPolygonsFromTree(executeClipperToTree(ClipType.Intersection, subject, clip)).polygons;
+    };
+    const splitZ = (list, j0, j1, x0, x1) => {
+        if (!list.length || j1 - j0 <= 1) return list;
+        const mid = (j0 + j1) >> 1;
+        const z0 = (spanZ * j0) / slices;
+        const zm = (spanZ * mid) / slices;
+        const z1 = (spanZ * j1) / slices;
+        return [
+            ...splitZ(clipRect(list, x0, z0, x1, zm), j0, mid, x0, x1),
+            ...splitZ(clipRect(list, x0, zm, x1, z1), mid, j1, x0, x1),
+        ];
+    };
+    const splitX = (list, i0, i1, j0, j1, out) => {
+        if (!list.length) return;
+        if (i1 - i0 <= 1) {
+            const x0 = (spanX * i0) / slices - 0.5;
+            const x1 = (spanX * i1) / slices + 0.5;
+            out.push(...splitZ(list, j0, j1, x0, x1));
+            return;
+        }
+        const mid = (i0 + i1) >> 1;
+        const x0 = (spanX * i0) / slices;
+        const xm = (spanX * mid) / slices;
+        const x1 = (spanX * i1) / slices;
+        splitX(clipRect(list, x0, -1, xm, spanZ + 1), i0, mid, j0, j1, out);
+        splitX(clipRect(list, xm, -1, x1, spanZ + 1), mid, i1, j0, j1, out);
+    };
+
+    const out = [];
+    for (const p of polygons) {
+        if (!p?.outer || p.outer.length < 3) continue;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < p.outer.length; i += 1) {
+            const pt = p.outer[i];
+            if (pt[0] < minX) minX = pt[0];
+            if (pt[0] > maxX) maxX = pt[0];
+            if (pt[1] < minZ) minZ = pt[1];
+            if (pt[1] > maxZ) maxZ = pt[1];
+        }
+        const i0 = Math.max(0, Math.min(slices - 1, Math.floor(minX / cellX)));
+        const i1 = Math.max(i0 + 1, Math.min(slices, Math.ceil(maxX / cellX)));
+        const j0 = Math.max(0, Math.min(slices - 1, Math.floor(minZ / cellZ)));
+        const j1 = Math.max(j0 + 1, Math.min(slices, Math.ceil(maxZ / cellZ)));
+        if ((i1 - i0 <= 1 && j1 - j0 <= 1) || (maxX - minX <= cellX * 1.15 && maxZ - minZ <= cellZ * 1.15 && !(p.holes?.length > 0 && p.outer.length > 12))) {
+            out.push(p);
+        } else {
+            splitX([p], i0, i1, j0, j1, out);
+        }
+    }
+    return out;
+}
+
 // Emits a disjoint set of 2D polygons (with holes) conformed to every terrain
 // leaf triangle they overlap. Guarantees exact shared elevation along all
 // interior & inter-layer edges and zero chord-through-hill protrusions.
@@ -913,6 +981,7 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
     excludePolygon = null,
 } = {}) {
     if (!polygons?.length) return;
+    const workPolygons = slicePolygonsForQuadtree(polygons, terrainField.spanX, terrainField.spanZ, 16);
     const candidates = [];
     // Share vertices across adjacent clipped pieces (cuts vertex + normal buffers ~4x!)
     const vertMap = new Map();
@@ -936,8 +1005,8 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
         return y;
     };
 
-    for (let pIdx = 0; pIdx < polygons.length; pIdx += 1) {
-        const { outer, holes } = polygons[pIdx];
+    for (let pIdx = 0; pIdx < workPolygons.length; pIdx += 1) {
+        const { outer, holes } = workPolygons[pIdx];
         if (!outer || outer.length < 3) continue;
         for (const tri of triangulatePolygon({ outer, holes })) {
             const p0 = tri[0];

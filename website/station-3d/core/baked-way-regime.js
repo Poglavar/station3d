@@ -21,7 +21,8 @@ export function classifyWayRegime(props) {
     }
     // Aisles of a parking deck carry a layer too, but rest on a building, not on piers.
     const aisle = String(props?.service || tags.service || '').toLowerCase() === 'parking_aisle';
-    if ((bridge && bridge !== 'no' && bridge !== 'false') || (layer !== null && layer >= 1 && !tunnel && !aisle)) {
+    const noTunnelTag = !tunnel || tunnel === 'no' || tunnel === 'false';
+    if ((bridge && bridge !== 'no' && bridge !== 'false') || (layer !== null && layer >= 1 && noTunnelTag && !aisle)) {
         return { regime: 'bridge', layer: layer !== null && layer >= 1 ? Math.min(3, Math.round(layer)) : 1 };
     }
     return { regime: 'at-grade', layer: 0 };

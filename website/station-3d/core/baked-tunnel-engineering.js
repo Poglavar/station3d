@@ -899,7 +899,11 @@ export function planEngineeredTunnels({
                     const dx = bx - ax; const dz = bz - az;
                     const lenSq = dx * dx + dz * dz;
                     if (lenSq < 1e-6) continue;
-                    const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / lenSq));
+                    const rawT = ((cx - ax) * dx + (cz - az) * dz) / lenSq;
+                    // Never carve backward into open-air approaches outside a portal mouth.
+                    if (b.startPortal && b.cumDist[i] <= b.sStart + 0.05 && rawT < 0) continue;
+                    if (b.endPortal && b.cumDist[i + 1] >= b.sEnd - 0.05 && rawT > 1) continue;
+                    const t = Math.max(0, Math.min(1, rawT));
                     const px = ax + dx * t; const pz = az + dz * t;
                     const hw = b.halfWidths[i] + (b.halfWidths[i + 1] - b.halfWidths[i]) * t;
                     if ((cx - px) ** 2 + (cz - pz) ** 2 > (hw + MOUTH_LAP_M) ** 2) continue;

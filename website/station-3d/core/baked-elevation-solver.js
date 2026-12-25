@@ -946,7 +946,13 @@ function createSolvedRegion({ frame, prior, ways, portals, openedTunnels, stats 
             });
             return { ...w, ys };
         });
-        const view = createSolvedRegion({ frame, prior, ways: blended, portals: [], openedTunnels, stats });
+        // Reconcile openedTunnels deterministically across overlapping blocks so tiles on
+        // opposite sides of a z=14 border never disagree on whether a short tunnel is open.
+        const mergedOpened = new Set(openedTunnels);
+        for (const o of others) {
+            for (const id of o.openedTunnels || []) mergedOpened.add(id);
+        }
+        const view = createSolvedRegion({ frame, prior, ways: blended, portals: [], openedTunnels: mergedOpened, stats });
         const lookup = buildSegmentGrid(blended.filter(w => w.regime === 'tunnel'), 2);
         view.setPortals(portals.map(p => ({ ...p, y: heightAt(lookup.nearest(p.x, p.z, 1, w => w.category === p.category)) ?? p.y })));
         return view;

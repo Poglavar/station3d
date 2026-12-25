@@ -1775,3 +1775,74 @@ test('viaduct approach ramps stay <= 8.5% grade and trains under road+sidewalk o
     assert.ok(Number.isFinite(underRailY) && underRailY < 3.5, `train under overpass must stay on ~2 m rail, got ${underRailY}`);
     assert.ok(Number.isFinite(overDeckY) && overDeckY > underRailY + 5.8, `overpass deck ${overDeckY} must clear lower rail ${underRailY}`);
 });
+
+test('classifyWayRegime treats explicit tunnel=no with layer=1 as bridge and sparse LDL stays finite on zero pivots', () => {
+    assert.equal(classifyWayRegime({ tags: { tunnel: 'no', layer: '1' } }).regime, 'bridge');
+    assert.equal(classifyWayRegime({ tags: { tunnel: 'false', layer: '2' } }).regime, 'bridge');
+
+    const solver = createLdlSolver(3, [0, 1], [1, 2]);
+    solver.factorize(new Float64Array([1, 1, 0]), new Float64Array([-1, 0]));
+    const out = new Float64Array(3);
+    solver.solve(new Float64Array([1, 1, 0]), out);
+    for (let i = 0; i < out.length; i += 1) {
+        assert.ok(Number.isFinite(out[i]), `expected finite LDL output at index ${i}, got ${out[i]}`);
+    }
+});
+
+test('portal approaches stay free of vertical cover fins and overhead ground keeps continuous coverage', () => {
+    const { tile, elevationGrid, roads, bounds } = solveLocalWorld({
+        groundAt: x => (x < 200 ? 10 : Math.min(20, 10 + (x - 196) * 0.8)),
+        ways: [
+            { id: 1, railway_type: 'rail', line: [[40, 200], [200, 200]] },
+            { id: 2, railway_type: 'rail', tunnel: 'yes', layer: -1, line: [[200, 200], [360, 200]] },
+            // Road crossing straight over the portal headwall line (x = 200.2) on the hilltop
+            { id: 3, highway_type: 'secondary', halfW: 3.5, line: [[200.2, 160], [200.2, 240]] },
+        ],
+    });
+    const compiled = compileBakedCityTile({ tile, elevationGrid: { ...elevationGrid, bounds }, roads, gridSize: 33 });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const col = createBakedTileCollision(dec, 0, 0);
+
+    // Just outside the portal mouth (x = 198.5 .. 199.8): open-air track stays smoothly at
+    // the solved portal floor (~8.4 m), never lifted to the hilltop/crown!
+    const baseApproachY = col.groundYAt(195.0, 200, 13, 'rail');
+    assert.ok(Number.isFinite(baseApproachY) && baseApproachY < 11.5, `expected open-air approach < 11.5 m, got ${baseApproachY}`);
+    for (const x of [198.5, 199.2, 199.8]) {
+        const g = col.groundYAt(x, 200, 13, 'rail');
+        assert.ok(Number.isFinite(g) && Math.abs(g - baseApproachY) < 0.8, `approach at x=${x} should stay flush with track (${baseApproachY.toFixed(2)} m), got ${g}`);
+    }
+    // Directly above the portal headwall (x = 200.2, z = 200): overhead street is NOT punched with a 38 cm gap!
+    const overY = col.groundYAt(200.2, 200, 30, 'asphalt');
+    assert.ok(Number.isFinite(overY) && overY > 14.0, `overhead road at portal headwall must stay intact, got ${overY}`);
+});
+
+test('multi-span viaduct piers stay clear of lower roads and lower bridge decks', () => {
+    const { tile, elevationGrid, roads, bounds } = solveLocalWorld({
+        groundAt: () => 10,
+        ways: [
+            // Lower at-grade road running N-S right where the upper viaduct's center pier would fall (x = 200)
+            { id: 1, highway_type: 'primary', halfW: 4.5, line: [[200, 80], [200, 320]] },
+            // Upper 60 m road + 1 flanking footway (shifts midR sideways!) spanning x = 170..230
+            { id: 2, highway_type: 'primary', bridge: 'viaduct', layer: 1, halfW: 3.0, line: [[170, 200], [230, 200]] },
+            { id: 3, highway_type: 'footway', bridge: 'yes', layer: 1, halfW: 1.5, line: [[170, 204.6], [230, 204.6]] },
+            { id: 4, highway_type: 'primary', halfW: 3.0, line: [[60, 200], [170, 200]] },
+            { id: 5, highway_type: 'primary', halfW: 3.0, line: [[230, 200], [340, 200]] },
+        ],
+    });
+    const compiled = compileBakedCityTile({ tile, elevationGrid: { ...elevationGrid, bounds }, roads, gridSize: 33 });
+    const dec = decodeBakedCityTile(compiled.bytes);
+    const bs = dec.surfaces.find(s => s.kind === 'bridgeStructure');
+    assert.ok(bs, 'expected bridgeStructure surface');
+    // Check that NO pier triangle intrudes inside the lower carriageway envelope (below the ~14.3 m soffit)
+    let intruding = 0;
+    for (let i = 0; i < bs.indices.length; i += 3) {
+        const a = bs.indices[i] * 3;
+        const b = bs.indices[i + 1] * 3;
+        const c = bs.indices[i + 2] * 3;
+        const cx = (bs.positions[a] + bs.positions[b] + bs.positions[c]) / 3;
+        const cy = (bs.positions[a + 1] + bs.positions[b + 1] + bs.positions[c + 1]) / 3;
+        const cz = (bs.positions[a + 2] + bs.positions[b + 2] + bs.positions[c + 2]) / 3;
+        if (cx > 196.2 && cx < 203.8 && cz > 196 && cz < 206 && cy > 10.2 && cy < 13.8) intruding += 1;
+    }
+    assert.equal(intruding, 0, `expected 0 bridgeStructure pier triangles blocking the lower road, got ${intruding}`);
+});

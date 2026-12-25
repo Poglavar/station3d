@@ -151,7 +151,8 @@ export function createLdlSolver(n, rowsI, rowsJ) {
                     lx[end] = lki;
                     lnz[i] += 1;
                 }
-                dInv[k] = 1 / dk;
+                // Guard against near-zero pivots on ill-conditioned disconnected subgraphs.
+                dInv[k] = 1 / Math.max(1e-12, dk);
             }
         },
         solve(rhs, out) {

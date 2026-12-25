@@ -33,7 +33,7 @@ function slopeBand(d, k) {
 }
 
 // Nearest points of a set of corridors, found through a plan grid.
-function createCorridorIndex(corridors, frame) {
+function createCorridorIndex(corridors, frame, endMarginM = 0.3) {
     const cells = new Map();
     const segs = [];
     corridors.forEach((c, ci) => {
@@ -86,7 +86,7 @@ function createCorridorIndex(corridors, frame) {
             const s = list[k];
             if (accept && !accept(s.c)) continue;
             const raw = ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.len2;
-            if ((s.cutStart && raw * s.len < -0.3) || (s.cutEnd && (raw - 1) * s.len > 0.3)) continue;
+            if ((s.cutStart && raw * s.len < -endMarginM) || (s.cutEnd && (raw - 1) * s.len > endMarginM)) continue;
             const t = raw < 0 ? 0 : (raw > 1 ? 1 : raw);
             const ex = x - s.ax - s.dx * t;
             const ez = z - s.az - s.dz * t;
@@ -110,8 +110,9 @@ function createCorridorIndex(corridors, frame) {
 }
 
 export function createFormationField({ corridors = [], bores = [], frame }) {
-    const { segs, gather, hitList, hitE, hitY, hitSeg } = createCorridorIndex(corridors, frame);
-    const boreIndex = bores.length ? createCorridorIndex(bores, frame) : null;
+    const { segs, gather, hitList, hitE, hitY, hitSeg } = createCorridorIndex(corridors, frame, 0.3);
+    // Keep bore earth-cover strictly inside the portal mouth (never leaking out onto approach tracks).
+    const boreIndex = bores.length ? createCorridorIndex(bores, frame, -0.25) : null;
 
     // Share of a corridor in the height at the gathered point. Ways at one level merge
     // softly; one at another level only counts in the gap between them, so a street
@@ -193,13 +194,14 @@ export function createFormationField({ corridors = [], bores = [], frame }) {
         }
     }
 
-    // The hill behind a portal covers the crown and starts no higher than the headwall.
+    // The hill behind a portal covers the crown and starts strictly behind the mouth threshold
+    // so approach ground in front of the headwall is never lifted into a vertical fin.
     function shapePortalHill(x, z, natural) {
         let y = natural;
         for (const p of portalEnds) {
             if (p.category === 'ped') continue;
             const u = (x - p.x) * p.ux + (z - p.z) * p.uz;
-            if (u <= 0 || u > 26) continue;
+            if (u <= 0.25 || u > 26) continue;
             const side = Math.max(0, Math.abs((x - p.x) * p.uz - (z - p.z) * p.ux) - p.halfW - 4.5);
             if (side > 10) continue;
             const crown = p.y + PORTAL_CLEAR_H_M[p.category === 'road' ? 'road' : 'rail'];

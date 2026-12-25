@@ -333,7 +333,35 @@ export function createCityTileBaker({
                 fetchJson(`${cleanApiBase}/roads/cab?bbox=${qStr}`, { optional: false, timeoutMs: 25000 }),
                 fetchJson(`${cleanApiBase}/water?bbox=${qStr}`, { optional: true, timeoutMs: 15000 }),
             ]);
-            const mRoads = mRoadsRes?.features || [];
+            let mRoads = mRoadsRes?.features || [];
+            // Dense city centers can hit the /roads/cab 5,000-row cap on a z=14 macro-block;
+            // subdivide into 2x2 quadrants and deduplicate so no ways are silently dropped.
+            if (mRoads.length >= 4800) {
+                const midLon = (qBox[0] + qBox[2]) * 0.5;
+                const midLat = (qBox[1] + qBox[3]) * 0.5;
+                const quads = [
+                    [qBox[0], qBox[1], midLon, midLat],
+                    [midLon, qBox[1], qBox[2], midLat],
+                    [qBox[0], midLat, midLon, qBox[3]],
+                    [midLon, midLat, qBox[2], qBox[3]],
+                ];
+                const quadRes = await Promise.all(quads.map(qb => fetchJson(
+                    `${cleanApiBase}/roads/cab?bbox=${qb.map(v => v.toFixed(6)).join(',')}`,
+                    { optional: false, timeoutMs: 25000 },
+                )));
+                const seenIds = new Set();
+                const merged = [];
+                for (const qr of quadRes) {
+                    for (const f of qr?.features || []) {
+                        const id = f?.properties?.osm_id;
+                        const k = id != null ? `${id}:${f?.properties?.highway_type || ''}:${f?.properties?.railway_type || ''}` : null;
+                        if (k && seenIds.has(k)) continue;
+                        if (k) seenIds.add(k);
+                        merged.push(f);
+                    }
+                }
+                if (merged.length > mRoads.length) mRoads = merged;
+            }
             const extraFeatures = await fetchConnectedTunnels(mRoads, qBox);
             const allMacroRoads = extraFeatures.length ? [...mRoads, ...extraFeatures] : mRoads;
 
@@ -806,6 +834,7 @@ export function createCityTileBaker({
                 triangles: decoded.triangleCount,
             };
             if (keepRaw) atomicWrite(filePath, bytes);
+            else rmSync(filePath, { force: true });
             atomicWrite(brPath, brBytes);
             atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
             logger(`[on-demand] cached model ${key} (${(brBytes.byteLength / 1024).toFixed(0)} KB br, ${decoded.triangleCount} tris)`);

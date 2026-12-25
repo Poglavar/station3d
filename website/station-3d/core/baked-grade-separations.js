@@ -800,7 +800,24 @@ export function emitGradeSeparations({
             if (totalLen > CLEAR_SINGLE_SPAN_MAX_M) {
                 const pierCount = Math.max(1, Math.floor((totalLen - 12.0) / DEFAULT_PIER_SPACING_M));
                 const spacing = totalLen / (pierCount + 1);
-                const shifts = [0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0];
+                const shifts = [0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0, 12.0, -12.0];
+
+                const columnClear = (cx, cz, colBotY, colTopY, marginM) => {
+                    if (pointClearFn && !pointClearOfAnyLower(cx, cz, indexedAsphalt, indexedRail, pointClearFn)) {
+                        return false;
+                    }
+                    // Reject any road, track, or footway passing at or below the column's height range.
+                    if (nextEdgeAt(cx, cz, colBotY, Math.max(2.0, colTopY - colBotY)) < marginM) {
+                        return false;
+                    }
+                    // Never drop an upper viaduct pier through or onto a lower bridge deck.
+                    for (const other of plan.bridges) {
+                        if (other === br) continue;
+                        const loc = deckLocation(other, cx, cz, marginM);
+                        if (loc && loc.y < colTopY + 0.5 && loc.y > colBotY - 2.0) return false;
+                    }
+                    return true;
+                };
 
                 for (let pi = 1; pi <= pierCount; pi += 1) {
                     const targetS = spacing * pi;
@@ -820,21 +837,28 @@ export function emitGradeSeparations({
                         const px = pts[lo][0] + (pts[hi][0] - pts[lo][0]) * t;
                         const pz = pts[lo][1] + (pts[hi][1] - pts[lo][1]) * t;
                         if (!insideTile(px, pz, frame, 2.0)) continue;
-                        if (pointClearFn && !pointClearOfAnyLower(px, pz, indexedAsphalt, indexedRail, pointClearFn)) {
-                            continue;
-                        }
-                        // Also check twin-column lateral positions for wide viaducts
                         const width = rMax[lo] - rMin[lo];
                         const midR = (rMin[lo] + rMax[lo]) * 0.5;
+                        const capTopY = br.deckAtS(candS) - girderDepthM + 0.04;
+                        const colTopY = capTopY - 0.72;
                         let colsClear = true;
-                        if (pointClearFn && width > 7.5) {
+                        if (width > 7.5) {
                             for (const offR of [midR - width * 0.28, midR + width * 0.28]) {
                                 const cx = px + rx[lo] * offR;
                                 const cz = pz + rz[lo] * offR;
-                                if (!pointClearOfAnyLower(cx, cz, indexedAsphalt, indexedRail, pointClearFn)) {
+                                const cGy = sampleTerrainY(cx, cz) - 1.2;
+                                if (!columnClear(cx, cz, cGy, colTopY, 1.35)) {
                                     colsClear = false;
                                     break;
                                 }
+                            }
+                        } else {
+                            const cx = px + rx[lo] * midR;
+                            const cz = pz + rz[lo] * midR;
+                            const cGy = sampleTerrainY(cx, cz) - 1.2;
+                            const colHalfW = Math.min(1.5, Math.max(0.65, width * 0.24));
+                            if (!columnClear(cx, cz, cGy, colTopY, colHalfW + 0.75)) {
+                                colsClear = false;
                             }
                         }
                         if (!colsClear) continue;
@@ -854,7 +878,7 @@ export function emitGradeSeparations({
                     const midR = (rL + rR) * 0.5;
                     const capTopY = br.deckAtS(s) - girderDepthM + 0.04;
                     const capH = 0.72;
-                    const gy = sampleTerrainY(px, pz) - 1.2;
+                    const gy = sampleTerrainY(px + pRx * midR, pz + pRz * midR) - 1.2;
                     const colTopY = capTopY - capH;
                     const colH = colTopY - gy;
                     if (colH < 1.4) continue;
