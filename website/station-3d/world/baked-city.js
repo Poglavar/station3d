@@ -774,6 +774,36 @@ function createSharedPropGeometries() {
     backGlass.dispose();
     sideGlass.dispose();
 
+    // Contemporary modular street kiosk (4.2 m x 2.35 m x 2.85 m, local front = -Z),
+    // matching /zgrade/3d/js/kiosk-model.js: grounded plinth, anthracite shell, cantilevered
+    // flat roof overhang, brushed-metal serving counter, and recessed 3-bay storefront glass.
+    const kioskOpaqueGeo = mergeColoredGeometries([
+        // Grounded dark plinth (sinks 0.35 m into sloped pavement so it never floats)
+        createColoredBox(4.14, 0.49, 2.29, 0, -0.105, 0.02, 0x262b31),
+        // Main rear/upper modular body shell
+        createColoredBox(4.16, 2.55, 2.17, 0, 1.415, 0.09, 0x383e46),
+        // Lower front counter apron cladding below storefront glass
+        createColoredBox(4.16, 0.82, 0.18, 0, 0.55, -1.085, 0x383e46),
+        // Four dark architectural corner pilasters
+        createColoredBox(0.16, 2.55, 0.16, -2.02, 1.415, -1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, 2.02, 1.415, -1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, -2.02, 1.415, 1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, 2.02, 1.415, 1.095, 0x22272d),
+        // Exterior brushed-metal serving ledge projecting slightly on front (-Z)
+        createColoredBox(3.92, 0.055, 0.28, 0, 0.98, -1.275, 0xb8bec6),
+        // Recessed storefront window mullions
+        createColoredBox(0.06, 1.38, 0.08, -0.65, 1.69, -1.04, 0x22272d),
+        createColoredBox(0.06, 1.38, 0.08, 0.65, 1.69, -1.04, 0x22272d),
+        // Upper fascia band above storefront
+        createColoredBox(4.16, 0.28, 0.12, 0, 2.55, -1.115, 0xc8ccd2),
+        // Cantilevered overhanging flat roof canopy
+        createColoredBox(4.56, 0.16, 3.13, 0, 2.77, -0.23, 0x2b3138),
+    ]);
+    const kioskFrontGlass = new THREE.BoxGeometry(3.86, 1.36, 0.05);
+    kioskFrontGlass.translate(0, 1.69, -1.045);
+    const kioskGlassGeo = mergeSimpleGeometries([kioskFrontGlass]);
+    kioskFrontGlass.dispose();
+
     return {
         trunkGeo,
         crownGeoA,
@@ -791,6 +821,8 @@ function createSharedPropGeometries() {
         catenaryMastGeo,
         shelterOpaqueGeo,
         shelterGlassGeo,
+        kioskOpaqueGeo,
+        kioskGlassGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeoA.dispose();
@@ -808,6 +840,8 @@ function createSharedPropGeometries() {
             catenaryMastGeo.dispose();
             shelterOpaqueGeo.dispose();
             shelterGlassGeo.dispose();
+            kioskOpaqueGeo.dispose();
+            kioskGlassGeo.dispose();
         },
     };
 }
@@ -1192,11 +1226,12 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             list.push(i);
         }
         const geoForKind = {
-            [PROP_KINDS.BENCH]: [propGeos.benchGeo, 'BakedBenches', false],
-            [PROP_KINDS.TRAFFIC_LIGHT]: [propGeos.trafficLightGeo, 'BakedTrafficLights', false],
-            [PROP_KINDS.FOUNTAIN]: [propGeos.fountainGeo, 'BakedFountains', true],
-            [PROP_KINDS.CATENARY_MAST]: [propGeos.catenaryMastGeo, 'BakedCatenaryMasts', false],
-            [PROP_KINDS.SHELTER]: [propGeos.shelterOpaqueGeo, 'BakedTransitShelters', false],
+            [PROP_KINDS.BENCH]: [propGeos.benchGeo, 'BakedBenches', 'uniform'],
+            [PROP_KINDS.TRAFFIC_LIGHT]: [propGeos.trafficLightGeo, 'BakedTrafficLights', 'uniform'],
+            [PROP_KINDS.FOUNTAIN]: [propGeos.fountainGeo, 'BakedFountains', 'xz'],
+            [PROP_KINDS.CATENARY_MAST]: [propGeos.catenaryMastGeo, 'BakedCatenaryMasts', 'uniform'],
+            [PROP_KINDS.SHELTER]: [propGeos.shelterOpaqueGeo, 'BakedTransitShelters', 'uniform'],
+            [PROP_KINDS.KIOSK]: [propGeos.kioskOpaqueGeo, 'BakedKiosks', 'widthX'],
         };
         const dummy = new THREE.Matrix4();
         const pos = new THREE.Vector3();
@@ -1207,10 +1242,10 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         for (const [kind, indices] of buckets.entries()) {
             const spec = geoForKind[kind];
             if (!spec || !indices.length) continue;
-            const [geo, name, scaleXZOnly] = spec;
+            const [geo, name, scaleMode] = spec;
             const mesh = new THREE.InstancedMesh(geo, materials.propOpaque, indices.length);
             mesh.name = name;
-            mesh.castShadow = false;
+            mesh.castShadow = kind === PROP_KINDS.KIOSK;
             mesh.receiveShadow = true;
             mesh.matrixAutoUpdate = false;
             let glassMesh = null;
@@ -1220,13 +1255,20 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 glassMesh.castShadow = false;
                 glassMesh.receiveShadow = false;
                 glassMesh.matrixAutoUpdate = false;
+            } else if (kind === PROP_KINDS.KIOSK) {
+                glassMesh = new THREE.InstancedMesh(propGeos.kioskGlassGeo, materials.propGlass, indices.length);
+                glassMesh.name = 'BakedKioskGlass';
+                glassMesh.castShadow = false;
+                glassMesh.receiveShadow = false;
+                glassMesh.matrixAutoUpdate = false;
             }
             for (let k = 0; k < indices.length; k += 1) {
                 const off = indices[k] * 6;
                 const sc = props[off + 5] || 1;
                 pos.set(props[off + 1], props[off + 2], props[off + 3]);
                 quat.setFromAxisAngle(upAxis, props[off + 4]);
-                if (scaleXZOnly) scale.set(sc, Math.max(0.85, Math.min(1.6, sc * 0.65)), sc);
+                if (scaleMode === 'xz') scale.set(sc, Math.max(0.85, Math.min(1.6, sc * 0.65)), sc);
+                else if (scaleMode === 'widthX') scale.set(sc, 1, 1);
                 else scale.set(sc, sc, sc);
                 dummy.compose(pos, quat, scale);
                 mesh.setMatrixAt(k, dummy);
@@ -1235,13 +1277,13 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             mesh.instanceMatrix.needsUpdate = true;
             mesh.computeBoundingSphere();
             mesh.updateMatrix();
-            const propTarget = kind === PROP_KINDS.FOUNTAIN ? group : detailNearGroup;
+            const propTarget = (kind === PROP_KINDS.FOUNTAIN || kind === PROP_KINDS.KIOSK) ? group : detailNearGroup;
             propTarget.add(mesh);
             if (glassMesh) {
                 glassMesh.instanceMatrix.needsUpdate = true;
                 glassMesh.computeBoundingSphere();
                 glassMesh.updateMatrix();
-                detailNearGroup.add(glassMesh);
+                propTarget.add(glassMesh);
             }
         }
     }

@@ -89,6 +89,16 @@ vec3 bakedCityFacade() {
     float buildingHeight = vBakedStyle.y;
     float height = vBakedWall.x;
 
+    // Non-house structures (pedestals, chimneys, sheds, utility huts, monuments):
+    // bare stone/plaster with subtle ground contact AO, no windows or roof tiles.
+    if (vBakedStyle.z > 0.5) {
+        if (n.y < -0.35) return uBakedUnderside;
+        vec3 baseStone = vBakedColor.a > 0.5
+            ? pow(max(vBakedColor.rgb, vec3(0.0)), vec3(2.2))
+            : uBakedWalls[2] * (0.80 + 0.08 * fract(seed * 9.7));
+        return baseStone * mix(0.84, 1.0, smoothstep(0.0, 1.2, height));
+    }
+
     if (n.y > 0.35) {
         if (n.y > 0.985) {
             float guessed = step(5.0, buildingHeight) * step(buildingHeight, 24.0) * step(fract(seed * 11.13), 0.72);
@@ -361,7 +371,7 @@ export function createBakedCityMaterials({ facadeTheme = null } = {}) {
             .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedCityFacade();')
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * gBakedWindowGlow * 1.15;');
     };
-    building.customProgramCacheKey = () => 'baked-city-facade-v2';
+    building.customProgramCacheKey = () => 'baked-city-facade-v3';
 
     const terrainMat = (() => {
         const material = new THREE.MeshLambertMaterial({

@@ -214,6 +214,7 @@ export function createCityTileBaker({
     let massingRelease = initialMassingRelease || null;
     let facadeColorsMap = null;
     let allStops = [];
+    let allKiosks = [];
     let catalogModels = [];
     const hiddenFeatureIds = new Set();
     const oversizedMst1Cache = new Map();
@@ -470,7 +471,7 @@ export function createCityTileBaker({
             }
         }
 
-        const [fcRes, allModelsCatalog, releaseModelsCatalog] = await Promise.all([
+        const [fcRes, allModelsCatalog, releaseModelsCatalog, kiosksRes] = await Promise.all([
             fetchJson(`${cleanApiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000, retries: 1 }),
             !skipModels
                 ? fetchJson(
@@ -484,7 +485,24 @@ export function createCityTileBaker({
                     { optional: true, timeoutMs: 25000, retries: 1 },
                 )
                 : Promise.resolve(null),
+            massingRelease
+                ? fetchJson(
+                    `${cleanMassingBase}/buildings/kiosks?release=${encodeURIComponent(massingRelease)}`,
+                    { optional: true, timeoutMs: 15000, retries: 1 },
+                ).then(res => res || (cleanMassingBase !== cleanApiBase
+                    ? fetchJson(`${cleanApiBase}/buildings/kiosks?release=${encodeURIComponent(massingRelease)}`, { optional: true, timeoutMs: 15000, retries: 1 })
+                    : null))
+                : Promise.resolve(null),
         ]);
+
+        if (Array.isArray(kiosksRes?.excluded_features) && kiosksRes.excluded_features.length > 0) {
+            for (const id of kiosksRes.excluded_features) hiddenFeatureIds.add(String(id));
+            logger(`[baker] loaded ${kiosksRes.excluded_features.length} excluded GDI canopies/shelters/kiosks`);
+        }
+        if (Array.isArray(kiosksRes?.kiosks) && kiosksRes.kiosks.length > 0) {
+            allKiosks = kiosksRes.kiosks;
+            logger(`[baker] loaded ${allKiosks.length} standalone street kiosks`);
+        }
 
         if (fcRes?.colors && typeof fcRes.colors === 'object' && Object.keys(fcRes.colors).length > 0) {
             facadeColorsMap = fcRes.colors;
@@ -703,6 +721,10 @@ export function createCityTileBaker({
                 s.lon >= queryBbox[0] && s.lon <= queryBbox[2]
                 && s.lat >= queryBbox[1] && s.lat <= queryBbox[3]
             ));
+            const tileKiosks = allKiosks.filter(k => (
+                k.lon >= bounds.west && k.lon <= bounds.east
+                && k.lat >= bounds.south && k.lat <= bounds.north
+            ));
             const tileCustomModels = catalogModels.filter(m => (
                 m.lon >= queryBbox[0] - 0.001 && m.lon <= queryBbox[2] + 0.001
                 && m.lat >= queryBbox[1] - 0.001 && m.lat <= queryBbox[3] + 0.001
@@ -740,6 +762,7 @@ export function createCityTileBaker({
                 benches: Array.isArray(benchesRes) ? benchesRes : [],
                 trafficLights: Array.isArray(trafficLightsRes) ? trafficLightsRes : [],
                 fountains: Array.isArray(fountainsRes) ? fountainsRes : [],
+                kiosks: tileKiosks,
                 stops: tileStops,
                 customModels: tileCustomModels,
                 facadeColorPolygons,

@@ -36,7 +36,26 @@ export const PROP_KINDS = Object.freeze({
     FOUNTAIN: 2,
     CATENARY_MAST: 3,
     SHELTER: 4,
+    KIOSK: 5,
 });
+
+// Geometric non-house rule matching /zgrade/3d/js/building-attributes.js:
+// narrow tall shapes (monument pedestals including Ban Jelacic's 5.76 m x 5.3 m,
+// chimneys, vents) and tiny low structures (booths, sheds, utility huts) render as
+// bare stone/plaster without fake apartment windows or pitched roof tiles.
+const PLAIN_MAX_SIDE_M = 5.5;
+const PLAIN_MIN_HEIGHT_M = 2.5;
+const PLAIN_TALL_MAX_SIDE_M = 5.8;
+const PLAIN_TALL_RATIO = 0.9;
+const PLAIN_LOW_MAX_SIDE_M = 6.2;
+const PLAIN_LOW_MAX_HEIGHT_M = 3.6;
+
+export function isPlainBuilding(sideM, heightM) {
+    if (!Number.isFinite(sideM) || !Number.isFinite(heightM)) return false;
+    if (heightM < PLAIN_LOW_MAX_HEIGHT_M && sideM <= PLAIN_LOW_MAX_SIDE_M) return true;
+    return heightM >= PLAIN_MIN_HEIGHT_M
+        && (sideM <= PLAIN_MAX_SIDE_M || (sideM <= PLAIN_TALL_MAX_SIDE_M && heightM >= PLAIN_TALL_RATIO * sideM));
+}
 
 const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
 const HALF_WORLD_M = EARTH_CIRCUMFERENCE_M / 2;
@@ -156,7 +175,7 @@ function edgeAt(sa, ya, sb, yb, s) {
 
 // Computes per-vertex facade attributes for GPU procedural window/roof rendering:
 //   wall:  Uint16x4 [heightAboveBaseCm, alongWallCm, wallLengthCm, windowTopCm]
-//   style: Uint8x4  [seed, heightHalfM, surveyedFlag, measuredRoofFlag]
+//   style: Uint8x4  [seed, heightHalfM, plainStoneFlag, roofCode]
 export function computeBuildingFacadeAttributes({ positions, indices, features }) {
     const vertexCount = Math.floor(positions.length / 3);
     const wall = new Uint16Array(vertexCount * 4);
@@ -169,8 +188,19 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
         const end = first + feature.indexCount;
         let base = Infinity;
         let top = -Infinity;
+        let west = Infinity;
+        let east = -Infinity;
+        let north = Infinity;
+        let south = -Infinity;
         for (let i = first; i < end; i += 1) {
-            const y = positions[indices[i] * 3 + 1];
+            const at = indices[i] * 3;
+            const x = positions[at];
+            const y = positions[at + 1];
+            const z = positions[at + 2];
+            if (x < west) west = x;
+            if (x > east) east = x;
+            if (z < north) north = z;
+            if (z > south) south = z;
             if (y < base) base = y;
             if (y > top) top = y;
         }
@@ -178,6 +208,8 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
 
         const seed = seedOfId(feature.featureId);
         const surveyed = feature.surveyed === true || feature.statusCode === 1 ? 1 : 0;
+        const maxPlanSide = Math.max(east - west, south - north);
+        const plainCode = (feature.plain === true || isPlainBuilding(maxPlanSide, top - base)) ? 1 : 0;
         // Match /zgrade/3d ROOF codes: 0 = unknown, 1 = flat, 2 = pitched (statusCode 5)
         const measuredRoof = feature.statusCode === 5
             ? 2
@@ -292,7 +324,7 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
                 }
                 style[dst] = seed;
                 style[dst + 1] = heightCode;
-                style[dst + 2] = surveyed;
+                style[dst + 2] = plainCode;
                 style[dst + 3] = measuredRoof;
             }
         }

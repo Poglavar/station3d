@@ -878,8 +878,8 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
             const segLenCm = Math.min(65535, Math.round(segLenM * 100));
             const extHCm = Math.min(65535, Math.round(extH * 100));
             // For tall floating gaps (>= 3.0 m on steep slopes), continue facade windows down to the street;
-            // for shorter slope skirts, draw a solid stone foundation plinth.
-            const showWindows = gap >= 3.0;
+            // for shorter slope skirts or bare-stone structures, draw a solid stone foundation plinth.
+            const showWindows = gap >= 3.0 && fSurveyed < 1;
             const winTopCm = showWindows ? extHCm : 0;
             const v0 = baseVertOffset + addedVerts;
 
@@ -1267,7 +1267,95 @@ function emit3DMeshFeature(collector, feature, frame) {
     return emitted;
 }
 
-function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null } = {}) {
+const SKIP_BUILDING_CLASSES = new Set([
+    'roof', 'carport', 'canopy', 'shelter', 'tent', 'static_caravan',
+    'grandstand', 'ruins', 'bridge', 'viaduct',
+]);
+
+const PLAIN_BUILDING_CLASSES = new Set([
+    'shed', 'hut', 'cabin', 'garage', 'garages', 'outbuilding', 'bunker',
+    'silo', 'storage_tank', 'water_tower', 'chimney', 'transformer_tower',
+    'service', 'toilets', 'barn', 'cowshed', 'digester', 'slurry_tank',
+    'greenhouse', 'allotment_house', 'boathouse', 'pavilion', 'monument',
+    'memorial', 'shrine', 'wayside_shrine', 'tomb', 'container',
+]);
+
+// General non-building / temporary-structure classifier for OSM, Overture, and Croatian
+// cadastre attributes across any city:
+//   'skip'     -> open canopy, carport, transit stop shelter, tent (never a solid box)
+//   'kiosk'    -> standalone street kiosk (rendered via modular PROP_KINDS.KIOSK)
+//   'plain'    -> solid non-house structure (monument, shed, garage, silo, utility: no windows)
+//   'building' -> normal building (still subject to geometric isPlainBuilding check)
+export function classifyBuildingStructure(props) {
+    if (!props || typeof props !== 'object') return 'building';
+    const tags = (props.tags && typeof props.tags === 'object') ? props.tags : {};
+    const useClass = String(props.use_class || '').trim().toLowerCase();
+    if (useClass === 'cesta') return 'skip';
+    if (props.is_stop_shelter === true || tags.shelter_type || String(props.amenity || tags.amenity || '').trim().toLowerCase() === 'shelter') {
+        return 'skip';
+    }
+    const typeName = String(props.building_type_name || props.building_type || '').trim().toLowerCase();
+    if (/nadstrešnic|nadstresnic|skloništ|sklonist/.test(typeName)) return 'skip';
+
+    const classes = [
+        props.class,
+        props.building,
+        props.subtype,
+        tags.building,
+        tags.man_made,
+        tags.historic,
+    ]
+        .map(v => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+
+    for (const c of classes) {
+        if (SKIP_BUILDING_CLASSES.has(c)) return 'skip';
+    }
+    const shop = String(props.shop || tags.shop || '').trim().toLowerCase();
+    if (classes.includes('kiosk') || shop === 'kiosk' || /\bkiosk\b/.test(typeName)) {
+        return 'kiosk';
+    }
+    for (const c of classes) {
+        if (PLAIN_BUILDING_CLASSES.has(c)) return 'plain';
+    }
+    if (/spomenik|trafostanic|crpna|vodosprem|bunker|silos|garaž|garaz|šupa|supa|spremišt|spremist|staklenik|paviljon/.test(typeName)) {
+        return 'plain';
+    }
+    return 'building';
+}
+
+function deriveKioskPlacementFromRing(ring, sampleLocal, frame) {
+    if (!Array.isArray(ring) || ring.length < 3) return null;
+    let cx = 0;
+    let cz = 0;
+    let longestLen = 0;
+    let longDx = 1;
+    let longDz = 0;
+    for (let i = 0; i < ring.length; i += 1) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        cx += a[0];
+        cz += a[1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const len = Math.hypot(dx, dz);
+        if (len > longestLen) {
+            longestLen = len;
+            longDx = dx;
+            longDz = dz;
+        }
+    }
+    cx /= ring.length;
+    cz /= ring.length;
+    if (cx < 0.5 || cx >= frame.spanX - 0.5 || cz < 0.5 || cz >= frame.spanZ - 0.5) return null;
+    const widthScale = Math.max(0.65, Math.min(1.5, (longestLen || 4.2) / 4.2));
+    // Local kiosk width runs along +X, frontage faces -Z.
+    const yaw = Math.atan2(-longDz, longDx);
+    const y = sampleLocal(cx, cz);
+    return { x: cx, y: Number.isFinite(y) ? y : 0, z: cz, yaw, widthScale };
+}
+
+function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, outKiosks = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seen = new Set();
@@ -1276,10 +1364,24 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
         const props = feature?.properties || {};
         // Stated-material landmarks are streamed as full PBR LMD1 custom 3D models.
         if (props.material || props.source === 'landmark') continue;
-        if (String(props.use_class || '').trim().toLowerCase() === 'cesta') continue;
+        const kind = classifyBuildingStructure(props);
+        if (kind === 'skip') continue;
         const id = `${props.source || 'b'}:${props.object_id ?? feature?.id ?? features.length}`;
         if (seen.has(id)) continue;
         seen.add(id);
+
+        if (kind === 'kiosk') {
+            if (outKiosks) {
+                const fpPolys = props.footprint ? extractPolygons(props.footprint) : extractPolygons(feature.geometry);
+                if (fpPolys.length && fpPolys[0][0]?.length >= 3) {
+                    const ring = geoRingToTileLocal(fpPolys[0][0], frame);
+                    const placed = deriveKioskPlacementFromRing(ring, sampleLocal, frame);
+                    if (placed) outKiosks.push(placed);
+                }
+            }
+            continue;
+        }
+        const isPlainStructure = kind === 'plain';
 
         const firstIndex = collector.indices.length;
         const is3DMesh = props.geometry_kind === 'mesh';
@@ -1293,6 +1395,7 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
                     indexCount: count,
                     surveyed: true,
                     measuredRoof: true,
+                    plain: isPlainStructure,
                     measuredRgb: parseHexRgb(props.facade_color),
                 });
             }
@@ -1379,6 +1482,7 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
                 indexCount: count,
                 surveyed: false,
                 measuredRoof: finiteOrNull(feature?.properties?.height ?? feature?.properties?.eave_height_m) != null,
+                plain: isPlainStructure,
                 measuredRgb: parseHexRgb(feature?.properties?.facade_color),
             });
         }
@@ -2803,6 +2907,7 @@ export function compileBakedCityTile({
     benches = [],
     trafficLights = [],
     fountains = [],
+    kiosks = [],
     stops = [],
     customModels = [],
     facadeColorPolygons = [],
@@ -3448,9 +3553,39 @@ export function compileBakedCityTile({
     const passages = buildPassageCorridors(roads, frame, exactPartitionSurfaceYAt, region.openedTunnels);
     const colorPolys = buildIndexedColorPolygons(facadeColorPolygons, frame);
 
+    const osmKiosks = [];
     const builtBuildings = mst1Buildings.length > 0
         ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal: exactPartitionSurfaceYAt, tunnelClearanceBoxes, tunnelCeilingAt })
-        : buildBuildingsFromGeoJson(geojsonBuildings, frame, exactPartitionSurfaceYAt, { colorPolys, passages, tunnelClearanceBoxes, tunnelCeilingAt });
+        : buildBuildingsFromGeoJson(geojsonBuildings, frame, exactPartitionSurfaceYAt, { colorPolys, passages, tunnelClearanceBoxes, tunnelCeilingAt, outKiosks: osmKiosks });
+
+    // Place standalone street kiosks (from Zagreb's curated /buildings/kiosks catalog or
+    // OSM/Overture `kiosk` footprints in other cities), deduplicated within 5 m.
+    const placedKiosks = [];
+    const pushKioskProp = (kx, ky, kz, yaw, widthScale) => {
+        if (kx < 0.5 || kx >= frame.spanX - 0.5 || kz < 0.5 || kz >= frame.spanZ - 0.5) return;
+        if (tunnelPlan.isInPortalCutout2D(kx, kz)) return;
+        for (const prev of placedKiosks) {
+            if (Math.hypot(prev[0] - kx, prev[1] - kz) < 5.0) return;
+        }
+        placedKiosks.push([kx, kz]);
+        packedProps.push(PROP_KINDS.KIOSK, kx, ky, kz, yaw, widthScale);
+    };
+    for (const k of kiosks) {
+        const lon = Number(k?.lon);
+        const lat = Number(k?.lat);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        const p = geoToTileLocal(lon, lat, frame);
+        const y = exactPartitionSurfaceYAt(p.x, p.z) + SURFACE_LIFT_M.sidewalk;
+        // heading_deg: clockwise from north (0=N, 90=E); kiosk local front is -Z -> yaw = -headingRad
+        const headingDeg = Number(k?.heading_deg);
+        const yaw = Number.isFinite(headingDeg) ? -(headingDeg * Math.PI) / 180 : 0;
+        const widthM = Number(k?.width_m);
+        const widthScale = Number.isFinite(widthM) ? Math.max(0.62, Math.min(1.5, widthM / 4.2)) : 1.0;
+        pushKioskProp(p.x, y, p.z, yaw, widthScale);
+    }
+    for (const k of osmKiosks) {
+        pushKioskProp(k.x, k.y + SURFACE_LIFT_M.sidewalk, k.z, k.yaw, k.widthScale);
+    }
 
     emitPassageLinings(collectors.passage, passages);
     const carvedPassages = passages.filter(c => c.carvedCount > 0).length;
