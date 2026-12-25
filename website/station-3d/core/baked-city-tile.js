@@ -1037,7 +1037,7 @@ const FAR_GROUND_SURFACE_COLORS = Object.freeze([
     ['cycleway', 155, 84, 76],
     ['rail', 124, 120, 114],
     ['asphalt', 65, 68, 74],
-    ['water', 59, 114, 153],
+    ['water', 104, 152, 188],
     ['platform', 190, 185, 176],
 ]);
 
@@ -1047,11 +1047,11 @@ function smoothstep(edge0, edge1, x) {
 }
 
 // Builds a lightweight far-LOD ground mesh (33x33 heightfield + 4-edge anti-crack skirt,
-// ~2,304 tris instead of ~87k) and a matching 128x128 sRGB surface albedo map directly
+// ~2,304 tris instead of ~87k) and a matching 256x256 sRGB surface albedo map directly
 // from a decoded tile's heightGrid and partitioned ground surfaces. Pure JS (worker-safe).
 export function buildFarGroundLod(decoded, {
     targetDivisions = 32,
-    mapSize = 128,
+    mapSize = 256,
     skirtDepthM = 1.4,
 } = {}) {
     const gridSize = decoded?.heightGridSize || 0;
@@ -1136,63 +1136,6 @@ export function buildFarGroundLod(decoded, {
     const eastSkirtStart = nextVert;
     for (let rr = 0; rr < dim; rr += 1) copySkirtVert(rr * dim + (dim - 1));
 
-    const triCount = nSeg * nSeg * 2 + nSeg * 4 * 2;
-    const indices = new Uint16Array(triCount * 3);
-    let idxPtr = 0;
-    for (let rr = 0; rr < nSeg; rr += 1) {
-        const row0 = rr * dim;
-        const row1 = row0 + dim;
-        for (let cc = 0; cc < nSeg; cc += 1) {
-            const i00 = row0 + cc;
-            const i10 = i00 + 1;
-            const i01 = row1 + cc;
-            const i11 = i01 + 1;
-            // Right-handed +Y upward normals in XZ (+X east, +Z south)
-            indices[idxPtr++] = i00;
-            indices[idxPtr++] = i01;
-            indices[idxPtr++] = i10;
-            indices[idxPtr++] = i10;
-            indices[idxPtr++] = i01;
-            indices[idxPtr++] = i11;
-        }
-    }
-    // North edge skirt (outward -Z)
-    for (let cc = 0; cc < nSeg; cc += 1) {
-        const i0 = cc;
-        const i1 = cc + 1;
-        const s0 = northSkirtStart + cc;
-        const s1 = northSkirtStart + cc + 1;
-        indices[idxPtr++] = i0; indices[idxPtr++] = i1; indices[idxPtr++] = s0;
-        indices[idxPtr++] = i1; indices[idxPtr++] = s1; indices[idxPtr++] = s0;
-    }
-    // South edge skirt (outward +Z)
-    for (let cc = 0; cc < nSeg; cc += 1) {
-        const i0 = (dim - 1) * dim + cc;
-        const i1 = i0 + 1;
-        const s0 = southSkirtStart + cc;
-        const s1 = southSkirtStart + cc + 1;
-        indices[idxPtr++] = i0; indices[idxPtr++] = s0; indices[idxPtr++] = i1;
-        indices[idxPtr++] = i1; indices[idxPtr++] = s0; indices[idxPtr++] = s1;
-    }
-    // West edge skirt (outward -X)
-    for (let rr = 0; rr < nSeg; rr += 1) {
-        const i0 = rr * dim;
-        const i1 = (rr + 1) * dim;
-        const s0 = westSkirtStart + rr;
-        const s1 = westSkirtStart + rr + 1;
-        indices[idxPtr++] = i0; indices[idxPtr++] = s0; indices[idxPtr++] = i1;
-        indices[idxPtr++] = i1; indices[idxPtr++] = s0; indices[idxPtr++] = s1;
-    }
-    // East edge skirt (outward +X)
-    for (let rr = 0; rr < nSeg; rr += 1) {
-        const i0 = rr * dim + (dim - 1);
-        const i1 = (rr + 1) * dim + (dim - 1);
-        const s0 = eastSkirtStart + rr;
-        const s1 = eastSkirtStart + rr + 1;
-        indices[idxPtr++] = i0; indices[idxPtr++] = i1; indices[idxPtr++] = s0;
-        indices[idxPtr++] = i1; indices[idxPtr++] = s1; indices[idxPtr++] = s0;
-    }
-
     // Build sRGB RGBA albedo map: start from terrain slope shading matching terrainMat.
     const colorMap = new Uint8Array(mapSize * mapSize * 4);
     for (let py = 0; py < mapSize; py += 1) {
@@ -1214,13 +1157,15 @@ export function buildFarGroundLod(decoded, {
     }
 
     // Rasterize partitioned ground surfaces into the albedo map so distant parks, roads,
-    // sidewalks, and rivers read accurately from rooftops and hills. Track water coverage so
-    // far-LOD terrain vertices underneath water sink cleanly below the live seamless water mesh.
+    // sidewalks, and rivers read accurately from rooftops and hills. Track water coverage and
+    // exact water surface elevation so far-LOD terrain never pokes above live `surfaces.water`.
     const surfaceByKind = new Map();
     for (const s of decoded.surfaces || []) {
         if (s?.positions?.length && s?.indices?.length) surfaceByKind.set(s.kind, s);
     }
     const waterMask = new Uint8Array(mapSize * mapSize);
+    const waterYMap = new Float32Array(mapSize * mapSize);
+    waterYMap.fill(NaN);
     const sx = mapSize / spanX;
     const sz = mapSize / spanZ;
     const maxPix = mapSize - 1;
@@ -1235,6 +1180,7 @@ export function buildFarGroundLod(decoded, {
             const ia = idx[i] * 3;
             const ib = idx[i + 1] * 3;
             const ic = idx[i + 2] * 3;
+            const triY = isWater ? (pos[ia + 1] + pos[ib + 1] + pos[ic + 1]) / 3 : 0;
             const ax = pos[ia] * sx;
             const az = pos[ia + 2] * sz;
             let bx = pos[ib] * sx;
@@ -1252,7 +1198,10 @@ export function buildFarGroundLod(decoded, {
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
-                    if (isWater) waterMask[pIdx] = 1;
+                    if (isWater) {
+                        waterMask[pIdx] = 1;
+                        waterYMap[pIdx] = Number.isFinite(waterYMap[pIdx]) ? Math.min(waterYMap[pIdx], triY) : triY;
+                    }
                 }
                 continue;
             }
@@ -1287,7 +1236,10 @@ export function buildFarGroundLod(decoded, {
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
-                    if (isWater) waterMask[pIdx] = 1;
+                    if (isWater) {
+                        waterMask[pIdx] = 1;
+                        waterYMap[pIdx] = Number.isFinite(waterYMap[pIdx]) ? Math.min(waterYMap[pIdx], triY) : triY;
+                    }
                     hitAny = true;
                 }
             }
@@ -1300,27 +1252,93 @@ export function buildFarGroundLod(decoded, {
                     colorMap[out] = cr;
                     colorMap[out + 1] = cg;
                     colorMap[out + 2] = cb;
-                    if (isWater) waterMask[pIdx] = 1;
+                    if (isWater) {
+                        waterMask[pIdx] = 1;
+                        waterYMap[pIdx] = Number.isFinite(waterYMap[pIdx]) ? Math.min(waterYMap[pIdx], triY) : triY;
+                    }
                 }
             }
         }
     }
 
-    // Recess far-LOD terrain vertices lying inside water cells so the real seamless
-    // animated `surfaces.water` mesh always renders on top with zero square seams.
+    // Clamp far-LOD terrain vertices lying inside water cells strictly below the actual
+    // water elevation (even if coastal heightGrid has positive NoData/pier bias) and omit
+    // wholly-submerged quads so the seamless animated `surfaces.water` mesh always wins.
+    const vertInWater = new Uint8Array(dim * dim);
     if (surfaceByKind.has('water')) {
         for (let rr = 0; rr < dim; rr += 1) {
             const py = Math.max(0, Math.min(maxPix, Math.round((cols[rr] / intervals) * maxPix)));
             for (let cc = 0; cc < dim; cc += 1) {
                 const px = Math.max(0, Math.min(maxPix, Math.round((cols[cc] / intervals) * maxPix)));
-                if (waterMask[py * mapSize + px]) {
-                    const vi = rr * dim + cc;
-                    positions[vi * 3 + 1] -= 1.2;
-                }
+                const pIdx = py * mapSize + px;
+                if (!waterMask[pIdx]) continue;
+                const vi = rr * dim + cc;
+                vertInWater[vi] = 1;
+                const wy = waterYMap[pIdx];
+                const targetY = Number.isFinite(wy)
+                    ? Math.min(positions[vi * 3 + 1] - 1.8, wy - 1.8)
+                    : positions[vi * 3 + 1] - 1.8;
+                positions[vi * 3 + 1] = targetY;
+                if (rr === 0) positions[(northSkirtStart + cc) * 3 + 1] = targetY - skirtDepthM;
+                if (rr === dim - 1) positions[(southSkirtStart + cc) * 3 + 1] = targetY - skirtDepthM;
+                if (cc === 0) positions[(westSkirtStart + rr) * 3 + 1] = targetY - skirtDepthM;
+                if (cc === dim - 1) positions[(eastSkirtStart + rr) * 3 + 1] = targetY - skirtDepthM;
             }
         }
     }
 
+    const indexList = [];
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const row0 = rr * dim;
+        const row1 = row0 + dim;
+        for (let cc = 0; cc < nSeg; cc += 1) {
+            const i00 = row0 + cc;
+            const i10 = i00 + 1;
+            const i01 = row1 + cc;
+            const i11 = i01 + 1;
+            if (vertInWater[i00] && vertInWater[i10] && vertInWater[i01] && vertInWater[i11]) continue;
+            // Right-handed +Y upward normals in XZ (+X east, +Z south)
+            indexList.push(i00, i01, i10, i10, i01, i11);
+        }
+    }
+    // North edge skirt (outward -Z)
+    for (let cc = 0; cc < nSeg; cc += 1) {
+        const i0 = cc;
+        const i1 = cc + 1;
+        if (vertInWater[i0] && vertInWater[i1]) continue;
+        const s0 = northSkirtStart + cc;
+        const s1 = northSkirtStart + cc + 1;
+        indexList.push(i0, i1, s0, i1, s1, s0);
+    }
+    // South edge skirt (outward +Z)
+    for (let cc = 0; cc < nSeg; cc += 1) {
+        const i0 = (dim - 1) * dim + cc;
+        const i1 = i0 + 1;
+        if (vertInWater[i0] && vertInWater[i1]) continue;
+        const s0 = southSkirtStart + cc;
+        const s1 = southSkirtStart + cc + 1;
+        indexList.push(i0, s0, i1, i1, s0, s1);
+    }
+    // West edge skirt (outward -X)
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const i0 = rr * dim;
+        const i1 = (rr + 1) * dim;
+        if (vertInWater[i0] && vertInWater[i1]) continue;
+        const s0 = westSkirtStart + rr;
+        const s1 = westSkirtStart + rr + 1;
+        indexList.push(i0, s0, i1, i1, s0, s1);
+    }
+    // East edge skirt (outward +X)
+    for (let rr = 0; rr < nSeg; rr += 1) {
+        const i0 = rr * dim + (dim - 1);
+        const i1 = (rr + 1) * dim + (dim - 1);
+        if (vertInWater[i0] && vertInWater[i1]) continue;
+        const s0 = eastSkirtStart + rr;
+        const s1 = eastSkirtStart + rr + 1;
+        indexList.push(i0, i1, s0, i1, s1, s0);
+    }
+
+    const indices = Uint16Array.from(indexList);
     return {
         positions,
         normals,
@@ -1328,7 +1346,7 @@ export function buildFarGroundLod(decoded, {
         indices,
         colorMap,
         mapSize,
-        triangles: triCount,
+        triangles: indexList.length / 3,
     };
 }
 

@@ -299,6 +299,53 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     assert.ok(sawGreenery, 'expected greenery polygon rasterized in far ground albedo');
 });
 
+test('buildFarGroundLod keeps coastal sea vertices strictly below waterY and omits all-water quads', () => {
+    // Simulate a coastal tile whose raw heightGrid sits at +1.8 m over the open sea
+    // (NoData/quay bias), while compiled `surfaces.water` sits flat at y = 0.0 m.
+    const gridSize = 9;
+    const span = 400;
+    const heightGrid = new Int16Array(gridSize * gridSize);
+    heightGrid.fill(180); // +1.80 m everywhere
+    const waterPositions = new Float32Array([
+        0, 0, 200,
+        span, 0, 200,
+        span, 0, span,
+        0, 0, span,
+    ]);
+    const waterIndices = new Uint32Array([0, 3, 1, 1, 3, 2]);
+    const decoded = {
+        heightGridSize: gridSize,
+        heightGrid,
+        baseY: 0,
+        spanX: span,
+        spanZ: span,
+        surfaces: [{ kind: 'water', positions: waterPositions, indices: waterIndices }],
+    };
+    const farGround = buildFarGroundLod(decoded, { targetDivisions: 8, mapSize: 64 });
+    assert.ok(farGround);
+    // Every vertex inside the water half (z >= 240 m) must sit strictly below y = 0.0 m
+    // (previously +1.8 - 1.2 = +0.6 m poked above the animated sea mesh!).
+    let checkedWaterVerts = 0;
+    let openSeaTris = 0;
+    const pos = farGround.positions;
+    for (let i = 0; i < farGround.indices.length; i += 3) {
+        const a = farGround.indices[i] * 3;
+        const b = farGround.indices[i + 1] * 3;
+        const c = farGround.indices[i + 2] * 3;
+        if (pos[a + 2] >= 250 && pos[b + 2] >= 250 && pos[c + 2] >= 250) {
+            openSeaTris += 1;
+        }
+    }
+    for (let i = 0; i < pos.length; i += 3) {
+        if (pos[i + 2] >= 250) {
+            checkedWaterVerts += 1;
+            assert.ok(pos[i + 1] <= -1.5, `expected submerged water vertex <= -1.5 m, got ${pos[i + 1]}`);
+        }
+    }
+    assert.ok(checkedWaterVerts > 0);
+    assert.equal(openSeaTris, 0, 'all-water quads should be omitted so live animated water always renders cleanly');
+});
+
 test('computeBuildingFacadeAttributes assigns non-zero wall length and window top on walls', () => {
     // Simple 10 m wide x 12 m tall vertical wall facing +Z
     const positions = new Float32Array([

@@ -46,8 +46,17 @@ const TREE_LOD_NEAR_M = 150;
 const TREE_LOD_FAR_M = 185;
 const DETAIL_LOD_NEAR_M = 175;
 const DETAIL_LOD_FAR_M = 215;
-const GROUND_LOD_NEAR_M = 240;
-const GROUND_LOD_FAR_M = 290;
+const DETAIL_LOD_LOOK_NEAR_M = 300;
+const DETAIL_LOD_LOOK_FAR_M = 360;
+const GROUND_LOD_NEAR_M = 280;
+const GROUND_LOD_FAR_M = 340;
+const GROUND_LOD_LOOK_NEAR_M = 680;
+const GROUND_LOD_LOOK_FAR_M = 760;
+const LOOK_LOD_MIN_DOT = 0.35;
+const SEA_HORIZON_EXTENT_M = 2800;
+const SEA_HORIZON_Y_M = -0.02;
+const SEA_HORIZON_OVERLAP_M = 0.5;
+const _camDirTmp = new THREE.Vector3();
 const GROUND_LOD_SURFACE_KINDS = new Set([
     'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
     'greenery', 'rail',
@@ -908,6 +917,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         fgTex.wrapT = THREE.ClampToEdgeWrapping;
         fgTex.magFilter = THREE.LinearFilter;
         fgTex.minFilter = THREE.LinearMipmapLinearFilter;
+        fgTex.anisotropy = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
         fgTex.generateMipmaps = true;
         fgTex.needsUpdate = true;
         ownedTextures.push(fgTex);
@@ -1796,13 +1806,178 @@ function createTerrainReferenceAdapter() {
     });
 }
 
-function updateTileLods(state, px, pz) {
+function getCameraForwardXZ() {
+    if (!camera || typeof camera.getWorldDirection !== 'function') return null;
+    camera.getWorldDirection(_camDirTmp);
+    const len = Math.hypot(_camDirTmp.x, _camDirTmp.z);
+    if (len < 1e-4) return null;
+    return { x: _camDirTmp.x / len, z: _camDirTmp.z / len };
+}
+
+function detectTileSeaEdges(decoded) {
+    const water = (decoded?.surfaces || []).find(s => s?.kind === 'water' && s.positions?.length);
+    if (!water) return null;
+    const pos = water.positions;
+    const spanX = decoded.spanX || 0;
+    const spanZ = decoded.spanZ || 0;
+    const margin = 12;
+    const edges = {
+        north: { min: Infinity, max: -Infinity },
+        south: { min: Infinity, max: -Infinity },
+        west: { min: Infinity, max: -Infinity },
+        east: { min: Infinity, max: -Infinity },
+    };
+    let seaVerts = 0;
+    for (let i = 0; i < pos.length; i += 3) {
+        const y = pos[i + 1];
+        if (y < -0.25 || y > 0.25) continue;
+        seaVerts += 1;
+        const x = pos[i];
+        const z = pos[i + 2];
+        if (z <= margin) {
+            if (x < edges.north.min) edges.north.min = x;
+            if (x > edges.north.max) edges.north.max = x;
+        }
+        if (z >= spanZ - margin) {
+            if (x < edges.south.min) edges.south.min = x;
+            if (x > edges.south.max) edges.south.max = x;
+        }
+        if (x <= margin) {
+            if (z < edges.west.min) edges.west.min = z;
+            if (z > edges.west.max) edges.west.max = z;
+        }
+        if (x >= spanX - margin) {
+            if (z < edges.east.min) edges.east.min = z;
+            if (z > edges.east.max) edges.east.max = z;
+        }
+    }
+    if (seaVerts < 3) return null;
+    const pick = (e) => (e.max - e.min >= 4 ? [e.min, e.max] : null);
+    const north = pick(edges.north);
+    const south = pick(edges.south);
+    const west = pick(edges.west);
+    const east = pick(edges.east);
+    if (!north && !south && !west && !east) return null;
+    return { north, south, west, east };
+}
+
+function appendSubdividedSeaQuad(positions, normals, indices, x0, x1, z0, z1, y, divs = 4) {
+    if (!(x1 > x0) || !(z1 > z0)) return;
+    const base = positions.length / 3;
+    const cols = divs + 1;
+    for (let r = 0; r <= divs; r += 1) {
+        const z = z0 + (z1 - z0) * (r / divs);
+        for (let c = 0; c <= divs; c += 1) {
+            const x = x0 + (x1 - x0) * (c / divs);
+            positions.push(x, y, z);
+            normals.push(0, 1, 0);
+        }
+    }
+    for (let r = 0; r < divs; r += 1) {
+        for (let c = 0; c < divs; c += 1) {
+            const a = base + r * cols + c;
+            const b = a + 1;
+            const d = a + cols;
+            const e = d + 1;
+            indices.push(a, d, b, b, d, e);
+        }
+    }
+}
+
+// Extends the exact same `materials.surfaces.water` shader seamlessly past the outer edges
+// of coastal sea tiles (y = 0 m) all the way past the fog horizon, while never adding water
+// behind inland/mountain sides or in inland cities.
+function rebuildSeaHorizon(state) {
     if (!state) return;
+    state.seaHorizonDirty = false;
+    if (state.seaHorizon) {
+        state.seaHorizon.mesh.parent?.remove(state.seaHorizon.mesh);
+        state.seaHorizon.geo.dispose();
+        state.seaHorizon = null;
+    }
+    const positions = [];
+    const normals = [];
+    const indices = [];
+    const ext = SEA_HORIZON_EXTENT_M;
+    const ov = SEA_HORIZON_OVERLAP_M;
+    const y = SEA_HORIZON_Y_M;
+
+    for (const entry of state.resident.values()) {
+        const sea = entry.seaEdges;
+        if (!sea) continue;
+        const { z: tz, x: tx, y: ty } = entry.tile;
+        const ox = entry.offsetX;
+        const oz = entry.offsetZ;
+        const sx = entry.decoded.spanX;
+        const sz = entry.decoded.spanZ;
+
+        const openN = Boolean(sea.north) && !state.resident.has(tileKey(tz, tx, ty - 1));
+        const openS = Boolean(sea.south) && !state.resident.has(tileKey(tz, tx, ty + 1));
+        const openW = Boolean(sea.west) && !state.resident.has(tileKey(tz, tx - 1, ty));
+        const openE = Boolean(sea.east) && !state.resident.has(tileKey(tz, tx + 1, ty));
+
+        if (openN) appendSubdividedSeaQuad(positions, normals, indices, ox + sea.north[0], ox + sea.north[1], oz - ext, oz + ov, y);
+        if (openS) appendSubdividedSeaQuad(positions, normals, indices, ox + sea.south[0], ox + sea.south[1], oz + sz - ov, oz + sz + ext, y);
+        if (openW) appendSubdividedSeaQuad(positions, normals, indices, ox - ext, ox + ov, oz + sea.west[0], oz + sea.west[1], y);
+        if (openE) appendSubdividedSeaQuad(positions, normals, indices, ox + sx - ov, ox + sx + ext, oz + sea.east[0], oz + sea.east[1], y);
+
+        // Fill diagonal open-ocean quadrants at outer corners where two perpendicular sea edges meet.
+        if (openN && openW && sea.north[0] <= 16 && sea.west[0] <= 16) {
+            appendSubdividedSeaQuad(positions, normals, indices, ox - ext, ox + ov, oz - ext, oz + ov, y);
+        }
+        if (openN && openE && sea.north[1] >= sx - 16 && sea.east[0] <= 16) {
+            appendSubdividedSeaQuad(positions, normals, indices, ox + sx - ov, ox + sx + ext, oz - ext, oz + ov, y);
+        }
+        if (openS && openW && sea.south[0] <= 16 && sea.west[1] >= sz - 16) {
+            appendSubdividedSeaQuad(positions, normals, indices, ox - ext, ox + ov, oz + sz - ov, oz + sz + ext, y);
+        }
+        if (openS && openE && sea.south[1] >= sx - 16 && sea.east[1] >= sz - 16) {
+            appendSubdividedSeaQuad(positions, normals, indices, ox + sx - ov, ox + sx + ext, oz + sz - ov, oz + sz + ext, y);
+        }
+    }
+
+    if (indices.length === 0 || !state.materials?.surfaces?.water) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(positions), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(normals), 3));
+    geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(indices), 1));
+    geo.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(geo, state.materials.surfaces.water);
+    mesh.name = 'BakedSeaHorizon';
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    state.root.add(mesh);
+    state.seaHorizon = { mesh, geo };
+}
+
+function updateTileLods(state, px, pz, camFwd = null) {
+    if (!state) return;
+    const fwd = camFwd || getCameraForwardXZ();
     for (const entry of state.resident.values()) {
         // Distance from player to closest point on this tile's XZ AABB
-        const dx = Math.max(entry.offsetX - px, 0, px - (entry.offsetX + entry.decoded.spanX));
-        const dz = Math.max(entry.offsetZ - pz, 0, pz - (entry.offsetZ + entry.decoded.spanZ));
+        const minX = entry.offsetX;
+        const maxX = entry.offsetX + entry.decoded.spanX;
+        const minZ = entry.offsetZ;
+        const maxZ = entry.offsetZ + entry.decoded.spanZ;
+        const qx = Math.max(minX, Math.min(px, maxX));
+        const qz = Math.max(minZ, Math.min(pz, maxZ));
+        const dx = qx - px;
+        const dz = qz - pz;
         const dist = Math.hypot(dx, dz);
+
+        let lookingAtTile = false;
+        if (fwd && dist > 1) {
+            const dotClosest = (dx * fwd.x + dz * fwd.z) / dist;
+            const cx = (minX + maxX) * 0.5 - px;
+            const cz = (minZ + maxZ) * 0.5 - pz;
+            const cDist = Math.hypot(cx, cz) || 1;
+            const dotCenter = (cx * fwd.x + cz * fwd.z) / cDist;
+            lookingAtTile = Math.max(dotClosest, dotCenter) >= LOOK_LOD_MIN_DOT;
+        }
 
         if (entry.treeNearGroup && entry.treeFarGroup) {
             const wasNear = entry.treeNear !== false;
@@ -1815,7 +1990,9 @@ function updateTileLods(state, px, pz) {
         }
         if (entry.detailNearGroup) {
             const wasNear = entry.detailNear !== false;
-            const isNear = wasNear ? dist <= DETAIL_LOD_FAR_M : dist < DETAIL_LOD_NEAR_M;
+            const nearLim = lookingAtTile ? DETAIL_LOD_LOOK_NEAR_M : DETAIL_LOD_NEAR_M;
+            const farLim = lookingAtTile ? DETAIL_LOD_LOOK_FAR_M : DETAIL_LOD_FAR_M;
+            const isNear = wasNear ? dist <= farLim : dist < nearLim;
             if (entry.detailNear !== isNear) {
                 entry.detailNear = isNear;
                 entry.detailNearGroup.visible = isNear;
@@ -1823,7 +2000,9 @@ function updateTileLods(state, px, pz) {
         }
         if (entry.groundNearGroup && entry.groundFarMesh) {
             const wasNear = entry.groundNear !== false;
-            const isNear = wasNear ? dist <= GROUND_LOD_FAR_M : dist < GROUND_LOD_NEAR_M;
+            const nearLim = lookingAtTile ? GROUND_LOD_LOOK_NEAR_M : GROUND_LOD_NEAR_M;
+            const farLim = lookingAtTile ? GROUND_LOD_LOOK_FAR_M : GROUND_LOD_FAR_M;
+            const isNear = wasNear ? dist <= farLim : dist < nearLim;
             if (entry.groundNear !== isNear) {
                 entry.groundNear = isNear;
                 entry.groundNearGroup.visible = isNear;
@@ -1881,10 +2060,12 @@ function publishDecodedTile(state, key, decoded) {
         groundNear: null,
         detailNearGroup,
         detailNear: null,
+        seaEdges: detectTileSeaEdges(decoded),
         collision,
     };
     state.resident.set(key, entry);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
+    state.seaHorizonDirty = true;
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
     }
@@ -2111,6 +2292,7 @@ function pumpStreaming(state, lon, lat) {
             disposeTileEntry(entry);
             state.resident.delete(key);
             state.minimapRevision = (state.minimapRevision || 0) + 1;
+            state.seaHorizonDirty = true;
         }
     }
 
@@ -2988,10 +3170,22 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             pumpStreaming(state, lon, lat);
         }
         const lodMoved = Math.hypot(playerPos.x - (state.lastTreeLodX ?? 1e9), playerPos.z - (state.lastTreeLodZ ?? 1e9));
-        if (lodMoved >= 12) {
+        const curFwd = getCameraForwardXZ();
+        const lodTurned = Boolean(curFwd && (
+            !Number.isFinite(state.lastLodFwdX)
+            || (curFwd.x * state.lastLodFwdX + curFwd.z * state.lastLodFwdZ) < 0.985
+        ));
+        if (lodMoved >= 12 || lodTurned) {
             state.lastTreeLodX = playerPos.x;
             state.lastTreeLodZ = playerPos.z;
-            updateTileLods(state, playerPos.x, playerPos.z);
+            if (curFwd) {
+                state.lastLodFwdX = curFwd.x;
+                state.lastLodFwdZ = curFwd.z;
+            }
+            updateTileLods(state, playerPos.x, playerPos.z, curFwd);
+        }
+        if (state.seaHorizonDirty) {
+            rebuildSeaHorizon(state);
         }
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         if (movedM >= 15 || (state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {
@@ -3029,6 +3223,11 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             m.collision = null;
         }
         state.streetSigns?.dispose();
+        if (state.seaHorizon) {
+            state.seaHorizon.mesh.parent?.remove(state.seaHorizon.mesh);
+            state.seaHorizon.geo.dispose();
+            state.seaHorizon = null;
+        }
         if (state.horizon) {
             state.horizon.mesh.parent?.remove(state.horizon.mesh);
             state.horizon.geo.dispose();
