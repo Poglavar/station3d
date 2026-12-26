@@ -2535,10 +2535,8 @@ function* build(
                 : photoStructure === 'formation'
                     ? 0
                     : getPlannerStopLevel(stop);
-        const stopElevationM = Number(stop.elevM);
-        const stopRelativeHeightM = Number.isFinite(stopElevationM)
-            ? stopElevationM
-            : level * PLANNER_LEVEL_HEIGHT_M;
+        // A stop with no elevation (null) takes its level's height, not a measured 0 m.
+        const stopRelativeHeightM = finiteOrNull(stop.elevM) ?? level * PLANNER_LEVEL_HEIGHT_M;
         const local = plannerScenePoint({
             lon: lng,
             lat: stop.lat,
