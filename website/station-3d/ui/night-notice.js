@@ -6,6 +6,7 @@
 
 import { containerEl } from './modal.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 
 let noticeEl = null;
 let langCancel = null;
@@ -74,6 +75,7 @@ export function ensureNightNotice({ onDaylight } = {}) {
     const text = document.createElement('span');
     text.dataset.text = 'night.notice';
     text.textContent = t('night.notice');
+    attachClickToCopy(text, { getText: () => t('night.notice') });
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;';
     actions.append(

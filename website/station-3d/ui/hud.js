@@ -10,6 +10,7 @@ import {
 import { escapeHtml, formatCurrencyEur } from '../core/text.js';
 import { finiteOrNull } from '../core/math.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 import { campaignOwnsInteraction } from './walk-controls.js';
 import { routeOverlayTopPx, statusOverlayTopPx } from '../core/navigation-guidance.js';
 import {
@@ -59,6 +60,7 @@ onLangChange(() => {
     lastRouteOverlayHTML = '';
 });
 let cabToastTimer = null;
+let cabToastText = '';
 let lastBellStation = null;
 let bellCtx = null;
 
@@ -74,6 +76,16 @@ export function ensureHud() {
         cabToastEl.className = 'station-3d-toast hidden';
         cabToastEl.setAttribute('aria-live', 'polite');
         cabToastEl.setAttribute('role', 'status');
+        attachClickToCopy(cabToastEl, {
+            getText: () => cabToastText || cabToastEl.textContent || '',
+            onCopied: () => {
+                if (cabToastTimer) clearTimeout(cabToastTimer);
+                cabToastTimer = setTimeout(() => {
+                    cabToastEl?.classList.add('hidden');
+                    cabToastTimer = null;
+                }, 1400);
+            },
+        });
         containerEl.appendChild(cabToastEl);
     }
     ensureCombatHudRow();
@@ -669,7 +681,10 @@ export function showCabToast(message, durationMs = 2200) {
         clearTimeout(cabToastTimer);
         cabToastTimer = null;
     }
-    cabToastEl.textContent = message;
+    cabToastText = String(message || '');
+    delete cabToastEl.dataset.copied;
+    delete cabToastEl.dataset.copyFailed;
+    cabToastEl.textContent = cabToastText;
     cabToastEl.classList.remove('hidden');
     cabToastTimer = setTimeout(() => {
         cabToastEl.classList.add('hidden');

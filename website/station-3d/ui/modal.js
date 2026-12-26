@@ -3,6 +3,7 @@
 // knowledge — so other UI modules can depend on it without cycling back.
 
 import { escapeHtml } from '../core/text.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 import { t, onLangChange, getLang, toggleLang } from '../core/i18n.js';
 import { getSessionHost } from '../core/session-host.js';
 import { dropLoadingCurtain, raiseLoadingCurtain } from './loading-curtain.js';
@@ -263,6 +264,23 @@ export function ensureModalDom(onClose, options = {}) {
     applyHeaderActionButtonState(weaponToggleBtnEl, weaponToggleBtnVisible, weaponToggleBtnEnabled);
     if (!domListenersBound) {
         closeBtnEl.addEventListener('click', requestModalClose);
+        if (infoEl) {
+            attachClickToCopy(infoEl, {
+                getText: (event) => {
+                    const item = event?.target?.closest?.('.station-3d-info-item');
+                    if (item) return item.textContent || '';
+                    return Array.from(infoEl.querySelectorAll('.station-3d-info-item'))
+                        .map(el => el.textContent.trim())
+                        .filter(Boolean)
+                        .join(' · ');
+                },
+            });
+        }
+        if (statusOverlayEl) {
+            attachClickToCopy(statusOverlayEl, {
+                getText: () => statusOverlayEl.innerText || statusOverlayEl.textContent || '',
+            });
+        }
         modalEl.addEventListener('click', (e) => {
             if (e.target === modalEl) requestModalClose();
         });

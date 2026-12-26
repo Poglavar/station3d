@@ -6,6 +6,7 @@
 // renders it.
 
 import { t, onLangChange } from '../core/i18n.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 import { onCoverageVerdict } from '../core/coverage-probe.js';
 import { containerEl } from './modal.js';
 
@@ -26,7 +27,7 @@ function render() {
     noticeEl.style.background = style.background;
     noticeEl.style.borderColor = style.border;
     noticeEl.textContent = t(currentVerdict.key, currentVerdict.params);
-    noticeEl.title = t('coverage.dismiss');
+    noticeEl.title = `${t('coverage.dismiss')} (click copies text)`;
 }
 
 // verdict: the { level, key, params } from assessWorldCoverage, or null to
@@ -61,7 +62,12 @@ export function showCoverageNotice(verdict, mountEl = containerEl) {
             'backdrop-filter:blur(6px)',
             '-webkit-backdrop-filter:blur(6px)',
         ].join(';');
-        noticeEl.addEventListener('click', hideCoverageNotice);
+        attachClickToCopy(noticeEl, {
+            getText: () => (currentVerdict ? t(currentVerdict.key, currentVerdict.params) : noticeEl.textContent || ''),
+            onCopied: () => {
+                setTimeout(hideCoverageNotice, 900);
+            },
+        });
         onLangChange(render);
         mountEl.appendChild(noticeEl);
     }
