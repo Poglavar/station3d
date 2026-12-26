@@ -67,7 +67,7 @@ const ELEVATION_CRITICAL = [
 // deliberate rather than accidental.
 // (Measured by this scanner, not by grep -c — grep counts LINES, and several of
 // these sites sit two to a line.)
-const REST_OF_TREE_BASELINE = 66;
+const REST_OF_TREE_BASELINE = 64;
 // 74 -> 66 at the extraction: the planner (planner-grade/, 10 sites) stayed in zagreb-isochrone,
 // which keeps its own ratchet for it; the engine's own count is unchanged since.
 // 86 -> 85 on 2026-08-06 by fixing world/planner-elevation.js: a station with no
