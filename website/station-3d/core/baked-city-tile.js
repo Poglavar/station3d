@@ -1542,3 +1542,49 @@ export function shouldUseBakedCitySession({
     if (hasNamedPlan) return false;
     return true;
 }
+
+const BAKED_EXISTING_TRACK_SOURCES = new Set(['osm', 'reference-project']);
+const BAKED_PROJECT_TRACK_SOURCES = new Set([
+    'user',
+    'user-line',
+    'proposal',
+    'cb-proposal',
+    'transit-project',
+]);
+
+function isBakedProjectOverlayTrack(feature) {
+    const props = feature?.properties;
+    if (!props) return false;
+    if (BAKED_PROJECT_TRACK_SOURCES.has(props.source)) return true;
+    return props.proposalId != null;
+}
+
+function normalizeBakedProjectOverlayTrack(feature) {
+    const props = feature?.properties || {};
+    if (props.elevationDatum === 'asl'
+        || props.elevationMode === 'absolute'
+        || props.elevationMode === 'ground-relative') {
+        return feature;
+    }
+    return {
+        ...feature,
+        properties: { ...props, elevationMode: 'ground-relative' },
+    };
+}
+
+// Existing OSM trams and HŽ reference rails are already baked into S3T1 tiles.
+// Keep only dynamic user/project/proposal tracks as live overlays (including
+// Prijevoz cab tracks with source:'user-line', walk tracks with source:'user',
+// and proposal tracks), falling back to customTrackCorridors when callers pass
+// custom corridors without a recognized source tag or cloned separately by
+// smoothing. Any relative-level sketch without an explicit elevation mode is
+// promoted to ground-relative so it seats on real EVRF2000 baked ground.
+export function filterBakedProjectOverlayTracks(otherTracks, customTrackCorridors) {
+    const rawOther = Array.isArray(otherTracks) ? otherTracks : [];
+    const rawCustom = Array.isArray(customTrackCorridors) ? customTrackCorridors : [];
+    const matched = rawOther.filter(isBakedProjectOverlayTrack);
+    const selected = matched.length > 0
+        ? matched
+        : rawCustom.filter(feature => !BAKED_EXISTING_TRACK_SOURCES.has(feature?.properties?.source));
+    return selected.map(normalizeBakedProjectOverlayTrack);
+}

@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { instanceCell } from '../core/static-instance-cells.js';
 import { getApiBase } from '../core/api.js';
+import { filterBakedProjectOverlayTracks } from '../core/baked-city-tile.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull } from '../core/math.js';
 import { ensurePersistentRenderRootAttached } from '../core/persistent-render-root.js';
 import {
@@ -7737,31 +7738,12 @@ export const railsLayer = {
         } = ctx;
         const rawSuppliedTracks = Array.isArray(otherTracks) ? otherTracks : [];
         const bakedCityOverlay = ctx.useBakedCity === true;
-        const customCorridorSet = Array.isArray(customTrackCorridors) && customTrackCorridors.length > 0
-            ? new Set(customTrackCorridors)
-            : null;
         // In baked-city sessions, existing OSM trams and HŽ rails are already
         // baked into S3T1 tiles. Render ONLY dynamic user/project/proposal
         // tracks as live overlays, and seat any flat/relative-level sketch on
         // real baked EVRF2000 ground via ground-relative elevation mode.
         const suppliedTracks = bakedCityOverlay
-            ? rawSuppliedTracks
-                .filter((feature) => {
-                    const src = feature?.properties?.source;
-                    return src === 'user' || src === 'proposal' || Boolean(customCorridorSet?.has(feature));
-                })
-                .map((feature) => {
-                    const props = feature?.properties || {};
-                    if (props.elevationDatum === 'asl'
-                        || props.elevationMode === 'absolute'
-                        || props.elevationMode === 'ground-relative') {
-                        return feature;
-                    }
-                    return {
-                        ...feature,
-                        properties: { ...props, elevationMode: 'ground-relative' },
-                    };
-                })
+            ? filterBakedProjectOverlayTracks(rawSuppliedTracks, customTrackCorridors)
             : rawSuppliedTracks;
         const streamsCroatiaRails = !bakedCityOverlay
             && sessionCapabilityEnabled(

@@ -2975,14 +2975,38 @@ export const bakedCityLayer = {
         ctx.terrainSource = ctx.terrain;
         ctx.captureSurfaceBuildGround = function* captureBakedSurfaceBuildGround() {
             const terrain = ctx.terrain.captureReadSnapshot();
-            return ownReadSnapshot({
-                terrain,
-                civilGround: ctx.civilGround || null,
-                roadFormation: null,
-                verticalAlignments: null,
-                mappedWater: null,
-                isCurrent: () => active === state,
-            }, [terrain]);
+            const railModel = state.railFormation || ctx.railFormation || null;
+            let railFormation = null;
+            let handedOff = false;
+            try {
+                if (railModel && typeof railModel.captureReadSnapshotSteps === 'function') {
+                    railFormation = yield* railModel.captureReadSnapshotSteps({
+                        baseSceneYAtLocal: railModel.baseSceneYAtLocal,
+                    });
+                } else {
+                    railFormation = railModel;
+                }
+                const dependencies = [terrain];
+                if (railFormation && typeof railFormation.retain === 'function') {
+                    dependencies.push(railFormation);
+                }
+                handedOff = true;
+                return ownReadSnapshot({
+                    terrain,
+                    civilGround: ctx.civilGround || null,
+                    railFormation,
+                    roadFormation: null,
+                    verticalAlignments: null,
+                    mappedWater: null,
+                    isCurrent: () => active === state
+                        && (state.railFormation || ctx.railFormation || null) === railModel,
+                }, dependencies);
+            } finally {
+                if (!handedOff) {
+                    railFormation?.release?.();
+                    terrain?.release?.();
+                }
+            }
         };
         if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
 

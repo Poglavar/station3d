@@ -102,7 +102,10 @@ import {
     getBakedTilesConfig,
     isBakedCityActive,
 } from '../world/baked-city.js';
-import { shouldUseBakedCitySession } from '../core/baked-city-tile.js';
+import {
+    filterBakedProjectOverlayTracks,
+    shouldUseBakedCitySession,
+} from '../core/baked-city-tile.js';
 import { parseEnsPlanParam } from '../core/ens-plan.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 import {
@@ -6880,24 +6883,10 @@ export function openCab(train, line, poseFn, options) {
         // tiles. Restrict overlay layers (rails, plannerElevation, platforms,
         // undergroundStations, ambientTrains) to dynamic user/proposal tracks
         // only so reference rails never spawn duplicate flat-world -10 m boxes.
-        const customSet = new Set(customTrackCorridors || []);
-        const projectOnlyTracks = (ctx.otherTracks || [])
-            .filter((feature) => {
-                const src = feature?.properties?.source;
-                return src === 'user' || src === 'proposal' || customSet.has(feature);
-            })
-            .map((feature) => {
-                const props = feature?.properties || {};
-                if (props.elevationDatum === 'asl'
-                    || props.elevationMode === 'absolute'
-                    || props.elevationMode === 'ground-relative') {
-                    return feature;
-                }
-                return {
-                    ...feature,
-                    properties: { ...props, elevationMode: 'ground-relative' },
-                };
-            });
+        const projectOnlyTracks = filterBakedProjectOverlayTracks(
+            ctx.otherTracks,
+            customTrackCorridors,
+        );
         ctx.otherTracks = projectOnlyTracks;
         ctx.customTrackCorridors = projectOnlyTracks;
     }

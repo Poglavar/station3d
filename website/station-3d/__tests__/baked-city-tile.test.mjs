@@ -11,6 +11,7 @@ import {
     computeBuildingFacadeAttributes,
     createBakedTileCollision,
     decodeBakedCityTile,
+    filterBakedProjectOverlayTracks,
     isPlainBuilding,
     lonLatToTile,
     geoToTileLocal,
@@ -2082,4 +2083,47 @@ test('road overpasses continue dashed lane markings across bridge decks at exact
         }
     }
     assert.ok(onDeckCount >= 4, `expected dashed lane markings across the 28 m overpass deck, got ${onDeckCount} tris`);
+});
+
+test('filterBakedProjectOverlayTracks keeps cab user-line and walk user tracks while dropping reference rails', () => {
+    const cabTrack = {
+        type: 'Feature',
+        properties: { source: 'user-line', elevationDatum: 'asl', elevationMode: 'absolute' },
+        geometry: { type: 'LineString', coordinates: [[14.46, 45.32, 40], [14.47, 45.32, 35]] },
+    };
+    const walkTrack = {
+        type: 'Feature',
+        properties: { source: 'user' },
+        geometry: { type: 'LineString', coordinates: [[15.97, 45.81, 0], [15.98, 45.81, 10]] },
+    };
+    const refRail = {
+        type: 'Feature',
+        properties: { source: 'reference-project', elevationDatum: 'asl' },
+        geometry: { type: 'LineString', coordinates: [[14.45, 45.32, 5], [14.46, 45.32, 10]] },
+    };
+    const osmRail = {
+        type: 'Feature',
+        properties: { source: 'osm' },
+        geometry: { type: 'LineString', coordinates: [[15.97, 45.81], [15.98, 45.81]] },
+    };
+
+    const cabClone = { ...cabTrack, properties: { ...cabTrack.properties } };
+    const cabResult = filterBakedProjectOverlayTracks([cabTrack, refRail, osmRail], [cabClone]);
+    assert.equal(cabResult.length, 1);
+    assert.equal(cabResult[0].properties.source, 'user-line');
+    assert.equal(cabResult[0].properties.elevationMode, 'absolute');
+
+    const walkResult = filterBakedProjectOverlayTracks([walkTrack, refRail, osmRail], [walkTrack]);
+    assert.equal(walkResult.length, 1);
+    assert.equal(walkResult[0].properties.source, 'user');
+    assert.equal(walkResult[0].properties.elevationMode, 'ground-relative');
+
+    const customUntagged = {
+        type: 'Feature',
+        properties: { trackType: 'rail' },
+        geometry: { type: 'LineString', coordinates: [[15.97, 45.81, 0], [15.98, 45.81, 0]] },
+    };
+    const fallbackResult = filterBakedProjectOverlayTracks([osmRail, refRail], [customUntagged]);
+    assert.equal(fallbackResult.length, 1);
+    assert.equal(fallbackResult[0].properties.elevationMode, 'ground-relative');
 });
