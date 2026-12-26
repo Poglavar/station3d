@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { disposeGroup } from '../core/dispose.js';
+import { finiteOrNull } from '../core/math.js';
 import {
     plannerFeatureUsesAbsoluteElevation,
     plannerFeatureUsesPhotoFrame,
@@ -365,9 +366,9 @@ function buildStationDescriptors(
                 && segmentMatchesStopTrack(segment, stopTrackId),
         );
         const rawTargetElevM = surfaceWorld
-            ? (Number.isFinite(Number(stop.elevM))
-                ? Number(stop.elevM)
-                : effectiveLevel * PLANNER_LEVEL_HEIGHT_M)
+            // A stop with no elevation (null) takes its level's height; cast
+            // through Number() it would read as a measured 0 m.
+            ? (finiteOrNull(stop.elevM) ?? effectiveLevel * PLANNER_LEVEL_HEIGHT_M)
             : 0;
         const targetElevM = stopUsesAbsolute && surfaceWorld
             ? absoluteToSceneY(rawTargetElevM)

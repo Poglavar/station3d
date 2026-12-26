@@ -26,7 +26,10 @@ function normalizeApiBaseUrl(value = '/api') {
         throw new TypeError('World provider apiBaseUrl must be a non-empty string');
     }
     const normalized = value.trim().replace(/\/+$/, '') || '/';
-    if (!normalized.startsWith('/') && !/^https?:\/\//i.test(normalized)) {
+    // "//host/path" starts with a slash but names another origin, on whatever
+    // scheme the page uses. A cross-origin base must be spelled out as HTTP(S).
+    if (normalized.startsWith('//')
+        || (!normalized.startsWith('/') && !/^https?:\/\//i.test(normalized))) {
         throw new TypeError('World provider apiBaseUrl must be root-relative or HTTP(S)');
     }
     return normalized;
@@ -79,16 +82,25 @@ function normalizeAttributions(entries = []) {
     }));
 }
 
+// A bound must be a real number, or a string that spells one. Number(null) and
+// Number('') are 0, so a box with a side left out was accepted as one touching
+// the equator or the prime meridian instead of being refused.
+function boundCoordinate(value) {
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string' && value.trim() !== '') return Number(value);
+    return NaN;
+}
+
 function normalizeBounds(value = null) {
     if (value == null) return null;
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new TypeError('World provider bounds must be an object');
     }
     const bounds = {
-        west: Number(value.west),
-        south: Number(value.south),
-        east: Number(value.east),
-        north: Number(value.north),
+        west: boundCoordinate(value.west),
+        south: boundCoordinate(value.south),
+        east: boundCoordinate(value.east),
+        north: boundCoordinate(value.north),
     };
     if (!Object.values(bounds).every(Number.isFinite)
         || bounds.west < -180 || bounds.east > 180
@@ -97,6 +109,55 @@ function normalizeBounds(value = null) {
         throw new TypeError('World provider bounds are invalid');
     }
     return Object.freeze(bounds);
+}
+
+function plainObject(value, field) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new TypeError(`World provider ${field} must be an object`);
+    }
+    return value;
+}
+
+// The photorealistic base world streams through Cesium ion. A product supplies
+// its own token, and optionally the ion asset to stream.
+function normalizePhotoreal(value = null) {
+    if (value == null) return null;
+    const { ionToken, assetId = null } = plainObject(value, 'photoreal');
+    if (typeof ionToken !== 'string' || !ionToken.trim()) {
+        throw new TypeError('World provider photoreal.ionToken must be a non-empty string');
+    }
+    if (assetId !== null && !(Number.isSafeInteger(assetId) && assetId > 0)) {
+        throw new TypeError('World provider photoreal.assetId must be a positive integer');
+    }
+    return Object.freeze({ ionToken: ionToken.trim(), assetId });
+}
+
+// Proposal documents come from their own backend, not from the world data API.
+function normalizeProposals(value = null) {
+    if (value == null) return null;
+    const { apiBaseUrl } = plainObject(value, 'proposals');
+    // Required here: left out, it must not fall back to the data API's default.
+    if (typeof apiBaseUrl !== 'string') {
+        throw new TypeError('World provider proposals.apiBaseUrl must be a non-empty string');
+    }
+    return Object.freeze({ apiBaseUrl: normalizeApiBaseUrl(apiBaseUrl) });
+}
+
+function normalizeSwitch(value, field) {
+    if (value === undefined) return true;
+    if (typeof value !== 'boolean') throw new TypeError(`World provider ${field} must be true or false`);
+    return value;
+}
+
+// true: the provider's own /telemetry endpoint. false: nothing is sent.
+// { url }: a diagnostics sink the product names itself.
+function normalizeTelemetry(value) {
+    if (value === undefined || typeof value === 'boolean') return normalizeSwitch(value, 'telemetry');
+    const { url } = plainObject(value, 'telemetry');
+    if (typeof url !== 'string') {
+        throw new TypeError('World provider telemetry.url must be a non-empty string');
+    }
+    return Object.freeze({ url: normalizeApiBaseUrl(url) });
 }
 
 export function createWorldProviderConfiguration(options = {}) {
@@ -114,6 +175,10 @@ export function createWorldProviderConfiguration(options = {}) {
         worldProfile: options.worldProfile == null
             ? null
             : cloneConfigurationValue(options.worldProfile, 'worldProfile'),
+        photoreal: normalizePhotoreal(options.photoreal),
+        proposals: normalizeProposals(options.proposals),
+        liveWeather: normalizeSwitch(options.liveWeather, 'liveWeather'),
+        telemetry: normalizeTelemetry(options.telemetry),
     });
 }
 

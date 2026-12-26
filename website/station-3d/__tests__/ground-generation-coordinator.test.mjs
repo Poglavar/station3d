@@ -8,6 +8,16 @@ import { GROUND_PRIORITY_COMPANIONS } from '../core/ground-generation-scope.js';
 function harness(t, behavior = {}) {
     const jobs = [], errors = [], registry = createSurfacePublicationRegistry(), boundary = createGroundPublicationBoundary();
     t.after(() => { for (const job of jobs) job.cancelled = true; boundary.close(); registry.close({ retireActive: true }); });
+    // The coordinator catches callback errors and routes them to onError, so an
+    // assert planted in a callback would otherwise vanish into `errors`. Every
+    // reported error fails the test unless it declares how many it expects, and
+    // a reported assertion failure always does.
+    t.after(() => {
+        const assertions = errors.filter(error => error instanceof assert.AssertionError);
+        assert.deepEqual(assertions.map(error => error.message), [], 'a callback assertion was reported to onError');
+        assert.equal(errors.length, behavior.expectErrors ?? 0,
+            `unexpected onError reports: ${errors.map(error => error?.code || error?.message).join(', ')}`);
+    });
     const queue = { enqueue(items, fn, options) { const job = { items, fn, options, cancelled: false }; jobs.push(job); return job; }, cancel(job) { if (job) { job.cancelled = true; job.options.onCancel?.(); } } };
     const repeat = Symbol('repeat'), defer = Symbol('defer'), wait = Symbol('wait');
     const coordinator = createGroundGenerationCoordinator({ queue, repeat, defer, wait, registry, boundary,
@@ -56,7 +66,7 @@ test('capacity failures stay latched at one center but a moved ground window coa
         Object.assign(new Error('Terrain storage boundary did not stabilize'), { code: 'compiler-failed', details: { code: 'ground-topology-precision' } }),
     ]) {
         let clock = 1000, attempts = 0;
-        const h = harness(t, { windowMoveM: 400, now: () => clock, prepareSteps: function* () {
+        const h = harness(t, { windowMoveM: 400, now: () => clock, expectErrors: 3, prepareSteps: function* () {
             attempts++; throw failure;
         } });
         h.coordinator.invalidate('ground-window'); h.coordinator.onFrame({ x: 0, z: 0 }); h.pump();
@@ -343,7 +353,7 @@ test('polled producer dependencies release the runnable queue share without a pr
 });
 
 test('preparation failure restores obligation and capacity failure waits for new invalidation', async t => {
-    let attempts = 0; const h = harness(t, { prepareSteps: function* () { yield { phase: 'yielded' }; attempts++; throw Object.assign(new Error('budget'), { code: 'ground-generation-capacity' }); } });
+    let attempts = 0; const h = harness(t, { expectErrors: 2, prepareSteps: function* () { yield { phase: 'yielded' }; attempts++; throw Object.assign(new Error('budget'), { code: 'ground-generation-capacity' }); } });
     h.coordinator.invalidate('terrain', { keys: ['a'] }); h.coordinator.onFrame({}); h.pump(); h.pump();
     await Promise.resolve(); assert.equal(h.coordinator.snapshot().failed, 1); assert.equal(h.coordinator.snapshot().capacityBlocked, true);
     h.coordinator.onFrame({}); assert.equal(attempts, 1); h.coordinator.invalidate('terrain', { keys: ['b'] }); h.coordinator.onFrame({}); h.pump(); h.pump(); assert.equal(attempts, 2);
@@ -383,6 +393,7 @@ test('failed multi-key publication rolls back and retries newer obligations atom
     let h;
     h = harness(t, {
         now: () => clock,
+        expectErrors: 1,
         prepareSteps: function* ({ changes, generation }) {
             sourceKeys.push(changes.flatMap(change => change.keys));
             yield { phase: 'preparing' };
@@ -422,7 +433,7 @@ test('failed multi-key publication rolls back and retries newer obligations atom
 
 test('source-unavailable preparation stays blocked until a new invalidation arrives', t => {
     let clock = 1000, attempts = 0;
-    const h = harness(t, { now: () => clock, prepareSteps: function* () {
+    const h = harness(t, { now: () => clock, expectErrors: 2, prepareSteps: function* () {
         attempts += 1;
         throw Object.assign(new Error('missing source'), { code: 'evidence-unavailable' });
     } });
@@ -496,7 +507,7 @@ test('publication finalization failure remains published and records the failure
 
 test('nested compiler capacity is capacity-blocked and deterministic errors latch until invalidated', t => {
     let clock = 1000, attempts = 0, deterministic = true;
-    const h = harness(t, { now: () => clock, prepareSteps: function* () {
+    const h = harness(t, { now: () => clock, expectErrors: 2, prepareSteps: function* () {
         attempts += 1;
         if (deterministic) throw Object.assign(new Error('compiler'), { code: 'compiler-failed', details: { code: 'ground-topology-capacity' } });
         throw Object.assign(new Error('programming'), { code: 'geometry-invalid' });
@@ -523,7 +534,8 @@ test('busy and stale failures remain retryable after the retry window', t => {
 test('nested missing sources block and nested stale inputs retry without losing captured changes', t => {
     for (const code of ['terrain-evidence-unavailable', 'ground-generation-stale']) {
         let clock = 0, attempts = 0;
-        const h = harness(t, { now: () => clock, prepareSteps: function* ({ changes }) {
+        // A missing source is a reported failure; a stale input is a silent retry.
+        const h = harness(t, { now: () => clock, expectErrors: code.endsWith('stale') ? 0 : 1, prepareSteps: function* ({ changes }) {
             attempts++; assert.deepEqual(changes[0].keys, ['tile-a']);
             throw Object.assign(new Error('wrapped'), { code: 'compiler-failed', details: { code } });
         } });
@@ -552,7 +564,7 @@ test('throwing preparation cleanup and error observers preserve the obligation a
 
 test('failed publication attempts all candidate cleanup and retains the original source obligation', async t => {
     let entryDiscarded = 0, candidateDiscarded = 0, h;
-    h = harness(t, { prepareSteps: function* ({ generation }) {
+    h = harness(t, { expectErrors: 2, prepareSteps: function* ({ generation }) {
         const ticket = h.registry.begin({ key: 'faulty', generation });
         return { isCurrent: () => true, entries: [{ ticket, clear: true,
             commit() { throw new Error('commit failed'); }, rollback() {},
@@ -570,7 +582,7 @@ test('failed publication attempts all candidate cleanup and retains the original
 
 test('a real failure remains diagnosable after a busy retry and a successful replacement', async t => {
     let mode = 'failure', clock = 1000, h;
-    h = harness(t, { now: () => clock, prepareSteps: function* ({ generation }) {
+    h = harness(t, { now: () => clock, expectErrors: 1, prepareSteps: function* ({ generation }) {
         yield { phase: 'owner-admission' };
         if (mode === 'failure') throw Object.assign(new Error('2088 owners exceed 2048'), { code: 'ground-generation-capacity' });
         if (mode === 'busy') throw Object.assign(new Error('source delivering'), { code: 'ground-dependency-busy' });

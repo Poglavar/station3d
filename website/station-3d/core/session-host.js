@@ -3,6 +3,8 @@
 // and whether the localhost diagnostics overlays open by themselves.
 let host = Object.freeze({});
 
+export const SESSION_HOST_CONFIGURED_EVENT = 'station3d:host-configured';
+
 function optionalString(value) {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
@@ -51,11 +53,19 @@ export function configureSessionHost(options = {}) {
         // a player-facing host such as Sloboda starts clean and opts in with
         // F, ?stats or the stored preference.
         devOverlays: options.devOverlays !== false,
+        // The language a visitor sees before choosing one. Their own choice
+        // (the header toggle, a ?lang= link) always wins over it.
+        language: optionalString(options.language)?.toLowerCase() || null,
         // Campaign support is an engine capability, not an obligation for
         // every embedding product. Story hosts keep the default; planners and
         // inspectors can omit the entry point without forking the runtime.
         campaigns: options.campaigns !== false,
     });
+    // State derived from the host (the interface language) is refreshed on this,
+    // so a host configured after text was first drawn does not leave it stale.
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent(SESSION_HOST_CONFIGURED_EVENT));
+    }
     return host;
 }
 

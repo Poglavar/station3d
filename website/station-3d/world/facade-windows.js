@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { geoToLocal } from '../core/math.js';
 import { registerShared, unregisterShared } from '../core/dispose.js';
 import { getApiBase } from '../core/api.js';
+import { createOptionalDataset } from '../core/optional-dataset.js';
 import {
     buildLogicalFacadeSurfaces,
     rectangleFullyCoveredByTriangles,
@@ -19,7 +20,11 @@ import {
 // Effective openings (manual-overrides-auto) come from the DB via the cadastre
 // API now — no more static JSON. One fetch caches the whole set keyed by
 // object_id; small enough today, and ?bbox= is supported for area loads later.
-const DATA_URL = `${getApiBase()}/facade-openings`;
+const openingsDataset = createOptionalDataset({
+    label: 'facade-windows',
+    url: () => `${getApiBase()}/facade-openings`,
+    parse: payload => payload?.buildings || {},
+});
 // The optional rectified-photo experiment still uses the cadastral A/B plane;
 // keep that whole photo clear of the surveyed mesh. Individual windows and
 // doors instead conform to their exact source-wall triangles below.
@@ -29,38 +34,32 @@ const WALL_PLANE_OFFSET_TOLERANCE_M = 1.0;
 const WALL_DIRECTION_DOT = 0.99;
 const WALL_TARGET_DEPTH_TOLERANCE_M = 0.08;
 
-let dataMap = null;        // object_id(string) → { a_lonlat, b_lonlat, windows, doors }
-let loadPromise = null;
+// object_id(string) → { a_lonlat, b_lonlat, windows, doors }; null until loaded or when not served.
+const openingsById = () => openingsDataset.value();
 let _glassMat = null;
 let _doorMat = null;
 
 export function ensureFacadeWindowData() {
-    if (dataMap) return Promise.resolve(dataMap);
-    if (loadPromise) return loadPromise;
-    loadPromise = fetch(DATA_URL)
-        .then((r) => (r.ok ? r.json() : { buildings: {} }))
-        .then((j) => { dataMap = j.buildings || {}; return dataMap; })
-        .catch((err) => { console.warn('[facade-windows] load failed:', err); dataMap = {}; return dataMap; });
-    return loadPromise;
+    return openingsDataset.ensure();
 }
 
-export function facadeWindowDataReady() { return dataMap != null; }
+export function facadeWindowDataReady() { return openingsDataset.settled(); }
 
 export function hasFacadeWindows(objectId) {
-    return !!(dataMap && objectId != null && dataMap[String(objectId)]);
+    return !!(openingsById() && objectId != null && openingsById()[String(objectId)]);
 }
 
 // Raw facade-openings entry (wall corners A/B, width_m, facade_height_m, …) for
 // other facade layers that anchor to the same street wall (facade-spec.js).
 export function getFacadeEntry(objectId) {
-    return (dataMap && objectId != null && dataMap[String(objectId)]) || null;
+    return (openingsById() && objectId != null && openingsById()[String(objectId)]) || null;
 }
 
 // The exact Street View pano + heading a building's windows were detected from
 // (null if this building has no detection data). Lets the Street View link open
 // the precise frame instead of guessing a viewpoint.
 export function getFacadePano(objectId) {
-    const e = dataMap && objectId != null && dataMap[String(objectId)];
+    const e = openingsById() && objectId != null && openingsById()[String(objectId)];
     return e && e.pano_id ? { pano_id: e.pano_id, heading: e.heading } : null;
 }
 
@@ -297,7 +296,7 @@ export function buildFacadeWindowMeshes(
     simWallHeight,
     wallTriangles = [],
 ) {
-    const entry = dataMap && dataMap[String(objectId)];
+    const entry = openingsById() && openingsById()[String(objectId)];
     if (!entry) return [];
     const A = geoToLocal(entry.a_lonlat[0], entry.a_lonlat[1], anchorLon, anchorLat);
     const B = geoToLocal(entry.b_lonlat[0], entry.b_lonlat[1], anchorLon, anchorLat);
@@ -342,7 +341,7 @@ export function buildFacadeWindowMeshes(
 // matches the LOD2 mesh (footprint-driven). Black warp-padding is keyed out so
 // only the real building shows. Returns one mesh or null.
 export function buildFacadePhotoMesh(objectId, anchorLat, anchorLon, centroidX, centroidZ) {
-    const entry = dataMap && dataMap[String(objectId)];
+    const entry = openingsById() && openingsById()[String(objectId)];
     if (!entry || entry.facade_id == null) return null;
     const A = geoToLocal(entry.a_lonlat[0], entry.a_lonlat[1], anchorLon, anchorLat);
     const B = geoToLocal(entry.b_lonlat[0], entry.b_lonlat[1], anchorLon, anchorLat);

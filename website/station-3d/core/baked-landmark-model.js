@@ -7,7 +7,7 @@ import { buildBakedTileSpatialIndex, createBakedTileCollision, seedOfId } from '
 
 export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
-export const DEFAULT_MODEL_TRIANGLE_BUDGET = 320_000;
+export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
 
 const FALLBACK_GREY = 128;
 
@@ -259,17 +259,28 @@ export function buildLandmarkCollision(decoded) {
     );
 }
 
+function estimateLevelTriangles(model, level, fallbackRatio) {
+    const known = model?.levels?.[level]?.triangles ?? model?.levelTriangles?.[level];
+    if (Number.isFinite(known) && known > 0) return known;
+    return Math.max(50, Math.round((model?.triangles || 1000) * fallbackRatio));
+}
+
 // Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
 // around the player's local (x, z) position within a hard triangle budget.
+// Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
+// distant landmarks) can never starve buildings right in front of the player into 'far'.
 export function planBakedModels({
     models,
     playerX,
     playerZ,
+    camFwdX = null,
+    camFwdZ = null,
     maxRangeM = 1100,
-    fineRangeM = 120,
+    fineRangeM = 135,
     coarseRangeM = 380,
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
 }) {
+    const hasView = Number.isFinite(camFwdX) && Number.isFinite(camFwdZ);
     const candidates = [];
     for (const m of models || []) {
         const dx = m.sceneX - playerX;
@@ -277,18 +288,33 @@ export function planBakedModels({
         const centerDist = Math.hypot(dx, dz);
         const edgeDist = Math.max(0, centerDist - (m.radiusM || 0));
         if (edgeDist > maxRangeM) continue;
-        candidates.push({ model: m, edgeDist, centerDist });
+        // Gently prioritize models in the camera's forward cone when competing for budget.
+        let sortDist = edgeDist;
+        if (hasView && centerDist > 1) {
+            const dot = (dx * camFwdX + dz * camFwdZ) / centerDist;
+            if (dot > 0.25) sortDist = Math.max(0, edgeDist - 22 * dot);
+            else if (dot < -0.25) sortDist = edgeDist + 22 * (-dot);
+        }
+        candidates.push({ model: m, edgeDist, centerDist, sortDist });
     }
-    candidates.sort((a, b) => a.edgeDist - b.edgeDist);
+    candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
-    // Phase 1: grant every in-range model its lightweight 'far' level first.
+    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% of budget)
+    // while always admitting immediate foreground models so distant landmarks never eat the
+    // whole triangle budget before close-up upgrades run.
+    const farBaseCap = Math.round(budgetTriangles * 0.28);
     const planned = [];
+    const deferred = [];
     let usedTris = 0;
     for (const c of candidates) {
-        const farTris = c.model.levelTriangles?.far ?? Math.max(50, Math.round((c.model.triangles || 1000) * 0.14));
-        if (usedTris + farTris > budgetTriangles && planned.length > 0) break;
-        usedTris += farTris;
-        planned.push({ model: c.model, edgeDist: c.edgeDist, level: 'far', tris: farTris });
+        const farTris = estimateLevelTriangles(c.model, 'far', 0.14);
+        const mustAdmit = planned.length === 0 || c.edgeDist <= fineRangeM;
+        if (mustAdmit ? (usedTris + farTris <= budgetTriangles || planned.length === 0) : (usedTris + farTris <= farBaseCap)) {
+            usedTris += farTris;
+            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris });
+        } else {
+            deferred.push(c);
+        }
     }
 
     // Phase 2: prioritize crisp 'fine' detail for buildings immediately around the walker
@@ -299,14 +325,21 @@ export function planBakedModels({
     ]) {
         for (const item of planned) {
             if (item.level === 'fine' || item.edgeDist > rangeLimit) continue;
-            const targetTris = item.model.levelTriangles?.[targetLevel]
-                ?? Math.max(item.tris, Math.round((item.model.triangles || 1000) * fallbackRatio));
+            const targetTris = Math.max(item.tris, estimateLevelTriangles(item.model, targetLevel, fallbackRatio));
             const delta = Math.max(0, targetTris - item.tris);
             if (usedTris + delta > budgetTriangles) continue;
             usedTris += delta;
             item.level = targetLevel;
             item.tris = targetTris;
         }
+    }
+
+    // Phase 3: fill any leftover budget with additional distant 'far' silhouettes.
+    for (const c of deferred) {
+        const farTris = estimateLevelTriangles(c.model, 'far', 0.14);
+        if (usedTris + farTris > budgetTriangles) continue;
+        usedTris += farTris;
+        planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris });
     }
 
     return planned;

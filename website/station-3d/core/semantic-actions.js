@@ -22,6 +22,7 @@ export const SESSION_ACTIONS = Object.freeze({
     INTERACT: 'interact',
     DOORS: 'doors',
     PARKING_BRAKE: 'parking-brake',
+    HANDBRAKE: 'handbrake',
     BELL: 'bell',
     CAMERA: 'camera',
     STOP: 'stop',
@@ -82,6 +83,9 @@ export function semanticActionForKey(key, controllerKind = 'foot') {
         })[token] || null;
     }
     if (controllerKind === 'boat' && token === ' ') return SESSION_ACTIONS.STOP;
+    // Road vehicles: Space is the handbrake the entry hint and the touch
+    // SPACE button promise. Without this entry the key reached no controller.
+    if (token === ' ') return SESSION_ACTIONS.HANDBRAKE;
     return ({
         w: SESSION_ACTIONS.THROTTLE,
         arrowup: SESSION_ACTIONS.THROTTLE,

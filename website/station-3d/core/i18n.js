@@ -4,6 +4,8 @@
 // event fires when setLang() runs so already-mounted DOM (Gas/Brake labels,
 // title fallback, share button title) can re-render in place.
 
+import { SESSION_HOST_CONFIGURED_EVENT, getSessionHost } from './session-host.js';
+
 const STORAGE_KEY = 'voznjaLang';
 const SUPPORTED = ['en', 'hr'];
 
@@ -75,6 +77,17 @@ const dict = {
         'night.notice': 'The world keeps real Croatian time, so it is night right now.',
         'night.daylight': '☀️ Switch to daylight',
         'night.stayDark': '🌙 Stay in the dark',
+        'ride.viewHelm': 'Helm view',
+        'ride.viewOutside': 'Outside view',
+        'ride.viewFrontCab': 'Front cab',
+        'ride.viewRearCab': 'Rear cab',
+        'ride.switchLeft': 'Junction: LEFT',
+        'ride.switchRight': 'Junction: RIGHT',
+        'ride.doorsOpen': 'Doors open',
+        'ride.doorsClosed': 'Doors closed',
+        'ride.tramControls': 'W/S drive · A/D junction · B bell · G cannon · O doors · C view (3×) · E exit',
+        'night.lightsOn': 'Night lighting: ON',
+        'night.lightsOff': 'Night lighting: OFF',
         'sound.mute': 'Mute simulator sound',
         'radio.turnOn': 'Play {station}',
         'more.title': 'More',
@@ -145,6 +158,8 @@ const dict = {
         'status.loadingFailed': '{n} failed',
         'status.partial': 'World loaded, but {n} objects never arrived',
         'status.ready': 'World is loaded',
+        'status.cityDataRetrying': 'City data is not loading — retrying…',
+        'status.cityDataRestored': 'City data is available again.',
         'hud.switchAhead': '⛓ Switch {n} m',
         'hud.atStation': 'At station: {name}',
         'hud.atStationGeneric': 'At station',
@@ -237,6 +252,10 @@ const dict = {
         'loading.actor-shader-warmup': 'Characters',
         'loading.mooring-shader-warmup': 'Moored boats',
         'hud.heading': 'Heading',
+        'hud.showMap': 'Show map',
+        'hud.hideMap': 'Hide map',
+        'hud.directionTo': 'Direction to {name}',
+        'hud.cityCentre': 'City centre',
         'doors.stopFirst': 'Stop the tram to open the doors',
         'doors.closeFirst': 'Close the doors before departing',
         'brake.releaseFirst': 'Release the parking brake before departing (H)',
@@ -323,6 +342,7 @@ const dict = {
         'gta.mobile.camera': 'Change camera',
         'gta.mobile.reset': 'Reset vehicle',
         'gta.mobile.stop': 'Stop vehicle',
+        'gta.mobile.stopLabel': 'STOP',
         'gta.mobile.secondary': 'Secondary vehicle control (Space)',
         'proposals.buildings.solid': 'Planned buildings: LOCAL STYLE · N cycles',
         'proposals.buildings.ghost': 'Planned buildings: GHOSTS · N cycles',
@@ -534,6 +554,17 @@ const dict = {
         'night.notice': 'Svijet prati stvarno vrijeme u Hrvatskoj, pa je trenutno noć.',
         'night.daylight': '☀️ Prebaci na dan',
         'night.stayDark': '🌙 Ostani u mraku',
+        'ride.viewHelm': 'Kormilo',
+        'ride.viewOutside': 'Vanjski pogled',
+        'ride.viewFrontCab': 'Prednja kabina',
+        'ride.viewRearCab': 'Stražnja kabina',
+        'ride.switchLeft': 'Skretnica: LIJEVO',
+        'ride.switchRight': 'Skretnica: DESNO',
+        'ride.doorsOpen': 'Vrata otvorena',
+        'ride.doorsClosed': 'Vrata zatvorena',
+        'ride.tramControls': 'W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz',
+        'night.lightsOn': 'Noćna rasvjeta: UKLJ',
+        'night.lightsOff': 'Noćna rasvjeta: ISKLJ',
         'sound.mute': 'Isključi zvuk simulatora',
         'radio.turnOn': 'Uključi {station}',
         'more.title': 'Više',
@@ -604,6 +635,8 @@ const dict = {
         'status.loadingFailed': '{n} neuspjelo',
         'status.partial': 'Svijet učitan, ali {n} objekata nije dohvaćeno',
         'status.ready': 'Svijet je učitan',
+        'status.cityDataRetrying': 'Podaci grada se ne učitavaju — pokušavam ponovno…',
+        'status.cityDataRestored': 'Podaci grada su opet dostupni.',
         'hud.switchAhead': '⛓ Skretnica {n} m',
         'hud.atStation': 'Na stanici: {name}',
         'hud.atStationGeneric': 'Na stanici',
@@ -696,6 +729,10 @@ const dict = {
         'loading.actor-shader-warmup': 'Likovi',
         'loading.mooring-shader-warmup': 'Privezane brodice',
         'hud.heading': 'Smjer',
+        'hud.showMap': 'Prikaži kartu',
+        'hud.hideMap': 'Sakrij kartu',
+        'hud.directionTo': 'Smjer prema {name}',
+        'hud.cityCentre': 'Centar grada',
         'doors.stopFirst': 'Zaustavi tramvaj za otvaranje vrata',
         'doors.closeFirst': 'Zatvori vrata prije polaska',
         'brake.releaseFirst': 'Otpusti ručnu kočnicu prije polaska (H)',
@@ -782,6 +819,7 @@ const dict = {
         'gta.mobile.camera': 'Promijeni pogled kamere',
         'gta.mobile.reset': 'Vrati vozilo',
         'gta.mobile.stop': 'Zaustavi vozilo',
+        'gta.mobile.stopLabel': 'STOP',
         'gta.mobile.secondary': 'Dodatna komanda vozila (razmaknica)',
         'proposals.buildings.solid': 'Novogradnja: LOKALNI STIL · N mijenja',
         'proposals.buildings.ghost': 'Novogradnja: OBRISI · N mijenja',
@@ -928,7 +966,17 @@ const dict = {
     },
 };
 
+// Read-only view of both tables for the key-parity unit test.
+export const translationTables = dict;
+
 let cachedLang = null;
+// The host configuration the cached language was detected under. A host that
+// is configured after the first lookup still gets its default language.
+let cachedForHost = null;
+// The visitor's own choice during this page view; it outranks the host default
+// even where localStorage is unavailable to remember it.
+let chosenLang = null;
+let reportedUnavailableLanguage = null;
 
 // The campaign script editor uses the same wording as the runtime, including
 // notices reached through messageKey and the shared menu/failure controls.
@@ -955,11 +1003,20 @@ function detectLang() {
         ? parseLanguageOverride(window.location?.search)
         : null;
     if (linked) return linked;
+    if (chosenLang) return chosenLang;
     try {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (SUPPORTED.includes(saved)) return saved;
     } catch (_) { /* localStorage may be unavailable in private mode */ }
-    // Croatian, always, until the visitor says otherwise. This is a Croatian
+    // The embedding product names the language its visitors start in through
+    // configureHost({ language }).
+    const hostLanguage = getSessionHost().language;
+    if (SUPPORTED.includes(hostLanguage)) return hostLanguage;
+    if (hostLanguage && reportedUnavailableLanguage !== hostLanguage) {
+        reportedUnavailableLanguage = hostLanguage;
+        console.warn(`[i18n] host language "${hostLanguage}" is not available (${SUPPORTED.join(', ')})`);
+    }
+    // Without a host language: Croatian, until the visitor says otherwise. This is a Croatian
     // site about Croatian cities and the campaign's Croatian is the written
     // original, so the browser's own language does not get a vote: an
     // English-locale Chrome in Zagreb is the common case, and it used to hide
@@ -969,14 +1026,20 @@ function detectLang() {
 }
 
 export function getLang() {
-    if (cachedLang) return cachedLang;
+    const host = getSessionHost();
+    if (cachedLang && cachedForHost === host) return cachedLang;
     cachedLang = detectLang();
+    cachedForHost = host;
     try { document.documentElement.lang = cachedLang; } catch (_) {}
     return cachedLang;
 }
 
 export function setLang(code) {
     if (!SUPPORTED.includes(code)) return;
+    // Asked for the language already shown: remember it as the visitor's
+    // choice, but nothing changes and nothing is announced.
+    chosenLang = code;
+    cachedForHost = getSessionHost();
     if (cachedLang === code) return;
     cachedLang = code;
     try { localStorage.setItem(STORAGE_KEY, code); } catch (_) {}
@@ -1005,8 +1068,23 @@ export function onLangChange(handler) {
         // this module. Both must read the language selected by either UI.
         if (!SUPPORTED.includes(e.detail)) return;
         cachedLang = e.detail;
+        cachedForHost = getSessionHost();
         handler(e.detail);
     };
     window.addEventListener('voznja:lang-changed', wrapper);
     return () => window.removeEventListener('voznja:lang-changed', wrapper);
+}
+
+// A host configured after the interface was first translated: adopt the language
+// that now applies and tell mounted DOM, exactly as a visitor's toggle would.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(SESSION_HOST_CONFIGURED_EVENT, () => {
+        // Nothing translated yet: the first lookup will detect under this host.
+        if (!cachedLang) return;
+        const previous = cachedLang;
+        cachedLang = null;
+        const next = getLang();
+        if (next === previous) return;
+        window.dispatchEvent(new CustomEvent('voznja:lang-changed', { detail: next }));
+    });
 }

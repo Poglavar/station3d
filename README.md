@@ -116,8 +116,14 @@ npx station3d-vendor --force public/vendor/station3d
 ```
 
 Use a dedicated destination whose final directory is named `station3d` or
-`station-3d`. `--force` replaces an existing destination. The command refuses
-unsafe targets such as the repository root, home directory or a Git checkout.
+`station-3d`. A new or empty destination is written directly; `--force`
+replaces a previous Station3D copy, recognised by its top-level
+`build-manifest.json`, and never any other non-empty directory. The new copy is
+assembled beside the destination and swapped in only when complete, so a failed
+run keeps the previous one. The command refuses unsafe targets such as the
+filesystem root, the home directory, the current directory or the package
+itself (or any directory containing them) and Git checkouts. `station3d-build`
+applies the same rules to `--out-dir`, without the name requirement.
 
 Keep the copied directory intact. Its hashed chunks, workers, decoder files,
 CSS and media are one versioned unit.
@@ -213,7 +219,7 @@ The common entry points are:
 | Method | Purpose |
 | --- | --- |
 | `configureWorld(options)` | Select the data service, bounds, attribution and world profile. |
-| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability development-overlay policy and optional `explorerControls` for free roam. |
+| `configureHost(options)` | Set host identity, loading-screen branding, exit callback, campaign availability, development-overlay policy, optional `explorerControls` for free roam and the starting `language` (`'en'` or `'hr'`; a visitor's own choice or a `?lang=` link still wins, and without it the interface starts in Croatian). |
 | `ready()` / `preload()` | Load the full runtime without opening a session. |
 | `open(lat, lon, name?, options?)` | Open a static 3D inspection view. |
 | `openWalk(lat, lon, options?)` | Start a first-person walking session. `{ plannedBuildings: true }` also shows the world's planned buildings around the start (see `worldProfile.plannedBuildings` in the provider contract); N cycles them solid, glass, hidden. At a building's street door, E enters it: its floor plans when the world offers them (`worldProfile.buildingInteriors`), else an empty shell. A planned building with plans is entered the same way at its street door or from a balcony, on the storey the walker stands at. Inside, E at a lift door rides it to another storey. `{ radio: true }` starts the world's radio station (`worldProfile.radio`), which the header button also turns on and off. |
@@ -272,6 +278,10 @@ The browser dispatches these integration events:
 | `attributions` | Array of `{name, url?, license?, licenseUrl?}` records. |
 | `realityMeshEndpoint` | Optional address that names the photo world's 3D tileset; see [Provider contract](docs/provider-contract.md#photo-world-tileset). |
 | `worldProfile` | Rendering/data capabilities for this world. |
+| `photoreal` | Optional `{ ionToken, assetId? }`: Cesium ion credentials for the photorealistic base world, used when no `realityMeshEndpoint` is set. |
+| `proposals` | Optional `{ apiBaseUrl }`: the backend that serves proposal documents. |
+| `liveWeather` | `false` switches live weather off, so no position is sent to the weather service. |
+| `telemetry` | `false` sends no diagnostics; `{ url }` names your own sink. |
 
 The neutral profile uses Overture-style buildings, a grass surface, water,
 far buildings and API-backed decor. Override only capabilities your provider

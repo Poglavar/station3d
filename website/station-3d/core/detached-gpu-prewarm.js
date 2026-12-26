@@ -383,6 +383,13 @@ function* compileShaderBatch(shaderRoot, {
             // The public compiler polls only material.currentProgram. Retain
             // the disposal fence until every captured variant has linked.
             while ([...programs].some(program => !program.isReady())) {
+                // A program on a lost context never links: isReady() stays
+                // falsy for good, and this fence would hold its build, and a
+                // timer loop, for the rest of the page. Fail the batch; its
+                // owner retries once the context is back.
+                if (renderer.getContext?.()?.isContextLost?.()) {
+                    throw new Error(`${label}: WebGL context lost while shaders were linking`);
+                }
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
         }).then(

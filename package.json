@@ -61,7 +61,7 @@
   },
   "scripts": {
     "preci": "node tools/verify-ci-toolchain.mjs",
-    "ci": "pnpm test && pnpm run build:station3d && pnpm run assets:audit && pnpm run test:package",
+    "ci": "pnpm test && pnpm run build:station3d && pnpm run assets:audit:release && pnpm run test:package",
     "build:station3d": "node tools/build-station3d.mjs",
     "test": "node tools/run-engine-tests.mjs",
     "test:manifest": "node tools/run-engine-tests.mjs --check-manifest",
@@ -71,7 +71,7 @@
     "assets:audit:release": "node tools/audit-assets.mjs --release",
     "demo:serve": "node tools/serve-demo.mjs",
     "prepare": "pnpm run build:station3d",
-    "prepack": "pnpm run build:station3d && pnpm run assets:audit",
+    "prepack": "pnpm run build:station3d && pnpm run assets:audit:release",
     "models:viewer": "python3 website/serve.py",
     "models:codes": "node tools/update-model-codes.mjs --write",
     "models:codes:check": "node tools/update-model-codes.mjs"

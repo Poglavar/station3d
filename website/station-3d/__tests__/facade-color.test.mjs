@@ -50,7 +50,7 @@ test('a failed fetch leaves every building on the palette instead of breaking th
     async () => {
         const m = await freshModule(async () => { throw new Error('network down'); });
         const colors = await m.ensureFacadeColorData();
-        assert.deepEqual(colors, {});
+        assert.equal(colors, null, 'failed, so it is asked for again later; not an empty set of colours');
         assert.equal(m.facadeColorFor(14540), null);
         assert.equal(m.facadeColorCount(), 0);
     });

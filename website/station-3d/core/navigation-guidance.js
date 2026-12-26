@@ -2,13 +2,8 @@
 
 import { signedAngleDiffDeg } from './math.js';
 
-export const ZAGREB_CITY_CENTRE = Object.freeze({
-    label: 'TBJJ',
-    title: 'Trg bana Josipa Jelačića',
-    lat: 45.8131,
-    lon: 15.9772,
-});
-
+// The free-roam guide's target comes from resolveCityCentre() in
+// world-profile-regional-options.js (the profile's `cityCentre`, else the built-in).
 export const CITY_CENTRE_POINTER_PATH = 'M10 1 L18 10 H13 V23 H7 V10 H2 Z';
 
 // How much ground the follow minimap shows around the player, and how far

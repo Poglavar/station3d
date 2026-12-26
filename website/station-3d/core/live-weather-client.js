@@ -11,6 +11,7 @@ import {
     applyLiveWeatherRainIntensity,
     isLiveWeatherEnabled,
 } from './weather.js';
+import { getWorldProvider } from './api.js';
 
 const REQUEST_TIMEOUT_MS = 8000;
 
@@ -67,6 +68,10 @@ export function refreshLiveWeather({ force = false } = {}) {
     if (pendingRequest) return pendingRequest;
     if (!active && !force) return Promise.resolve(getLiveWeatherSnapshot());
     if (!isLiveWeatherEnabled()) return Promise.resolve(getLiveWeatherSnapshot());
+    // Live weather sends the session's position to a third-party service. A
+    // product that has not agreed to that switches it off with
+    // configureWorld({ liveWeather: false }).
+    if (getWorldProvider().liveWeather === false) return Promise.resolve(getLiveWeatherSnapshot());
     const requestUrl = buildOpenMeteoCurrentUrl(latitude, longitude);
     if (!requestUrl) return Promise.resolve(getLiveWeatherSnapshot());
     const nowMs = Date.now();

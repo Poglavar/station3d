@@ -555,6 +555,9 @@ let regionalStyleCenterZ = Infinity;
 // sole override is `?elevation`: opt-in locations use 1/true/on, while
 // 0/false/off/no disables terrain everywhere. The `photo` world renders
 // Google's own mesh, so DGU terrain is always off there.
+// Readiness checks and per-vertex fallbacks call isTerrainRequested repeatedly,
+// so a persistent failure is reported once, not on every call.
+let terrainRequestFailureReported = false;
 export function isTerrainRequested(sessionPolicy = null) {
     try {
         const loc = getLocation();
@@ -565,7 +568,13 @@ export function isTerrainRequested(sessionPolicy = null) {
             locationOptIn: !!loc.terrainOptIn,
             sessionPolicy: policy,
         });
-    } catch (_error) {
+    } catch (error) {
+        // The session continues on a flat world, which is a visible change of
+        // behaviour: say why, rather than let it pass for a deliberate choice.
+        if (!terrainRequestFailureReported) {
+            terrainRequestFailureReported = true;
+            console.error(`[${new Date().toISOString()}] [terrain] could not resolve whether terrain is requested; continuing without it`, error);
+        }
         return false;
     }
 }

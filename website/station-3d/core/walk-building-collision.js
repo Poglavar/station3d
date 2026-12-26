@@ -15,6 +15,8 @@
 // wall's band is let through it rather than wedged. Pure, so the sliding rule
 // is unit-tested without a renderer.
 
+import { finiteOrNull } from './math.js';
+
 export const WALK_WALL_BODY_RADIUS_M = 0.35;
 const BODY_TOP_M = 1.7;
 const FOOT_CLEARANCE_M = 0.25;
@@ -27,6 +29,29 @@ const ASSUMED_WALL_HEIGHT_M = 24;
 
 function finite(value) {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+// Where a far building's walls stand and end, from its render payload:
+// `{ baseY, heightM, topY }` in scene metres. `absoluteToSceneY` converts a
+// surveyed ground height; without one the world is flat and every base is 0.
+// A building whose payload carries no ground keeps a null base, so the wall
+// stands on the terrain under the walker. Cast through Number(), that null
+// became 0 m above the datum and put the walls far below the walker's feet,
+// where they blocked nothing.
+export function buildingFootprintVerticalExtent(properties, absoluteToSceneY = null) {
+    const heightM = [properties?.height, properties?.ridge_height_m, properties?.eave_height_m]
+        .map(Number)
+        .find(value => Number.isFinite(value) && value > 0) ?? null;
+    let baseY = 0;
+    if (typeof absoluteToSceneY === 'function') {
+        const groundZ = finiteOrNull(properties?.ground_z_m);
+        baseY = groundZ === null ? null : finite(absoluteToSceneY(groundZ));
+    }
+    return {
+        baseY,
+        heightM,
+        topY: baseY !== null && heightM !== null ? baseY + heightM : null,
+    };
 }
 
 // A wall with no surveyed base stands on the ground under the walker, never

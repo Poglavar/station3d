@@ -1,6 +1,7 @@
 // Binary S3T1 baked-city tile codec, Slippy tile math, facade attribute builder,
 // and height/wall spatial queries. Pure JS with no DOM or Three.js dependencies.
 
+import { classifyBuildingFabric, FACADE_FLAGS } from './baked-building-fabric.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, geoToLocal } from './math.js';
 
 export const S3T1_MAGIC = 0x31543353; // 'S3T1' little-endian
@@ -36,7 +37,26 @@ export const PROP_KINDS = Object.freeze({
     FOUNTAIN: 2,
     CATENARY_MAST: 3,
     SHELTER: 4,
+    KIOSK: 5,
 });
+
+// Geometric non-house rule matching /zgrade/3d/js/building-attributes.js:
+// narrow tall shapes (monument pedestals including Ban Jelacic's 5.76 m x 5.3 m,
+// chimneys, vents) and tiny low structures (booths, sheds, utility huts) render as
+// bare stone/plaster without fake apartment windows or pitched roof tiles.
+const PLAIN_MAX_SIDE_M = 5.5;
+const PLAIN_MIN_HEIGHT_M = 2.5;
+const PLAIN_TALL_MAX_SIDE_M = 5.8;
+const PLAIN_TALL_RATIO = 0.9;
+const PLAIN_LOW_MAX_SIDE_M = 6.2;
+const PLAIN_LOW_MAX_HEIGHT_M = 3.6;
+
+export function isPlainBuilding(sideM, heightM) {
+    if (!Number.isFinite(sideM) || !Number.isFinite(heightM)) return false;
+    if (heightM < PLAIN_LOW_MAX_HEIGHT_M && sideM <= PLAIN_LOW_MAX_SIDE_M) return true;
+    return heightM >= PLAIN_MIN_HEIGHT_M
+        && (sideM <= PLAIN_MAX_SIDE_M || (sideM <= PLAIN_TALL_MAX_SIDE_M && heightM >= PLAIN_TALL_RATIO * sideM));
+}
 
 const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
 const HALF_WORLD_M = EARTH_CIRCUMFERENCE_M / 2;
@@ -156,21 +176,33 @@ function edgeAt(sa, ya, sb, yb, s) {
 
 // Computes per-vertex facade attributes for GPU procedural window/roof rendering:
 //   wall:  Uint16x4 [heightAboveBaseCm, alongWallCm, wallLengthCm, windowTopCm]
-//   style: Uint8x4  [seed, heightHalfM, surveyedFlag, measuredRoofFlag]
+//   style: Uint8x4  [seed, heightHalfM, FACADE_FLAGS, roofCode]
 export function computeBuildingFacadeAttributes({ positions, indices, features }) {
     const vertexCount = Math.floor(positions.length / 3);
     const wall = new Uint16Array(vertexCount * 4);
     const style = new Uint8Array(vertexCount * 4);
     let columnScratch = new Float32Array(2048);
 
+    const buildings = [];
     const roofsKnown = features.some(f => f.statusCode === 1 || f.statusCode === 5 || f.surveyed === true);
     for (const feature of features) {
         const first = feature.firstIndex;
         const end = first + feature.indexCount;
         let base = Infinity;
         let top = -Infinity;
+        let west = Infinity;
+        let east = -Infinity;
+        let north = Infinity;
+        let south = -Infinity;
         for (let i = first; i < end; i += 1) {
-            const y = positions[indices[i] * 3 + 1];
+            const at = indices[i] * 3;
+            const x = positions[at];
+            const y = positions[at + 1];
+            const z = positions[at + 2];
+            if (x < west) west = x;
+            if (x > east) east = x;
+            if (z < north) north = z;
+            if (z > south) south = z;
             if (y < base) base = y;
             if (y > top) top = y;
         }
@@ -178,6 +210,8 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
 
         const seed = seedOfId(feature.featureId);
         const surveyed = feature.surveyed === true || feature.statusCode === 1 ? 1 : 0;
+        const maxPlanSide = Math.max(east - west, south - north);
+        const plainFlag = (feature.plain === true || isPlainBuilding(maxPlanSide, top - base)) ? FACADE_FLAGS.PLAIN : 0;
         // Match /zgrade/3d ROOF codes: 0 = unknown, 1 = flat, 2 = pitched (statusCode 5)
         const measuredRoof = feature.statusCode === 5
             ? 2
@@ -188,6 +222,8 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
         const faces = new Map();
         const triCount = Math.floor((end - first) / 3);
         const triangleFaces = new Array(triCount);
+        const wallTops = [];
+        let wallArea = 0;
 
         for (let i = first, tri = 0; i < end; i += 3, tri += 1) {
             const a = indices[i] * 3;
@@ -207,6 +243,8 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
             if (!(len > 0) || Math.abs(ny) / len >= WALL_MAX_UP || !(flat > 0)) continue;
             const wallTop = Math.max(positions[a + 1], positions[b + 1], positions[c + 1]);
             if (wallTop < lowestWallTop) lowestWallTop = wallTop;
+            wallTops.push([wallTop, len]);
+            wallArea += len;
             const hx = nx / flat;
             const hz = nz / flat;
             const angle = Math.round(Math.atan2(hz, hx) / (2 * Math.PI) * ANGLE_BINS);
@@ -214,7 +252,10 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
             const key = ((angle + ANGLE_BINS) % ANGLE_BINS) * 1048576 + (offset & 1048575);
             let face = faces.get(key);
             if (!face) {
-                face = { tx: -hz, tz: hx, start: Infinity, finish: -Infinity, top: -Infinity, count: 0, offset: 0 };
+                face = {
+                    tx: -hz, tz: hx, plane: hx * positions[a] + hz * positions[a + 2],
+                    start: Infinity, finish: -Infinity, low: Infinity, top: -Infinity, count: 0, offset: 0,
+                };
                 faces.set(key, face);
             }
             for (const v of [a, b, c]) {
@@ -222,11 +263,24 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
                 if (along < face.start) face.start = along;
                 if (along > face.finish) face.finish = along;
                 if (positions[v + 1] > face.top) face.top = positions[v + 1];
+                if (positions[v + 1] < face.low) face.low = positions[v + 1];
             }
             triangleFaces[tri] = face;
         }
 
-        const height = !surveyed && lowestWallTop < Infinity ? lowestWallTop - base : top - base;
+        // Without a survey the eaves count, not the ridge. A sliver beside a passage or a porch is
+        // not the eaves, so the lowest tenth of the wall's area has no say; nor is a low base the
+        // eaves of the tower on it, so walls mostly much taller than that decide instead.
+        let height = top - base;
+        if (!surveyed && wallTops.length) {
+            wallTops.sort((p, q) => p[0] - q[0]);
+            const reaching = (share) => {
+                let below = 0;
+                return wallTops.find(([, area]) => (below += area) >= wallArea * share)[0] - base;
+            };
+            const eaves = reaching(0.1), usual = reaching(0.5);
+            height = eaves < usual * 0.6 ? usual : eaves;
+        }
         const heightCode = halfMetres(height);
         const columnsNeeded = surveyed === 1 || lowestWallTop < top - LEVEL_M;
         if (columnsNeeded) {
@@ -292,12 +346,24 @@ export function computeBuildingFacadeAttributes({ positions, indices, features }
                 }
                 style[dst] = seed;
                 style[dst + 1] = heightCode;
-                style[dst + 2] = surveyed;
+                style[dst + 2] = plainFlag;
                 style[dst + 3] = measuredRoof;
             }
         }
+        buildings.push({ first, end, base, faces: [...faces.values()], triangleFaces });
     }
-    return { wall, style };
+
+    // Facts that need the neighbours: party walls, the ends of slabs, old town fabric.
+    classifyBuildingFabric({ positions, indices, buildings });
+    for (const building of buildings) {
+        const shared = building.oldFabric ? FACADE_FLAGS.OLD_FABRIC : 0;
+        for (let i = building.first, tri = 0; i < building.end; i += 3, tri += 1) {
+            const face = building.triangleFaces[tri];
+            const own = face && centimetres(face.finish - face.start) >= wall[indices[i] * 4 + 2] ? face.flags : 0;
+            for (let corner = 0; corner < 3; corner += 1) style[indices[i + corner] * 4 + 2] |= shared | own;
+        }
+    }
+    return { wall, style, buildings };
 }
 
 function align4(n) {

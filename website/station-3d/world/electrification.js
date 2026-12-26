@@ -17,8 +17,10 @@ import {
     electrificationCellSignature,
     electrificationNeighborhoodSignature,
     groupParallelSupports,
+    resolveTramOverhead,
     selectStreamingCells,
 } from '../core/electrification-cells.js';
+import { getLocation } from '../core/locations.js';
 import { createPillarClearanceEvaluatorSteps } from '../core/pillar-clearance.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { ensureRoadIndex } from '../core/road-index.js';
@@ -71,6 +73,8 @@ let supportClearance = null;
 let supportRoadbedAt = null;
 let supportRoadbedReady = false;
 let supportLocationId = 'zagreb';
+// 'street-spans' | 'poles', resolved once per session from worldProfile.tramOverhead.
+let supportTramOverhead = undefined;
 let supportRoadFormation = null;
 let supportRoadRevision = -1;
 let supportSessionToken = 0;
@@ -184,7 +188,7 @@ function publishCell(key, staging, active) {
     const mastTransforms = [];
     const crossarmTransforms = [];
     for (const support of staging.supports) {
-        // Preserve the staged foundation exactly. Zagreb tram supports always
+        // Preserve the staged foundation exactly. Street-span tram supports always
         // carry one foot: a centre T on road-free double track, or a side L.
         // Heavy-rail grouping may still provide more than one mast point.
         const mastPoints = Array.isArray(support.mastPoints)
@@ -391,7 +395,11 @@ function createSampledAlignmentRefresh(snapshot) {
         globalThis.__trackElectrification,
         // One chord per visit lets the existing queue check its time budget
         // between source chords rather than after a fixed batch of 32.
-        { locationId: supportLocationId, segmentsPerStep: 1 },
+        {
+            locationId: supportLocationId,
+            tramOverhead: supportTramOverhead,
+            segmentsPerStep: 1,
+        },
     );
     const refresh = {
         revision: snapshot.revision,
@@ -587,6 +595,9 @@ export const electrificationLayer = {
         roadFormation,
         locationId = 'zagreb',
     } = {}) {
+        // Resolve (and validate) before touching session state, so a malformed
+        // worldProfile.tramOverhead fails the open rather than a later cell build.
+        const tramOverhead = resolveTramOverhead(getLocation().tramOverhead, locationId);
         const mySupportSession = ++supportSessionToken;
         if (supportClearanceJob) buildQueue.cancel(supportClearanceJob);
         generation += 1;
@@ -604,6 +615,7 @@ export const electrificationLayer = {
         supportClearance = () => -Infinity;
         supportRoadbedAt = () => true;
         supportLocationId = String(locationId || 'zagreb').toLowerCase();
+        supportTramOverhead = tramOverhead;
         supportRoadFormation = roadFormation || null;
         supportRoadRevision = publishedRoadRevision(supportRoadFormation);
         supportRoadSettleGate = createSettleGate({
@@ -670,6 +682,7 @@ export const electrificationLayer = {
         supportRoadbedAt = null;
         supportRoadbedReady = false;
         supportLocationId = 'zagreb';
+        supportTramOverhead = undefined;
         supportRoadFormation = null;
         supportRoadRevision = -1;
         supportRoadSettleGate = createSettleGate({

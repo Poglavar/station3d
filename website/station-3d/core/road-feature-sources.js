@@ -4,6 +4,48 @@
 // from arrival time, polygon size or number of vertices. Conflicts stay visible.
 // Rendering and support keep their previous complete owner until its successor
 // is built. This index contains source intent only, not published geometry.
+
+// Canonicalizes one tile's features, one per step, for a source index. A
+// feature whose identity or geometry is malformed (a ring with fewer than
+// three vertices, a non-numeric coordinate, an invalid source part) is dropped
+// with its reason: it costs that feature, not every road in the tile. The
+// survivors are renumbered consecutively, because every later lookup derives a
+// feature's key from its position in the list this intake hands back.
+export function createRoadTileSourceIntake(sources, tileKey, features) {
+    const offered = Array.isArray(features) ? features : [];
+    const records = [];
+    const rejected = [];
+    // Stays null while nothing is rejected, so a clean tile keeps its own array.
+    let accepted = null;
+    let offeredIndex = 0;
+    return {
+        records,
+        rejected,
+        features: () => accepted || offered,
+        // Returns false once every offered feature has been considered.
+        step() {
+            if (offeredIndex >= offered.length) return false;
+            const sourceIndex = offeredIndex++;
+            const feature = offered[sourceIndex];
+            try {
+                records.push(sources.prepare(feature, {
+                    tileKey,
+                    featureIndex: accepted ? accepted.length : sourceIndex,
+                }));
+                accepted?.push(feature);
+            } catch (error) {
+                accepted ??= offered.slice(0, sourceIndex);
+                rejected.push({
+                    sourceIndex,
+                    osmId: feature?.properties?.osm_id ?? null,
+                    reason: error?.message || String(error),
+                });
+            }
+            return true;
+        },
+    };
+}
+
 export function createRoadFeatureSourceIndex(identities) {
     const tiles = new Map();
     const owners = new Map();

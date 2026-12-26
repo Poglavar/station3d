@@ -15,29 +15,18 @@
 //           and 41_facade_crop_check.py (is the crop a facade at all, by judgement).
 
 import { getApiBase } from '../core/api.js';
+import { createOptionalDataset } from '../core/optional-dataset.js';
 
-const DATA_URL = `${getApiBase()}/buildings/facade-colors`;
-
-let colors = null;          // object_id -> [hex, confidence]
-let loadPromise = null;
+// object_id -> [hex, confidence]. A failed or absent load must not take the city with it:
+// every building simply keeps the procedural palette, which is the pre-existing behaviour.
+const colorsDataset = createOptionalDataset({
+    label: 'facade-color',
+    url: () => `${getApiBase()}/buildings/facade-colors`,
+    parse: payload => payload?.colors || {},
+});
 
 export function ensureFacadeColorData() {
-    if (colors) return Promise.resolve(colors);
-    if (loadPromise) return loadPromise;
-    loadPromise = fetch(DATA_URL)
-        .then((r) => (r.ok ? r.json() : { colors: {} }))
-        .then((j) => {
-            colors = j.colors || {};
-            return colors;
-        })
-        .catch((err) => {
-            // A failed fetch must not take the city with it: every building simply keeps
-            // the procedural palette, which is exactly the pre-existing behaviour.
-            console.warn('[facade-color] load failed, using the use_class palette:', err);
-            colors = {};
-            return colors;
-        });
-    return loadPromise;
+    return colorsDataset.ensure();
 }
 
 /**
@@ -50,6 +39,7 @@ export function ensureFacadeColorData() {
  * @returns {string|null} '#rrggbb'
  */
 export function facadeColorFor(objectId, minConfidence = 0) {
+    const colors = colorsDataset.value();
     if (!colors || objectId == null) return null;
     const hit = colors[String(objectId)];
     if (!hit) return null;
@@ -58,5 +48,6 @@ export function facadeColorFor(objectId, minConfidence = 0) {
 
 /** How many buildings carry a measured colour (0 before the fetch lands). */
 export function facadeColorCount() {
+    const colors = colorsDataset.value();
     return colors ? Object.keys(colors).length : 0;
 }

@@ -1,8 +1,9 @@
 // Sky + fog background colour, driven by the sim clock through a seasonal
 // 24-hour colour table. The palette is authored against a reference sunrise /
-// sunset, then remapped to the current Zagreb day length so spring/summer
-// evenings stay bright much longer than winter ones. Also flips building wall
-// materials into "night-window-glow" mode once Zagreb is actually into night.
+// sunset, then remapped to the current day length at the world's solar site
+// (core/solar-site.js) so spring/summer evenings stay bright much longer than
+// winter ones. Also flips building wall materials into "night-window-glow"
+// mode once that site is actually into night.
 //
 // The sun itself is NOT dynamic — scene/setup.js owns it at a fixed
 // east-south-high angle.
@@ -15,10 +16,9 @@ import { setTramNightMode } from '../models/vehicles/tram.js';
 import { setStreetLampNightMode } from '../world/streetlamps.js';
 import { parseTimeOfDayOverride } from '../core/time-of-day.js';
 import { getRainIntensity } from '../core/weather.js';
+import { getLocation } from '../core/locations.js';
+import { createSolarClock, resolveSolarSite } from '../core/solar-site.js';
 
-const ZAGREB_LAT_DEG = 45.815;
-const ZAGREB_LON_DEG = 15.982;
-const ZAGREB_TIME_ZONE = 'Europe/Zagreb';
 const REFERENCE_SUNRISE_HOUR = 6;
 const REFERENCE_SUNSET_HOUR = 19;
 const NIGHT_MARGIN_HOURS = 0.75;
@@ -50,26 +50,6 @@ const SKY_COLORS = [
     [ 10,  15,  40], // 23
 ];
 
-const zagrebDateFormatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: ZAGREB_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-});
-
-const zagrebTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: ZAGREB_TIME_ZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-});
-
-const zagrebOffsetFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: ZAGREB_TIME_ZONE,
-    timeZoneName: 'shortOffset',
-});
-
 function normalizeHour(hour) {
     return ((hour % 24) + 24) % 24;
 }
@@ -88,76 +68,24 @@ function smoothstep(edge0, edge1, value) {
     return t * t * (3 - 2 * t);
 }
 
-function getZagrebDateParts(date = new Date()) {
-    const parts = zagrebDateFormatter.formatToParts(date);
-    const get = (type) => Number(parts.find((part) => part.type === type)?.value || 0);
-    return {
-        year: get('year'),
-        month: get('month'),
-        day: get('day'),
-    };
-}
-
-function getDayOfYear({ year, month, day }) {
-    const utc = Date.UTC(year, month - 1, day);
-    const start = Date.UTC(year, 0, 1);
-    return Math.floor((utc - start) / 86400000) + 1;
-}
-
-function getZagrebUtcOffsetHours(date = new Date()) {
-    const parts = zagrebOffsetFormatter.formatToParts(date);
-    const zone = parts.find((part) => part.type === 'timeZoneName')?.value || '';
-    const match = zone.match(/GMT([+-]\d{1,2})(?::?(\d{2}))?/i);
-    if (match) {
-        const signHours = Number(match[1]);
-        const minutes = Number(match[2] || 0);
-        return signHours + Math.sign(signHours || 1) * (minutes / 60);
+// The clock and sun of the site this world belongs to: worldProfile.solar when the
+// product states one, the built-in site otherwise. Rebuilt only when that changes.
+let solarClock = null;
+let solarClockSite;
+function activeSolarClock() {
+    const configured = getLocation().solar;
+    if (!solarClock || solarClockSite !== configured) {
+        solarClock = createSolarClock(resolveSolarSite(configured));
+        solarClockSite = configured;
     }
-    const { month } = getZagrebDateParts(date);
-    return month >= 4 && month <= 10 ? 2 : 1;
+    return solarClock;
 }
 
-// NOAA-style equation of time + solar declination for the given date.
-// Shared by the sunrise/sunset calc and the animated sun direction.
-function getSolarAngles(date = new Date()) {
-    const dateParts = getZagrebDateParts(date);
-    const dayOfYear = getDayOfYear(dateParts);
-    const gamma = (2 * Math.PI / 365) * (dayOfYear - 1);
-    const eqTime = 229.18 * (
-        0.000075 +
-        0.001868 * Math.cos(gamma) -
-        0.032077 * Math.sin(gamma) -
-        0.014615 * Math.cos(2 * gamma) -
-        0.040849 * Math.sin(2 * gamma)
-    );
-    const decl = 0.006918 -
-        0.399912 * Math.cos(gamma) +
-        0.070257 * Math.sin(gamma) -
-        0.006758 * Math.cos(2 * gamma) +
-        0.000907 * Math.sin(2 * gamma) -
-        0.002697 * Math.cos(3 * gamma) +
-        0.00148 * Math.sin(3 * gamma);
-    return { eqTime, decl };
+export function getApproximateSunHours(date = new Date()) {
+    return activeSolarClock().sunHours(date);
 }
 
-export function getApproximateZagrebSunHours(date = new Date()) {
-    const { eqTime, decl } = getSolarAngles(date);
-    const latRad = ZAGREB_LAT_DEG * Math.PI / 180;
-    const zenithRad = 90.833 * Math.PI / 180;
-    const hourAngle = Math.acos(clampSignedUnit(
-        (Math.cos(zenithRad) / (Math.cos(latRad) * Math.cos(decl))) -
-        Math.tan(latRad) * Math.tan(decl)
-    ));
-    const offsetHours = getZagrebUtcOffsetHours(date);
-    const solarNoonMinutes = 720 - (4 * ZAGREB_LON_DEG) - eqTime + (offsetHours * 60);
-    const deltaMinutes = hourAngle * 180 / Math.PI * 4;
-    return {
-        sunriseHour: (solarNoonMinutes - deltaMinutes) / 60,
-        sunsetHour: (solarNoonMinutes + deltaMinutes) / 60,
-    };
-}
-
-export function remapHourForSeasonalSky(hour, sunHours = getApproximateZagrebSunHours()) {
+export function remapHourForSeasonalSky(hour, sunHours = getApproximateSunHours()) {
     const normalizedHour = normalizeHour(hour);
     const sunriseHour = Math.max(0.25, Math.min(11.5, sunHours?.sunriseHour ?? REFERENCE_SUNRISE_HOUR));
     const sunsetHour = Math.max(sunriseHour + 1, Math.min(23.75, sunHours?.sunsetHour ?? REFERENCE_SUNSET_HOUR));
@@ -175,7 +103,7 @@ export function remapHourForSeasonalSky(hour, sunHours = getApproximateZagrebSun
         (24 - REFERENCE_SUNSET_HOUR);
 }
 
-export function getSkyColorForHour(hour, sunHours = getApproximateZagrebSunHours()) {
+export function getSkyColorForHour(hour, sunHours = getApproximateSunHours()) {
     const seasonalHour = remapHourForSeasonalSky(hour, sunHours);
     const i = Math.floor(seasonalHour) % 24;
     const t = seasonalHour - Math.floor(seasonalHour);
@@ -225,9 +153,7 @@ export function getCurrentHour() {
     if (window.simClock && typeof window.simClock.getSimHour === 'function') {
         return window.simClock.getSimHour();
     }
-    const parts = zagrebTimeFormatter.formatToParts(new Date());
-    const get = (type) => Number(parts.find((part) => part.type === type)?.value || 0);
-    return get('hour') + get('minute') / 60 + get('second') / 3600;
+    return activeSolarClock().hour();
 }
 
 // Reused every frame; mutated in place to avoid per-frame allocation.
@@ -255,7 +181,7 @@ let lastEnvKey = '';
 let lastDaylight = 1;
 let lastRainIntensity = 0;
 
-export function getDaylightStrength(hour, sunHours = getApproximateZagrebSunHours()) {
+export function getDaylightStrength(hour, sunHours = getApproximateSunHours()) {
     const normalizedHour = normalizeHour(hour);
     const sunriseHour = sunHours?.sunriseHour ?? REFERENCE_SUNRISE_HOUR;
     const sunsetHour = sunHours?.sunsetHour ?? REFERENCE_SUNSET_HOUR;
@@ -294,7 +220,7 @@ export function isSceneNight() {
     return isNightHour(getCurrentHour()) && nightLightsEnabled;
 }
 
-function isNightHour(hour, sunHours = getApproximateZagrebSunHours()) {
+function isNightHour(hour, sunHours = getApproximateSunHours()) {
     const normalizedHour = normalizeHour(hour);
     const sunriseHour = sunHours?.sunriseHour ?? REFERENCE_SUNRISE_HOUR;
     const sunsetHour = sunHours?.sunsetHour ?? REFERENCE_SUNSET_HOUR;
@@ -336,7 +262,7 @@ function updateWeatherPalette(zenith, horizon, ground, sunColor, sky, daylight, 
         .multiplyScalar(1 - weather * 0.40);
 }
 
-function updateEnvironment(hour, sky, sunHours = getApproximateZagrebSunHours(), rainIntensity = 0) {
+function updateEnvironment(hour, sky, sunHours = getApproximateSunHours(), rainIntensity = 0) {
     if (!scene || !ensureEnvironmentResources()) return;
     // PMREM generation is substantial GPU work. Rain transitions may update
     // every frame, so the reflection environment advances through four cached
@@ -459,10 +385,11 @@ export function getSunDirection() {
 }
 
 function updateSunDirection(hour, sunHours, date = new Date()) {
-    const { decl } = getSolarAngles(date);
+    const clock = activeSolarClock();
+    const { decl } = clock.solarAngles(date);
     const solarNoonHour = ((sunHours?.sunriseHour ?? REFERENCE_SUNRISE_HOUR) +
                            (sunHours?.sunsetHour ?? REFERENCE_SUNSET_HOUR)) / 2;
-    const latRad = ZAGREB_LAT_DEG * Math.PI / 180;
+    const latRad = clock.latitude * Math.PI / 180;
     const hourAngle = (normalizeHour(hour) - solarNoonHour) * 15 * Math.PI / 180;
     const sinEl = Math.sin(latRad) * Math.sin(decl) +
         Math.cos(latRad) * Math.cos(decl) * Math.cos(hourAngle);
@@ -483,7 +410,7 @@ function updateSunDirection(hour, sunHours, date = new Date()) {
 export function updateSky() {
     if (!scene) return;
     const hour = getCurrentHour();
-    const sunHours = getApproximateZagrebSunHours();
+    const sunHours = getApproximateSunHours();
     const sky = getSkyColorForHour(hour, sunHours);
     const rainIntensity = getRainIntensity();
     updateSunDirection(hour, sunHours);

@@ -91,7 +91,7 @@ test('buffered bridge surfaces also deliver non-motor alignment ownership', () =
     assert.match(aggregateRebuild, /SURFACE_ALIGNMENT_SET_KEY/);
     assert.match(
         source,
-        /tileFeatures\.set\(tileKey,\s*safeFeatures\);[\s\S]*registration\.alignmentBuild\s*=\s*scheduleChangedRoadSources/,
+        /tileFeatures\.set\(tileKey,\s*intake\.features\(\)\);[\s\S]*registration\.alignmentBuild\s*=\s*scheduleChangedRoadSources/,
     );
     assert.match(refresh, /const alignmentChange = rebuildSurfaceVerticalAlignments\(\)/);
     assert.match(
@@ -270,7 +270,7 @@ test('bike paint rebuilds cooperatively by canonical profile owner and tile regi
     assert.doesNotMatch(geometry, /hasPendingBuild|stepPendingBuildPreparation/,
         'bike geometry must not drain mutable formation state while sampling');
     assert.match(source, /label:\s*'bike-paint'/);
-    assert.match(source, /if \(item\.step\(\) === 'more'\) return FRAME_CHUNK_REPEAT_ITEM/);
+    assert.match(source, /if \(task\.step\(\) === 'more'\) return FRAME_CHUNK_REPEAT_ITEM/);
     assert.doesNotMatch(rebuild, /alignedSegmentsByOsmId/);
 });
 

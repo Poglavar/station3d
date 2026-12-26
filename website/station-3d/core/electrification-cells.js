@@ -13,7 +13,25 @@ export const DROPPER_SPACING_M = 8;
 // Dense street-running Zagreb spans commonly hang from facade-to-facade wires.
 // This layer does not own building attachment points, so road-shared spans keep
 // the contact wire continuous but add a physical pole only every third 40 m bay.
-const ZAGREB_TRAM_POLE_INTERVAL_BAYS = 3;
+// That is the 'street-spans' tram overhead; 'poles' gives every bay its own mast.
+const STREET_SPAN_POLE_INTERVAL_BAYS = 3;
+
+export const TRAM_OVERHEAD_MODES = Object.freeze(['street-spans', 'poles']);
+
+// A product states its tram overhead through worldProfile.tramOverhead. Left
+// undefined, the location-id rule this layer always had applies: only the one
+// built-in tram city id below gets street spans. Any other value is a configuration error, not
+// a reason to fall back to the id.
+export function resolveTramOverhead(tramOverhead, locationId) {
+    if (tramOverhead === undefined) {
+        return String(locationId || '').toLowerCase() === 'zagreb' ? 'street-spans' : 'poles';
+    }
+    if (!TRAM_OVERHEAD_MODES.includes(tramOverhead)) {
+        throw new TypeError(`worldProfile.tramOverhead must be one of `
+            + `${TRAM_OVERHEAD_MODES.map(mode => `'${mode}'`).join(', ')}; got ${JSON.stringify(tramOverhead)}`);
+    }
+    return tramOverhead;
+}
 const TRAM_SIDE_MAST_EDGE_GAP_M = 0.7;
 const TRAM_SIDE_MAST_SEARCH_STEP_M = 0.75;
 const TRAM_SIDE_MAST_SEARCH_M = 12;
@@ -119,6 +137,7 @@ export function electrificationCellSignature(spans = []) {
             span?.tunnel ? '1' : '0',
             String(span?.trackMode || ''),
             String(span?.locationId || ''),
+            String(span?.tramOverhead || ''),
             signatureNumber(segment.len),
             signatureNumber(segment.uStart),
             signatureNumber(segment.x1),
@@ -270,7 +289,7 @@ function resolvedAt(segment, chainageM, resolver, locationId) {
     return { status: 'unknown', trackMode };
 }
 
-function appendOwnedElectrificationSpans(cells, segment, resolver, locationId) {
+function appendOwnedElectrificationSpans(cells, segment, resolver, locationId, tramOverhead) {
     if (!(Number(segment?.len) > 0)) return;
     const sourceStartM = Number(segment.uStart) || 0;
     const sourceEndM = sourceStartM + Number(segment.len);
@@ -302,6 +321,7 @@ function appendOwnedElectrificationSpans(cells, segment, resolver, locationId) {
             tunnel: isTunnelSegment(segment),
             trackMode: resolved.trackMode,
             locationId,
+            tramOverhead,
             // The span's midpoint in scene coordinates. Already computed
             // just above to pick the cell, and carried because the halo
             // pass needs it to find the nearest span in each neighbouring
@@ -322,8 +342,10 @@ function appendOwnedElectrificationSpans(cells, segment, resolver, locationId) {
 export function createOwnedElectrificationSpansTask(
     segments,
     resolver,
-    { locationId = 'zagreb', segmentsPerStep = 32 } = {},
+    { locationId = 'zagreb', tramOverhead = undefined, segmentsPerStep = 32 } = {},
 ) {
+    // Resolved once, so a malformed setting throws before any span is owned.
+    const resolvedTramOverhead = resolveTramOverhead(tramOverhead, locationId);
     const source = Array.isArray(segments) ? segments : [];
     const cells = new Map();
     const chunkSize = Math.max(1, Math.floor(Number(segmentsPerStep) || 32));
@@ -338,6 +360,7 @@ export function createOwnedElectrificationSpansTask(
                     source[index],
                     resolver,
                     locationId,
+                    resolvedTramOverhead,
                 );
                 index += 1;
             }
@@ -428,9 +451,11 @@ function roadbedCrossesPoints(points, roadbedAt) {
     return false;
 }
 
-function isZagrebTramSpan(span) {
-    return String(span?.locationId || '').toLowerCase() === 'zagreb'
-        && String(span?.trackMode || '').toLowerCase() === 'tram';
+// A span owned by createOwnedElectrificationSpansTask carries its resolved
+// `tramOverhead`; one built without it keeps the location-id rule.
+function isStreetSpanTram(span) {
+    return String(span?.trackMode || '').toLowerCase() === 'tram'
+        && resolveTramOverhead(span?.tramOverhead, span?.locationId) === 'street-spans';
 }
 
 function hasEmbeddedRoadSupport(segment) {
@@ -524,7 +549,7 @@ function createTramSupportCandidateTask(span, supportClearance, roadbedAt) {
     const phaseIndex = Math.round(span.fromM / SUPPORT_SPACING_M);
     const roadShared = hasEmbeddedRoadSupport(span.segment)
         || roadbedCrossesPoints(wirePoints, roadbedAt);
-    if (roadShared && phaseIndex % ZAGREB_TRAM_POLE_INTERVAL_BAYS !== 0) {
+    if (roadShared && phaseIndex % STREET_SPAN_POLE_INTERVAL_BAYS !== 0) {
         return completedSupportTask(null, 'sparse tram support decision');
     }
 
@@ -614,7 +639,7 @@ function createSupportCandidateTask(
     if (!atPhaseBoundary || span.tunnel) {
         return completedSupportTask(null, 'support not required');
     }
-    if (isZagrebTramSpan(span)) {
+    if (isStreetSpanTram(span)) {
         return createTramSupportCandidateTask(span, supportClearance, roadbedAt);
     }
     const offsets = trackOffsetsAt(span.segment, span.fromT);

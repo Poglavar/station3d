@@ -17,7 +17,7 @@
 // (station3d:visibility, station3d:campaign-state, station3d:mode-load-error), so
 // it needs no hooks inside the campaign or mode code.
 
-import { getApiBase } from './api.js';
+import { getApiBase, getWorldProvider } from './api.js';
 
 export const TELEMETRY_MAX_QUEUE = 200;
 export const TELEMETRY_MAX_BATCH = 50;
@@ -138,12 +138,18 @@ export function installTelemetry({
             try {
                 if (typeof url === 'function') return url();
                 if (typeof url === 'string' && url) return url;
+                // configureWorld({ telemetry }): false sends nothing, { url }
+                // names the product's own sink, otherwise the provider's endpoint.
+                const configured = getWorldProvider().telemetry;
+                if (configured === false) return null;
+                if (configured && typeof configured === 'object') return configured.url;
                 return `${getApiBase()}/telemetry`;
             } catch { return '/api/telemetry'; }
         };
 
         const send = (events) => {
             const target = resolveUrl();
+            if (!target) return;
             const body = JSON.stringify({ session, events });
             // text/plain is CORS-safelisted, so a beacon (or the fallback) never
             // needs a preflight even when the API is on another origin in dev.

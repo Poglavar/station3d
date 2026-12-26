@@ -53,6 +53,9 @@ const buildManifestPath = resolve(stationRoot, 'dist/build-manifest.json');
 if (existsSync(buildManifestPath)) {
     const build = JSON.parse(readFileSync(buildManifestPath, 'utf8'));
     for (const input of build.reviewRequiredInputs || []) blockers.push(`bundle input: ${input}`);
+} else if (releaseMode) {
+    // The bundle-input check needs a build; an unbuilt tree must not pass the release gate.
+    errors.push('website/station-3d/dist/build-manifest.json is missing; run pnpm run build:station3d first');
 }
 if (packageJson.private === true) blockers.push('package.json is private');
 if (packageJson.license === 'UNLICENSED') blockers.push('code license is UNLICENSED');

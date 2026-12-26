@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSharedTileSession } from '../core/shared-tile-session.js';
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
+import { installManualFrames, NEGATIVE_FRAMES } from './fixtures/manual-frames.mjs';
 
 async function waitFor(predicate, message = 'condition did not become true') {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -18,9 +19,9 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 
 // One handoff generation, as ground-source-admission runs it: drain the queue,
 // arm the barrier handoff, publish, release.
-async function runGeneration(session, key) {
+async function runGeneration(session, key, wait = waitFor) {
     const hold = session.holdSources([key], { drainQueued: true, handoffDelivery: true });
-    await waitFor(() => hold.isReady(), 'generation admission did not seal');
+    await wait(() => hold.isReady(), 'generation admission did not seal');
     hold.armHandoff();
     hold.release();
 }
@@ -37,19 +38,21 @@ function createFixture() {
 }
 
 test('a published handoff parks later callbacks behind a barrier the session reports', async () => {
+    const frames = installManualFrames();
     const { session, source, delivered, close } = createFixture();
     try {
-        await runGeneration(session, 'roads:curbs');
+        await runGeneration(session, 'roads:curbs', frames.until);
         assert.equal(source.admissionBarrier != null, true);
         source.fetchTile(1, 0); source.pumpFetchQueue();
-        await waitFor(() => source.pendingCallbacks.size === 1, 'callback was not queued');
-        await new Promise(resolve => setTimeout(resolve, 40));
+        await frames.until(() => source.pendingCallbacks.size === 1, 'callback was not queued');
+        const flushes = await frames.run(NEGATIVE_FRAMES);
         assert.deepEqual(delivered, [], 'the barrier admits nothing on its own');
+        assert.ok(flushes >= NEGATIVE_FRAMES, 'the parked delivery is probed every frame');
         assert.equal(session.heldSourceDeliveries(['roads:curbs', 'missing']), 1);
-        await runGeneration(session, 'roads:curbs');
-        await waitFor(() => delivered.includes('1_0'), 'the next admission did not deliver the held tile');
+        await runGeneration(session, 'roads:curbs', frames.until);
+        await frames.until(() => delivered.includes('1_0'), 'the next admission did not deliver the held tile');
         assert.equal(session.heldSourceDeliveries(['roads:curbs']), 0);
-    } finally { close(); }
+    } finally { close(); frames.restore(); }
 });
 
 test('without a wake a stationary session never delivers held tiles; with it they drain', async () => {

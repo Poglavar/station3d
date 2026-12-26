@@ -26,7 +26,7 @@ function harness() {
     const calls = { failures: [], ready: [], visibility: [], initialized: 0, started: 0, hidden: 0, raised: 0, dropped: 0 };
     const noop = () => {};
     const context = vm.createContext({
-        openGeneration: 0, pendingOpenMode: null, state: { mode: 'cab' },
+        openGeneration: 0, pendingOpenMode: null, pendingOpenIsCampaignScene: false, state: { mode: 'cab' },
         ensureInitialized: () => true, activateRendererLifecycle: noop,
         closeStatic: noop, closeCab: noop, showModal: noop,
         raiseLoadingCurtain: () => { calls.raised += 1; },
@@ -78,7 +78,7 @@ test('Close after a failed world build dismisses the curtain and exits through t
         assert.equal(button.cancelLabel, 'loading.close');
         assert.equal(calls.dropped, 0);
         button.onCancel();
-        assert.equal(calls.dropped, 1);
+        assert.ok(calls.dropped >= 1, 'the curtain is gone; taking it down twice is harmless');
         assert.equal(exits, embedded ? 1 : 0);
         assert.equal(calls.hidden, embedded ? 0 : 1);
         if (!embedded) assert.deepEqual(calls.visibility, [[false, 'cab']]);
@@ -99,6 +99,17 @@ for (const mode of ['gta', 'static']) {
         assert.equal(h.calls.raised, mode === 'static' ? 0 : 1);
     });
 }
+
+test('closing while the mode still loads takes the curtain down, except for a campaign scene', () => {
+    const h = harness();
+    h.open();
+    h.context.close();
+    assert.equal(h.calls.dropped, 1, 'the opaque curtain does not stay over the host page');
+    const campaign = harness();
+    campaign.context.queueCabOpen('openGta', [45.8, 16, { campaignScene: { id: 'scene' } }]);
+    campaign.context.close();
+    assert.equal(campaign.calls.dropped, 0, 'the campaign holds its curtain across the switch to its next scene');
+});
 
 test('a late successful cab import cannot reopen a closed session', async () => {
     const h = harness();

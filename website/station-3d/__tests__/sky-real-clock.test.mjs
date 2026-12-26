@@ -6,6 +6,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import * as Three from 'three';
+import { createSolarClock, resolveSolarSite } from '../core/solar-site.js';
 
 function skyApi({ search = '', simClock = null, timeOverride = null } = {}) {
     const ctx = {
@@ -26,6 +27,7 @@ function skyApi({ search = '', simClock = null, timeOverride = null } = {}) {
         window: { location: { search }, ...(simClock ? { simClock } : {}) },
         document: { createElement: () => ({ width: 512, height: 256, getContext: () => ctx }) },
         parseTimeOfDayOverride: () => timeOverride,
+        getLocation: () => ({}), createSolarClock, resolveSolarSite,
         getRainIntensity: () => 0,
         setBuildingNightMode() {}, setCarNightMode() {}, setTramNightMode() {}, setStreetLampNightMode() {},
     });

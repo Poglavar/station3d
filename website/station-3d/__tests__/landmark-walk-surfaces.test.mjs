@@ -209,6 +209,7 @@ test('a thin rib perpendicular to a facade is only as long as its section', () =
     // but where it crosses the body it is 0.2 m long.
     const side = [0, 0, 10, 0, 0, 10.2, 0, 20, 2.2, 0, 0, 10, 0, 20, 2.2, 0, 20, 2];
     const segments = landmarkWallSegments(buildLandmarkWalkIndex(side), 0, 9, 5, 1.0);
+    assert.ok(segments.length > 0, 'the rib is found at all');
     for (const s of segments) assert.ok(Math.hypot(s.bx - s.ax, s.bz - s.az) <= 0.2 + 1e-4);
 });
 

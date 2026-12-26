@@ -20,6 +20,7 @@ import {
     beginWorldBuild,
     forceWorldReady,
 } from '../core/world-ready.js';
+import { installManualFrames, NEGATIVE_FRAMES } from './fixtures/manual-frames.mjs';
 
 async function waitFor(predicate, message = 'condition did not become true') {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -99,6 +100,7 @@ test('street lamps receive observer tiles before the road graph seals even on a 
 });
 
 test('held sources defer queued delivery until every overlapping hold releases', async () => {
+    const frames = installManualFrames();
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
     try {
@@ -109,18 +111,22 @@ test('held sources defer queued delivery until every overlapping hold releases',
         const first = session.holdSources(['held-source']);
         const second = session.holdSources(['held-source']);
         source.ensureAround(0, 0);
-        await new Promise(resolve => setTimeout(resolve, 30));
+        await frames.until(() => source.pendingCallbacks.size === 1, 'the held tile never reached delivery');
+        let flushes = await frames.run(NEGATIVE_FRAMES);
         assert.equal(deliveries, 0);
+        assert.ok(flushes >= NEGATIVE_FRAMES, 'the held delivery is probed every frame');
         assert.equal(first.release(), true);
-        await new Promise(resolve => setTimeout(resolve, 30));
+        flushes = await frames.run(NEGATIVE_FRAMES);
         assert.equal(deliveries, 0);
+        assert.ok(flushes >= NEGATIVE_FRAMES, 'the held delivery is probed every frame');
         assert.equal(second.release(), true);
-        await waitFor(() => deliveries === 1, 'held delivery did not resume after release');
+        await frames.until(() => deliveries === 1, 'held delivery did not resume after release');
         assert.equal(second.release(), false);
-    } finally { controller.abort(); session.abort(); }
+    } finally { controller.abort(); session.abort(); frames.restore(); }
 });
 
 test('a source hold retains eviction membership without blocking independent delivery, and abort clears it', async () => {
+    const frames = installManualFrames();
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
     const delivered = [], evicted = [];
@@ -133,11 +139,11 @@ test('a source hold retains eviction membership without blocking independent del
     other.subscribe({ onFetch: () => { otherDeliveries++; } });
     try {
         source.fetchTile(0, 0); source.pumpFetchQueue();
-        await waitFor(() => source.tiles.get('0_0')?.status === 'loaded');
+        await frames.until(() => source.tiles.get('0_0')?.status === 'loaded');
         const previous = source.tiles.get('0_0'), hold = session.holdSources(['ground']);
         source.ensureAround(10000, 0);
         other.fetchTile(0, 0); other.pumpFetchQueue();
-        await waitFor(() => otherDeliveries === 1, 'held ground blocked the independent source');
+        await frames.until(() => otherDeliveries === 1, 'held ground blocked the independent source');
         assert.equal(source.tiles.get('0_0'), previous);
         assert.deepEqual(evicted, []);
         assert.deepEqual(delivered, ['0_0']);
@@ -145,20 +151,21 @@ test('a source hold retains eviction membership without blocking independent del
         assert.equal(hold.release(), true);
         assert.deepEqual(evicted, [], 'release must not synchronously flush layer callbacks');
         source.ensureAround(10000, 0);
-        await waitFor(() => evicted.includes('0_0'));
+        await frames.until(() => evicted.includes('0_0'));
         assert.equal(evicted.filter(key => key === '0_0').length, 1);
         assert.equal(source.tiles.has('0_0'), false);
         const pending = session.holdSources(['ground']);
         source.fetchTile(70, 0); source.pumpFetchQueue();
-        await waitFor(() => source.tiles.get('70_0')?.status === 'building');
+        await frames.until(() => source.tiles.get('70_0')?.status === 'building');
+        assert.ok(frames.pending() > 0, 'the held 70_0 delivery is scheduled when the session aborts');
         const count = delivered.length;
         session.abort(); controller.abort();
         assert.equal(source.sourceHolds, 0); assert.deepEqual([...session.sourceKeys()], []);
         assert.equal(pending.release(), true); assert.equal(pending.release(), false);
-        await new Promise(resolve => setTimeout(resolve, 30));
+        await frames.run(NEGATIVE_FRAMES);
         assert.equal(delivered.length, count); assert.equal(source.failed.size, 0);
         assert.equal(source.tiles.size, 0);
-    } finally { controller.abort(); session.abort(); }
+    } finally { controller.abort(); session.abort(); frames.restore(); }
 });
 
 test('draining holds seal the queued callback set without waiting for downstream publication promises', async () => {

@@ -55,6 +55,11 @@ Any other status means the photo world is unavailable for that session.
 
 ## World profile
 
+A configured profile overrides the neutral profile field by field. A field you
+leave out keeps its neutral default; set a field to `false` or `null` to switch
+that capability off. The grouped settings (`terrain`, `naturalGround`,
+`urbanGround`) merge the same way one level down.
+
 The neutral profile currently recognizes these common capability fields:
 
 | Field | Typical value | Effect |
@@ -79,6 +84,12 @@ The neutral profile currently recognizes these common capability fields:
 | `terrain.source` | provider-defined key | Selects a terrain source passed to `/terrain/grid`. |
 | `naturalGround` | sizing/style object | Controls the natural-ground ring. |
 | `urbanGround` | sizing object | Controls the near urban composite. |
+| `solar` | `{ latitude, longitude, timeZone }` | The site the sky's clock, sunrise and sunset are computed for: degrees and an IANA time zone, all three required. Without it a built-in site in central Europe is used, whatever the world's location. |
+| `cityCentre` | `{ lat, lon, label?, title? }` or `null` | The point the free-roam minimap guide leads to, and that facade proportions are graded from. `null` switches both off. Without it a built-in centre is used, and the guide only shows within 50 km of it. |
+| `architecture` | `{ style?, flatRoofMinFloors? }` | `style` is `'continental'` or `'dalmatian'` and selects the roof, low-rise wall and window recipe. `flatRoofMinFloors` gives procedural buildings of at least that many floors a flat roof; `null` switches that off. A part left out follows a built-in rule keyed on the profile `id`. |
+| `tramOverhead` | `'street-spans'` or `'poles'` | How road-running tram wire is carried: `'street-spans'` keeps a continuous wire with a mast every third bay (wires hung from facades), `'poles'` puts a mast at every bay. Without it a built-in rule keyed on the profile `id` decides. |
+| `massiveCurtainBuildingIds` | array of building ids, or `null` | Buildings that are always treated as large flat-roofed halls with terminal-scale glazing. `[]` or `null` means none. Without it three built-in ids are used. |
+| `legacyBuildingCarves` | `true`, `false` or `null` | Whether proposal sessions ask the proposal backend's legacy carve service which existing buildings a plan removes. Without it a built-in rule keyed on the city id decides. |
 
 Do not advertise a capability that the data service cannot answer. Optional
 visual systems should be disabled explicitly rather than returning invented
@@ -92,7 +103,8 @@ endpoint paths and geographic bounding boxes. Common endpoint families are:
 | Family | Examples | Expected form |
 | --- | --- | --- |
 | Buildings | `/buildings-overture`, `/buildings-mesh`, `/buildings-lod1` | GeoJSON `FeatureCollection`; geometry/properties must match the selected building decoder. |
-| Roads | `/roads`, `/roads/cab`, `/roads/curbs`, `/roads/vertical-alignments` | GeoJSON, or the versioned `RTL1` binary format when `format=bin` is requested. |
+| Roads | `/roads`, `/roads/cab`, `/roads/curbs`, `/roads/vertical-alignments` | GeoJSON `FeatureCollection`. `/roads/cab` is requested with `format=bin`; answer in the versioned `RTL1` binary format or, if the provider does not implement it, in GeoJSON as usual. |
+| Street labels | `/roads/labels?bbox=…` | `{ labels: [{ name, lat, lng, … }] }`; an empty world answers `{ labels: [] }`. |
 | Terrain | `/terrain/grid?bbox=…&res=…&source=…` | JSON metadata plus base64-encoded typed height/source arrays. |
 | Water | `/water?bbox=…` | GeoJSON `FeatureCollection`. |
 | Decor | `/decor?kind=…&bbox=…` | GeoJSON `FeatureCollection`. |
@@ -100,6 +112,21 @@ endpoint paths and geographic bounding boxes. Common endpoint families are:
 | Telemetry | `/telemetry` | Optional product-owned diagnostics sink. |
 | Planned buildings | `worldProfile.plannedBuildings.endpoint` | GeoJSON `FeatureCollection` of Polygon/MultiPolygon building outlines with `properties.height_m` in metres. An outline without a positive `height_m` is not drawn and does not hide today's building. An outline may carry `properties.model_url` (a path below `apiBaseUrl`, or an absolute URL) naming a modelled mesh of the building in the `/buildings-mesh` feature format (`{ features }`, one MultiPolygon Z of triangles per stated material, absolute `z_min`). The solid view then draws that mesh once per URL instead of extruding the outlines, which still hide today's buildings; ghost view extrudes them as glass, and a mesh that cannot be loaded falls back to the extrusion. An outline may carry `properties.building_id`, the provider's id of the building: a walker at it (inside its outline or within 2.5 m, at its street door or on a balcony) can enter it through `worldProfile.buildingInteriors.buildingEndpoint`. |
 | Building interiors | `worldProfile.buildingInteriors.endpoint` | `GET <apiBaseUrl>/<endpoint>?lon=…&lat=…&floor=0`, with `{objectId}` replaced by the entered building's object id and `lon`/`lat` the door the walker stands at. Redirects are followed. JSON: `status` (only `'full'` is drawn; an answer with `retry_after_s` is asked again after that many seconds, and any other answer, an HTTP error or no full answer within 10 s enters the empty shell), `storeys.levels[]` (`key`, `elevationM`, `heightM`, `planKey`, `planSource`), and plans in `published[]` and `estimate.choices[].plan`, found by `key`; a plan with `sameAs` repeats the plan it names. A drawn plan has `widthM`, `depthM`, `registration.corners` (the lon/lat of plan points `[0,0]`, `[W,0]`, `[W,H]`, `[0,H]`), `outline`, `openings` (`kind`, `a`, `b`; doors with `hinge` and `openTip`) and `parts3d` prisms `{ kind, baseM, heightM, rings }` in plan metres above the storey floor (`wall`, `slab`, `stair`, `glass`, `frame`, `door`, `railing`). A plan without an `outline` of at least three points is not drawn. A lift is a `slidingDoor` opening (its leaves are `door` parts without a `hinge`) with `wall` parts standing close on both sides behind it, found at the same place on two storeys or more; E at its landing rides it to any of them. The storeys drawn are the unbroken run with plans around storey `0`; the walker enters at the plan's street door nearest the door they stood at, and a plan without one enters the empty shell. A planned building is asked for at `GET <apiBaseUrl>/<buildingEndpoint>` with `{buildingId}` replaced, in the same answer format: the walker enters on the storey whose `elevationM` is nearest their height above the building's ground (within half a storey, at least 1.2 m), through that plan's door or glazed door on its `outline` nearest them; a planned building is never entered as an empty shell. |
+
+### Optional building detail
+
+With buildings enabled, the engine also asks once for four optional
+whole-world documents keyed by building `object_id`. A world renders without
+them. A `404` or `410`, or an answer that is not JSON, means "not served" and
+is not asked for again on that page; any other failure is logged and retried
+later.
+
+| Document | Path | Shape |
+| --- | --- | --- |
+| Detected facade openings | `/facade-openings` | `{ buildings: { [object_id]: { a_lonlat, b_lonlat, windows, doors } } }` |
+| Wall-material corrections | `/buildings/massing-overrides` | `{ overrides: { [key]: … }, index: { [object_id]: key } }` |
+| Measured wall colours | `/buildings/facade-colors` | `{ colors: { [object_id]: [hex, confidence] } }` |
+| Facade specifications | `json/facade-specs.json`, relative to the page | `{ version, buildings: { [object_id]: spec } }` |
 
 This is a compatibility contract, not a complete standalone backend
 specification yet. The binary road and terrain decoders are versioned in
@@ -113,13 +140,29 @@ from screenshots or silently replace missing measurements with zero.
 `tools/serve-demo.mjs` serves a deterministic development fixture.
 `/demo-api/terrain/grid` returns a flat 2 × 2 height grid for the requested
 bounds and HTTP 400 for missing or invalid bounds. Catchment statistics
-are zero and feature requests return empty GeoJSON collections.
+are zero, `/demo-api/roads/labels` returns `{ labels: [] }` and feature
+requests return empty GeoJSON collections, so walking sessions load as well.
 This fixture proves that packaging, loader,
 host configuration and session startup do not depend on a regional app or a
 private service.
 
 An empty provider is useful for integration work but is not an OSM importer.
 Station3D does not download or preprocess a planet extract in the browser.
+
+## Services outside the provider
+
+Four things reach beyond the data API. Each has a `configureWorld` option;
+set the ones that apply to your product.
+
+| Option | Without it | With it |
+| --- | --- | --- |
+| `photoreal: { ionToken, assetId? }` | Unless `realityMeshEndpoint` is set, the photorealistic base world (`?rw`) uses a built-in Cesium ion token that is restricted to the reference product's origins, so it fails elsewhere. | Streams with your token, and your ion asset when `assetId` is given. |
+| `proposals: { apiBaseUrl }` | Proposal documents named in a link (`?proposals=`, `?plan=`) are fetched from the reference product's backend. | They are fetched from your backend. |
+| `liveWeather: false` | While a session is open, its position (five decimal places) is sent to Open-Meteo at most once every ten minutes to read the current rain. | No request is made; weather stays at its preset. |
+| `telemetry: false` or `{ url }` | Session, mode and campaign events are posted to `<apiBaseUrl>/telemetry`. | `false` sends nothing; `{ url }` posts to the sink you name. |
+
+The defaults suit the reference product. A product that embeds Station3D
+should decide each of these deliberately and say so in its privacy notice.
 
 ## Attribution and data licences
 

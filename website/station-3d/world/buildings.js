@@ -34,6 +34,7 @@ import {
     makeCircleRing,
 } from '../core/math.js';
 import { offsetPolygonOutward } from '../core/ring-offset.js';
+import { buildingFootprintVerticalExtent } from '../core/walk-building-collision.js';
 import { groundCoverNoteBuildingRect } from './ground-cover.js';
 import { disposeGroup, registerShared, unregisterShared, isShared } from '../core/dispose.js';
 import { brickTextureData } from '../core/brick-texture.js';
@@ -180,6 +181,7 @@ import {
     surfaceCarriesEaves,
 } from './roof-drainage.js';
 import { buildingTileSourceForLocation, getLocation, LOCATIONS } from '../core/locations.js';
+import { resolveMassiveCurtainBuildingIds } from '../core/world-profile-regional-options.js';
 import { createStopShelterGroup } from '../models/objects/stop-shelter.js';
 import {
     buildFootprintWallGeometry,
@@ -273,18 +275,25 @@ import {
     hasMassiveVolumeCurtain,
     kanalicaHeightAt,
     newBuildWindowStyles,
+    resolveArchitecture,
     resolveFacadeWindowStyle,
 } from '../core/building-architectural-style.js';
 
 // Load detected real-window data (object_id → world-space windows) once, so
 // buildings that have it render their actual openings instead of the
 // procedural grid. Lazy fetch; buildings built before it lands just use the grid.
-ensureFacadeWindowData();
-ensureFacadeSpecData();
-ensureMassingOverrideData();
-// Measured wall colours. Unlike the tower data this does NOT gate the build: a building
-// that renders before it lands just gets the palette, which is the pre-existing look.
-ensureFacadeColorData();
+function requestBuildingDetailData() {
+    ensureFacadeWindowData();
+    ensureFacadeSpecData();
+    ensureMassingOverrideData();
+    // Measured wall colours. Unlike the tower data this does NOT gate the build: a building
+    // that renders before it lands just gets the palette, which is the pre-existing look.
+    ensureFacadeColorData();
+}
+// Requested as soon as this module loads, for the head start, and again when
+// each session begins: the provider may only be configured after the module
+// has loaded, and a load that failed is tried again rather than staying empty.
+requestBuildingDetailData();
 
 const BUILDING_MATERIAL_CLAIM = compileSurfaceClaim({
     surfaceClass: SURFACE_CLASS.BUILDING,
@@ -320,6 +329,12 @@ function architecturalLocationId() {
         : location.id;
 }
 
+// The product's own architecture statement (worldProfile.architecture). Undefined
+// leaves the location-id rules in building-architectural-style.js in charge.
+function configuredArchitecture() {
+    return getLocation().architecture;
+}
+
 function architecturalLocationConfig() {
     const id = architecturalLocationId();
     const location = getLocation();
@@ -342,7 +357,7 @@ function architecturalPresentationKey() {
 }
 
 function activePitchedRoofStyle() {
-    return getPitchedRoofStyle(architecturalLocationId());
+    return getPitchedRoofStyle(architecturalLocationId(), configuredArchitecture());
 }
 
 // A tile may be built from a DIFFERENT source than the location's configured one
@@ -1954,12 +1969,12 @@ function getFacadeWindowStyle(styleIdx, architectureId = architecturalLocationId
     // The new-build namespace sits above the base: proposal buildings draw from
     // their own modern style set, never location-tinted like the old stock.
     if (styleIdx >= NEW_BUILD_WINDOW_STYLE_BASE) {
-        const styles = newBuildWindowStyles(architectureId);
+        const styles = newBuildWindowStyles(architectureId, configuredArchitecture());
         return styles[(styleIdx - NEW_BUILD_WINDOW_STYLE_BASE) % styles.length];
     }
     const index = ((styleIdx % FACADE_WINDOW_STYLES.length) + FACADE_WINDOW_STYLES.length)
         % FACADE_WINDOW_STYLES.length;
-    return resolveFacadeWindowStyle(architectureId, FACADE_WINDOW_STYLES[index], index);
+    return resolveFacadeWindowStyle(architectureId, FACADE_WINDOW_STYLES[index], index, configuredArchitecture());
 }
 
 // ─── Glass towers ──────────────────────────────────────────────────────────
@@ -2459,11 +2474,12 @@ const VG_CURTAIN_SPANDREL_M = 1.0;
 // halls; volumes 170k/99k/58k m³ with a clean gap to 20k next — from the
 // ingested Overture data) wear terminal-scale glazing: panels 4× the hall
 // module (2× per side). Baked by stable Overture id, airport bbox only.
-const VG_XL_CURTAIN_IDS = new Set([
-    '23b2322d-0fc4-4302-9447-ba8ff8341a05',
-    'a1501102-aa07-45a8-b7ce-7d4d9fd2bc2e',
-    'c4302cd3-f4a4-41c4-9ef1-84bb4afd9018',
-]);
+// The ids now come from the world profile's `massiveCurtainBuildingIds`; the
+// built-in three live in core/world-profile-regional-options.js.
+function isXlCurtainBuilding(objectId) {
+    return objectId != null
+        && resolveMassiveCurtainBuildingIds(getLocation()).has(String(objectId));
+}
 const VG_XL_CURTAIN_BAY_M = VG_CURTAIN_BAY_M * 2;
 const VG_XL_CURTAIN_FLOOR_M = VG_CURTAIN_FLOOR_M * 2;
 const VG_XL_CURTAIN_SPANDREL_M = 1.6;
@@ -2538,7 +2554,7 @@ function getCurtainWallTexture(styleIndex, xl = false) {
 function getCurtainWallMaterial(objectId) {
     const hash = objectId == null ? 0 : hashObjectId(objectId);
     const styleIndex = hash % FACADE_GLASS_STYLES.length;
-    const xl = objectId != null && VG_XL_CURTAIN_IDS.has(String(objectId));
+    const xl = isXlCurtainBuilding(objectId);
     const cacheKey = 'ovtCurtain_' + styleIndex + (xl ? '_xl' : '');
     if (!buildingMaterials[cacheKey]) {
         const mat = new THREE.MeshStandardMaterial({
@@ -3817,17 +3833,13 @@ export function registerAuthoritativeBuildingFootprints(features, tileKey, aLat,
         // walls end at the roof line for the walker instead of standing an
         // assumed 24 m tall wherever the walker happens to be. Without a
         // terrain reference the world is flat and every base is 0.
-        const properties = feature.properties;
-        const groundZ = Number(properties.ground_z_m);
-        const heightM = [properties.height, properties.ridge_height_m, properties.eave_height_m]
-            .map(Number)
-            .find(value => Number.isFinite(value) && value > 0) ?? null;
-        const baseY = !terrainReference
-            ? 0
-            : Number.isFinite(groundZ) ? terrainReference.absoluteToSceneY(groundZ) : null;
-        footprint.baseY = Number.isFinite(baseY) ? baseY : null;
-        footprint.heightM = heightM;
-        footprint.topY = Number.isFinite(baseY) && heightM !== null ? baseY + heightM : null;
+        const extent = buildingFootprintVerticalExtent(
+            feature.properties,
+            terrainReference ? height => terrainReference.absoluteToSceneY(height) : null,
+        );
+        footprint.baseY = extent.baseY;
+        footprint.heightM = extent.heightM;
+        footprint.topY = extent.topY;
         // Keep the source outline so a live comparison can switch both
         // the prism and its collision wall without recompiling the far tile.
         footprint.outline = feature.geometry;
@@ -4083,7 +4095,7 @@ function getLowRiseFacadeMaterial(objectId, floors) {
     // A low proposal building is new construction, not weathered old-town
     // limestone — it keeps the new-build wall it already has.
     if (isProposalBuildingObjectId(objectId)) return null;
-    const style = getLowRiseFacadeStyle(architecturalLocationId(), floors);
+    const style = getLowRiseFacadeStyle(architecturalLocationId(), floors, configuredArchitecture());
     if (!style) return null;
     const hash = objectId == null ? 0 : hashObjectId(objectId);
     const variant = hash % style.variants;
@@ -4116,7 +4128,7 @@ function getFacadeStyleIndex(objectId, glass = false) {
     // set (curtain-wall towers keep the shared glass styles — already modern).
     if (!glass && isProposalBuildingObjectId(objectId)) {
         return NEW_BUILD_WINDOW_STYLE_BASE
-            + bucket % newBuildWindowStyles(architecturalLocationId()).length;
+            + bucket % newBuildWindowStyles(architecturalLocationId(), configuredArchitecture()).length;
     }
     // The window look is its own draw from the building's hash, so it does not
     // move in lockstep with the plaster texture variant (which only has four).
@@ -8667,14 +8679,14 @@ function addBuildingFeatureOverture(feature, aLat, aLon, tileKey, dependencies, 
         // flat membrane roof; never house windows or a pitched roof. The
         // baked airport top-3 always qualify regardless of the lat gate.
         const massiveVg = isMassiveVolumeOverture(ring, height, aLat)
-            || (objectId != null && VG_XL_CURTAIN_IDS.has(String(objectId)));
+            || isXlCurtainBuilding(objectId);
         // Same flat-top path the massive halls take: no pitched roof means the extrusion's own
         // top face is the roof. A holed footprint is flat too: the pitched
         // builders read only the outer ring and would roof its courtyard over.
         const architectureId = architecturalLocationId();
         const roofStyle = activePitchedRoofStyle();
         const holed = polygon.coordinates.length > 1;
-        const flatRoofed = massiveVg || holed || hasFlatRoof(architectureId, floors);
+        const flatRoofed = massiveVg || holed || hasFlatRoof(architectureId, floors, configuredArchitecture());
         const roofHeight = flatRoofed ? null : proceduralRoofHeightM(ring, aLat);
         let roofData = null;
         if (roofHeight != null) {
@@ -10389,7 +10401,11 @@ export function loadBuildingsRadius(lat, lon, onProgress, onCount) {
     // proposalsReady() joins the same wait: a building must not be built before we know whether a
     // proposal razed it, cut it, or tunnelled under it. It resolves immediately without proposals.
     Promise.all([
-        fetch(url, { signal: staticFetchController.signal }).then((r) => r.json()),
+        fetch(url, { signal: staticFetchController.signal }).then((r) => {
+            // An error body is not an empty city: fail the load so it is reported.
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+        }),
         fetchStreetFacing(radiusBbox(lat, lon, BUILDING_RADIUS_M), staticFetchController.signal),
         ensureFacadeWindowData(),
         ensureFacadeSpecData(),
@@ -10712,6 +10728,7 @@ export const buildingsLayer = {
     }) {
         anchorLat = lat;
         anchorLon = lon;
+        requestBuildingDetailData();
         terrainReference = terrain || null;
         initialBuildingGroundCoordinator = groundCoordinator || null;
         surfacePublications = publicationRegistry || null;
@@ -10755,6 +10772,9 @@ export const buildingsLayer = {
         // Outside the survey, empty GDI tiles are cheap and the stream switches
         // to Overture as soon as that lightweight probe resolves.
         const location = getLocation();
+        // A malformed worldProfile.architecture fails the session here, at open,
+        // rather than inside the first streamed tile's build.
+        resolveArchitecture(architecturalLocationId(), location.architecture);
         BUILDING_SOURCE = location.buildings;
         buildingsSessionToken += 1;
         // Coverage is resolved PER TILE (see attachBuildingsTileSource), not by a

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { RoadFormationModel, formationProfilesEquivalent } from '../core/road-formation.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from '../core/math.js';
 import { createRoadFeatureIdentityIndex } from '../core/road-feature-identity.js';
-import { createRoadFeatureSourceIndex } from '../core/road-feature-sources.js';
+import { createRoadFeatureSourceIndex, createRoadTileSourceIntake } from '../core/road-feature-sources.js';
 
 const anchor = { anchorLat: 43.5, anchorLon: 16.4 };
 const latitudeM = DEG_TO_RAD * EARTH_RADIUS_M;
@@ -304,4 +304,54 @@ test('bounded vertical-alignment invalidation preserves distant profile identity
     build(subject, true);
     assert.notEqual(subject.getSurfaceProfilesForOsmId(12)[0], farBefore,
         'explicit full invalidation still rebuilds the distant profile');
+});
+
+test('a malformed road polygon is dropped from its tile without costing the tile', () => {
+    const identities = createRoadFeatureIdentityIndex();
+    const sources = createRoadFeatureSourceIndex(identities);
+    const good = polygon(101);
+    // A hole ring that closes on itself after two points: fewer than three vertices.
+    const sliverHole = polygon(102);
+    sliverHole.geometry.coordinates.push([lonLat(1, 0), lonLat(2, 0), lonLat(1, 0)]);
+    const nullCoordinate = polygon(103);
+    nullCoordinate.geometry.coordinates[0][1] = [anchor.anchorLon, null];
+    // No source id: its key comes from its position in the tile.
+    const anonymous = polygon(104);
+    delete anonymous.properties.osm_id;
+
+    const intake = createRoadTileSourceIntake(sources, '3_4', [good, sliverHole, nullCoordinate, anonymous]);
+    let steps = 0;
+    while (intake.step()) steps += 1;
+    assert.equal(steps, 4, 'every offered feature is considered exactly once');
+    assert.equal(intake.step(), false);
+
+    assert.deepEqual(intake.features(), [good, anonymous]);
+    assert.deepEqual(intake.rejected.map(({ sourceIndex, osmId }) => ({ sourceIndex, osmId })), [
+        { sourceIndex: 1, osmId: 102 },
+        { sourceIndex: 2, osmId: 103 },
+    ]);
+    assert.match(intake.rejected[0].reason, /three vertices/);
+    assert.match(intake.rejected[1].reason, /coordinate/);
+
+    // The survivors are numbered as the list handed back numbers them, so a
+    // later key lookup by position finds the record this intake prepared.
+    assert.equal(intake.records.length, 2);
+    for (const [index, feature] of intake.features().entries()) {
+        assert.equal(intake.records[index].feature, feature);
+        assert.equal(intake.records[index].identity.key,
+            identities.identityFor(feature, { tileKey: '3_4', featureIndex: index }).key);
+    }
+    assert.equal(intake.records[1].identity.key, 'tile:3_4:1');
+    sources.setTile('3_4', intake.records);
+    assert.equal(sources.selected(intake.records[0].identity.key).feature, good);
+});
+
+test('a clean tile keeps the feature list it was given', () => {
+    const sources = createRoadFeatureSourceIndex(createRoadFeatureIdentityIndex());
+    const features = [polygon(201), polygon(202, 10)];
+    const intake = createRoadTileSourceIntake(sources, '0_0', features);
+    while (intake.step());
+    assert.equal(intake.features(), features, 'no copy is made when nothing is rejected');
+    assert.equal(intake.rejected.length, 0);
+    assert.deepEqual(intake.records.map(record => record.featureIndex), [0, 1]);
 });

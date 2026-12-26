@@ -205,6 +205,7 @@ function updateGtaActionLabels() {
         gtaResetBtnEl.title = t('gta.mobile.reset');
     }
     if (gtaStopBtnEl) {
+        gtaStopBtnEl.textContent = t('gta.mobile.stopLabel');
         gtaStopBtnEl.setAttribute('aria-label', t('gta.mobile.stop'));
         gtaStopBtnEl.title = t('gta.mobile.stop');
     }
@@ -313,7 +314,7 @@ export function ensureWalkControls() {
     const gtaInteractBtn = makeButton('E', `width:${ACTION_BUTTON_PX}px;height:${ACTION_BUTTON_PX}px;min-width:${ACTION_BUTTON_PX}px;min-height:${ACTION_BUTTON_PX}px;font-size:26px`);
     const gtaCameraBtn = makeButton('C', `min-width:${ACTION_BUTTON_PX}px;min-height:${ACTION_BUTTON_PX}px;font-size:22px`);
     const gtaResetBtn = makeButton('R', `min-width:${ACTION_BUTTON_PX}px;min-height:${ACTION_BUTTON_PX}px;font-size:22px`);
-    const gtaStopBtn = makeButton('STOP', `min-width:${ACTION_BUTTON_PX}px;min-height:${ACTION_BUTTON_PX}px;font-size:16px`);
+    const gtaStopBtn = makeButton(t('gta.mobile.stopLabel'), `min-width:${ACTION_BUTTON_PX}px;min-height:${ACTION_BUTTON_PX}px;font-size:16px`);
     for (const button of [gtaInteractBtn, gtaCameraBtn, gtaResetBtn, gtaStopBtn]) {
         setHoldBackgrounds(button, PAD_IDLE_BG, PAD_PRESSED_BG);
         button.style.display = 'none';

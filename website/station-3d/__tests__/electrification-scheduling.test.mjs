@@ -40,7 +40,7 @@ function refreshFixture({ chords = 1000, chordMs = 0.01 } = {}) {
         angle: 0, properties: { osm_id: i } }));
     const context = vm.createContext({
         buildQueue: queue, FRAME_CHUNK_REPEAT_ITEM, sampledRevision: -1,
-        pendingSampledRevision: -1, sampledAlignmentJob: null, supportLocationId: 'zagreb',
+        pendingSampledRevision: -1, sampledAlignmentJob: null, supportLocationId: 'zagreb', supportTramOverhead: undefined,
         cellSignatures: new Map(), getSampledRailTrackbedSegments: () => ({ revision, segments }),
         __trackElectrification: { resolveAtDistance() { visited++; now += chordMs; return { status: 'overhead' }; } },
         createOwnedElectrificationSpansTask, createChangedElectrificationCellKeysTask,

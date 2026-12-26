@@ -2,7 +2,7 @@ import { resolveActorSupportY } from '../core/actor-support.js';
 import { collectVisibleRayHits } from '../core/visible-raycast.js';
 import { jetpackShopLayer, getNearbyJetpackShop } from '../world/jetpack-shop.js';
 import { readFreeRoamProgress, purchaseJetpack, reduceJetpackShop } from '../core/free-roam-progress.js';
-import { showWorldChoices, closeWorldChoices, worldChoicesOpen } from '../ui/world-interaction.js';
+import { showWorldChoices, closeWorldChoices, worldChoicesOpen, onWorldChoicesInputBoundary } from '../ui/world-interaction.js';
 import { nearestLiftLanding } from '../world/lifts.js';
 import { setRadioOn, isRadioOn } from '../ui/radio.js';
 import { explorerViewChange, parseTimeOfDayOverride } from '../core/time-of-day.js';
@@ -243,6 +243,7 @@ import {
     SESSION_ACTIONS,
     semanticActionForKey,
 } from '../core/semantic-actions.js';
+import { sessionKeyPressIsForeign } from '../core/session-key-policy.js';
 import { selectNearestVehicleProvider } from '../core/vehicle-provider.js';
 import {
     renderCabTitle, showModal, showWorldBuildFailure, clearInfo, setExplorerControls, updateExplorerPlan,
@@ -1995,9 +1996,9 @@ let lastDegradedCount = 0;
 onTileStreamHealth((labels) => {
     const count = labels.length;
     if (count > 0 && lastDegradedCount === 0) {
-        showCabToast('Podaci grada se ne učitavaju — pokušavam ponovno…', 4000);
+        showCabToast(t('status.cityDataRetrying'), 4000);
     } else if (count === 0 && lastDegradedCount > 0) {
-        showCabToast('Podaci grada su opet dostupni.', 2400);
+        showCabToast(t('status.cityDataRestored'), 2400);
     }
     lastDegradedCount = count;
 });
@@ -2319,9 +2320,9 @@ export function initCabMode() {
             cabState.cameraMode = nextCam;
             bakedCitySetTramInput({ cameraMode: nextCam });
             syncWeaponForCameraMode(cabState);
-            const label = nextCam === 'front' ? (getLang() === 'hr' ? 'Prednja kabina' : 'Front cab')
-                : nextCam === 'rear' ? (getLang() === 'hr' ? 'Stražnja kabina' : 'Rear cab')
-                : (getLang() === 'hr' ? 'Vanjski pogled' : 'External chase');
+            const label = t(nextCam === 'front' ? 'ride.viewFrontCab'
+                : nextCam === 'rear' ? 'ride.viewRearCab'
+                : 'ride.viewOutside');
             showCabToast(label, 1400);
             return;
         }
@@ -3139,6 +3140,12 @@ function bindKeyboard() {
     // (enabled by default on L.map) can pan the map behind the modal.
     window.addEventListener('keydown', (e) => {
         if (state.mode !== 'cab' || !state.cabState) return;
+        // Cmd/Ctrl/Alt shortcuts and typing into a field on the host page are
+        // not session keys: Cmd+C must copy, not cycle the camera.
+        if (sessionKeyPressIsForeign(e)) return;
+        // An open world menu owns the keyboard. It swallows the matching
+        // key-up, so a key accepted here would stay held after it closes.
+        if (worldChoicesOpen()) return;
         const cabState = state.cabState;
         const k = keyTokenFor(e);
 
@@ -3189,7 +3196,7 @@ function bindKeyboard() {
             e.preventDefault();
             e.stopPropagation();
             const on = toggleNightLights();
-            showCabToast(on ? 'Noćna rasvjeta: UKLJ' : 'Noćna rasvjeta: ISKLJ', 1600);
+            showCabToast(t(on ? 'night.lightsOn' : 'night.lightsOff'), 1600);
             return;
         }
 
@@ -3242,7 +3249,7 @@ function bindKeyboard() {
                 e.preventDefault(); e.stopPropagation();
                 const nextCam = cabState.bakedBoatDrive.camera === 'chase' ? 'helm' : 'chase';
                 cabState.bakedBoatDrive.camera = nextCam;
-                showCabToast(nextCam === 'helm' ? (getLang() === 'hr' ? 'Kormilo' : 'Helm view') : (getLang() === 'hr' ? 'Vanjski pogled' : 'Chase view'), 1400);
+                showCabToast(t(nextCam === 'helm' ? 'ride.viewHelm' : 'ride.viewOutside'), 1400);
                 return;
             }
             return;
@@ -3275,13 +3282,13 @@ function bindKeyboard() {
             if ((k === 'a' || k === 'arrowleft') && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ armSwitch: -1 });
-                if (res?.armedDir === 'left') showCabToast('Skretnica: LIJEVO', 1500);
+                if (res?.armedDir === 'left') showCabToast(t('ride.switchLeft'), 1500);
                 return;
             }
             if ((k === 'd' || k === 'arrowright') && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ armSwitch: 1 });
-                if (res?.armedDir === 'right') showCabToast('Skretnica: DESNO', 1500);
+                if (res?.armedDir === 'right') showCabToast(t('ride.switchRight'), 1500);
                 return;
             }
             if (k === 'g' && !e.repeat) {
@@ -3310,7 +3317,7 @@ function bindKeyboard() {
             if (k === 'o' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ toggleDoors: true });
-                showCabToast(res?.doorsOpen ? 'Vrata otvorena' : 'Vrata zatvorena', 1500);
+                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1500);
                 return;
             }
             if (k === 'c' && !e.repeat) {
@@ -3322,10 +3329,10 @@ function bindKeyboard() {
                 cabState.cameraMode = nextCam;
                 bakedCitySetTramInput({ cameraMode: nextCam });
                 syncWeaponForCameraMode(cabState);
-                const label = nextCam === 'front' ? 'Prednja kabina'
-                    : nextCam === 'rear' ? 'Stražnja kabina'
-                    : 'Vanjski pogled';
-                showCabToast(label, 1400);
+                const label = nextCam === 'front' ? 'ride.viewFrontCab'
+                    : nextCam === 'rear' ? 'ride.viewRearCab'
+                    : 'ride.viewOutside';
+                showCabToast(t(label), 1400);
                 return;
             }
             return;
@@ -3362,7 +3369,11 @@ function bindKeyboard() {
                 cabState.controllerRouter?.handleAction(SESSION_ACTIONS.RESET, 'press');
                 return;
             }
-            const action = semanticActionForKey(k, controllerId);
+            // A drawn weapon takes Space from the vehicle (the handbrake), as
+            // it takes it from the jetpack on foot: it falls through to fire.
+            const spaceFires = (k === ' ' || e.code === 'Space')
+                && isGameMode() && isWeaponAttached();
+            const action = spaceFires ? null : semanticActionForKey(k, controllerId);
             if (controllerId !== 'foot' && action
                 && cabState.controllerRouter?.handleAction(
                     action,
@@ -3498,16 +3509,18 @@ function bindKeyboard() {
         }
         const controllerId = cabState.controllerRouter?.activeId
             || (cabState.walkMode ? 'foot' : 'rail');
+        // Releasing Space stops the gun on foot as well as in a cab. This runs
+        // before the controller sees the release: Space is also the jetpack
+        // and the handbrake, and a controller consuming the key-up used to
+        // return first and leave the gun firing.
+        const spaceReleased = k === ' ' || e.code === 'Space';
+        if (spaceReleased) setWeaponFiring(false);
         const action = semanticActionForKey(k, controllerId);
         if (action && cabState.controllerRouter?.handleAction(action, 'release')) {
             e.preventDefault();
             return;
         }
-        // Releasing Space stops the gun on foot as well as in a cab.
-        if (k === ' ' || e.code === 'Space') {
-            e.preventDefault();
-            setWeaponFiring(false);
-        }
+        if (spaceReleased) e.preventDefault();
         if (cabState.walkMode) return;
         const ds = cabState.driver;
         if (!ds || !ds.enabled) return;
@@ -3524,6 +3537,8 @@ function bindKeyboard() {
         const cabState = state.cabState;
         cabState?.gtaSession?.clearControls?.();
         if (cabState?.driver) cabState.driver.throttleTarget = 0;
+        if (cabState?.bakedBoatDrive) bakedCitySetBoatInput({ throttle: false, reverse: false, left: false, right: false });
+        if (cabState?.bakedTramDrive) bakedCitySetTramInput({ throttle: false, brake: false });
         setWeaponFiring(false);
     };
     // The campaign director broadcasts every world-effect change; the session
@@ -3536,6 +3551,7 @@ function bindKeyboard() {
         cabState.campaignWorldEffects = { ...effects };
     });
     window.addEventListener('blur', releaseHeldInputs);
+    onWorldChoicesInputBoundary(releaseHeldInputs);
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) releaseHeldInputs();
     });
@@ -4386,6 +4402,7 @@ function canonicalKeyForAction(action) {
         [SESSION_ACTIONS.TURN_RIGHT]: 'd',
         [SESSION_ACTIONS.JETPACK]: ' ',
         [SESSION_ACTIONS.WALK_BOOST]: 'shift',
+        [SESSION_ACTIONS.HANDBRAKE]: ' ',
         [SESSION_ACTIONS.THROTTLE]: 'w',
         [SESSION_ACTIONS.BRAKE_REVERSE]: 's',
         [SESSION_ACTIONS.STEER_LEFT]: 'a',
@@ -8584,7 +8601,16 @@ export function closeCab() {
 
     // Uniform teardown of every layer — matching order of beginSession.
     for (const entry of cabState.activeLayers || []) {
-        if (entry.layer && entry.layer.endSession) entry.layer.endSession();
+        if (!entry.layer || !entry.layer.endSession) continue;
+        // One layer failing to shut down must not stop the teardown: the layers
+        // after it would keep running and the session state below would stay
+        // set, so the key handler went on claiming keys on the host page and
+        // the next open started from a half-closed session.
+        try {
+            entry.layer.endSession();
+        } catch (error) {
+            console.error(`[cab] layer '${entry.name || 'unnamed'}' failed to end its session`, error);
+        }
     }
     // Person geometry is shared by boarding, pedestrians, campaign actors and
     // the player avatar; release it only after every owning layer is down.
@@ -8947,7 +8973,7 @@ function interactWithWorld(cab) {
             setDashboardDoorHandler(() => {
                 const res = bakedCitySetTramInput({ toggleDoors: true });
                 setDashboardDoorState(Boolean(res?.doorsOpen));
-                showCabToast(res?.doorsOpen ? (getLang() === 'hr' ? 'Vrata otvorena' : 'Doors open') : (getLang() === 'hr' ? 'Vrata zatvorena' : 'Doors closed'), 1400);
+                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1400);
             });
             setDashboardBellHandler(() => {
                 bakedCitySetTramInput({ bell: true });
@@ -8956,7 +8982,7 @@ function interactWithWorld(cab) {
             updateDriverControls();
             preloadWeaponRuntime();
             syncHeaderActionButtons(cab);
-            showCabToast('W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz', 4800);
+            showCabToast(t('ride.tramControls'), 4800);
             return true;
         }
         return false;
