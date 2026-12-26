@@ -96,7 +96,8 @@ endpoint paths and geographic bounding boxes. Common endpoint families are:
 | Family | Examples | Expected form |
 | --- | --- | --- |
 | Buildings | `/buildings-overture`, `/buildings-mesh`, `/buildings-lod1` | GeoJSON `FeatureCollection`; geometry/properties must match the selected building decoder. |
-| Roads | `/roads`, `/roads/cab`, `/roads/curbs`, `/roads/vertical-alignments` | GeoJSON, or the versioned `RTL1` binary format when `format=bin` is requested. |
+| Roads | `/roads`, `/roads/cab`, `/roads/curbs`, `/roads/vertical-alignments` | GeoJSON `FeatureCollection`. `/roads/cab` is requested with `format=bin`; answer in the versioned `RTL1` binary format or, if the provider does not implement it, in GeoJSON as usual. |
+| Street labels | `/roads/labels?bbox=…` | `{ labels: [{ name, lat, lng, … }] }`; an empty world answers `{ labels: [] }`. |
 | Terrain | `/terrain/grid?bbox=…&res=…&source=…` | JSON metadata plus base64-encoded typed height/source arrays. |
 | Water | `/water?bbox=…` | GeoJSON `FeatureCollection`. |
 | Decor | `/decor?kind=…&bbox=…` | GeoJSON `FeatureCollection`. |
@@ -132,7 +133,8 @@ from screenshots or silently replace missing measurements with zero.
 `tools/serve-demo.mjs` serves a deterministic development fixture.
 `/demo-api/terrain/grid` returns a flat 2 × 2 height grid for the requested
 bounds and HTTP 400 for missing or invalid bounds. Catchment statistics
-are zero and feature requests return empty GeoJSON collections.
+are zero, `/demo-api/roads/labels` returns `{ labels: [] }` and feature
+requests return empty GeoJSON collections, so walking sessions load as well.
 This fixture proves that packaging, loader,
 host configuration and session startup do not depend on a regional app or a
 private service.

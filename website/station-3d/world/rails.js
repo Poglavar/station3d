@@ -21,7 +21,7 @@ import {
     registerShared,
 } from '../core/dispose.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
-import { decodeRoadTile } from '../core/road-tile-binary.js';
+import { decodeRoadTileResponse } from '../core/road-tile-binary.js';
 import { smoothRailTrackFeatures } from './rail-track-smoothing.js';
 import { combineRailCellDraws } from '../core/rail-cell-draws.js';
 import {
@@ -7876,7 +7876,7 @@ export const railsLayer = {
                 key: 'roads:cab',
                 label: 'roads',
                 url: (bb) => `${getApiBase()}/roads/cab?bbox=${bb.west},${bb.south},${bb.east},${bb.north}&format=bin`,
-                decodeBody: decodeRoadTile,
+                decodeBody: decodeRoadTileResponse,
                 ...NEAR_ROAD_STREAM_OPTIONS,
             });
             streamedRailSubscription = streamedRailSource.subscribe({

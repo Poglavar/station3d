@@ -23,7 +23,7 @@ import {
     FRAME_CHUNK_REPEAT_ITEM,
 } from '../core/frame-chunk-queue.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
-import { decodeRoadTile } from '../core/road-tile-binary.js';
+import { decodeRoadTileResponse } from '../core/road-tile-binary.js';
 import { startupTrace } from '../core/startup-trace.js';
 import { captureGroundReadSnapshot } from '../core/terrain-snapshot.js';
 import { createRoadRenderGroundCapture, roadRenderQueryBounds, roadRenderQueryBoundsSteps } from '../core/road-render-ground.js';
@@ -6475,13 +6475,14 @@ export const roadsLayer = {
         //
         // ?format=bin is additive: an API that does not know it returns GeoJSON,
         // which would decode as garbage — so the decoder checks a magic number
-        // and throws rather than drawing a wrong city. The tile then fails and
-        // retries like any other failed tile.
+        // first. A GeoJSON answer is then used as it is (the contract makes the
+        // binary format optional); anything else throws rather than drawing a
+        // wrong city, and the tile fails and retries like any other failed tile.
         tileSource = sharedTileSession.getSource({
             key: 'roads:cab',
             label: 'roads',
             url: (bb) => `${getApiBase()}/roads/cab?bbox=${bb.west},${bb.south},${bb.east},${bb.north}&format=bin`,
-            decodeBody: decodeRoadTile,
+            decodeBody: decodeRoadTileResponse,
             ...NEAR_ROAD_STREAM_OPTIONS,
         });
         tileSubscription = tileSource.subscribe({

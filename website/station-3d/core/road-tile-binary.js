@@ -28,6 +28,27 @@ export function isRoadTileBinary(buffer) {
     return new DataView(buffer).getUint32(0, true) === ROAD_TILE_MAGIC;
 }
 
+// Decodes the body of a road-tile request made with ?format=bin. The binary
+// format is optional in the provider contract: a provider that does not
+// implement it answers the same request with GeoJSON, and that answer is
+// accepted as it stands. Bytes that are neither an RTL1 tile nor a GeoJSON
+// FeatureCollection still fail with the binary decoder's own error, so a wrong
+// city is never drawn from garbage.
+export function decodeRoadTileResponse(buffer) {
+    if (isRoadTileBinary(buffer)) return decodeRoadTile(buffer);
+    let document = null;
+    try {
+        document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+    } catch (_error) {
+        // Not JSON either: report it as the malformed binary tile it is.
+        return decodeRoadTile(buffer);
+    }
+    if (!document || !Array.isArray(document.features)) {
+        throw new Error('road tile is neither an RTL1 buffer nor a GeoJSON FeatureCollection');
+    }
+    return document;
+}
+
 export function decodeRoadTile(buffer) {
     if (!buffer || buffer.byteLength < HEADER_BYTES) {
         throw new Error('road tile buffer too small to hold a header');

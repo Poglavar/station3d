@@ -18,5 +18,6 @@ export function demoApiPayload(url) {
     if (url.pathname.endsWith('/catchment-stats')) {
         return { catchment_population: 0, catchment_jobs: 0 };
     }
+    if (url.pathname === '/demo-api/roads/labels') return { labels: [] };
     return { type: 'FeatureCollection', features: [] };
 }

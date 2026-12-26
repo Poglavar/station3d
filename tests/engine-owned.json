@@ -578,6 +578,7 @@
     "__tests__/road-surface-terrain-refresh.test.mjs",
     "__tests__/road-tile-binary.test.mjs",
     "__tests__/road-tile-registration.test.mjs",
+    "__tests__/road-tile-response.test.mjs",
     "__tests__/road-underpass-receiver-boundary.test.mjs",
     "__tests__/road-vertical-alignment.test.mjs",
     "__tests__/roads-aggregate-contract.test.mjs",

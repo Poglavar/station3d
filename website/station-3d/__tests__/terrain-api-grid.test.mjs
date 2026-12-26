@@ -21,6 +21,8 @@ test('demo provider supplies a decodable flat grid across the requested tile', (
     assert.equal(grid.sampleHeight(2.3522, 48.8566), 0);
     assert.equal(demoApiPayload(new URL('/demo-api/terrain/grid?bbox=1,2,0,4', url)), null);
     assert.deepEqual(demoApiPayload(new URL('/demo-api/roads', url)), { type: 'FeatureCollection', features: [] });
+    assert.deepEqual(demoApiPayload(new URL('/demo-api/roads/labels?bbox=1,2,3,4', url)), { labels: [] },
+        'the street-name layer refuses any other shape, and the walking world then never becomes ready');
 });
 
 test('builds a bounded terrain-grid URL against a normalized API base', () => {
