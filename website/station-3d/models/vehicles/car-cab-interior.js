@@ -14,14 +14,100 @@ export const MAX_WHEEL_VISUAL_TURN_RAD = Math.PI * 1.85;
 const TRIM_DARK = 0x1a1e24;
 const DASH_CHARCOAL = 0x222831;
 const COWL_MATTE = 0x151920;
+const HEADLINER_TONE = 0x262c34;
+const FLOOR_DARK = 0x11151b;
 const LEATHER_RIM = 0x1e2229;
 const SPOKE_METAL = 0x7d8794;
 const CHROME_ACCENT = 0xc5ced8;
 const MIRROR_GLASS = 0x5c7285;
 const WIPER_RUBBER = 0x111418;
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+const CAB_LAYOUT_SPECS = Object.freeze({
+    car: Object.freeze({
+        leftX: 0.60,
+        rightX: -1.10,
+        headerY: 0.40,
+        headerZ: 0.78,
+        roofY: 0.60,
+        dashTopY: -0.295,
+        dashFrontZ: 1.08,
+        sillY: -0.295,
+        floorY: -1.08,
+        rearZ: -0.78,
+        wheelPos: [0, -0.265, 0.68],
+        wheelTiltX: 0.34,
+        wheelScale: 1.0,
+        showHood: true,
+        hoodDepthScale: 1.0,
+        showConsole: true,
+    }),
+    suv: Object.freeze({
+        leftX: 0.62,
+        rightX: -1.14,
+        headerY: 0.43,
+        headerZ: 0.80,
+        roofY: 0.62,
+        dashTopY: -0.295,
+        dashFrontZ: 1.08,
+        sillY: -0.295,
+        floorY: -1.12,
+        rearZ: -0.82,
+        wheelPos: [0, -0.265, 0.68],
+        wheelTiltX: 0.36,
+        wheelScale: 1.02,
+        showHood: true,
+        hoodDepthScale: 1.0,
+        showConsole: true,
+    }),
+    van: Object.freeze({
+        leftX: 0.66,
+        rightX: -1.20,
+        headerY: 0.46,
+        headerZ: 0.84,
+        roofY: 0.64,
+        dashTopY: -0.30,
+        dashFrontZ: 1.04,
+        sillY: -0.30,
+        floorY: -1.18,
+        rearZ: -0.86,
+        wheelPos: [0, -0.285, 0.69],
+        wheelTiltX: 0.50,
+        wheelScale: 1.08,
+        showHood: true,
+        hoodDepthScale: 0.65,
+        showConsole: true,
+    }),
+    bus: Object.freeze({
+        leftX: 0.74,
+        rightX: -1.48,
+        headerY: 0.56,
+        headerZ: 0.94,
+        roofY: 0.72,
+        dashTopY: -0.32,
+        dashFrontZ: 1.06,
+        sillY: -0.32,
+        floorY: -1.28,
+        rearZ: -0.92,
+        wheelPos: [0, -0.31, 0.70],
+        wheelTiltX: 0.76,
+        wheelScale: 1.18,
+        showHood: false,
+        hoodDepthScale: 1.0,
+        showConsole: false,
+    }),
+});
+
 function makeBox(w, h, d, mat) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    return mesh;
+}
+
+function makeUnitBox(mat) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     return mesh;
@@ -32,6 +118,25 @@ function makeCyl(rt, rb, h, segs, mat) {
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     return mesh;
+}
+
+// Places a unit-box mesh as a solid structural beam spanning exact 3D points p0 -> p1.
+function placeStrutBetween(mesh, p0, p1, thicknessX, thicknessZ) {
+    const delta = new THREE.Vector3().subVectors(p1, p0);
+    const length = Math.max(0.01, delta.length());
+    mesh.position.addVectors(p0, p1).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(UP_AXIS, delta.normalize());
+    mesh.scale.set(thicknessX, length, thicknessZ);
+}
+
+// Places a unit-box panel spanning exact front-to-back slope from (y0, z0) to (y1, z1).
+function placeSlopedPanelYZ(mesh, centerX, width, y0, z0, y1, z1, thickness) {
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const span = Math.max(0.01, Math.hypot(dy, dz));
+    mesh.position.set(centerX, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    mesh.rotation.set(-Math.atan2(dy, dz), 0, 0);
+    mesh.scale.set(width, thickness, span);
 }
 
 export function carCabVehicleClass(typeOrKind) {
@@ -88,6 +193,20 @@ export function createCarCabInterior() {
         metalness: 0.04,
         envMapIntensity: 0.16,
     });
+    const headlinerMat = new THREE.MeshStandardMaterial({
+        color: HEADLINER_TONE,
+        emissive: 0x121820,
+        emissiveIntensity: 0.14,
+        roughness: 0.88,
+        metalness: 0.04,
+        envMapIntensity: 0.18,
+    });
+    const floorMat = new THREE.MeshStandardMaterial({
+        color: FLOOR_DARK,
+        roughness: 0.96,
+        metalness: 0.02,
+        envMapIntensity: 0.10,
+    });
     const leatherMat = new THREE.MeshStandardMaterial({
         color: LEATHER_RIM,
         emissive: 0x121821,
@@ -142,14 +261,36 @@ export function createCarCabInterior() {
         toneMapped: false,
     });
 
-    // 1. Low-profile dashboard shelf (leaves >78% of windshield completely unobstructed)
-    const dashDeck = makeBox(1.76, 0.16, 0.34, dashMat);
-    dashDeck.position.set(-0.24, -0.40, 0.96);
+    // 1. Sealed dashboard, lower knee bolster/firewall, center console & floor pan
+    // All structural shell pieces use unit boxes sized dynamically by applyCarCabVehicleLayout
+    // so every seam overlaps solidly across car, SUV, van, and bus widths with zero gaps.
+    const dashDeck = makeUnitBox(dashMat);
+    dashDeck.name = 'CarCabDashDeck';
     root.add(dashDeck);
 
-    const dashSill = makeBox(1.82, 0.045, 0.16, cowlMat);
-    dashSill.position.set(-0.24, -0.315, 1.07);
+    const dashSill = makeUnitBox(cowlMat);
+    dashSill.name = 'CarCabDashSill';
     root.add(dashSill);
+
+    const firewallWall = makeUnitBox(cowlMat);
+    firewallWall.name = 'CarCabFirewall';
+    root.add(firewallWall);
+
+    const footwellSkirt = makeUnitBox(floorMat);
+    footwellSkirt.name = 'CarCabFootwellSkirt';
+    root.add(footwellSkirt);
+
+    const floorPan = makeUnitBox(floorMat);
+    floorPan.name = 'CarCabFloorPan';
+    root.add(floorPan);
+
+    const centerConsole = makeUnitBox(dashMat);
+    centerConsole.name = 'CarCabCenterConsole';
+    root.add(centerConsole);
+
+    const consoleTrim = makeUnitBox(cowlMat);
+    consoleTrim.name = 'CarCabConsoleTrim';
+    root.add(consoleTrim);
 
     // 2. Compact instrument binnacle hood & screen directly ahead of driver (x = 0)
     const binnacleGroup = new THREE.Group();
@@ -258,31 +399,79 @@ export function createCarCabInterior() {
     columnMount.add(wheelSpinPivot);
     root.add(columnMount);
 
-    // 4. Slim A-pillars & subtle header/mirrors (unobtrusive peripheral framing)
-    const leftPillar = makeBox(0.054, 0.78, 0.068, frameMat);
-    leftPillar.position.set(0.58, 0.04, 0.88);
-    leftPillar.rotation.x = -0.46;
-    leftPillar.rotation.z = 0.13;
+    // 4. Sealed structural enclosure: exact corner-to-corner A-pillars, mirror corner sails,
+    // full door panels & sills, B-pillars, side roof rails, windshield header, headliner & rear bulkhead.
+    const leftPillar = makeUnitBox(frameMat);
+    leftPillar.name = 'CarCabLeftAPillar';
     root.add(leftPillar);
 
-    const rightPillar = makeBox(0.058, 0.82, 0.072, frameMat);
-    rightPillar.position.set(-1.06, 0.04, 0.92);
-    rightPillar.rotation.x = -0.46;
-    rightPillar.rotation.z = -0.13;
+    const rightPillar = makeUnitBox(frameMat);
+    rightPillar.name = 'CarCabRightAPillar';
     root.add(rightPillar);
 
-    const headerStrip = makeBox(1.74, 0.048, 0.14, frameMat);
-    headerStrip.position.set(-0.24, 0.39, 0.74);
+    const leftMirrorSail = makeUnitBox(cowlMat);
+    leftMirrorSail.name = 'CarCabLeftMirrorSail';
+    root.add(leftMirrorSail);
+
+    const rightMirrorSail = makeUnitBox(cowlMat);
+    rightMirrorSail.name = 'CarCabRightMirrorSail';
+    root.add(rightMirrorSail);
+
+    const leftDoorPanel = makeUnitBox(dashMat);
+    leftDoorPanel.name = 'CarCabLeftDoorPanel';
+    root.add(leftDoorPanel);
+
+    const rightDoorPanel = makeUnitBox(dashMat);
+    rightDoorPanel.name = 'CarCabRightDoorPanel';
+    root.add(rightDoorPanel);
+
+    const leftDoorSill = makeUnitBox(cowlMat);
+    leftDoorSill.name = 'CarCabLeftDoorSill';
+    root.add(leftDoorSill);
+
+    const rightDoorSill = makeUnitBox(cowlMat);
+    rightDoorSill.name = 'CarCabRightDoorSill';
+    root.add(rightDoorSill);
+
+    const leftRoofRail = makeUnitBox(frameMat);
+    leftRoofRail.name = 'CarCabLeftRoofRail';
+    root.add(leftRoofRail);
+
+    const rightRoofRail = makeUnitBox(frameMat);
+    rightRoofRail.name = 'CarCabRightRoofRail';
+    root.add(rightRoofRail);
+
+    const leftBPillar = makeUnitBox(frameMat);
+    leftBPillar.name = 'CarCabLeftBPillar';
+    root.add(leftBPillar);
+
+    const rightBPillar = makeUnitBox(frameMat);
+    rightBPillar.name = 'CarCabRightBPillar';
+    root.add(rightBPillar);
+
+    const headerStrip = makeUnitBox(frameMat);
+    headerStrip.name = 'CarCabWindshieldHeader';
     root.add(headerStrip);
 
-    // Compact center rearview mirror (x = -0.35 m toward car centerline)
+    const roofSlope = makeUnitBox(headlinerMat);
+    roofSlope.name = 'CarCabRoofSlope';
+    root.add(roofSlope);
+
+    const roofPanel = makeUnitBox(headlinerMat);
+    roofPanel.name = 'CarCabRoofHeadliner';
+    root.add(roofPanel);
+
+    const rearBulkhead = makeUnitBox(frameMat);
+    rearBulkhead.name = 'CarCabRearBulkhead';
+    root.add(rearBulkhead);
+
+    // Compact center rearview mirror (positioned from header center in layout)
     const rearMirrorGroup = new THREE.Group();
     rearMirrorGroup.name = 'CarCabRearMirror';
-    rearMirrorGroup.position.set(-0.35, 0.295, 0.76);
     rearMirrorGroup.rotation.y = 0.16;
 
-    const mirrorStem = makeCyl(0.008, 0.008, 0.075, 8, frameMat);
-    mirrorStem.position.set(0, 0.055, 0.01);
+    const mirrorStem = makeCyl(0.008, 0.008, 0.095, 8, frameMat);
+    mirrorStem.position.set(0, 0.062, 0.01);
     rearMirrorGroup.add(mirrorStem);
 
     const mirrorShell = makeBox(0.21, 0.056, 0.022, frameMat);
@@ -295,30 +484,35 @@ export function createCarCabInterior() {
     rearMirrorGroup.add(mirrorFace);
     root.add(rearMirrorGroup);
 
-    // Driver left side wing mirror (x = +0.72 m outside left A-pillar)
-    const leftWingGroup = new THREE.Group();
-    leftWingGroup.name = 'CarCabLeftMirror';
-    leftWingGroup.position.set(0.71, -0.16, 0.94);
-    leftWingGroup.rotation.y = -0.24;
+    // Driver left & passenger right exterior wing mirrors anchored directly into the mirror sails
+    const buildWingMirror = (name, sideSign) => {
+        const wing = new THREE.Group();
+        wing.name = name;
+        wing.rotation.y = -sideSign * 0.22;
 
-    const leftWingArm = makeBox(0.09, 0.024, 0.028, frameMat);
-    leftWingArm.position.set(-0.06, -0.015, 0.01);
-    leftWingGroup.add(leftWingArm);
+        const arm = makeBox(0.11, 0.026, 0.032, frameMat);
+        arm.position.set(-sideSign * 0.075, -0.022, 0.006);
+        wing.add(arm);
 
-    const leftWingHousing = makeBox(0.145, 0.092, 0.045, hoodPaintMat);
-    leftWingGroup.add(leftWingHousing);
+        const housing = makeBox(0.145, 0.092, 0.046, hoodPaintMat);
+        wing.add(housing);
 
-    const leftWingFace = new THREE.Mesh(new THREE.PlaneGeometry(0.132, 0.078), mirrorGlassMat);
-    leftWingFace.rotation.y = Math.PI;
-    leftWingFace.position.set(0, 0, -0.024);
-    leftWingFace.castShadow = false;
-    leftWingGroup.add(leftWingFace);
+        const face = new THREE.Mesh(new THREE.PlaneGeometry(0.132, 0.078), mirrorGlassMat);
+        face.rotation.y = Math.PI;
+        face.position.set(0, 0, -0.024);
+        face.castShadow = false;
+        wing.add(face);
+        return wing;
+    };
+    const leftWingGroup = buildWingMirror('CarCabLeftMirror', 1);
+    const rightWingGroup = buildWingMirror('CarCabRightMirror', -1);
     root.add(leftWingGroup);
+    root.add(rightWingGroup);
 
     // 5. Subtle windshield wipers resting along lower cowl
     const makeWiper = (pivotX) => {
         const pivot = new THREE.Group();
-        pivot.position.set(pivotX, -0.305, 1.09);
+        pivot.position.set(pivotX, -0.295, 1.10);
         const arm = makeBox(0.46, 0.010, 0.012, wiperMat);
         arm.position.set(-0.22, 0.012, 0);
         arm.rotation.z = -0.05;
@@ -333,23 +527,45 @@ export function createCarCabInterior() {
     // 6. Subtle painted front hood/bonnet lip visible just beyond the wipers
     const hoodGroup = new THREE.Group();
     hoodGroup.name = 'CarCabHoodLip';
-    const hoodPanel = makeBox(1.56, 0.04, 0.56, hoodPaintMat);
-    hoodPanel.position.set(-0.24, -0.355, 1.40);
+    const hoodPanel = makeBox(1.66, 0.045, 0.62, hoodPaintMat);
+    hoodPanel.position.set(-0.25, -0.345, 1.44);
     hoodPanel.rotation.x = 0.075;
     hoodGroup.add(hoodPanel);
     root.add(hoodGroup);
 
     root.userData = {
-        vehicleClass: 'car',
+        vehicleClass: null,
         columnMount,
         wheelSpinPivot,
         binnacleGroup,
+        dashDeck,
+        dashSill,
+        firewallWall,
+        footwellSkirt,
+        floorPan,
+        centerConsole,
+        consoleTrim,
         leftPillar,
         rightPillar,
+        leftMirrorSail,
+        rightMirrorSail,
+        leftDoorPanel,
+        rightDoorPanel,
+        leftDoorSill,
+        rightDoorSill,
+        leftRoofRail,
+        rightRoofRail,
+        leftBPillar,
+        rightBPillar,
         headerStrip,
+        roofSlope,
+        roofPanel,
+        rearBulkhead,
         rearMirrorGroup,
         leftWingGroup,
+        rightWingGroup,
         hoodGroup,
+        hoodPanel,
         leftWiper,
         rightWiper,
         screenPlane,
@@ -362,12 +578,13 @@ export function createCarCabInterior() {
         leatherMat,
         spokeMat,
         ownedMaterials: [
-            frameMat, dashMat, cowlMat, leatherMat, spokeMat,
+            frameMat, dashMat, cowlMat, headlinerMat, floorMat, leatherMat, spokeMat,
             chromeMat, mirrorGlassMat, wiperMat, hoodPaintMat,
             clusterScreenMat, leftSignalLampMat, rightSignalLampMat,
         ],
     };
 
+    applyCarCabVehicleLayout(root, 'car');
     return root;
 }
 
@@ -377,42 +594,203 @@ export function applyCarCabVehicleLayout(group, typeOrKind) {
     if (group.userData.vehicleClass === cls) return;
     group.userData.vehicleClass = cls;
 
+    const spec = CAB_LAYOUT_SPECS[cls] || CAB_LAYOUT_SPECS.car;
+    const {
+        leftX,
+        rightX,
+        headerY,
+        headerZ,
+        roofY,
+        dashTopY,
+        dashFrontZ,
+        sillY,
+        floorY,
+        rearZ,
+        wheelPos,
+        wheelTiltX,
+        wheelScale,
+        showHood,
+        hoodDepthScale,
+        showConsole,
+    } = spec;
+
     const {
         columnMount,
         wheelSpinPivot,
-        hoodGroup,
-        headerStrip,
+        dashDeck,
+        dashSill,
+        firewallWall,
+        footwellSkirt,
+        floorPan,
+        centerConsole,
+        consoleTrim,
         leftPillar,
         rightPillar,
+        leftMirrorSail,
+        rightMirrorSail,
+        leftDoorPanel,
+        rightDoorPanel,
+        leftDoorSill,
+        rightDoorSill,
+        leftRoofRail,
+        rightRoofRail,
+        leftBPillar,
+        rightBPillar,
+        headerStrip,
+        roofSlope,
+        roofPanel,
+        rearBulkhead,
+        rearMirrorGroup,
+        leftWingGroup,
+        rightWingGroup,
+        hoodGroup,
+        hoodPanel,
+        leftWiper,
+        rightWiper,
     } = group.userData;
 
-    if (cls === 'bus') {
-        // Larger, flatter commercial bus steering wheel, taller panoramic glass, flat nose (no hood)
-        columnMount.position.set(0, -0.31, 0.70);
-        columnMount.rotation.x = 0.78;
-        wheelSpinPivot.scale.setScalar(1.18);
-        hoodGroup.visible = false;
-        headerStrip.position.y = 0.52;
-        leftPillar.position.x = 0.68;
-        rightPillar.position.x = -1.35;
-    } else if (cls === 'van') {
-        columnMount.position.set(0, -0.29, 0.69);
-        columnMount.rotation.x = 0.52;
-        wheelSpinPivot.scale.setScalar(1.06);
-        hoodGroup.visible = true;
-        hoodGroup.scale.set(1.05, 1, 0.65);
-        headerStrip.position.y = 0.44;
-        leftPillar.position.x = 0.62;
-        rightPillar.position.x = -1.14;
-    } else {
-        columnMount.position.set(0, -0.275, 0.68);
-        columnMount.rotation.x = 0.36;
-        wheelSpinPivot.scale.setScalar(1.0);
-        hoodGroup.visible = true;
-        hoodGroup.scale.set(1, 1, 1);
-        headerStrip.position.y = cls === 'suv' ? 0.41 : 0.39;
-        leftPillar.position.x = 0.58;
-        rightPillar.position.x = -1.06;
+    const spanX = leftX - rightX;
+    const centerX = (leftX + rightX) * 0.5;
+    const shellWidth = spanX + 0.20;
+    const doorDepth = (dashFrontZ + 0.14) - (rearZ - 0.08);
+    const doorCenterZ = ((dashFrontZ + 0.14) + (rearZ - 0.08)) * 0.5;
+    const doorHeight = (sillY + 0.02) - (floorY - 0.06);
+    const doorCenterY = ((sillY + 0.02) + (floorY - 0.06)) * 0.5;
+
+    // 1. Sealed dashboard, lower firewall, knee skirt, floor pan & center console
+    dashSill.position.set(centerX, dashTopY - 0.028, dashFrontZ);
+    dashSill.scale.set(shellWidth, 0.056, 0.28);
+
+    dashDeck.position.set(centerX, dashTopY - 0.115, 0.94);
+    dashDeck.scale.set(shellWidth, 0.21, 0.36);
+
+    const fwHeight = (dashTopY - 0.04) - (floorY - 0.06);
+    firewallWall.position.set(centerX, ((dashTopY - 0.04) + (floorY - 0.06)) * 0.5, 0.92);
+    firewallWall.scale.set(shellWidth, fwHeight, 0.26);
+
+    // Lower knee bolster skirt angling gently down from under-dash to floor so looking down shows zero gaps
+    placeSlopedPanelYZ(
+        footwellSkirt,
+        centerX,
+        shellWidth,
+        dashTopY - 0.18,
+        0.78,
+        floorY - 0.02,
+        0.64,
+        0.08,
+    );
+
+    floorPan.position.set(centerX, floorY, doorCenterZ);
+    floorPan.scale.set(shellWidth, 0.08, doorDepth);
+
+    centerConsole.visible = showConsole;
+    consoleTrim.visible = showConsole;
+    if (showConsole) {
+        const consoleTopY = dashTopY - 0.25;
+        const consoleH = consoleTopY - floorY;
+        const consoleDepth = 0.96 - rearZ;
+        const consoleZ = (0.96 + rearZ) * 0.5;
+        centerConsole.position.set(centerX - 0.12, floorY + consoleH * 0.5, consoleZ);
+        centerConsole.scale.set(0.28, consoleH, consoleDepth);
+        consoleTrim.position.set(centerX - 0.12, consoleTopY + 0.012, consoleZ + 0.04);
+        consoleTrim.scale.set(0.24, 0.024, consoleDepth - 0.08);
+    }
+
+    // 2. Steering column & wheel placement
+    columnMount.position.set(wheelPos[0], wheelPos[1], wheelPos[2]);
+    columnMount.rotation.x = wheelTiltX;
+    wheelSpinPivot.scale.setScalar(wheelScale);
+
+    // 3. Exact corner-to-corner A-pillars (buried inside dash/door at bottom & header/rail at top)
+    const leftTopCorner = new THREE.Vector3(leftX - 0.06, headerY + 0.05, headerZ - 0.03);
+    const leftBotCorner = new THREE.Vector3(leftX + 0.01, dashTopY - 0.08, dashFrontZ + 0.03);
+    placeStrutBetween(leftPillar, leftBotCorner, leftTopCorner, 0.066, 0.082);
+
+    const rightTopCorner = new THREE.Vector3(rightX + 0.06, headerY + 0.05, headerZ - 0.03);
+    const rightBotCorner = new THREE.Vector3(rightX - 0.01, dashTopY - 0.08, dashFrontZ + 0.03);
+    placeStrutBetween(rightPillar, rightBotCorner, rightTopCorner, 0.068, 0.084);
+
+    // Corner mirror sails solidly sealing the A-pillar / door-sill junction
+    leftMirrorSail.position.set(leftX + 0.01, sillY + 0.055, dashFrontZ - 0.06);
+    leftMirrorSail.rotation.set(0, 0, 0);
+    leftMirrorSail.scale.set(0.08, 0.18, 0.24);
+
+    rightMirrorSail.position.set(rightX - 0.01, sillY + 0.055, dashFrontZ - 0.06);
+    rightMirrorSail.rotation.set(0, 0, 0);
+    rightMirrorSail.scale.set(0.08, 0.18, 0.24);
+
+    // 4. Full left & right opaque door panels, window beltline sills, B-pillars & upper roof rails
+    leftDoorPanel.position.set(leftX + 0.03, doorCenterY, doorCenterZ);
+    leftDoorPanel.scale.set(0.08, doorHeight, doorDepth);
+
+    rightDoorPanel.position.set(rightX - 0.03, doorCenterY, doorCenterZ);
+    rightDoorPanel.scale.set(0.08, doorHeight, doorDepth);
+
+    leftDoorSill.position.set(leftX + 0.01, sillY - 0.025, doorCenterZ);
+    leftDoorSill.scale.set(0.11, 0.065, doorDepth);
+
+    rightDoorSill.position.set(rightX - 0.01, sillY - 0.025, doorCenterZ);
+    rightDoorSill.scale.set(0.11, 0.065, doorDepth);
+
+    const bPillarZ = rearZ + 0.24;
+    const bPillarH = (roofY + 0.06) - (floorY - 0.04);
+    const bPillarY = ((roofY + 0.06) + (floorY - 0.04)) * 0.5;
+    leftBPillar.position.set(leftX + 0.02, bPillarY, bPillarZ);
+    leftBPillar.scale.set(0.10, bPillarH, 0.26);
+
+    rightBPillar.position.set(rightX - 0.02, bPillarY, bPillarZ);
+    rightBPillar.scale.set(0.10, bPillarH, 0.26);
+
+    placeStrutBetween(
+        leftRoofRail,
+        new THREE.Vector3(leftX - 0.04, headerY + 0.04, headerZ + 0.02),
+        new THREE.Vector3(leftX, roofY + 0.01, rearZ - 0.04),
+        0.10,
+        0.10,
+    );
+    placeStrutBetween(
+        rightRoofRail,
+        new THREE.Vector3(rightX + 0.04, headerY + 0.04, headerZ + 0.02),
+        new THREE.Vector3(rightX, roofY + 0.01, rearZ - 0.04),
+        0.10,
+        0.10,
+    );
+
+    // 5. Continuous windshield header, sloped front headliner, flat overhead roof & rear bulkhead
+    headerStrip.position.set(centerX, headerY + 0.038, headerZ);
+    headerStrip.scale.set(shellWidth, 0.076, 0.14);
+
+    placeSlopedPanelYZ(
+        roofSlope,
+        centerX,
+        shellWidth,
+        headerY + 0.045,
+        headerZ + 0.04,
+        roofY + 0.01,
+        0.24,
+        0.07,
+    );
+
+    const flatRoofDepth = 0.30 - (rearZ - 0.08);
+    roofPanel.position.set(centerX, roofY + 0.02, (0.30 + (rearZ - 0.08)) * 0.5);
+    roofPanel.scale.set(shellWidth, 0.07, flatRoofDepth);
+
+    const rearH = (roofY + 0.08) - (floorY - 0.06);
+    rearBulkhead.position.set(centerX, ((roofY + 0.08) + (floorY - 0.06)) * 0.5, rearZ);
+    rearBulkhead.scale.set(shellWidth, rearH, 0.08);
+
+    // 6. Mirrors, wipers & front bonnet lip
+    rearMirrorGroup.position.set(centerX - 0.08, headerY - 0.085, headerZ + 0.02);
+    leftWingGroup.position.set(leftX + 0.135, sillY + 0.115, dashFrontZ - 0.10);
+    rightWingGroup.position.set(rightX - 0.135, sillY + 0.115, dashFrontZ - 0.10);
+
+    leftWiper.position.set(0.32, dashTopY + 0.005, dashFrontZ + 0.03);
+    rightWiper.position.set(centerX, dashTopY + 0.005, dashFrontZ + 0.03);
+
+    hoodGroup.visible = showHood;
+    if (showHood) {
+        hoodPanel.position.set(centerX, dashTopY - 0.05, dashFrontZ + 0.36 * hoodDepthScale);
+        hoodPanel.scale.set(spanX / 1.70, 1, hoodDepthScale);
     }
 }
 

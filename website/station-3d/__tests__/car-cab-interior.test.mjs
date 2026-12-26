@@ -12,30 +12,86 @@ import {
     drawCarInstrumentCluster,
 } from '../models/vehicles/car-cab-interior.js';
 
-test('createCarCabInterior keeps all cockpit meshes strictly beyond camera.near = 0.5 m', () => {
+test('createCarCabInterior keeps all cockpit meshes strictly beyond camera.near = 0.5 m with zero shell gaps', () => {
     const cab = createCarCabInterior();
-    cab.updateMatrixWorld(true);
-    let meshCount = 0;
-    let minZ = Infinity;
+    const eye = new THREE.Vector3(0, 0, 0);
     const box = new THREE.Box3();
-    cab.traverse((node) => {
-        if (!node.isMesh || !node.geometry) return;
-        meshCount += 1;
-        box.setFromObject(node);
-        minZ = Math.min(minZ, box.min.z);
-    });
-    assert.ok(meshCount >= 14, `expected cockpit meshes, got ${meshCount}`);
-    assert.ok(minZ >= 0.54, `cockpit geometry min.z=${minZ.toFixed(3)} would risk clipping camera.near=0.5`);
+    const closest = new THREE.Vector3();
 
-    // Center windshield gaze corridor remains open for street and traffic-light sightlines.
-    const raycaster = new THREE.Raycaster(
-        new THREE.Vector3(0, 0.04, 0),
-        new THREE.Vector3(0, 0, 1),
-        0.1,
-        5,
-    );
-    const centerHits = raycaster.intersectObject(cab, true);
-    assert.equal(centerHits.length, 0, 'straight-ahead windshield sightline must remain completely unobstructed');
+    for (const vehicleKind of ['sedan', 'suv', 'delivery_van', 'city_bus']) {
+        applyCarCabVehicleLayout(cab, vehicleKind);
+        cab.updateMatrixWorld(true);
+
+        let meshCount = 0;
+        let minEyeDist = Infinity;
+        let closestMeshName = '';
+        const invWorld = new THREE.Matrix4();
+        const localEye = new THREE.Vector3();
+        const worldClosest = new THREE.Vector3();
+        cab.traverse((node) => {
+            if (!node.isMesh || !node.geometry || !node.visible) return;
+            meshCount += 1;
+            if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+            invWorld.copy(node.matrixWorld).invert();
+            localEye.copy(eye).applyMatrix4(invWorld);
+            node.geometry.boundingBox.clampPoint(localEye, closest);
+            worldClosest.copy(closest).applyMatrix4(node.matrixWorld);
+            const dist = worldClosest.distanceTo(eye);
+            if (dist < minEyeDist) {
+                minEyeDist = dist;
+                closestMeshName = node.name || node.parent?.name || 'mesh';
+            }
+        });
+        assert.ok(meshCount >= 28, `expected sealed cockpit meshes for ${vehicleKind}, got ${meshCount}`);
+        assert.ok(
+            minEyeDist >= 0.52,
+            `${vehicleKind} cockpit closest point to eye=${minEyeDist.toFixed(3)} m (${closestMeshName}) risks clipping camera.near=0.5 m`,
+        );
+
+        // Center windshield gaze corridor remains open for street and traffic-light sightlines.
+        for (const [dx, dy] of [[0, 0.04], [0.22, 0.06], [-0.35, 0.06], [0, 0.22]]) {
+            const dir = new THREE.Vector3(dx, dy, 1).normalize();
+            const hits = new THREE.Raycaster(eye, dir, 0.1, 5).intersectObject(cab, true);
+            assert.equal(hits.length, 0, `${vehicleKind} windshield sightline (${dx},${dy}) must remain clear`);
+        }
+
+        // Dense lower-hemisphere gap audit: rays below the dash & side beltline (all yaw angles)
+        // must hit opaque cabin shell (no asphalt leaking under dash, steering wheel, or doors).
+        for (let yawDeg = -180; yawDeg < 180; yawDeg += 15) {
+            for (const pitchDeg of [-26, -38, -55, -75]) {
+                const yaw = yawDeg * Math.PI / 180;
+                const pitch = pitchDeg * Math.PI / 180;
+                const dir = new THREE.Vector3(
+                    Math.sin(yaw) * Math.cos(pitch),
+                    Math.sin(pitch),
+                    Math.cos(yaw) * Math.cos(pitch),
+                ).normalize();
+                const hits = new THREE.Raycaster(eye, dir, 0.1, 6).intersectObject(cab, true);
+                assert.ok(
+                    hits.length > 0,
+                    `${vehicleKind} lower cabin gap at yaw=${yawDeg}° pitch=${pitchDeg}°`,
+                );
+            }
+        }
+
+        // Upper-hemisphere roof audit: rays steeply above header must hit sealed headliner/roof.
+        for (let yawDeg = -180; yawDeg < 180; yawDeg += 20) {
+            for (const pitchDeg of [46, 65, 85]) {
+                const yaw = yawDeg * Math.PI / 180;
+                const pitch = pitchDeg * Math.PI / 180;
+                const dir = new THREE.Vector3(
+                    Math.sin(yaw) * Math.cos(pitch),
+                    Math.sin(pitch),
+                    Math.cos(yaw) * Math.cos(pitch),
+                ).normalize();
+                const hits = new THREE.Raycaster(eye, dir, 0.1, 6).intersectObject(cab, true);
+                assert.ok(
+                    hits.length > 0,
+                    `${vehicleKind} upper roof gap at yaw=${yawDeg}° pitch=${pitchDeg}°`,
+                );
+            }
+        }
+    }
 });
 
 test('applyCarCabVehicleLayout adapts eye height, steering wheel, and hood visibility by vehicle class', () => {
