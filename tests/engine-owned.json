@@ -586,6 +586,7 @@
     "__tests__/roadside-surface-seam.test.mjs",
     "__tests__/rolling-stock.test.mjs",
     "__tests__/route-ride-frame-budget.test.mjs",
+    "__tests__/safe-compile-async.test.mjs",
     "__tests__/scenario-catalog.test.mjs",
     "__tests__/scenario-runner.test.mjs",
     "__tests__/scene-inspection.test.mjs",

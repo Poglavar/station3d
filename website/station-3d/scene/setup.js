@@ -36,6 +36,7 @@ import {
     requireSurfaceBackstopCutClaim,
     surfaceClaimMayReceiveGroundHole,
 } from '../core/surface-hierarchy.js';
+import { installSafeCompileAsync } from '../core/safe-compile-async.js';
 
 export const BUILDING_RADIUS_M = 100;
 export const GROUND_SIZE = 2000;
@@ -445,6 +446,11 @@ export function applyRenderGrade(name, exposureOverride) {
 }
 
 function createRenderer(options) {
+    // Closing a session disposes materials whose shaders may still be linking.
+    return installSafeCompileAsync(createWebGLRenderer(options));
+}
+
+function createWebGLRenderer(options) {
     // Test hook: browser ES module imports cannot be replaced through window.THREE.
     const override = typeof window !== 'undefined' && window.__Station3DWebGLRenderer;
     if (typeof override === 'function') return new override(options);
