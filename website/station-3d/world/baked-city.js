@@ -1838,14 +1838,14 @@ function createTerrainReferenceAdapter(state, ctx) {
                 if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
                     && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
                     const g = sampleTileHeightGrid(entry.decoded, lx, lz);
-                    if (Number.isFinite(g)) return g + 0.13;
+                    if (Number.isFinite(g)) return g;
                 }
             }
             return null;
         };
         return ownReadSnapshot({
             contract: 'station3d-ground-read-snapshot-v1',
-            revision: entries.length,
+            revision: state?.terrainRevision || 0,
             bounded: true,
             anchorHeightM: 0,
             isAvailable: true,
@@ -1857,7 +1857,7 @@ function createTerrainReferenceAdapter(state, ctx) {
         }, []);
     };
     return Object.freeze({
-        get revision() { return active ? active.resident.size : 0; },
+        get revision() { return active === state ? (state.terrainRevision || 0) : 0; },
         anchorHeightM: 0,
         isAvailable: true,
         sceneYAtLocal: sampleGround,
@@ -2143,17 +2143,12 @@ function publishDecodedTile(state, key, decoded) {
     state.minimapRevision = (state.minimapRevision || 0) + 1;
     state.seaHorizonDirty = true;
     if (state.terrainListeners?.size) {
-        const event = {
-            bounds: [{
-                minX: entry.offsetX,
-                maxX: entry.offsetX + decoded.spanX,
-                minZ: entry.offsetZ,
-                maxZ: entry.offsetZ + decoded.spanZ,
-            }],
-        };
-        for (const listener of state.terrainListeners) {
-            try { listener(state.resident.size, event); } catch { /* listener error isolated */ }
-        }
+        state.pendingTerrainBounds.push({
+            minX: entry.offsetX,
+            maxX: entry.offsetX + decoded.spanX,
+            minZ: entry.offsetZ,
+            maxZ: entry.offsetZ + decoded.spanZ,
+        });
     }
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
@@ -2969,12 +2964,26 @@ export const bakedCityLayer = {
             lastCenterKey: '',
             simTimeSec: 0,
             terrainListeners: new Set(),
+            terrainRevision: 1,
+            pendingTerrainBounds: [],
+            lastTerrainNotifyMs: 0,
             railFormation: null,
         };
         active = state;
         clearBakedProjectCutouts();
         ctx.terrain = createTerrainReferenceAdapter(state, ctx);
         ctx.terrainSource = ctx.terrain;
+        ctx.captureSurfaceBuildGround = function* captureBakedSurfaceBuildGround() {
+            const terrain = ctx.terrain.captureReadSnapshot();
+            return ownReadSnapshot({
+                terrain,
+                civilGround: ctx.civilGround || null,
+                roadFormation: null,
+                verticalAlignments: null,
+                mappedWater: null,
+                isCurrent: () => active === state,
+            }, [terrain]);
+        };
         if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
 
         // Report all asynchronous baked tiles, landmark LODs, and city-life loading to the
@@ -3404,6 +3413,18 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         }
         if (state.seaHorizonDirty) {
             rebuildSeaHorizon(state);
+        }
+        if (state.pendingTerrainBounds.length > 0 && state.terrainListeners?.size) {
+            const settled = state.inFlight.size === 0 && state.uploadQueue.length === 0;
+            if (settled) {
+                const bounds = state.pendingTerrainBounds.splice(0);
+                state.terrainRevision += 1;
+                state.lastTerrainNotifyMs = performance.now();
+                const event = state.railFormation ? { bounds } : {};
+                for (const listener of state.terrainListeners) {
+                    try { listener(state.terrainRevision, event); } catch { /* listener error isolated */ }
+                }
+            }
         }
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         const modelTurned = Boolean(curFwd && (

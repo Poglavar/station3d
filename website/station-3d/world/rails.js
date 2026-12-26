@@ -8255,7 +8255,12 @@ export const railsLayer = {
             }
         }
         if (terrainRevisionDirty) {
-            const fullRefresh = terrainDirtyFullRefresh;
+            // If no formation has been published yet (for example, a terrain
+            // update arrived and discarded the startup visual refresh before
+            // commit), never let railTerrainChangeImpact() see an empty
+            // lastRailFormation and skip the rebuild permanently.
+            const fullRefresh = terrainDirtyFullRefresh
+                || (!lastRailFormation && Array.isArray(lastFeatures) && lastFeatures.length > 0);
             const changeBounds = terrainDirtyBounds;
             terrainDirtyBounds = [];
             terrainDirtyFullRefresh = false;

@@ -1216,13 +1216,24 @@ async function startSessionLayers(cabState, ctx, entries) {
         if (!cabState.campaignScene && !isPhotoWorld()) {
             if (useBakedCity) {
                 setLoadingCurtainDetails({ tasks: '', activity: '' });
-                requestAnimationFrame(() => {
+                const waitForProjectOverlays = cabState.hasProjectRailOverlays === true;
+                const revealDeadlineMs = performance.now() + 8000;
+                const checkReveal = (settledFrames = 0) => {
                     if (state.cabState !== cabState || cabState.worldBuildFailed) return;
-                    requestAnimationFrame(() => {
-                        if (state.cabState !== cabState || cabState.worldBuildFailed) return;
-                        dropLoadingCurtain();
-                    });
-                });
+                    const overlaysReady = !waitForProjectOverlays
+                        || (Boolean(cabState.railFormation) && railsLayer.groundReady())
+                        || performance.now() >= revealDeadlineMs;
+                    if (!overlaysReady) {
+                        requestAnimationFrame(() => checkReveal(0));
+                        return;
+                    }
+                    if (settledFrames < 2) {
+                        requestAnimationFrame(() => checkReveal(settledFrames + 1));
+                        return;
+                    }
+                    dropLoadingCurtain();
+                };
+                requestAnimationFrame(() => checkReveal(0));
             } else {
                 dropLoadingCurtain();
             }
