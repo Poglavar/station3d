@@ -175,6 +175,10 @@ let buildingMaskPolygons = [];
 // object_id → { verdict: 'razed' | 'cut', faces, z_min, z_max } from POST /buildings/carve.
 // Null until the fetch resolves; a building absent from the map is untouched by these proposals.
 let legacyCarves = null;
+// Bumped by every begin and end of a session. The proposal and carve fetches
+// outlive the session that asked for them, so each continuation checks that
+// its session is still the live one before touching module state or the scene.
+let proposalSessionToken = 0;
 
 // Unique object_ids of existing buildings the drawn track PASSES THROUGH and
 // demolishes (rendered as transparent ghosts) — the client-side track-impact
@@ -289,7 +293,6 @@ let livePlanPlots = [];
 let livePlanVisible = false;
 let liveSolidsEnqueued = false;
 let ghostBuildingsEmitted = false;
-let plannedMeshSession = 0;   // moves when the session closes; a planned mesh arriving after is dropped
 let buildingsEmitAnchor = null;   // { anchorLat, anchorLon } captured at emitAll
 
 function consensusApiBase() {
@@ -1069,7 +1072,8 @@ async function fetchOne(id) {
 // Only AFFECTED buildings come back, keyed by the `gdi_building_3d` (was `building_3d`) object_id the cadastre API also
 // serves them under. The buildings layer keeps its own mesh source (facade colours and building
 // types this endpoint does not carry) and simply applies these verdicts to it.
-async function loadLegacyCarves(ids, cityId) {
+async function loadLegacyCarves(ids, cityId, sessionToken) {
+    if (sessionToken !== proposalSessionToken) return;
     legacyCarves = new Map();
     // The carve service and object IDs are Zagreb GDI contracts. Split uses
     // Overture buildings, so submitting a Split proposal as city:'zagreb'
@@ -1090,6 +1094,7 @@ async function loadLegacyCarves(ids, cityId) {
             return;
         }
         const data = await r.json();
+        if (sessionToken !== proposalSessionToken) return;
         legacyCarves = new Map((data.carves || []).map((c) => [c.object_id, c]));
         const razed = (data.carves || []).filter((c) => c.verdict === 'razed').length;
         console.log(`[proposals] carve: ${legacyCarves.size} existing buildings affected (${razed} razed, ${legacyCarves.size - razed} cut)`);
@@ -1104,9 +1109,13 @@ async function loadLegacyCarves(ids, cityId) {
 // rendered nothing in walk mode even though their geometry was present.
 const BUILDING_GOALS = new Set(['buildings', 'single', 'row', 'parcelbased']);
 
-async function loadProposals(ids, prefetchedRecords = null) {
+async function loadProposals(ids, prefetchedRecords = null, sessionToken = proposalSessionToken) {
     if (!Array.isArray(ids) || ids.length === 0) return;
+    if (sessionToken !== proposalSessionToken) return;
     const proposals = await loadRecordsById(ids, prefetchedRecords, fetchOne);
+    // The session that asked may have ended while the records were in flight;
+    // ingesting them now would fill the next session's world with this plan.
+    if (sessionToken !== proposalSessionToken) return;
     for (const p of proposals) {
         if (!p) continue;
         const goal = p.goal;
@@ -1124,8 +1133,8 @@ async function loadProposals(ids, prefetchedRecords = null) {
 // These downloads precede construction, so the shared tile readers cannot
 // see them. Drop their status immediately if the session has ended.
 async function fetchPlannedData(url, signal) {
-    const session = plannedMeshSession;
-    const untrack = registerBackgroundActivityReader(() => session === plannedMeshSession
+    const session = proposalSessionToken;
+    const untrack = registerBackgroundActivityReader(() => session === proposalSessionToken
         ? { kind: 'load', label: 'planned-buildings', fetching: 1 } : null);
     try {
         const response = await fetch(url, { credentials: 'omit', signal });
@@ -1139,10 +1148,10 @@ async function fetchPlannedData(url, signal) {
 // The world's planned buildings around the session start (core/planned-buildings.js), ingested
 // like a building proposal. Never rejects: a provider that cannot answer costs these buildings,
 // never the session's proposals or the city.
-async function loadPlannedBuildings(url) {
+async function loadPlannedBuildings(url, sessionToken) {
     try {
         const proposal = plannedBuildingsProposal(await fetchPlannedData(url), { apiBaseUrl: getWorldProvider()?.apiBaseUrl });
-        if (proposal) ingestBuildings(proposal);
+        if (proposal && sessionToken === proposalSessionToken) ingestBuildings(proposal);
     } catch (err) {
         console.error(`[${new Date().toISOString()}] [proposals] planned buildings failed`, err);
     }
@@ -1168,10 +1177,10 @@ async function loadPlannedMesh(url) {
 function enqueuePlannedMeshes(anchorLat, anchorLon, live) {
     const prefix = live ? LIVE_PLAN_TILE_PREFIX : PROPOSAL_BUILDING_TILE_PREFIX;
     const urls = [...new Set(activeBuildings.filter(b => b.live === live).map(b => b.meshUrl).filter(Boolean))];
-    const session = plannedMeshSession;
+    const session = proposalSessionToken;
     urls.forEach((url, index) => {
         loadPlannedMesh(url).then((features) => {
-            if (session !== plannedMeshSession) return null;
+            if (session !== proposalSessionToken) return null;
             const modelTileKey = `${prefix}planned|${index}`;
             const byTile = features
                 ? new Map([[modelTileKey, features]])
@@ -3517,6 +3526,7 @@ function updateProposalRoadFormationRefresh() {
 //   - plannedBuildings: true (optional) — also show worldProfile.plannedBuildings around the anchor
 export const proposalsLayer = {
     beginSession(ctx) {
+        const sessionToken = ++proposalSessionToken;
         proposalRoadFormationModel = ctx?.roadFormation || null;
         proposalRoadObservedFormationRevision = proposalRoadFormationModel?.revision ?? null;
         proposalRoadAnchorLat = Number(ctx?.anchorLat);
@@ -3598,10 +3608,10 @@ export const proposalsLayer = {
             : Promise.resolve(mergeProposalIds(ids, null));
         const dataReady = Promise.all([
             idsReady.then((allIds) => (allIds.length === 0 ? [] : Promise.all([
-                loadProposals(allIds, ctx.prefetchedProposals),
-                loadLegacyCarves(allIds, cityId),
+                loadProposals(allIds, ctx.prefetchedProposals, sessionToken),
+                loadLegacyCarves(allIds, cityId, sessionToken),
             ]))),
-            plannedUrl ? loadPlannedBuildings(plannedUrl) : null,
+            plannedUrl ? loadPlannedBuildings(plannedUrl, sessionToken) : null,
         ]);
         // The gate is on the DATA, never on the emit/sweep block below — and it never rejects.
         // The whole cadastre building layer is downstream of this promise: if it stayed pending or
@@ -3609,6 +3619,9 @@ export const proposalsLayer = {
         // buildings at all. A proposal that fails to draw must cost us that proposal, not the city.
         proposalsReadyPromise = Promise.all([dataReady.catch(() => {}), livePlan?.ready]);
         dataReady.then(() => {
+            // A fetch that answers after this session ended must not draw into,
+            // mask or re-route the session that replaced it.
+            if (sessionToken !== proposalSessionToken) return;
             // Roads own one shared grade/cut/fill model for the session. The
             // proposal fetch resolves after roads.js starts, so publish these
             // authored centreline + surface features before any overlay mesh
@@ -3659,6 +3672,7 @@ export const proposalsLayer = {
         }
     },
     endSession() {
+        proposalSessionToken += 1;
         proposalRoadMappedSeaUnsubscribe?.();
         proposalRoadMappedSeaUnsubscribe = null;
         if (emitJob) {
@@ -3687,7 +3701,6 @@ export const proposalsLayer = {
         livePlanVisible = false;
         liveSolidsEnqueued = false;
         ghostBuildingsEmitted = false;
-        plannedMeshSession++;
         buildingsEmitAnchor = null;
         maskPolygons = [];
         maskRevision++;

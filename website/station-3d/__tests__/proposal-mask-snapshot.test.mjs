@@ -21,7 +21,7 @@ function fixture() {
 
 test('proposal downloads report activity through decoding and release it on exit or error', async () => {
     const start = source.indexOf('async function fetchPlannedData(');
-    const runtime = vm.createContext({ plannedMeshSession: 1, registerBackgroundActivityReader });
+    const runtime = vm.createContext({ proposalSessionToken: 1, registerBackgroundActivityReader });
     vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), runtime);
     const activity = () => getBackgroundActivitySnapshot().find(e => e.label === 'planned-buildings');
     const body = Promise.withResolvers();
@@ -29,7 +29,7 @@ test('proposal downloads report activity through decoding and release it on exit
     const request = runtime.fetchPlannedData('model');
     await Promise.resolve();
     assert.equal(activity().fetching, 1);
-    runtime.plannedMeshSession++;
+    runtime.proposalSessionToken++;
     assert.equal(activity(), undefined);
     body.resolve('decoded');
     assert.equal(await request, 'decoded');
@@ -131,4 +131,34 @@ test('captured rail masks retain line crossing and hole decisions after the live
     assert.equal(old.isCurrent(), false);
     assert.equal(old.isLineStringMasked(distant), false);
     assert.equal(f.captureProposalMaskSnapshot().isLineStringMasked(distant), true);
+});
+
+test('planned buildings and proposals that arrive after their session ended are discarded', async () => {
+    let release;
+    const answer = new Promise(resolve => { release = resolve; });
+    const ingested = [];
+    const runtime = vm.createContext({
+        proposalSessionToken: 1,
+        fetchPlannedData: () => answer,
+        loadRecordsById: () => answer,
+        fetchOne: null,
+        getWorldProvider: () => null,
+        plannedBuildingsProposal: () => ({ goal: 'buildings' }),
+        BUILDING_GOALS: new Set(['buildings']),
+        ingestBuildings: proposal => ingested.push(proposal),
+        finalizeProposalRoadCorridors: () => {},
+        console,
+    });
+    for (const name of ['loadProposals', 'loadPlannedBuildings']) {
+        const start = source.indexOf(`async function ${name}(`);
+        vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), runtime);
+    }
+    const late = [runtime.loadProposals(['7'], null, 1), runtime.loadPlannedBuildings('/planned', 1)];
+    runtime.proposalSessionToken += 1;
+    release([{ goal: 'buildings' }]);
+    await Promise.all(late);
+    assert.equal(ingested.length, 0);
+
+    await Promise.all([runtime.loadProposals(['7'], null, 2), runtime.loadPlannedBuildings('/planned', 2)]);
+    assert.equal(ingested.length, 2);
 });
