@@ -11,14 +11,17 @@ import {
     computeBuildingFacadeAttributes,
     createBakedTileCollision,
     decodeBakedCityTile,
+    isPlainBuilding,
     lonLatToTile,
     geoToTileLocal,
+    PROP_KINDS,
     sampleTileHeightGrid,
     shouldUseBakedCitySession,
     tileBoundsGeo,
     tileLocalFrame,
 } from '../core/baked-city-tile.js';
-import { compileBakedCityTile } from '../core/baked-city-builder.js';
+import { FACADE_FLAGS } from '../core/baked-building-fabric.js';
+import { classifyBuildingStructure, compileBakedCityTile } from '../core/baked-city-builder.js';
 import {
     buildLandmarkCollision,
     decodeBakedLandmarkModel,
@@ -364,7 +367,77 @@ test('computeBuildingFacadeAttributes assigns non-zero wall length and window to
     assert.equal(wall[3], 1200); // 12 m window top in cm
     assert.equal(wall[2 * 4], 1200); // vertex 2 height above base = 12 m
     assert.equal(style[1], 24); // 12 m in half-metres
+    assert.equal(style[2], 0); // normal 10 m wide building is not plain bare stone
     assert.equal(style[3], 1); // measuredRoof flag
+});
+
+test('non-building GDI/OSM canopies, kiosks, pedestals, and sheds are skipped, turned into kiosk props, or marked plain bare stone', () => {
+    // 1. Geometric bare-stone heuristic (Ban Jelacic pedestal 5.76x5.3 m, chimneys, tiny huts)
+    assert.equal(isPlainBuilding(5.76, 5.3), true, 'Ban Jelacic statue pedestal must render as bare stone');
+    assert.equal(isPlainBuilding(4.2, 6.0), true, 'narrow chimney/tower must render as bare stone');
+    assert.equal(isPlainBuilding(5.0, 2.8), true, 'small low booth/shed must render as bare stone');
+    assert.equal(isPlainBuilding(12.0, 14.0), false, 'ordinary apartment building keeps windows');
+
+    // 2. Generalized OSM / Overture / Croatian structure classifier
+    assert.equal(classifyBuildingStructure({ class: 'roof' }), 'skip');
+    assert.equal(classifyBuildingStructure({ class: 'carport' }), 'skip');
+    assert.equal(classifyBuildingStructure({ is_stop_shelter: true }), 'skip');
+    assert.equal(classifyBuildingStructure({ tags: { amenity: 'shelter' } }), 'skip');
+    assert.equal(classifyBuildingStructure({ building_type_name: 'NADSTREŠNICA' }), 'skip');
+    assert.equal(classifyBuildingStructure({ class: 'kiosk' }), 'kiosk');
+    assert.equal(classifyBuildingStructure({ tags: { building: 'kiosk' } }), 'kiosk');
+    assert.equal(classifyBuildingStructure({ class: 'shed' }), 'plain');
+    assert.equal(classifyBuildingStructure({ class: 'greenhouse' }), 'plain');
+    assert.equal(classifyBuildingStructure({ tags: { man_made: 'silo' } }), 'plain');
+    assert.equal(classifyBuildingStructure({ building_type_name: 'SPOMENIK' }), 'plain');
+    assert.equal(classifyBuildingStructure({ class: 'residential' }), 'building');
+
+    // 3. End-to-end tile bake: canopy is skipped, kiosk becomes PROP_KINDS.KIOSK, pedestal gets style.z = 1
+    const tile = { z: 16, x: 35675, y: 23311 };
+    const tileBounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const cLon = (tileBounds.west + tileBounds.east) * 0.5;
+    const cLat = (tileBounds.south + tileBounds.north) * 0.5;
+    const rectRing = (lon, lat, dLon, dLat) => [[
+        [lon - dLon, lat - dLat],
+        [lon + dLon, lat - dLat],
+        [lon + dLon, lat + dLat],
+        [lon - dLon, lat + dLat],
+        [lon - dLon, lat - dLat],
+    ]];
+    const flatGrid = {
+        bounds: { west: tileBounds.west - 0.002, east: tileBounds.east + 0.002, south: tileBounds.south - 0.002, north: tileBounds.north + 0.002 },
+        width: 8,
+        height: 8,
+        heights: new Float32Array(64).fill(120),
+    };
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: flatGrid,
+        geojsonBuildings: [
+            // Open canopy -> must be skipped completely
+            { id: 'canopy-1', properties: { class: 'roof', height: 4 }, geometry: { type: 'Polygon', coordinates: rectRing(cLon - 0.0005, cLat, 0.00008, 0.00005) } },
+            // OSM kiosk -> must become PROP_KINDS.KIOSK (not a windowed house!)
+            { id: 'kiosk-1', properties: { class: 'kiosk', height: 3 }, geometry: { type: 'Polygon', coordinates: rectRing(cLon, cLat, 0.00003, 0.000015) } },
+            // Monument pedestal (4 m x 4 m x 5 m) -> must be baked as plain bare stone
+            { id: 'pedestal-1', properties: { height: 5 }, geometry: { type: 'Polygon', coordinates: rectRing(cLon + 0.0005, cLat, 0.000025, 0.000018) } },
+        ],
+        kiosks: [
+            // Curated Zagreb street kiosk -> packed as PROP_KINDS.KIOSK
+            { key: 'osm:node:99', lon: cLon + 0.0009, lat: cLat, width_m: 4.6, depth_m: 2.4, height_m: 2.85, heading_deg: 90, brand: 'tisak' },
+        ],
+    });
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    assert.ok(decoded.buildings, 'pedestal geometry should still be present');
+    // Every vertex in decoded.buildings belongs to pedestal-1 -> style.z MUST be 1 (bare stone, no windows!)
+    for (let i = 0; i < decoded.buildings.style.length; i += 4) {
+        assert.ok(decoded.buildings.style[i + 2] & FACADE_FLAGS.PLAIN, 'pedestal vertices must carry the bare-stone flag');
+    }
+    // Two kiosk props should be packed (one from curated `kiosks`, one from OSM `class: kiosk`)
+    let kioskProps = 0;
+    for (let i = 0; i < decoded.props.length; i += 6) {
+        if (Math.round(decoded.props[i]) === PROP_KINDS.KIOSK) kioskProps += 1;
+    }
+    assert.equal(kioskProps, 2, `expected 2 PROP_KINDS.KIOSK props, got ${kioskProps}`);
 });
 
 test('shouldHideCatchAllGround hides catch-all plane when bakedCity is active', () => {
@@ -437,6 +510,40 @@ test('planBakedModels upgrades nearby models within triangle budget and keeps fa
     assert.equal(byId['mid-b'], 'coarse');
     assert.equal(byId['far-c'], 'far');
     assert.equal(byId['out-d'], undefined);
+});
+
+test('planBakedModels never lets dense distant landmarks starve foreground buildings out of fine LOD', () => {
+    // Reproduces Trg bana Jelacica: 120+ models within 1.1 km with empty levelTriangles
+    // whose combined `far` estimate exceeds the budget, while 8 foreground landmarks sit
+    // 20-70 m from the player and must receive crisp `fine` detail.
+    const models = [];
+    for (let i = 0; i < 8; i += 1) {
+        models.push({
+            id: `fg-${i}`,
+            sceneX: 25 + i * 7,
+            sceneZ: 0,
+            radiusM: 20,
+            triangles: 30000,
+            levelTriangles: {},
+        });
+    }
+    for (let i = 0; i < 120; i += 1) {
+        const ang = (i / 120) * Math.PI * 2;
+        const dist = 220 + (i % 40) * 20;
+        models.push({
+            id: `bg-${i}`,
+            sceneX: Math.cos(ang) * dist,
+            sceneZ: Math.sin(ang) * dist,
+            radiusM: 25,
+            triangles: 90000,
+            levelTriangles: {},
+        });
+    }
+    const plan = planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 600_000 });
+    const byId = Object.fromEntries(plan.map(p => [p.model.id, p.level]));
+    for (let i = 0; i < 8; i += 1) {
+        assert.equal(byId[`fg-${i}`], 'fine', `foreground building fg-${i} must not stay stuck in far LOD`);
+    }
 });
 
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {

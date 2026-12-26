@@ -500,6 +500,9 @@ function buildRoadFleetGeometries(doc, spec) {
             wheelRadius,
             wheelHalfTrack,
         },
+        isLoading() {
+            return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
+        },
         dispose() {
             bodyGeo.dispose();
             detailsGeo.dispose();
@@ -601,6 +604,9 @@ function createFarCarGeometries(includeFallbackTram) {
         tramLightsGeo: fallbackTram?.tramLightsGeo || null,
         carBodyGeo,
         carLightsGeo,
+        isLoading() {
+            return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
+        },
         dispose() {
             fallbackTram?.tramBodyGeo.dispose();
             fallbackTram?.tramGlassGeo.dispose();
@@ -1198,6 +1204,7 @@ export function createBakedCityLife({
         wheelsDrawn: 0,
     }));
     const pendingFleetBuilds = [];
+    let pendingFleetFetches = 0;
     let disposed = false;
 
     function buildNextPendingFleetModel() {
@@ -1246,12 +1253,16 @@ export function createBakedCityLife({
             return studyFetches.get(study);
         };
         for (const slot of roadFleetSlots) {
+            pendingFleetFetches += 1;
             fetchStudyDoc(slot.spec.study || slot.spec.id)
                 .then((doc) => {
                     if (disposed || signal?.aborted || !doc) return;
                     pendingFleetBuilds.push({ slot, doc });
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                    pendingFleetFetches = Math.max(0, pendingFleetFetches - 1);
+                });
         }
     }
 
@@ -3905,6 +3916,9 @@ export function createBakedCityLife({
                 boats: waterBoats.length,
                 signals: signalLensMesh.count,
             };
+        },
+        isLoading() {
+            return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
         },
         dispose() {
             disposed = true;

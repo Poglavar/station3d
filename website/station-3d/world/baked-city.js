@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { getWorldProvider } from '../core/api.js';
+import { registerBackgroundActivityReader } from '../core/background-activity.js';
 import {
     buildFarGroundLod,
     buildTileMinimapPixels,
@@ -773,6 +774,36 @@ function createSharedPropGeometries() {
     backGlass.dispose();
     sideGlass.dispose();
 
+    // Contemporary modular street kiosk (4.2 m x 2.35 m x 2.85 m, local front = -Z),
+    // matching /zgrade/3d/js/kiosk-model.js: grounded plinth, anthracite shell, cantilevered
+    // flat roof overhang, brushed-metal serving counter, and recessed 3-bay storefront glass.
+    const kioskOpaqueGeo = mergeColoredGeometries([
+        // Grounded dark plinth (sinks 0.35 m into sloped pavement so it never floats)
+        createColoredBox(4.14, 0.49, 2.29, 0, -0.105, 0.02, 0x262b31),
+        // Main rear/upper modular body shell
+        createColoredBox(4.16, 2.55, 2.17, 0, 1.415, 0.09, 0x383e46),
+        // Lower front counter apron cladding below storefront glass
+        createColoredBox(4.16, 0.82, 0.18, 0, 0.55, -1.085, 0x383e46),
+        // Four dark architectural corner pilasters
+        createColoredBox(0.16, 2.55, 0.16, -2.02, 1.415, -1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, 2.02, 1.415, -1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, -2.02, 1.415, 1.095, 0x22272d),
+        createColoredBox(0.16, 2.55, 0.16, 2.02, 1.415, 1.095, 0x22272d),
+        // Exterior brushed-metal serving ledge projecting slightly on front (-Z)
+        createColoredBox(3.92, 0.055, 0.28, 0, 0.98, -1.275, 0xb8bec6),
+        // Recessed storefront window mullions
+        createColoredBox(0.06, 1.38, 0.08, -0.65, 1.69, -1.04, 0x22272d),
+        createColoredBox(0.06, 1.38, 0.08, 0.65, 1.69, -1.04, 0x22272d),
+        // Upper fascia band above storefront
+        createColoredBox(4.16, 0.28, 0.12, 0, 2.55, -1.115, 0xc8ccd2),
+        // Cantilevered overhanging flat roof canopy
+        createColoredBox(4.56, 0.16, 3.13, 0, 2.77, -0.23, 0x2b3138),
+    ]);
+    const kioskFrontGlass = new THREE.BoxGeometry(3.86, 1.36, 0.05);
+    kioskFrontGlass.translate(0, 1.69, -1.045);
+    const kioskGlassGeo = mergeSimpleGeometries([kioskFrontGlass]);
+    kioskFrontGlass.dispose();
+
     return {
         trunkGeo,
         crownGeoA,
@@ -790,6 +821,8 @@ function createSharedPropGeometries() {
         catenaryMastGeo,
         shelterOpaqueGeo,
         shelterGlassGeo,
+        kioskOpaqueGeo,
+        kioskGlassGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeoA.dispose();
@@ -807,6 +840,8 @@ function createSharedPropGeometries() {
             catenaryMastGeo.dispose();
             shelterOpaqueGeo.dispose();
             shelterGlassGeo.dispose();
+            kioskOpaqueGeo.dispose();
+            kioskGlassGeo.dispose();
         },
     };
 }
@@ -1191,11 +1226,12 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             list.push(i);
         }
         const geoForKind = {
-            [PROP_KINDS.BENCH]: [propGeos.benchGeo, 'BakedBenches', false],
-            [PROP_KINDS.TRAFFIC_LIGHT]: [propGeos.trafficLightGeo, 'BakedTrafficLights', false],
-            [PROP_KINDS.FOUNTAIN]: [propGeos.fountainGeo, 'BakedFountains', true],
-            [PROP_KINDS.CATENARY_MAST]: [propGeos.catenaryMastGeo, 'BakedCatenaryMasts', false],
-            [PROP_KINDS.SHELTER]: [propGeos.shelterOpaqueGeo, 'BakedTransitShelters', false],
+            [PROP_KINDS.BENCH]: [propGeos.benchGeo, 'BakedBenches', 'uniform'],
+            [PROP_KINDS.TRAFFIC_LIGHT]: [propGeos.trafficLightGeo, 'BakedTrafficLights', 'uniform'],
+            [PROP_KINDS.FOUNTAIN]: [propGeos.fountainGeo, 'BakedFountains', 'xz'],
+            [PROP_KINDS.CATENARY_MAST]: [propGeos.catenaryMastGeo, 'BakedCatenaryMasts', 'uniform'],
+            [PROP_KINDS.SHELTER]: [propGeos.shelterOpaqueGeo, 'BakedTransitShelters', 'uniform'],
+            [PROP_KINDS.KIOSK]: [propGeos.kioskOpaqueGeo, 'BakedKiosks', 'widthX'],
         };
         const dummy = new THREE.Matrix4();
         const pos = new THREE.Vector3();
@@ -1206,10 +1242,10 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         for (const [kind, indices] of buckets.entries()) {
             const spec = geoForKind[kind];
             if (!spec || !indices.length) continue;
-            const [geo, name, scaleXZOnly] = spec;
+            const [geo, name, scaleMode] = spec;
             const mesh = new THREE.InstancedMesh(geo, materials.propOpaque, indices.length);
             mesh.name = name;
-            mesh.castShadow = false;
+            mesh.castShadow = kind === PROP_KINDS.KIOSK;
             mesh.receiveShadow = true;
             mesh.matrixAutoUpdate = false;
             let glassMesh = null;
@@ -1219,13 +1255,20 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 glassMesh.castShadow = false;
                 glassMesh.receiveShadow = false;
                 glassMesh.matrixAutoUpdate = false;
+            } else if (kind === PROP_KINDS.KIOSK) {
+                glassMesh = new THREE.InstancedMesh(propGeos.kioskGlassGeo, materials.propGlass, indices.length);
+                glassMesh.name = 'BakedKioskGlass';
+                glassMesh.castShadow = false;
+                glassMesh.receiveShadow = false;
+                glassMesh.matrixAutoUpdate = false;
             }
             for (let k = 0; k < indices.length; k += 1) {
                 const off = indices[k] * 6;
                 const sc = props[off + 5] || 1;
                 pos.set(props[off + 1], props[off + 2], props[off + 3]);
                 quat.setFromAxisAngle(upAxis, props[off + 4]);
-                if (scaleXZOnly) scale.set(sc, Math.max(0.85, Math.min(1.6, sc * 0.65)), sc);
+                if (scaleMode === 'xz') scale.set(sc, Math.max(0.85, Math.min(1.6, sc * 0.65)), sc);
+                else if (scaleMode === 'widthX') scale.set(sc, 1, 1);
                 else scale.set(sc, sc, sc);
                 dummy.compose(pos, quat, scale);
                 mesh.setMatrixAt(k, dummy);
@@ -1234,13 +1277,13 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             mesh.instanceMatrix.needsUpdate = true;
             mesh.computeBoundingSphere();
             mesh.updateMatrix();
-            const propTarget = kind === PROP_KINDS.FOUNTAIN ? group : detailNearGroup;
+            const propTarget = (kind === PROP_KINDS.FOUNTAIN || kind === PROP_KINDS.KIOSK) ? group : detailNearGroup;
             propTarget.add(mesh);
             if (glassMesh) {
                 glassMesh.instanceMatrix.needsUpdate = true;
                 glassMesh.computeBoundingSphere();
                 glassMesh.updateMatrix();
-                detailNearGroup.add(glassMesh);
+                propTarget.add(glassMesh);
             }
         }
     }
@@ -2107,6 +2150,7 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         }
     } finally {
         state.inFlight.delete(key);
+        state.streamDirty = true;
     }
 }
 
@@ -2150,8 +2194,12 @@ function publishDecodedModel(state, record, level, decoded) {
     state.modelGroup.add(mesh);
 
     record.levels[level] = { mesh, geometry: geo, triangles: decoded.triangleCount };
-    // Prefer 'coarse' for solid wall/roof collision; fall back to 'far' until 'coarse' arrives.
-    if (level === 'coarse' || (!record.collision && level === 'far')) {
+    if (decoded.triangleCount > 0) {
+        record.levelTriangles[level] = decoded.triangleCount;
+    }
+    // Prefer 'coarse' for lightweight solid wall/roof collision, or use whatever arrived first
+    // (including direct startup 'fine' meshes) so buildings are immediately solid.
+    if (level === 'coarse' || !record.collision) {
         record.collision = buildLandmarkCollision(decoded);
         record.collisionLevel = level;
     }
@@ -2161,9 +2209,14 @@ function publishDecodedModel(state, record, level, decoded) {
     if (wantedIdx >= 0 && arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) {
         setModelDrawnLevel(record, level);
     }
+    if (record.wanted && level === record.wanted) {
+        state.loadedModelCount = (state.loadedModelCount || 0) + 1;
+        state.pendingModelCount = Math.max(0, (state.pendingModelCount || 0) - 1);
+    }
+    state.modelPlanDirty = true;
 }
 
-async function fetchAndDecodeModel(state, record, level, { immediate = false } = {}) {
+async function fetchAndDecodeModel(state, record, level, { immediate = false, needCollision = false } = {}) {
     const reqKey = `${record.id}:${level}`;
     if (record.levels[level] || state.modelInFlight.has(reqKey) || state.modelMissing.has(reqKey)) return;
     const controller = new AbortController();
@@ -2182,6 +2235,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false } =
             type: 'model',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
+            needCollision: needCollision || (!record.collision && level === 'fine'),
         });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -2195,6 +2249,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false } =
         }
     } finally {
         state.modelInFlight.delete(reqKey);
+        state.modelPlanDirty = true;
     }
 }
 
@@ -2223,17 +2278,26 @@ function trimKeptModels(state) {
     }
 }
 
-function pumpModels(state, playerX, playerZ) {
-    if (!state.models.length || !state.modelUrlTemplate) return;
+function pumpModels(state, playerX, playerZ, camFwd = null) {
+    if (!state.models.length || !state.modelUrlTemplate) {
+        state.pendingModelCount = 0;
+        state.loadedModelCount = 0;
+        return;
+    }
     state.modelClock += 1;
+    const fwd = camFwd || getCameraForwardXZ();
     const planned = planBakedModels({
         models: state.models,
         playerX,
         playerZ,
+        camFwdX: fwd?.x,
+        camFwdZ: fwd?.z,
         budgetTriangles: state.modelBudgetTriangles,
     });
     const wantedIds = new Set();
-    const fetchBuckets = [[], [], []]; // far, coarse, fine
+    const fetchBuckets = [[], [], []]; // priority 0: immediate fine/target, 1: far silhouettes, 2: coarse/fine upgrades
+    let loadedTarget = 0;
+    let pendingTarget = 0;
 
     for (const entry of planned) {
         const record = entry.model;
@@ -2254,13 +2318,28 @@ function pumpModels(state, playerX, playerZ) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
             record.levels[bestLoaded].mesh.castShadow = distM <= 200;
         }
-        // Queue missing levels (far first across all models, then coarse, then fine)
-        for (let r = 0; r <= targetRank; r += 1) {
-            const lvl = MODEL_LEVELS[r];
-            const reqKey = `${record.id}:${lvl}`;
-            if (!record.levels[lvl] && !state.modelInFlight.has(reqKey) && !state.modelMissing.has(reqKey)) {
-                fetchBuckets[r].push({ record, level: lvl });
+        const targetKey = `${record.id}:${entry.level}`;
+        if (bestLoaded === entry.level || state.modelMissing.has(targetKey)) {
+            loadedTarget += 1;
+            continue;
+        }
+        pendingTarget += 1;
+        // Foreground buildings wanting 'fine' jump straight to 'fine' without wasting
+        // bandwidth on intermediate 'far'/'coarse' downloads. Distant/mid buildings fetch
+        // a quick 'far' silhouette first if nothing is drawn yet, then upgrade directly.
+        if (entry.level === 'fine' && entry.edgeDist <= 135) {
+            if (!state.modelInFlight.has(targetKey)) {
+                fetchBuckets[0].push({ record, level: 'fine', needCollision: !record.collision });
             }
+        } else if (!bestLoaded && targetRank > 0) {
+            const farKey = `${record.id}:far`;
+            if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
+                fetchBuckets[1].push({ record, level: 'far', needCollision: false });
+            } else if (!state.modelInFlight.has(targetKey)) {
+                fetchBuckets[2].push({ record, level: entry.level, needCollision: !record.collision });
+            }
+        } else if (!state.modelInFlight.has(targetKey)) {
+            fetchBuckets[2].push({ record, level: entry.level, needCollision: !record.collision });
         }
     }
 
@@ -2271,10 +2350,18 @@ function pumpModels(state, playerX, playerZ) {
         }
     }
 
+    state.modelPlanDirty = false;
+    state.loadedModelCount = loadedTarget;
+    state.pendingModelCount = pendingTarget;
+
     const queue = fetchBuckets.flat();
     const slots = Math.max(0, MAX_CONCURRENT_MODEL_FETCHES - state.modelInFlight.size);
     for (let i = 0; i < Math.min(slots, queue.length); i += 1) {
-        fetchAndDecodeModel(state, queue[i].record, queue[i].level, { immediate: false });
+        const item = queue[i];
+        fetchAndDecodeModel(state, item.record, item.level, {
+            immediate: false,
+            needCollision: item.needCollision,
+        });
     }
     trimKeptModels(state);
 }
@@ -2313,8 +2400,11 @@ function pumpStreaming(state, lon, lat) {
     }
     wanted.sort((a, b) => a.distSq - b.distSq);
 
+    state.streamDirty = false;
     const slots = Math.max(0, MAX_CONCURRENT_FETCHES - state.inFlight.size);
-    for (let i = 0; i < Math.min(slots, wanted.length); i += 1) {
+    const launchCount = Math.min(slots, wanted.length);
+    state.pendingTileCount = Math.max(0, wanted.length - launchCount);
+    for (let i = 0; i < launchCount; i += 1) {
         fetchAndDecodeTile(state, wanted[i], { immediate: false });
     }
 }
@@ -2820,6 +2910,14 @@ export const bakedCityLayer = {
             modelClock: 0,
             lastModelPlanX: Infinity,
             lastModelPlanZ: Infinity,
+            lastModelFwdX: NaN,
+            lastModelFwdZ: NaN,
+            pendingTileCount: 0,
+            pendingModelCount: 0,
+            loadedModelCount: 0,
+            cityLifeLoading: false,
+            horizonLoading: false,
+            unregisterActivityReaders: [],
             totalBytesDownloaded: 0,
             initialRevealMs: null,
             lastCenterKey: '',
@@ -2829,8 +2927,56 @@ export const bakedCityLayer = {
         ctx.terrain = createTerrainReferenceAdapter();
         if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
 
-        // Blocking startup fetches ONLY the player's own tile (plus up to 3 touching
-        // neighbours) and lightweight 'far' models within 300 m so reveal stays fast.
+        // Report all asynchronous baked tiles, landmark LODs, and city-life loading to the
+        // shared background-activity registry so the HUD status dot stays amber until ready.
+        state.unregisterActivityReaders = [
+            registerBackgroundActivityReader(() => {
+                if (active !== state) return null;
+                const fetching = state.inFlight.size;
+                const building = state.uploadQueue.length;
+                const retrying = state.retryAfter?.size || 0;
+                const pending = fetching + building + (state.pendingTileCount || 0);
+                return {
+                    kind: 'stream',
+                    label: 'tiles',
+                    loaded: state.resident.size,
+                    fetching,
+                    building,
+                    pending,
+                    retrying,
+                };
+            }),
+            registerBackgroundActivityReader(() => {
+                if (active !== state) return null;
+                const fetching = state.modelInFlight.size;
+                const building = state.modelUploadQueue.length;
+                const pending = Math.max(fetching + building, state.pendingModelCount || 0);
+                return {
+                    kind: 'build',
+                    label: 'buildings',
+                    loaded: state.loadedModelCount || 0,
+                    fetching,
+                    building,
+                    pending,
+                };
+            }),
+            registerBackgroundActivityReader(() => {
+                if (active !== state) return null;
+                const activeLoads = (state.cityLifeLoading ? 1 : 0)
+                    + (state.horizonLoading ? 1 : 0)
+                    + (state.cityLife?.isLoading?.() ? 1 : 0);
+                return {
+                    kind: 'load',
+                    label: 'scene',
+                    fetching: activeLoads,
+                    pending: activeLoads,
+                };
+            }),
+        ];
+
+        // Blocking startup fetches the player's own 4 touching tiles AND the best planned LOD
+        // ('fine' for immediate surroundings, 'coarse' for mid-range) of the closest landmark
+        // buildings so the scene opens crisp instead of popping in from crude far silhouettes.
         const startTile = lonLatToTile(ctx.anchorLon, ctx.anchorLat, state.zoom);
         const startBounds = tileBoundsGeo(state.zoom, startTile.x, startTile.y);
         const midLon = (startBounds.west + startBounds.east) * 0.5;
@@ -2843,6 +2989,16 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
+        const startupModels = (state.modelUrlTemplate && state.models.length > 0)
+            ? planBakedModels({
+                models: state.models,
+                playerX: 0,
+                playerZ: 0,
+                maxRangeM: 220,
+                budgetTriangles: state.modelBudgetTriangles,
+            }).slice(0, 16)
+            : [];
+        const totalStartupJobs = initialTiles.length + startupModels.length;
         const reportProgress = (done, total) => {
             ctx.onBakedCityProgress?.({
                 done,
@@ -2851,23 +3007,27 @@ export const bakedCityLayer = {
             });
         };
         let doneStartup = 0;
+        const markStartupDone = () => {
+            doneStartup += 1;
+            reportProgress(doneStartup, totalStartupJobs);
+        };
+        reportProgress(0, totalStartupJobs);
         const startupJobs = initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true })
-            .finally(() => {
-                doneStartup += 1;
-                reportProgress(doneStartup, initialTiles.length);
-            }));
-        reportProgress(0, initialTiles.length);
-        if (state.modelUrlTemplate && state.models.length > 0) {
-            const nearbyModels = planBakedModels({
-                models: state.models,
-                playerX: 0,
-                playerZ: 0,
-                maxRangeM: 320,
-                budgetTriangles: state.modelBudgetTriangles,
-            }).slice(0, 12);
-            for (const entry of nearbyModels) {
-                entry.model.wanted = entry.level;
-                startupJobs.push(fetchAndDecodeModel(state, entry.model, 'far', { immediate: true }));
+            .finally(markStartupDone));
+        if (startupModels.length > 0) {
+            let nextIdx = 0;
+            const workers = Math.min(MAX_CONCURRENT_MODEL_FETCHES, startupModels.length);
+            for (let w = 0; w < workers; w += 1) {
+                startupJobs.push((async () => {
+                    while (nextIdx < startupModels.length && active === state) {
+                        const entry = startupModels[nextIdx++];
+                        entry.model.wanted = entry.level;
+                        await fetchAndDecodeModel(state, entry.model, entry.level, {
+                            immediate: true,
+                            needCollision: true,
+                        }).finally(markStartupDone);
+                    }
+                })());
             }
         }
         await Promise.all(startupJobs);
@@ -2887,6 +3047,7 @@ export const bakedCityLayer = {
         state.lastModelPlanZ = 0;
 
         if (manifest.horizonUrl) {
+            state.horizonLoading = true;
             const hUrl = new URL(manifest.horizonUrl, state.manifestBaseUrl).href;
             fetch(hUrl, { signal: state.lifeAbort.signal })
                 .then(r => (r.ok ? r.json() : null))
@@ -2909,7 +3070,10 @@ export const bakedCityLayer = {
                         camera.updateProjectionMatrix();
                     }
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                    state.horizonLoading = false;
+                });
         }
 
 function networkCoversAnchor(network, anchorLon, anchorLat) {
@@ -3041,6 +3205,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
 }
 
         if (cfg.life !== false && (manifest.networkUrl || apiBase)) {
+            state.cityLifeLoading = true;
             const netUrl = manifest.networkUrl ? new URL(manifest.networkUrl, state.manifestBaseUrl).href : null;
             const tramModelsUrl = manifest.tramModelsUrl
                 ? new URL(manifest.tramModelsUrl, state.manifestBaseUrl).href
@@ -3119,7 +3284,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         signal: state.lifeAbort.signal,
                     });
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                    state.cityLifeLoading = false;
+                });
         }
     },
 
@@ -3165,7 +3333,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         state.lastPlayerZ = playerPos.z;
         const center = lonLatToTile(lon, lat, state.zoom);
         const centerKey = tileKey(center.z, center.x, center.y);
-        if (centerKey !== state.lastCenterKey || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0)) {
+        if (centerKey !== state.lastCenterKey || state.streamDirty || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0 && state.pendingTileCount > 0)) {
             state.lastCenterKey = centerKey;
             pumpStreaming(state, lon, lat);
         }
@@ -3188,10 +3356,18 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             rebuildSeaHorizon(state);
         }
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
-        if (movedM >= 15 || (state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {
+        const modelTurned = Boolean(curFwd && (
+            !Number.isFinite(state.lastModelFwdX)
+            || (curFwd.x * state.lastModelFwdX + curFwd.z * state.lastModelFwdZ) < 0.95
+        ));
+        if (movedM >= 15 || modelTurned || (state.modelPlanDirty && state.modelInFlight.size < MAX_CONCURRENT_MODEL_FETCHES && state.modelUploadQueue.length === 0)) {
             state.lastModelPlanX = playerPos.x;
             state.lastModelPlanZ = playerPos.z;
-            pumpModels(state, playerPos.x, playerPos.z);
+            if (curFwd) {
+                state.lastModelFwdX = curFwd.x;
+                state.lastModelFwdZ = curFwd.z;
+            }
+            pumpModels(state, playerPos.x, playerPos.z, curFwd);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
         state.cityLife?.update(playerPos.x, playerPos.z, simDt);
@@ -3201,6 +3377,8 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const state = active;
         if (!state) return;
         active = null;
+        for (const unreg of state.unregisterActivityReaders || []) unreg();
+        state.unregisterActivityReaders = [];
         state.lifeAbort?.abort();
         state.cityLife?.dispose();
         for (const ctrl of state.inFlight.values()) ctrl.abort();

@@ -56,7 +56,7 @@ flat varying vec4 vBakedAccent; // accent colour, shutters
 flat varying vec4 vBakedLeaf;   // shutter or blind colour, share of loggias
 flat varying vec4 vBakedGrid;   // bay pitch, half window, sill, head (m)
 flat varying vec4 vBakedPlan;   // storey (m), rhythm, ground floor, window layout
-flat varying vec4 vBakedFacts;  // party wall, end of a slab, old town fabric, -
+flat varying vec4 vBakedFacts;  // party wall, end of a slab, old town fabric, bare stone
 
 float bakedTrait(float index) {
     return fract(sin(dot(vec2(aBakedStyle.x, index), vec2(12.9898, 78.233))) * 43758.5453);
@@ -88,6 +88,7 @@ export const FACADE_VERTEX_ASSIGN = `
     tone *= bakedRange(5.0, 0.80, 1.06);
     float age = house ? bakedRange(6.0, 0.10, 0.85) : old ? bakedRange(6.0, 0.25, 1.0)
         : block ? bakedRange(6.0, 0.25, 0.95) : bakedRange(6.0, 0.0, 0.22);
+    if (facts.w > 0.5) tone = uBakedWalls[2] * bakedRange(5.0, 0.80, 0.88);
     if (aBakedColor.a > 0.5) tone = pow(max(aBakedColor.rgb, vec3(0.0)), vec3(2.2));
 
     float shuttered = (house || old) && bakedTrait(7.0) < mix(old ? 0.50 : 0.32, 0.86, uBakedStoneMix) ? 1.0 : 0.0;
@@ -359,6 +360,10 @@ vec3 bakedCityFacade() {
     float buildingHeight = vBakedStyle.y;
     float era = vBakedStyle.z;
     float height = vBakedWall.x;
+    // Pedestals, chimneys, sheds and utility huts: bare stone, no windows or roof tiles.
+    if (vBakedFacts.w > 0.5) {
+        return n.y < -0.35 ? uBakedUnderside : vBakedTone.rgb * mix(0.84, 1.0, smoothstep(0.0, 1.2, height));
+    }
     if (n.y > 0.35) return bakedRoof(n, ground, seed, buildingHeight, height);
     if (n.y < -0.35) return uBakedUnderside;
 

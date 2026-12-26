@@ -66,11 +66,11 @@ function collectModelTransferables(decoded) {
     return [...buffers];
 }
 
-self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon } }) => {
+self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false } }) => {
     try {
         if (type === 'model') {
             const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });
-            if (decoded.detail === 'coarse' || decoded.detail === 'far') {
+            if (decoded.detail === 'coarse' || decoded.detail === 'far' || needCollision) {
                 decoded.collisionData = buildLandmarkCollisionData(decoded);
             }
             self.postMessage({ job, decoded }, collectModelTransferables(decoded));

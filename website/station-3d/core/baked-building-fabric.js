@@ -3,12 +3,12 @@
 // building belongs to an old town's fabric, where houses are built wall to wall and cover most of
 // the ground. The facade shader turns these facts into windows, blind gables and eras.
 
-// Bits of a facade vertex's flags byte.
+// Bits of a facade vertex's flags byte. Bit 1 marked surveyed roofs in tiles baked before 2026-12-26.
 export const FACADE_FLAGS = Object.freeze({
-    SURVEYED: 1, // has a measured roof mesh
     PARTY: 2, // this wall stands against a neighbour
     END: 4, // this wall is the narrow end of a slab
     OLD_FABRIC: 8, // the building stands in dense, attached fabric
+    PLAIN: 16, // no house: a pedestal, chimney, shed or utility hut in bare stone
 });
 
 const CELL_M = 1;
