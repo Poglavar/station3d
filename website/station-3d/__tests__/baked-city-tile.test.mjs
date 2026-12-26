@@ -29,6 +29,12 @@ import {
     planBakedModels,
 } from '../core/baked-landmark-model.js';
 import {
+    clearBakedProjectCutouts,
+    getBakedProjectCutoutState,
+    isPointInsideBakedProjectCutout,
+    updateBakedProjectCutoutsFromRailFormation,
+} from '../core/baked-project-cutout.js';
+import {
     buildBakedTrafficNetwork,
     enforceRightHandDoubleTrack,
     prepareSmoothedHeavyRailTracks,
@@ -699,17 +705,61 @@ test('unified ground partition tiles 100% of tile with zero overlap, preserves c
     assert.ok(Math.abs((walkHit.y - roadHit.y) - 0.12) < 0.025, `curb step should be ~0.12 m (got ${(walkHit.y - roadHit.y).toFixed(3)} m)`);
 });
 
-test('shouldUseBakedCitySession activates for free-roam (including ?elevation=1) and yields to photo, proposals, campaigns, and underground', () => {
+test('shouldUseBakedCitySession activates for free-roam and user project tracks (including ?elevation=1) and yields to photo, proposals, campaigns, and underground', () => {
     const cfg = { manifestUrl: '/baked/manifest.json' };
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg }), true);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, elevationMode: true }), true);
+    assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, customTrackCorridors: [{}] }), true);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: null }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, isPhotoWorld: true }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, isUndergroundSession: true }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, campaignWorldPack: { id: 'c1' } }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, proposalIds: ['42'] }), false);
-    assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, customTrackCorridors: [{}] }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, hasNamedPlan: true }), false);
+});
+
+test('baked project cutouts open tunnel portal archways below crown and cut trenches while keeping hillside above portal intact', () => {
+    const formation = {
+        profiles: [],
+        getTunnelPortalTerrainOpenings: () => [
+            {
+                x: 0,
+                z: 0,
+                tangentX: 0,
+                tangentZ: 1,
+                beforeM: 2,
+                afterM: 10,
+                halfWidthM: 4.5,
+            },
+        ],
+        getTunnelRuns: () => [
+            {
+                tunnelPortalCrownM: 7.5,
+                samples: [
+                    { x: 0, z: 0, railY: 22.0 },
+                    { x: 0, z: 50, railY: 22.0 },
+                ],
+            },
+        ],
+    };
+
+    try {
+        const res = updateBakedProjectCutoutsFromRailFormation(formation, { createCanvas: () => null });
+        assert.equal(res.portals, 1);
+        assert.equal(getBakedProjectCutoutState().portalCount, 1);
+        // Inside portal mouth at rail level (y = 24 m): carved open
+        assert.equal(isPointInsideBakedProjectCutout(0, 3, 24), true);
+        // Above portal crown (hillside roof at y = 35 m): intact!
+        assert.equal(isPointInsideBakedProjectCutout(0, 3, 35), false);
+        // Outside portal lateral width (x = 8 m): intact!
+        assert.equal(isPointInsideBakedProjectCutout(8, 3, 24), false);
+        // Beyond portal inside depth (z = 25 m, deep under hillside): intact!
+        assert.equal(isPointInsideBakedProjectCutout(0, 25, 24), false);
+    } finally {
+        clearBakedProjectCutouts();
+    }
+    assert.equal(getBakedProjectCutoutState().portalCount, 0);
+    assert.equal(isPointInsideBakedProjectCutout(0, 3, 24), false);
 });
 
 test('rail tunnel meeting open-air approach emits concrete portal, hollow arched bore, drivable floor, and steel rails', () => {

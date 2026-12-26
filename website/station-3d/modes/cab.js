@@ -844,14 +844,24 @@ const BAKED_CITY_SKIPPED_LAYERS = new Set([
     'campaignTower', 'campaignFireworks', 'campaignMusic', 'gricTunnelLandmark', 'jetpackShop',
 ]);
 
+const BAKED_CITY_PROJECT_RAIL_LAYERS = new Set([
+    'rails', 'electrification', 'plannerElevation',
+    'undergroundStations', 'platforms', 'ambientTrains',
+]);
+
 export function bakedCityLayerEntries(entries = surfaceLayerEntries, {
     includeGtaCars = false,
     includePlannedBuildings = false,
+    includeProjectRail = false,
+    includeProjectOtherTrains = false,
 } = {}) {
     return entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
-        || (includePlannedBuildings && entry?.name === 'proposals'))
+        || (includePlannedBuildings && entry?.name === 'proposals')
+        || (includeProjectRail && BAKED_CITY_PROJECT_RAIL_LAYERS.has(entry?.name)))
         && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
-            || (includeGtaCars && entry?.name === 'cars')));
+            || (includeGtaCars && entry?.name === 'cars')
+            || (includeProjectRail && entry?.name === 'ambientTrains')
+            || (includeProjectOtherTrains && entry?.name === 'otherTrams')));
 }
 
 function getSessionLayerEntries(
@@ -860,12 +870,19 @@ function getSessionLayerEntries(
     useBakedCity = false,
     includeGtaCars = false,
     includePlannedBuildings = false,
+    includeProjectRail = false,
+    includeProjectOtherTrains = false,
 ) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
         ? campaignWorldPackLayerEntries()
         : useBakedCity
-            ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars, includePlannedBuildings })
+            ? bakedCityLayerEntries(surfaceLayerEntries, {
+                includeGtaCars,
+                includePlannedBuildings,
+                includeProjectRail,
+                includeProjectOtherTrains,
+            })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode() || useBakedCity) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
@@ -3611,7 +3628,9 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // ceiling. Reuse exact repeated queries; never reuse a neighbour's floor.
     const positionKey = localX + '|' + localZ + '|' + rayTopY;
     // Baked city queries are O(1) and include live moving tram/car roofs, so skip the 500 ms static cache.
-    if (isBakedCityActive()) {
+    // When dynamic project rail overlays (viaducts, tunnels, platforms) are mounted on top of baked city,
+    // fall through to the unified support resolver below so project floors & cutouts participate too.
+    if (isBakedCityActive() && !state.cabState?.hasProjectRailOverlays) {
         const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
         if (Number.isFinite(interiorY)) return interiorY;
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
@@ -3645,7 +3664,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // payload. Resolve them before the live-world ownership graph: none of the
     // streaming formations below exist in this session, and consulting them
     // would reintroduce the invisible/stale-floor disagreement the pack removes.
-    if (isBakedCityActive()) {
+    if (isBakedCityActive() && !state.cabState?.hasProjectRailOverlays) {
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
         if (Number.isFinite(bakedY)) {
             _walkGroundPositionCache.set(positionKey, bakedY);
@@ -3886,6 +3905,15 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
         && !insideRoadReplacementCorridor
         ? terrainGroundY
         : -Infinity;
+    if (isBakedCityActive()
+        && !activeStructuralCutout
+        && !insideSubsurfaceCorridor
+        && !insideRoadReplacementCorridor) {
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
+        if (Number.isFinite(bakedY) && bakedY <= rayTopY + 0.01 && bakedY > bestY) {
+            bestY = bakedY;
+        }
+    }
     if (Number.isFinite(authoredGroundY) && authoredGroundY > bestY) bestY = authoredGroundY;
     if (insideSubsurfaceCorridor && Number.isFinite(plannerTrackSupportY) && plannerTrackSupportY <= rayTopY + 0.01) {
         bestY = plannerTrackSupportY;
@@ -6780,9 +6808,11 @@ export function openCab(train, line, poseFn, options) {
             isUndergroundSession,
             campaignWorldPack: (options && options.campaignWorldPack) || null,
             proposalIds: (options && options.proposalIds) || null,
-            customTrackCorridors,
             hasNamedPlan: !!parseEnsPlanParam(),
         }),
+        onRailFormationPublished: (model) => {
+            if (state.cabState === cabState) cabState.railFormation = model || null;
+        },
         onCampaignRailVehicleReady: (vehicleId) => {
             const effect = options?.campaignRailResumeEffect;
             if (!effect || effect.vehicleId !== vehicleId) return;
@@ -6830,12 +6860,45 @@ export function openCab(train, line, poseFn, options) {
     cabState.occupant = createOccupantState();
     installVehicleControllers(cabState, ctx);
     cabState.controllerRouter = createSessionControllerRouter(cabState);
+    const hasProjectRailOverlays = !!ctx.useBakedCity && (
+        (Array.isArray(customTrackCorridors) && customTrackCorridors.length > 0)
+        || (Array.isArray(ctx.ambientTrainServices) && ctx.ambientTrainServices.length > 0)
+    );
+    if (hasProjectRailOverlays) {
+        // Existing OSM trams and HŽ rail tracks are already baked into S3T1
+        // tiles. Restrict overlay layers (rails, plannerElevation, platforms,
+        // undergroundStations, ambientTrains) to dynamic user/proposal tracks
+        // only so reference rails never spawn duplicate flat-world -10 m boxes.
+        const customSet = new Set(customTrackCorridors || []);
+        const projectOnlyTracks = (ctx.otherTracks || [])
+            .filter((feature) => {
+                const src = feature?.properties?.source;
+                return src === 'user' || src === 'proposal' || customSet.has(feature);
+            })
+            .map((feature) => {
+                const props = feature?.properties || {};
+                if (props.elevationDatum === 'asl'
+                    || props.elevationMode === 'absolute'
+                    || props.elevationMode === 'ground-relative') {
+                    return feature;
+                }
+                return {
+                    ...feature,
+                    properties: { ...props, elevationMode: 'ground-relative' },
+                };
+            });
+        ctx.otherTracks = projectOnlyTracks;
+        ctx.customTrackCorridors = projectOnlyTracks;
+    }
+    cabState.hasProjectRailOverlays = hasProjectRailOverlays;
     cabState.sessionLayerEntries = getSessionLayerEntries(
         isUndergroundSession,
         !!ctx.campaignWorldPack,
         !!ctx.useBakedCity,
         hasEnterableVehicleCapability(cabState.sessionCapabilities),
         !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
+        hasProjectRailOverlays,
+        hasProjectRailOverlays && typeof ctx.otherTrainsFn === 'function',
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,

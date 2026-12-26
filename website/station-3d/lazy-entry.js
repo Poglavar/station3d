@@ -10,6 +10,7 @@ import {
     getWorldProvider,
     worldProviderContains,
 } from './core/api.js';
+import { bakedTilesConfigOf } from './core/baked-availability.js';
 
 const configuredAssetConfig = window.__station3DAssetConfig || {};
 const productionBundle = configuredAssetConfig.productionBundle === true
@@ -202,7 +203,15 @@ const facade = {
     stopCampaignEncounter: (...args) => queueDelegate('stopCampaignEncounter', args),
     getRoadStructureTrace: () => delegate('getRoadStructureTrace', null),
     hasEntity: (...args) => delegate('hasEntity', false, ...args),
-    isModelTerrainActive: () => delegate('isModelTerrainActive', false),
+    isModelTerrainActive: () => {
+        if (runtime && typeof runtime.isModelTerrainActive === 'function') {
+            return runtime.isModelTerrainActive();
+        }
+        const params = new URLSearchParams(window.location.search || '');
+        if (params.has('rw') || params.has('photo') || params.get('world') === 'photo') return false;
+        if (params.get('elevation') === '0') return false;
+        return Boolean(bakedTilesConfigOf(getWorldProvider()));
+    },
     campaigns,
     tuning,
 };

@@ -22,6 +22,13 @@ import {
     planBakedModels,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
+import { ownReadSnapshot } from '../core/read-snapshot-lifetime.js';
+import {
+    applyBakedProjectSurfaceCutout,
+    clearBakedProjectCutouts,
+    isPointInsideBakedProjectCutout,
+    updateBakedProjectCutoutsFromRailFormation,
+} from '../core/baked-project-cutout.js';
 import { getLocation, resolveRegionalLocation } from '../core/locations.js';
 import {
     getLowRiseFacadeStyle,
@@ -963,6 +970,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             side: THREE.FrontSide,
         });
         fgMat.name = 'BakedGroundFarMat';
+        applyBakedProjectSurfaceCutout(fgMat);
         ownedMaterials.push(fgMat);
 
         groundFarMesh = new THREE.Mesh(fgGeo, fgMat);
@@ -1391,8 +1399,9 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 }
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
+    const insideProjectCut = isPointInsideBakedProjectCutout(x, z, walkerY);
     const hit = findEntryAtLocal(active, x, z);
-    const exactY = hit ? hit.entry.collision.groundYAt(x, z, maxY) : null;
+    const exactY = !insideProjectCut && hit ? hit.entry.collision.groundYAt(x, z, maxY) : null;
     // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
@@ -1418,7 +1427,7 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
             best = vehRoof.y;
         }
     }
-    if (best === -Infinity) {
+    if (best === -Infinity && !insideProjectCut) {
         const fallbackY = Number.isFinite(exactY)
             ? exactY
             : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
@@ -1805,10 +1814,17 @@ export function bakedCityStats() {
     };
 }
 
-function createTerrainReferenceAdapter() {
-    const sample = (x, z) => {
-        const y = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
-        return Number.isFinite(y) ? y : bakedCityTerrainHeightAtLocal(x, z);
+function createTerrainReferenceAdapter(state, ctx) {
+    const sampleGround = (x, z) => {
+        const y = bakedCityTerrainHeightAtLocal(x, z);
+        if (Number.isFinite(y)) return y;
+        const sup = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
+        return Number.isFinite(sup) ? sup : null;
+    };
+    const evidenceSceneYAt = (lat, lon) => {
+        if (!active || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        const p = geoToLocal(lon, lat, active.anchorLon, active.anchorLat);
+        return sampleGround(p.x, p.z);
     };
     const captureReadSnapshot = () => {
         // Freeze the currently resident tile list so Rapier collider sampling
@@ -1827,24 +1843,41 @@ function createTerrainReferenceAdapter() {
             }
             return null;
         };
-        return Object.freeze({
+        return ownReadSnapshot({
             contract: 'station3d-ground-read-snapshot-v1',
             revision: entries.length,
             bounded: true,
+            anchorHeightM: 0,
+            isAvailable: true,
             evidenceSceneYAtLocal,
             sceneYAtLocal: evidenceSceneYAtLocal,
             absoluteToSceneY: (absY) => absY,
-            sampleStepMForBounds: () => 8,
-            release: () => {},
-        });
+            sampleStepMAtLocal: () => 2,
+            sampleStepMForBounds: () => 4,
+        }, []);
     };
     return Object.freeze({
         get revision() { return active ? active.resident.size : 0; },
-        sceneYAtLocal: sample,
-        evidenceSceneYAtLocal: sample,
-        heightAtLocal: sample,
+        anchorHeightM: 0,
+        isAvailable: true,
+        sceneYAtLocal: sampleGround,
+        evidenceSceneYAtLocal: sampleGround,
+        evidenceSceneYAt,
+        heightAtLocal: sampleGround,
         absoluteToSceneY: (absY) => absY,
-        sampleStepMForBounds: () => 8,
+        sampleStepMAtLocal: () => 2,
+        sampleStepMForBounds: () => 4,
+        onChange(listener) {
+            if (typeof listener !== 'function' || !state?.terrainListeners) return () => {};
+            state.terrainListeners.add(listener);
+            return () => { state.terrainListeners.delete(listener); };
+        },
+        setRailFormation(model) {
+            if (active !== state) return;
+            state.railFormation = model || null;
+            ctx?.onRailFormationPublished?.(model || null);
+            updateBakedProjectCutoutsFromRailFormation(model || null);
+        },
         captureReadSnapshot,
     });
 }
@@ -2109,6 +2142,19 @@ function publishDecodedTile(state, key, decoded) {
     state.resident.set(key, entry);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
     state.seaHorizonDirty = true;
+    if (state.terrainListeners?.size) {
+        const event = {
+            bounds: [{
+                minX: entry.offsetX,
+                maxX: entry.offsetX + decoded.spanX,
+                minZ: entry.offsetZ,
+                maxZ: entry.offsetZ + decoded.spanZ,
+            }],
+        };
+        for (const listener of state.terrainListeners) {
+            try { listener(state.resident.size, event); } catch { /* listener error isolated */ }
+        }
+    }
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
     }
@@ -2922,9 +2968,13 @@ export const bakedCityLayer = {
             initialRevealMs: null,
             lastCenterKey: '',
             simTimeSec: 0,
+            terrainListeners: new Set(),
+            railFormation: null,
         };
         active = state;
-        ctx.terrain = createTerrainReferenceAdapter();
+        clearBakedProjectCutouts();
+        ctx.terrain = createTerrainReferenceAdapter(state, ctx);
+        ctx.terrainSource = ctx.terrain;
         if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
 
         // Report all asynchronous baked tiles, landmark LODs, and city-life loading to the
@@ -3377,6 +3427,9 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const state = active;
         if (!state) return;
         active = null;
+        clearBakedProjectCutouts();
+        state.terrainListeners?.clear();
+        state.railFormation = null;
         for (const unreg of state.unregisterActivityReaders || []) unreg();
         state.unregisterActivityReaders = [];
         state.lifeAbort?.abort();

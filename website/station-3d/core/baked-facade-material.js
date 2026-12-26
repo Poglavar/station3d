@@ -15,6 +15,7 @@ import {
     WATER_MATERIAL_PROFILES,
     WATER_TILE_M,
 } from '../world/water-material.js';
+import { applyBakedProjectSurfaceCutout } from './baked-project-cutout.js';
 
 const DEFAULT_PALETTE = Object.freeze({
     roofTile: 0xa64e36,
@@ -431,6 +432,13 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
     surfaces.roadMarking.name = 'BakedSurface:roadMarking';
     surfaces.railSteel.name = 'BakedSurface:railSteel';
     surfaces.catenaryWire.name = 'BakedSurface:catenaryWire';
+    for (const kind of [
+        'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway', 'greenery', 'hedge',
+        'water', 'rail', 'railSleepers', 'tramBed', 'curb', 'platform', 'tactileStrip',
+        'roadMarking', 'railSteel',
+    ]) {
+        if (surfaces[kind]) applyBakedProjectSurfaceCutout(surfaces[kind]);
+    }
 
     const treeBarkTex = createProceduralBarkTexture();
     const broadleafSprigTex = createProceduralBroadleafTexture();
