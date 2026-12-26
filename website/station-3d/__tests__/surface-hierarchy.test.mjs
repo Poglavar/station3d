@@ -500,9 +500,9 @@ test('render layers compile policy from the canonical module', async () => {
     for (const source of [railsSource, roadsSource, decorSource,
         markingsSource, crossingsSource, structuresSource, waterSource,
         buildingsSource, setupSource]) {
-        assert.match(source, /markSurfaceClaim/);
+        assert.match(source, /markSurfaceClaim\(/);
     }
-    assert.match(packetAdapterSource, /markSurfaceClaim/,
+    assert.match(packetAdapterSource, /markSurfaceClaim\(/,
         'Worker terrain packets receive their canonical claim at the main-thread landing boundary');
 });
 
@@ -514,10 +514,11 @@ test('rail stencil, formation and structural terrain-cutout consumers remain sep
     // Atomic cell/coverage/physics promotion is exercised behaviorally by
     // gta-ground-publication.test.mjs using the actual production generator.
     assert.match(railsSource, /SURFACE_RENDER_ORDER\.RAIL_SAME_LEVEL_PREPASS/);
-    const activeRenderMaskModels = terrainSource.slice(
-        terrainSource.indexOf('function activeFormationModels'),
-        terrainSource.indexOf('function groundOwnershipMaskRevision'),
-    );
+    const maskModelsStart = terrainSource.indexOf('function activeFormationModels');
+    const maskModelsEnd = terrainSource.indexOf('function groundOwnershipMaskRevision');
+    assert.ok(maskModelsStart >= 0 && maskModelsEnd > maskModelsStart,
+        'activeFormationModels is found and precedes groundOwnershipMaskRevision in terrain.js');
+    const activeRenderMaskModels = terrainSource.slice(maskModelsStart, maskModelsEnd);
     assert.doesNotMatch(activeRenderMaskModels, /reference\?\.renderedRailSurface/,
         'exact trackbed never masquerades as a broad formation model');
     assert.match(terrainSource, /terrainCutoutRegionsNear/,

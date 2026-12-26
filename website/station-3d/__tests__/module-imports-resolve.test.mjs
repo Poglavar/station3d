@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const STATIC_FROM = /(?:^|\n)\s*(?:import|export)[^'"\n]*from\s*['"](\.[^'"]+)['"]/g;
+// Binding lists may span lines: `import a, { b,\n c } from`, `import * as ns from`, `export * from`.
+const STATIC_FROM = /(?:^|\n)\s*(?:import|export)\s*(?:[\w$]+\s*,\s*)?(?:\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?|[\w$]+)\s*from\s*['"](\.[^'"]+)['"]/g;
 const BARE_IMPORT = /(?:^|\n)\s*import\s*['"](\.[^'"]+)['"]/g;
 const DYNAMIC = /import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
 
