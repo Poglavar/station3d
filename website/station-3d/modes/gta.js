@@ -805,7 +805,11 @@ export function createGtaSession({
             // any Rapier geometry. A visual fallback terrain exists solely to keep
             // the framebuffer opaque; it is never valid physics evidence.
             const sampling = { columns, rows, startX, startZ, step, now: monotonicNowMs, isCurrent: current,
-                bounded: read?.bounded === true,
+                // In baked-city mode (no live terrain read snapshot), nearby S3T1
+                // tiles supply authoritative heights while a distant corner 159 m
+                // away may still be loading. Allow bounded sampling as long as the
+                // vehicle center itself has finite support.
+                bounded: read ? read.bounded === true : Number.isFinite(physicsSupportY(centerX, centerZ, referenceY)),
                 sample: (x, z) => read ? read.evidenceSceneYAtLocal(x, z) : physicsSupportY(x, z, referenceY) };
             // The explicit flat-mode callback has no snapshot API yet. Capture
             // its fixed 33x33 heights in one turn instead of sampling mutable
@@ -1474,7 +1478,11 @@ export function createGtaSession({
             const same = previous && inputs.length === previous.inputs.length
                 && inputs.every((value, index) => Object.is(value, previous.inputs[index]));
             failedSurfaceRequest = { inputs, atMs: monotonicNowMs(),
-                attempts: same ? previous.attempts + 1 : 1,
+                // Only real preparation exceptions consume the 3-attempt lockout.
+                // A benign mid-drive revision churn (error == null) must retry
+                // promptly so driving cannot starve the next collider bubble.
+                attempts: error ? (same ? previous.attempts + 1 : 1) : 1,
+                staleRevision: !error,
                 error: error ? String(error.message || error) : 'Ground support inputs changed during preparation' };
             if (error) console.error('[gta] Ground bubble preparation failed; previous support retained', error);
             // Loading cannot see this private support queue; name the failure so a
@@ -3798,7 +3806,8 @@ export function createGtaSession({
             // rebuild immediately and consume the latest exact triangles.
             const renderedRoadSurfaceRefreshDue = renderedRoadSurfaceChanged
                 && contentDue;
-            if (!pendingBubbleBuild && (moved || terrainChanged || roadFormationChanged
+            const coverageReady = groundCoverageAllowsStep(beforeStep);
+            if (!pendingBubbleBuild && (moved || !coverageReady || terrainChanged || roadFormationChanged
                 || roadVerticalAlignmentChanged || renderedRoadSurfaceRefreshDue
                 || railFormationChanged
                 || railTrackbedChanged || contentDue || failedSurfaceRequest)) {
@@ -3815,28 +3824,33 @@ export function createGtaSession({
                     railFormationNow, railFormationRevision, railTrackbedRevision, curbCollisionRevision,
                     authoredSurfaceNow, authoredSurfaceRevision];
                 const atMs = monotonicNowMs();
-                if (fixedSurfaceRetryReady(failedSurfaceRequest, inputs, atMs,
-                    GTA_PHYSICS.colliderContentRefreshSeconds * 1000)) scheduleFixedBubble(
+                const retryDelayMs = (!coverageReady || failedSurfaceRequest?.staleRevision)
+                    ? 250
+                    : GTA_PHYSICS.colliderContentRefreshSeconds * 1000;
+                const retryAllowed = fixedSurfaceRetryReady(failedSurfaceRequest, inputs, atMs, retryDelayMs)
+                    || (!coverageReady && (!failedSurfaceRequest || atMs - failedSurfaceRequest.atMs >= 400));
+                if (retryAllowed) scheduleFixedBubble(
                     beforeStep.x,
                     beforeStep.z,
                     beforeStep.y,
                     {
-                        rebuildTerrain: moved || terrainChanged || roadFormationChanged
+                        rebuildTerrain: moved || !coverageReady || terrainChanged || roadFormationChanged
                             || roadVerticalAlignmentChanged || railFormationChanged,
-                        rebuildRoadSurfaces: moved || roadFormationChanged
+                        rebuildRoadSurfaces: moved || !coverageReady || roadFormationChanged
                             || roadVerticalAlignmentChanged
                             || renderedRoadSurfaceRefreshDue,
-                        rebuildRailTrackbed: moved || railTrackbedChanged,
-                        rebuildRailFormationDressings: moved || railFormationChanged,
-                        rebuildCurbs: moved || (curbCollisionChanged && contentDue),
-                        rebuildAuthoredSurfaces: moved || authoredSurfaceChanged,
+                        rebuildRailTrackbed: moved || !coverageReady || railTrackbedChanged,
+                        rebuildRailFormationDressings: moved || !coverageReady || railFormationChanged,
+                        rebuildCurbs: moved || !coverageReady || (curbCollisionChanged && contentDue),
+                        rebuildAuthoredSurfaces: moved || !coverageReady || authoredSurfaceChanged,
                     },
                     inputs,
                 );
             }
-            if (!groundCoverageAllowsStep(beforeStep)) {
-                // Private preparation does not stop supported motion. Hold
-                // only when the next step would leave committed coverage.
+            if (!coverageReady) {
+                // Keep draining queued collider work while held at the bubble edge
+                // so the replacement bubble can publish and resume driving.
+                drainFixedBubbleWork();
                 return holdRoadVehicleForSurface(beforeStep);
             }
             drainFixedBubbleWork();

@@ -212,8 +212,18 @@ export function createCityTileBaker({
     const cleanApiBase = String(apiBase).replace(/\/+$/, '');
     const cleanMassingBase = String(massingApiBase || cleanApiBase).replace(/\/+$/, '');
     const cleanLaneTopologyEndpoint = typeof laneTopologyEndpoint === 'string' && laneTopologyEndpoint.trim()
-        ? laneTopologyEndpoint.trim().replace(/^\/+|\/+$/g, '')
+        ? (/^https?:\/\//i.test(laneTopologyEndpoint.trim())
+            ? laneTopologyEndpoint.trim().replace(/\/+$/, '')
+            : laneTopologyEndpoint.trim().replace(/^\/+|\/+$/g, ''))
         : null;
+    const laneTopologyUrlFor = (bboxStr) => {
+        if (!cleanLaneTopologyEndpoint) return null;
+        const base = /^https?:\/\//i.test(cleanLaneTopologyEndpoint)
+            ? cleanLaneTopologyEndpoint
+            : `${cleanApiBase}/${cleanLaneTopologyEndpoint}`;
+        const sep = base.includes('?') ? '&' : '?';
+        return `${base}${sep}bbox=${bboxStr}`;
+    };
     const cacheDir = resolve(outDir);
     const sem = createSemaphore(Math.max(1, Math.min(8, Number(maxConcurrency) || 3)));
 
@@ -670,7 +680,7 @@ export function createCityTileBaker({
                 fetchJson(terrainUrl, { optional: false, timeoutMs: 20000 }),
                 fetchJson(`${cleanApiBase}/roads/cab?bbox=${bboxStr}`, { optional: false, timeoutMs: 20000 }),
                 cleanLaneTopologyEndpoint
-                    ? fetchJson(`${cleanApiBase}/${cleanLaneTopologyEndpoint}?bbox=${bboxStr}`, { optional: true, timeoutMs: 20000 })
+                    ? fetchJson(laneTopologyUrlFor(bboxStr), { optional: true, timeoutMs: 20000 })
                     : Promise.resolve(null),
                 fetchJson(`${cleanApiBase}/decor?kind=greenery&bbox=${bboxStr}`, { optional: true }),
                 fetchJson(`${cleanApiBase}/water?bbox=${bboxStr}`, { optional: true }),
