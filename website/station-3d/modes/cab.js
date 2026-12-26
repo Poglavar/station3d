@@ -2,7 +2,7 @@ import { resolveActorSupportY } from '../core/actor-support.js';
 import { collectVisibleRayHits } from '../core/visible-raycast.js';
 import { jetpackShopLayer, getNearbyJetpackShop } from '../world/jetpack-shop.js';
 import { readFreeRoamProgress, purchaseJetpack, reduceJetpackShop } from '../core/free-roam-progress.js';
-import { showWorldChoices, closeWorldChoices, worldChoicesOpen } from '../ui/world-interaction.js';
+import { showWorldChoices, closeWorldChoices, worldChoicesOpen, onWorldChoicesInputBoundary } from '../ui/world-interaction.js';
 import { nearestLiftLanding } from '../world/lifts.js';
 import { setRadioOn, isRadioOn } from '../ui/radio.js';
 import { explorerViewChange, parseTimeOfDayOverride } from '../core/time-of-day.js';
@@ -238,6 +238,7 @@ import {
     SESSION_ACTIONS,
     semanticActionForKey,
 } from '../core/semantic-actions.js';
+import { sessionKeyPressIsForeign } from '../core/session-key-policy.js';
 import { selectNearestVehicleProvider } from '../core/vehicle-provider.js';
 import {
     renderCabTitle, showModal, showWorldBuildFailure, clearInfo, setExplorerControls, updateExplorerPlan,
@@ -3096,6 +3097,12 @@ function bindKeyboard() {
     // (enabled by default on L.map) can pan the map behind the modal.
     window.addEventListener('keydown', (e) => {
         if (state.mode !== 'cab' || !state.cabState) return;
+        // Cmd/Ctrl/Alt shortcuts and typing into a field on the host page are
+        // not session keys: Cmd+C must copy, not cycle the camera.
+        if (sessionKeyPressIsForeign(e)) return;
+        // An open world menu owns the keyboard. It swallows the matching
+        // key-up, so a key accepted here would stay held after it closes.
+        if (worldChoicesOpen()) return;
         const cabState = state.cabState;
         const k = keyTokenFor(e);
 
@@ -3319,7 +3326,11 @@ function bindKeyboard() {
                 cabState.controllerRouter?.handleAction(SESSION_ACTIONS.RESET, 'press');
                 return;
             }
-            const action = semanticActionForKey(k, controllerId);
+            // A drawn weapon takes Space from the vehicle (the handbrake), as
+            // it takes it from the jetpack on foot: it falls through to fire.
+            const spaceFires = (k === ' ' || e.code === 'Space')
+                && isGameMode() && isWeaponAttached();
+            const action = spaceFires ? null : semanticActionForKey(k, controllerId);
             if (controllerId !== 'foot' && action
                 && cabState.controllerRouter?.handleAction(
                     action,
@@ -3455,16 +3466,18 @@ function bindKeyboard() {
         }
         const controllerId = cabState.controllerRouter?.activeId
             || (cabState.walkMode ? 'foot' : 'rail');
+        // Releasing Space stops the gun on foot as well as in a cab. This runs
+        // before the controller sees the release: Space is also the jetpack
+        // and the handbrake, and a controller consuming the key-up used to
+        // return first and leave the gun firing.
+        const spaceReleased = k === ' ' || e.code === 'Space';
+        if (spaceReleased) setWeaponFiring(false);
         const action = semanticActionForKey(k, controllerId);
         if (action && cabState.controllerRouter?.handleAction(action, 'release')) {
             e.preventDefault();
             return;
         }
-        // Releasing Space stops the gun on foot as well as in a cab.
-        if (k === ' ' || e.code === 'Space') {
-            e.preventDefault();
-            setWeaponFiring(false);
-        }
+        if (spaceReleased) e.preventDefault();
         if (cabState.walkMode) return;
         const ds = cabState.driver;
         if (!ds || !ds.enabled) return;
@@ -3481,6 +3494,8 @@ function bindKeyboard() {
         const cabState = state.cabState;
         cabState?.gtaSession?.clearControls?.();
         if (cabState?.driver) cabState.driver.throttleTarget = 0;
+        if (cabState?.bakedBoatDrive) bakedCitySetBoatInput({ throttle: false, reverse: false, left: false, right: false });
+        if (cabState?.bakedTramDrive) bakedCitySetTramInput({ throttle: false, brake: false });
         setWeaponFiring(false);
     };
     // The campaign director broadcasts every world-effect change; the session
@@ -3493,6 +3508,7 @@ function bindKeyboard() {
         cabState.campaignWorldEffects = { ...effects };
     });
     window.addEventListener('blur', releaseHeldInputs);
+    onWorldChoicesInputBoundary(releaseHeldInputs);
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) releaseHeldInputs();
     });
@@ -4343,6 +4359,7 @@ function canonicalKeyForAction(action) {
         [SESSION_ACTIONS.TURN_RIGHT]: 'd',
         [SESSION_ACTIONS.JETPACK]: ' ',
         [SESSION_ACTIONS.WALK_BOOST]: 'shift',
+        [SESSION_ACTIONS.HANDBRAKE]: ' ',
         [SESSION_ACTIONS.THROTTLE]: 'w',
         [SESSION_ACTIONS.BRAKE_REVERSE]: 's',
         [SESSION_ACTIONS.STEER_LEFT]: 'a',

@@ -15,9 +15,9 @@ test('the same physical keys route through controller-specific actions', () => {
 });
 
 
-test('Space requests the existing boat Stop action without changing road or flight controls', () => {
+test('Space is Stop on a boat, the handbrake on the road, and never Stop in flight', () => {
     assert.equal(semanticActionForKey(' ', 'boat'), SESSION_ACTIONS.STOP);
     assert.equal(semanticActionForKey('b', 'boat'), SESSION_ACTIONS.STOP);
-    assert.equal(semanticActionForKey(' ', 'road'), null);
+    assert.equal(semanticActionForKey(' ', 'road'), SESSION_ACTIONS.HANDBRAKE);
     assert.notEqual(semanticActionForKey(' ', 'aircraft'), SESSION_ACTIONS.STOP);
 });

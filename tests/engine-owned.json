@@ -591,6 +591,7 @@
     "__tests__/session-flags.test.mjs",
     "__tests__/session-ground-visibility.test.mjs",
     "__tests__/session-host.test.mjs",
+    "__tests__/session-input-policy.test.mjs",
     "__tests__/session-layer-policy.test.mjs",
     "__tests__/session-pose-readiness.test.mjs",
     "__tests__/session-restore.test.mjs",

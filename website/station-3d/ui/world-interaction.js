@@ -5,6 +5,13 @@ let menu = null;
 let previousFocus = null;
 let onClose = null;
 export const worldChoicesOpen = () => !!menu;
+// The menu swallows key-ups while it is open, so a movement key held when it
+// opens, or pressed under it, would still be down when it closes. The session
+// registers how to release held input, and that runs at both ends of the menu.
+let releaseHeldInput = () => {};
+export function onWorldChoicesInputBoundary(release) {
+    releaseHeldInput = typeof release === 'function' ? release : () => {};
+}
 function shield(event) {
     if (!menu) return;
     if (event.key === 'Escape') { event.preventDefault(); closeWorldChoices(); }
@@ -22,6 +29,7 @@ function shield(event) {
 export function closeWorldChoices() {
     if (!menu) return;
     menu.remove(); menu = null;
+    releaseHeldInput();
     const finish = onClose; onClose = null; finish?.();
     window.removeEventListener('keydown', shield, true);
     window.removeEventListener('keyup', shield, true);
@@ -48,5 +56,6 @@ export function showWorldChoices({ title, text = '', choices = [], onDismiss = n
     (modalEl || document.body).append(menu);
     window.addEventListener('keydown', shield, true);
     window.addEventListener('keyup', shield, true);
+    releaseHeldInput();
     menu.querySelector('button')?.focus();
 }
