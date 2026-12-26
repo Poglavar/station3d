@@ -131,6 +131,12 @@ test('cut-out and clear-corridor regions changing are a change of the cut-out re
     const clear = Object.freeze({ alignmentId: 'a', cutoutRing: null, cutoutBounds: null,
         clearRing: ring(30, -6, 50, 6), clearBounds: { minX: 30, minZ: -6, maxX: 50, maxZ: 6 } });
     const opening = [['isInsideReplacementTerrainOpening', (r, x, z) => r.isInsideReplacementTerrainOpening(x, z)]];
+    // The comparison below runs only for reads whose evidence misses the change
+    // set. Every opening read records the cut-out key and every region change
+    // carries it, so on correct code all of them are dependent; the comparison
+    // is the detector for a LOST dependency. It can only detect one where some
+    // sampled answer actually changes, so count those across the cases.
+    let changedAnswers = 0;
     for (const [before, after] of [[[cut], [cut, clear]], [[cut, clear], [cut]], [[], [cut]]]) {
         const previous = read([a, b], new Map(), before), next = read([a, b], new Map(), after);
         const changes = drain(roadAlignmentReadChangesSteps(previous, next, { now: () => 0 }));
@@ -139,9 +145,11 @@ test('cut-out and clear-corridor regions changing are a change of the cut-out re
         for (const [name, query] of opening) for (let x = -30; x <= 60; x += 5) {
             const evidence = createGroundReadEvidence();
             const answer = withGroundReadEvidence(evidence, () => query(previous, x, 0));
+            if (query(next, x, 0) !== answer) changedAnswers++;
             if (!groundReadEvidenceDependsOn(freezeGroundReadEvidence(evidence), changes)) {
                 assert.equal(query(next, x, 0), answer, `${name} at ${x}`);
             }
         }
     }
+    assert.ok(changedAnswers > 0, 'no sampled opening read changed, so a lost dependency would pass unseen');
 });

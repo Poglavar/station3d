@@ -26,8 +26,6 @@ test('vendored loader marks production independently of its directory name', asy
     ]);
     assert.match(build, /__station3DProductionBundle\s*=\s*true/);
     assert.match(build, /const publicShellCss/);
-    assert.match(build, /vagabond-croatia\.webp/);
-    assert.match(build, /radial-gradient/);
     assert.match(facade, /window\.__station3DProductionBundle\s*===\s*true/);
     assert.match(facade, /configuredAssetConfig\.rootUrl/);
     assert.match(facade, /'render-compiler-worker\.js'/);

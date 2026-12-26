@@ -11,6 +11,7 @@ import { initialWorldSupportTileKeys, initialGroundSupportReady } from '../core/
 import { createHeldDeliveryWake } from '../core/held-delivery-wake.js';
 import { beginWorldBuild, isWorldBuilding, noteWorldPhase, noteWorldQueueActive,
     noteWorldQueueIdle, _resetWorldReady } from '../core/world-ready.js';
+import { installManualFrames, NEGATIVE_FRAMES } from './fixtures/manual-frames.mjs';
 
 async function until(predicate) {
     for (let i = 0; i < 200; i++) {
@@ -90,6 +91,8 @@ test('road and curb ownership transfers their old startup gates while shared pub
 });
 
 test('a sealed curb batch admits its later road masks without admitting later curbs or waiting for publication', async () => {
+    const frames = installManualFrames();
+    const until = predicate => frames.until(predicate, 'source admission did not progress');
     const controller = new AbortController();
     const session = createSharedTileSession({ anchorLat: 45.81, anchorLon: 15.97, fetchController: controller });
     const curbs = session.getSource({ key: 'curbs', ring: 0, keepRing: 0,
@@ -130,12 +133,17 @@ test('a sealed curb batch admits its later road masks without admitting later cu
         assert.deepEqual([...curbKeys], ['0_0']);
         assert.equal(roads.dependencyTileKeys.size, 1);
         lease.release(); publish();
-        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal(curbs.pendingCallbacks.size, 1, 'the later 1_0 curb is queued behind the boundary');
+        const flushes = await frames.run(NEGATIVE_FRAMES);
         assert.equal(curbKeys.has('1_0'), false,
             'publication release preserves the delivery boundary until successor admission');
+        assert.ok(flushes >= NEGATIVE_FRAMES, 'the parked 1_0 delivery is probed every frame');
         assert.equal(roads.dependencyTileKeys.size, 0);
         assert.equal(curbs.sourceHolds, 0); assert.equal(roads.sourceHolds, 0);
-    } finally { publish(); initial.release(); admission?.release(); controller.abort(); session.abort(); }
+    } finally {
+        publish(); initial.release(); admission?.release(); controller.abort(); session.abort();
+        frames.restore();
+    }
 });
 
 test('an empty successor curb batch still admits retained road-mask dependencies', async () => {

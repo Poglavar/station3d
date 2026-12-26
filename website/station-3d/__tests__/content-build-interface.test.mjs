@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { STATION3D_ENTRY_POINTS } from '../../../bin/lib/build-contract.mjs';
 
 test('host, planning, debug, tooling and content-build entries are public package contracts', async () => {
+    // The entries themselves, imported: a name that appears only in a comment
+    // or an unexported helper must not satisfy the contract.
     const [host, planning, debug, terrainTools, voiceTools, builder, packageJson] = await Promise.all([
-        readFile(new URL('../host.js', import.meta.url), 'utf8'),
-        readFile(new URL('../planning.js', import.meta.url), 'utf8'),
-        readFile(new URL('../debug.js', import.meta.url), 'utf8'),
-        readFile(new URL('../terrain-tools.js', import.meta.url), 'utf8'),
-        readFile(new URL('../voice-tools.js', import.meta.url), 'utf8'),
+        import('../host.js'),
+        import('../planning.js'),
+        import('../debug.js'),
+        import('../terrain-tools.js'),
+        import('../voice-tools.js'),
         readFile(new URL('../../../bin/station3d-build.mjs', import.meta.url), 'utf8'),
         readFile(new URL('../../../package.json', import.meta.url), 'utf8'),
     ]);
@@ -24,16 +26,18 @@ test('host, planning, debug, tooling and content-build entries are public packag
     assert.equal(pkg.exports['./terrain-tools'], './website/station-3d/dist/terrain-tools.js');
     assert.equal(pkg.exports['./voice-tools'], './website/station-3d/dist/voice-tools.js');
     assert.equal(pkg.bin['station3d-build'], 'bin/station3d-build.mjs');
-    assert.match(host, /createExplorerSessionController/);
-    assert.match(host, /prepareFreeRoamOptions/);
-    assert.match(host, /campaignCheckpointRequest/);
-    assert.match(planning, /buildProposalTrackFeatures/);
-    assert.match(planning, /mergeProposalIds/);
-    assert.match(planning, /describeStation/);
-    assert.match(debug, /openScenario/);
-    assert.match(terrainTools, /buildTerrainViewerMeshData/);
-    assert.match(terrainTools, /buildDrapedRibbon/);
-    assert.match(voiceTools, /conversationFlow/);
+    const exportedFunctions = {
+        host: [host, ['createExplorerSessionController', 'prepareFreeRoamOptions', 'campaignCheckpointRequest']],
+        planning: [planning, ['buildProposalTrackFeatures', 'mergeProposalIds', 'describeStation']],
+        debug: [debug, ['openScenario']],
+        'terrain-tools': [terrainTools, ['buildTerrainViewerMeshData', 'buildDrapedRibbon']],
+        'voice-tools': [voiceTools, ['conversationFlow']],
+    };
+    for (const [entry, [module, names]] of Object.entries(exportedFunctions)) {
+        for (const name of names) {
+            assert.equal(typeof module[name], 'function', `${entry}.js must export function ${name}`);
+        }
+    }
     assert.match(builder, /station3d-content-overlay/);
     assert.match(builder, /contentOverlay/);
     assert.match(builder, /runtimeAssets/);
