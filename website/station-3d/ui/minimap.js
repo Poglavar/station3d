@@ -16,6 +16,7 @@ import { getWorldStatusDotEl, stopWorldStatusDot } from './world-status-dot.js';
 import { getSoundToggleEl, setSoundToggleVisible } from './sound-toggle.js';
 import { getRadioToggleEl, setRadioToggleVisible } from './radio.js';
 import { finiteOrNull, geoToLocal } from '../core/math.js';
+import { t } from '../core/i18n.js';
 import { MINIMAP_LAYOUT_EVENT } from '../core/hud-overlay-layout.js';
 import { navigationMapContext } from '../core/navigation-map-context.js';
 import {
@@ -196,7 +197,7 @@ function applyCollapsedState() {
     if (!panelEl || !toggleBtn) return;
     panelEl.style.display = collapsed ? 'none' : 'block';
     toggleBtn.style.opacity = collapsed ? '0.7' : '1';
-    toggleBtn.title = collapsed ? 'Prikaži kartu' : 'Sakrij kartu';
+    toggleBtn.title = t(collapsed ? 'hud.showMap' : 'hud.hideMap');
     announceMinimapLayout();
 }
 
@@ -284,7 +285,7 @@ function ensureMinimap() {
     centreGuideEl = document.createElement('div');
     centreGuideEl.className = 'station-3d-city-centre-guide';
     centreGuideEl.title = ZAGREB_CITY_CENTRE.title;
-    centreGuideEl.setAttribute('aria-label', `Smjer prema ${ZAGREB_CITY_CENTRE.title}`);
+    centreGuideEl.setAttribute('aria-label', t('hud.directionTo', { name: ZAGREB_CITY_CENTRE.title }));
 
     centreArrowEl = document.createElement('span');
     centreArrowEl.style.cssText = [

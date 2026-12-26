@@ -1969,9 +1969,9 @@ let lastDegradedCount = 0;
 onTileStreamHealth((labels) => {
     const count = labels.length;
     if (count > 0 && lastDegradedCount === 0) {
-        showCabToast('Podaci grada se ne učitavaju — pokušavam ponovno…', 4000);
+        showCabToast(t('status.cityDataRetrying'), 4000);
     } else if (count === 0 && lastDegradedCount > 0) {
-        showCabToast('Podaci grada su opet dostupni.', 2400);
+        showCabToast(t('status.cityDataRestored'), 2400);
     }
     lastDegradedCount = count;
 });
@@ -2293,9 +2293,9 @@ export function initCabMode() {
             cabState.cameraMode = nextCam;
             bakedCitySetTramInput({ cameraMode: nextCam });
             syncWeaponForCameraMode(cabState);
-            const label = nextCam === 'front' ? (getLang() === 'hr' ? 'Prednja kabina' : 'Front cab')
-                : nextCam === 'rear' ? (getLang() === 'hr' ? 'Stražnja kabina' : 'Rear cab')
-                : (getLang() === 'hr' ? 'Vanjski pogled' : 'External chase');
+            const label = t(nextCam === 'front' ? 'ride.viewFrontCab'
+                : nextCam === 'rear' ? 'ride.viewRearCab'
+                : 'ride.viewOutside');
             showCabToast(label, 1400);
             return;
         }
@@ -3153,7 +3153,7 @@ function bindKeyboard() {
             e.preventDefault();
             e.stopPropagation();
             const on = toggleNightLights();
-            showCabToast(on ? 'Noćna rasvjeta: UKLJ' : 'Noćna rasvjeta: ISKLJ', 1600);
+            showCabToast(t(on ? 'night.lightsOn' : 'night.lightsOff'), 1600);
             return;
         }
 
@@ -3206,7 +3206,7 @@ function bindKeyboard() {
                 e.preventDefault(); e.stopPropagation();
                 const nextCam = cabState.bakedBoatDrive.camera === 'chase' ? 'helm' : 'chase';
                 cabState.bakedBoatDrive.camera = nextCam;
-                showCabToast(nextCam === 'helm' ? (getLang() === 'hr' ? 'Kormilo' : 'Helm view') : (getLang() === 'hr' ? 'Vanjski pogled' : 'Chase view'), 1400);
+                showCabToast(t(nextCam === 'helm' ? 'ride.viewHelm' : 'ride.viewOutside'), 1400);
                 return;
             }
             return;
@@ -3239,13 +3239,13 @@ function bindKeyboard() {
             if ((k === 'a' || k === 'arrowleft') && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ armSwitch: -1 });
-                if (res?.armedDir === 'left') showCabToast('Skretnica: LIJEVO', 1500);
+                if (res?.armedDir === 'left') showCabToast(t('ride.switchLeft'), 1500);
                 return;
             }
             if ((k === 'd' || k === 'arrowright') && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ armSwitch: 1 });
-                if (res?.armedDir === 'right') showCabToast('Skretnica: DESNO', 1500);
+                if (res?.armedDir === 'right') showCabToast(t('ride.switchRight'), 1500);
                 return;
             }
             if (k === 'g' && !e.repeat) {
@@ -3274,7 +3274,7 @@ function bindKeyboard() {
             if (k === 'o' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
                 const res = bakedCitySetTramInput({ toggleDoors: true });
-                showCabToast(res?.doorsOpen ? 'Vrata otvorena' : 'Vrata zatvorena', 1500);
+                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1500);
                 return;
             }
             if (k === 'c' && !e.repeat) {
@@ -3286,10 +3286,10 @@ function bindKeyboard() {
                 cabState.cameraMode = nextCam;
                 bakedCitySetTramInput({ cameraMode: nextCam });
                 syncWeaponForCameraMode(cabState);
-                const label = nextCam === 'front' ? 'Prednja kabina'
-                    : nextCam === 'rear' ? 'Stražnja kabina'
-                    : 'Vanjski pogled';
-                showCabToast(label, 1400);
+                const label = nextCam === 'front' ? 'ride.viewFrontCab'
+                    : nextCam === 'rear' ? 'ride.viewRearCab'
+                    : 'ride.viewOutside';
+                showCabToast(t(label), 1400);
                 return;
             }
             return;
@@ -8863,7 +8863,7 @@ function interactWithWorld(cab) {
             setDashboardDoorHandler(() => {
                 const res = bakedCitySetTramInput({ toggleDoors: true });
                 setDashboardDoorState(Boolean(res?.doorsOpen));
-                showCabToast(res?.doorsOpen ? (getLang() === 'hr' ? 'Vrata otvorena' : 'Doors open') : (getLang() === 'hr' ? 'Vrata zatvorena' : 'Doors closed'), 1400);
+                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1400);
             });
             setDashboardBellHandler(() => {
                 bakedCitySetTramInput({ bell: true });
@@ -8872,7 +8872,7 @@ function interactWithWorld(cab) {
             updateDriverControls();
             preloadWeaponRuntime();
             syncHeaderActionButtons(cab);
-            showCabToast('W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz', 4800);
+            showCabToast(t('ride.tramControls'), 4800);
             return true;
         }
         return false;

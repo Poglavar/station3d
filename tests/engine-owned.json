@@ -306,6 +306,7 @@
     "__tests__/hostility-scope.test.mjs",
     "__tests__/hud-overlay-layout.test.mjs",
     "__tests__/hud-route-layout.test.mjs",
+    "__tests__/i18n-key-parity.test.mjs",
     "__tests__/i18n-language-override.test.mjs",
     "__tests__/i18n-loading.test.mjs",
     "__tests__/imported-symbols-bound.test.mjs",
