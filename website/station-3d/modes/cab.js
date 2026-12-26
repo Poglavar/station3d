@@ -2054,14 +2054,22 @@ function computeControlledRailPose(cabState) {
             ? TRAIN_CAR_CENTER_OFFSETS_M
             : null,
         switchRules: cabState.switchRules,
-        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph ? PLANNER_HEADING_CHORD_M : 0,
+        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph
+            ? (cabState.isTrainSession ? PLANNER_TRAIN_HEADING_CHORD_M : PLANNER_HEADING_CHORD_M)
+            : 0,
     });
 }
 
 // The heading a planner ride looks along: the track across this chord, centred
 // on the cab (modes/driver.js chordHeadingM), so the view turns smoothly through
-// a densely noded curve instead of stepping at every vertex.
+// a densely noded curve instead of stepping at every vertex. Heavy-rail lines
+// carry ~20 m survey chords, so trains use a 28 m bogie-span chord while tight
+// city tram curves keep the 8 m chord.
 const PLANNER_HEADING_CHORD_M = 8;
+const PLANNER_TRAIN_HEADING_CHORD_M = 28;
+const HEADING_SMOOTH_TAU_S = 0.09;
+const TRAIN_HEADING_SMOOTH_TAU_S = 0.28;
+const PLANNER_RIGHT_OFFSET_TAU_S = 0.35;
 
 // The host's scripted ride (openCab's poseFn) carries the bearing of the line
 // segment it is on, and so steps at every vertex too; the planner also sets its
@@ -2080,19 +2088,41 @@ function withPlannerChordHeading(cabState, pose) {
     const graph = cabState.plannerDriverGraph;
     const snap = snapPoseToGraph(graph, pose.lat, pose.lon, pose.headingDeg, PLANNER_HEADING_SNAP_M);
     if (!snap) return pose;
+    const chordHeadingM = cabState.isTrainSession
+        ? PLANNER_TRAIN_HEADING_CHORD_M
+        : PLANNER_HEADING_CHORD_M;
     const axis = computeDriverPose({ ...snap, speed: 0 }, graph, {
         switchRules: cabState.switchRules,
-        chordHeadingM: PLANNER_HEADING_CHORD_M,
+        chordHeadingM,
     });
     if (!Number.isFinite(axis.headingDeg)) return pose;
     // Signed distance of the host pose right of the line (scene x east, z south),
     // measured across the segment the planner offset it from, so it is exactly
     // the planner's offset rather than that offset seen through the chord.
+    // Filter out high-frequency polygonal sagitta jitter (unsmoothed host chord
+    // vs smoothed graph arc) with a wall-clock EMA so the cab does not weave
+    // sideways at every curve vertex while still tracking island-platform flares.
     const edge = graph.edges[snap.edgeId];
     const a = geoToLocal(axis.lon, axis.lat, cabState.anchorLon, cabState.anchorLat);
     const p = geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat);
     const bearing = (snap.direction === 1 ? edge.bearing : edge.bearing + 180) * DEG_TO_RAD;
-    const rightM = (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing);
+    const rawRightM = (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let rightM = rawRightM;
+    if (Number.isFinite(cabState.smoothedPlannerRightM)
+        && Math.abs(rawRightM - cabState.smoothedPlannerRightM) < 3.0) {
+        const dtRight = Number.isFinite(cabState.smoothedPlannerRightAtMs)
+            ? Math.max(0, Math.min(0.1, (nowMs - cabState.smoothedPlannerRightAtMs) / 1000))
+            : 0;
+        if (dtRight > 0 && !cabState.simPaused && !pose?.status?.paused) {
+            const alpha = 1 - Math.exp(-dtRight / PLANNER_RIGHT_OFFSET_TAU_S);
+            cabState.smoothedPlannerRightM += (rawRightM - cabState.smoothedPlannerRightM) * alpha;
+        }
+        rightM = cabState.smoothedPlannerRightM;
+    } else {
+        cabState.smoothedPlannerRightM = rawRightM;
+    }
+    cabState.smoothedPlannerRightAtMs = nowMs;
     return { ...pose, ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM), headingDeg: axis.headingDeg };
 }
 
@@ -5328,12 +5358,19 @@ function cabStep() {
         : null;
     const trackBaseY = Number.isFinite(cabState.trackBaseY) ? cabState.trackBaseY : 0;
     const targetHeading = (photoFrameOrientation?.headingDeg ?? pose.headingDeg) * Math.PI / 180;
+    const headingTauS = cabState.isTrainSession
+        ? TRAIN_HEADING_SMOOTH_TAU_S
+        : HEADING_SMOOTH_TAU_S;
+    const headingAlpha = Number.isFinite(dt) && dt > 0
+        ? 1 - Math.exp(-dt / headingTauS)
+        : HEADING_SMOOTH;
     if (cabState.smoothedHeading == null) {
         cabState.smoothedHeading = targetHeading;
     } else if (!cabState.simPaused && !status.paused) {
         // Hold heading while stopped at a platform (status.paused) so the view
-        // doesn't drift or turn during the dwell.
-        cabState.smoothedHeading = lerpAngle(cabState.smoothedHeading, targetHeading, HEADING_SMOOTH);
+        // doesn't drift or turn during the dwell. Frame-rate-independent EMA
+        // keeps 120 FPS rides as composed as 60 FPS rides.
+        cabState.smoothedHeading = lerpAngle(cabState.smoothedHeading, targetHeading, headingAlpha);
     }
     const h = cabState.smoothedHeading;
 
@@ -5381,7 +5418,7 @@ function cabStep() {
         cabState.smoothedPitch = targetPitch;
     } else if (!cabState.simPaused && !status.paused) {
         // Hold the gaze pitch too while stopped at a platform.
-        cabState.smoothedPitch += (targetPitch - cabState.smoothedPitch) * HEADING_SMOOTH;
+        cabState.smoothedPitch += (targetPitch - cabState.smoothedPitch) * headingAlpha;
     }
     const posePitch = cabState.smoothedPitch;
 
