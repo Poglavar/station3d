@@ -23,7 +23,7 @@ import {
     nextDogBarkDelayS,
 } from '../core/ambient-dog-sounds.js';
 import {
-    PEDESTRIAN_CONVERSATIONS,
+    pedestrianConversationsForCity,
     pedestrianConversationLine,
 } from '../core/pedestrian-conversations.js';
 import { dogClipCount, playDogBark, playDogPant, preloadDogSfx } from '../ui/dog-sfx.js';
@@ -805,9 +805,11 @@ export function createBakedCityLife({
     sampleRailY = null,
     sampleWaterY = null,
     getNearbyProps = null,
+    conversationCityId = null,
     signal = null,
 }) {
     if (!network) return null;
+    const conversations = pedestrianConversationsForCity(conversationCityId);
     const sampleTrainRailY = typeof sampleRailY === 'function' ? sampleRailY : sampleGroundY;
     // Unified surface-height sampler for cars, trams, cyclists, pedestrians, and dogs.
     // Keeps traffic riding/walking solidly on overpass bridgeDecks (including turn arcs
@@ -1679,7 +1681,7 @@ export function createBakedCityLife({
     let dogBarkTimerS = 0;
     let convAudioTimerS = 0;
     let nextConvAudioAtS = 6 + rng() * 8;
-    let convScriptIdx = Math.floor(rng() * Math.max(1, PEDESTRIAN_CONVERSATIONS.length));
+    let convScriptIdx = Math.floor(rng() * Math.max(1, conversations.length));
     let convLineIdx = 0;
 
     // Cached nearby baked props (traffic lights & benches), refreshed when player moves > 25 m
@@ -3108,7 +3110,7 @@ export function createBakedCityLife({
 
             // ─── 4b. Sparse Spatial Pedestrian Conversations ────────────────
             convAudioTimerS += dt;
-            if (convAudioTimerS >= nextConvAudioAtS && PEDESTRIAN_CONVERSATIONS.length > 0) {
+            if (convAudioTimerS >= nextConvAudioAtS && conversations.length > 0) {
                 convAudioTimerS = 0;
                 let nearestPair = null;
                 let nearestDSq = 28 * 28;
@@ -3122,7 +3124,7 @@ export function createBakedCityLife({
                     }
                 }
                 if (nearestPair) {
-                    const script = PEDESTRIAN_CONVERSATIONS[convScriptIdx % PEDESTRIAN_CONVERSATIONS.length];
+                    const script = conversations[convScriptIdx % conversations.length];
                     const rawLine = script.lines[convLineIdx % script.lines.length];
                     const line = pedestrianConversationLine(rawLine, getLang());
                     const distM = Math.sqrt(nearestDSq);
@@ -3131,7 +3133,7 @@ export function createBakedCityLife({
                     convLineIdx += 1;
                     if (convLineIdx >= script.lines.length) {
                         convLineIdx = 0;
-                        convScriptIdx = (convScriptIdx + 1) % PEDESTRIAN_CONVERSATIONS.length;
+                        convScriptIdx = (convScriptIdx + 1) % conversations.length;
                         nextConvAudioAtS = 14 + rng() * 16;
                     } else {
                         nextConvAudioAtS = 3.2 + rng() * 2.0;

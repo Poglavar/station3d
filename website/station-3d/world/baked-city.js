@@ -24,6 +24,7 @@ import {
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { getLocation, resolveRegionalLocation } from '../core/locations.js';
+import { pedestrianConversationCity } from '../core/pedestrian-conversations.js';
 import {
     getLowRiseFacadeStyle,
     getPitchedRoofStyle,
@@ -2380,7 +2381,7 @@ function updateTravelHeading(state, x, z) {
         state.travelHeading = { x: dx, y: dz };
         state.travelFromX = x;
         state.travelFromZ = z;
-    } else if (!state.travelHeading) {
+    } else if (state.travelFromX === 0 && state.travelFromZ === 0) {
         const forward = getCameraForwardXZ();
         if (forward) state.travelHeading = { x: forward.x, y: forward.z };
     }
@@ -2936,6 +2937,7 @@ export const bakedCityLayer = {
             initialRevealMs: null,
             lastCenterKey: '',
             lastTileMs: 0,
+            conversationCityId: pedestrianConversationCity(loc),
             travelHeading: null,
             travelFromX: 0,
             travelFromZ: 0,
@@ -3065,7 +3067,8 @@ export const bakedCityLayer = {
         prewarmBakedCityShaders(state.materials);
 
         // Kick off surrounding tiles, detailed model LODs, and dynamic city life asynchronously.
-        pumpStreaming(state, ctx.anchorLon, ctx.anchorLat);
+        // The first frame asks for the surrounding tiles, once it knows which way the player faces.
+        state.streamDirty = true;
         pumpModels(state, 0, 0);
         state.lastModelPlanX = 0;
         state.lastModelPlanZ = 0;
@@ -3305,6 +3308,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         },
                         getNearbyProps: bakedCityPropsNear,
                         sampleWaterY: bakedCityWaterYAtLocal,
+                        conversationCityId: state.conversationCityId,
                         signal: state.lifeAbort.signal,
                     });
                 })
