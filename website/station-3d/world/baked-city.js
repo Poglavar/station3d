@@ -15,7 +15,7 @@ import {
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
 import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availability.js';
-import { fractionalTile, modelFetchLimit, orderBakedTiles, tileFetchLimit } from '../core/baked-tile-order.js';
+import { SLOW_TILE_MS, fractionalTile, modelFetchLimit, orderBakedTiles, tileFetchLimit } from '../core/baked-tile-order.js';
 import {
     buildLandmarkCollision,
     DEFAULT_MODEL_TRIANGLE_BUDGET,
@@ -2992,7 +2992,7 @@ export const bakedCityLayer = {
             }),
         ];
 
-        // Blocking startup fetches the player's own 4 touching tiles AND the best planned LOD
+        // Startup waits for the player's own 4 touching tiles and, where they are ready-made, the best planned LOD
         // ('fine' for immediate surroundings, 'coarse' for mid-range) of the closest landmark
         // buildings so the scene opens crisp instead of popping in from crude far silhouettes.
         const startTile = lonLatToTile(ctx.anchorLon, ctx.anchorLat, state.zoom);
@@ -3016,7 +3016,7 @@ export const bakedCityLayer = {
                 budgetTriangles: state.modelBudgetTriangles,
             }).slice(0, 16)
             : [];
-        const totalStartupJobs = initialTiles.length + startupModels.length;
+        let totalStartupJobs = initialTiles.length;
         const reportProgress = (done, total) => {
             ctx.onBakedCityProgress?.({
                 done,
@@ -3032,7 +3032,13 @@ export const bakedCityLayer = {
         reportProgress(0, totalStartupJobs);
         const startupJobs = initialTiles.map(t => fetchAndDecodeTile(state, t, { immediate: true })
             .finally(markStartupDone));
-        if (startupModels.length > 0) {
+        // A server that has to bake the ground first would bake these buildings at the same time and
+        // finish both late: then the world opens on its ground and the buildings follow.
+        await Promise.race(startupJobs);
+        if (active !== state) return;
+        if (startupModels.length > 0 && state.lastTileMs <= SLOW_TILE_MS) {
+            totalStartupJobs += startupModels.length;
+            reportProgress(doneStartup, totalStartupJobs);
             let nextIdx = 0;
             const workers = Math.min(MAX_CONCURRENT_MODEL_FETCHES, startupModels.length);
             for (let w = 0; w < workers; w += 1) {
