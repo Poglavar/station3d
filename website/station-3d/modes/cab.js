@@ -76,6 +76,8 @@ import {
     bakedCityAudioObstaclesNear,
     bakedCityBuildingColliderSpecsNear,
     bakedCityBuildingFootprintsNear,
+    bakedCityRoadSurfacePartsNear,
+    bakedCityRoadSurfaceRevision,
     bakedCityClaimBoat,
     bakedCityClaimCar,
     bakedCityClaimTrafficCarForPhysics,
@@ -7466,8 +7468,12 @@ function installVehicleControllers(cabState, ctx) {
             terrain: () => cabState.terrain,
             roadFormation: () => cabState.roadFormation,
             roadVerticalAlignments: () => cabState.roadVerticalAlignments,
-            renderedRoadSurfacePartsNear: getRenderedRoadSurfacePartsNear,
-            renderedRoadSurfaceRevision: getRenderedRoadSurfaceRevision,
+            renderedRoadSurfacePartsNear: ctx.useBakedCity
+                ? bakedCityRoadSurfacePartsNear
+                : getRenderedRoadSurfacePartsNear,
+            renderedRoadSurfaceRevision: ctx.useBakedCity
+                ? bakedCityRoadSurfaceRevision
+                : getRenderedRoadSurfaceRevision,
             authoredSurfaceRead: () => ctx.authoredSurfaceRead,
             surfacePublications: cabState.surfacePublications,
             groundPublications: cabState.groundPublications,

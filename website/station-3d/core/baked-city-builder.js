@@ -32,6 +32,11 @@ import { createFormationField } from './baked-civil-formations.js';
 import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separations.js';
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
+import {
+    collectBespokeStructureWayIds,
+    collectCivilElevationPins,
+    filterStation3DCatalogModels,
+} from './baked-civil-structures.js';
 import { classifyWayRegime, drawnHalfWidthM } from './baked-way-regime.js';
 import { compileLaneTopologyGeometry } from './lane-topology-surface.js';
 import { finiteOrNull } from './math.js';
@@ -2990,6 +2995,12 @@ export function compileBakedCityTile({
         : null;
     const topologyCoveredWays = compiledTopology?.coveredWayIds || new Set();
 
+    // Filter out offline 2.5D stand-in crossings so Station3D's regional grade solver
+    // builds connected, terrain-graded structures wherever no bespoke civil model exists.
+    const activeCustomModels = filterStation3DCatalogModels(customModels);
+    const bespokeStructureWayIds = collectBespokeStructureWayIds(activeCustomModels);
+    const singleTilePins = collectCivilElevationPins(activeCustomModels, elevationGrid?.bounds || frame.bounds);
+
     // Heights of every way: from the regional block solve, or solved here when a tile is
     // compiled on its own (tests, single-tile callers).
     const region = regionalElevationSolve || solveRegionalElevations({
@@ -2997,6 +3008,7 @@ export function compileBakedCityTile({
         elevationGrid,
         roads,
         water,
+        elevationPins: singleTilePins,
     });
     const regimeOf = (props) => {
         const r = classifyWayRegime(props);
@@ -3008,9 +3020,12 @@ export function compileBakedCityTile({
     //    separations solve as ONE coupled system BEFORE terrain meshing.
     const bridgeEntries = [];
     const tunnelEntries = [];
-    const localCustomModels = (customModels || []).map((m) => {
+    const nonAtGradeWayIds = new Set();
+    const bridgeWayLayers = new Map();
+    const tunnelWayIds = new Set();
+    const localCustomModels = activeCustomModels.map((m) => {
         const pt = geoToTileLocal(m.lon, m.lat, frame);
-        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
+        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25, id: m.id, civil: m.civil || null };
     });
     // Pre-smooth ground-level heavy-rail polylines once with C1 quadratic Bézier fillets so
     // civil formations, ballast beds, sleepers, and steel rails share one smooth curve with zero kinks.
@@ -3018,12 +3033,17 @@ export function compileBakedCityTile({
     const preSeenIds = new Set();
     for (const f of roads) {
         const props = f?.properties || {};
+        const osmIdStr = props.osm_id != null ? String(props.osm_id) : null;
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
         const { regime, layer: level } = regimeOf(props);
         const isBridge = regime === 'bridge';
         const isUnderground = regime === 'tunnel';
         if (isBridge) {
+            if (osmIdStr) {
+                nonAtGradeWayIds.add(osmIdStr);
+                bridgeWayLayers.set(osmIdStr, level);
+            }
             const bKey = `${props.osm_id ?? ''}:${railType || hwType}:b`;
             if (props.osm_id != null && preSeenIds.has(bKey)) continue;
             if (props.osm_id != null) preSeenIds.add(bKey);
@@ -3037,11 +3057,15 @@ export function compileBakedCityTile({
             const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
             const laneOffsets = (!railType && DRIVABLE_HIGHWAYS.has(hwType)) ? laneOffsetsForRoad(props) : [];
             for (const line of bLines) {
-                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets });
+                bridgeEntries.push({ osmId: osmIdStr, line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets });
             }
             continue;
         }
         if (isUnderground) {
+            if (osmIdStr) {
+                nonAtGradeWayIds.add(osmIdStr);
+                tunnelWayIds.add(osmIdStr);
+            }
             const isRailTun = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
             const isRoadTun = DRIVABLE_HIGHWAYS.has(hwType) && !railType;
             if (isRailTun || isRoadTun) {
@@ -3050,7 +3074,7 @@ export function compileBakedCityTile({
                 const category = isRailTun ? 'rail' : 'road';
                 const gaugeM = isRailTun ? railGaugeMeters(props, railType) : 0;
                 for (const line of tLines) {
-                    tunnelEntries.push({ line, halfW, category, gaugeM });
+                    tunnelEntries.push({ osmId: osmIdStr, line, halfW, category, gaugeM });
                 }
             }
             continue;
@@ -3104,6 +3128,7 @@ export function compileBakedCityTile({
         sampleGround: groundAt,
         frame,
         localCustomModels,
+        bespokeStructureWayIds,
         nextEdgeAt: formations.edgeDistAt,
         undersideAt: (x, z, y) => Math.min(
             bridgePlan.soffitAt(x, z, 0.3),
@@ -3233,6 +3258,9 @@ export function compileBakedCityTile({
             .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
         for (const [wayId, polys] of compiledTopology.polygonsByWayId.entries()) {
             if (!topologyCoveredWays.has(wayId)) continue;
+            // Elevated bridges and underground bores are emitted by their own 3D planners;
+            // never paint phantom ground asphalt across rivers or lower streets beneath decks!
+            if (nonAtGradeWayIds.has(String(wayId))) continue;
             const wayCuts = (endsByWay.get(wayId) || [])
                 .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
             const cuts = wayCuts.length > 0 ? wayCuts : allStructureCuts;
@@ -3462,6 +3490,7 @@ export function compileBakedCityTile({
 
     // 8. Emit composite grade-separated overpasses/viaducts (unified decks, abutment walls,
     //    rail- and asphalt-clear piers, and custom-model deduplication)
+    const bridgeWalls = [];
     emitGradeSeparations({
         plan: bridgePlan,
         deckCollector: collectors.bridgeDeck,
@@ -3475,6 +3504,9 @@ export function compileBakedCityTile({
         indexedRail,
         pointClearFn: pointClearOfAsphalt,
         localCustomModels,
+        bespokeStructureWayIds,
+        topologyCoveredWays,
+        outWalls: bridgeWalls,
         pointToPolylineDistFn: pointToPolylineDistM,
         addRailSleeperStripFn: addRailSleeperStrip,
         addSteelRailsFn: addSteelRails,
@@ -3549,7 +3581,49 @@ export function compileBakedCityTile({
         addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadMarkingAt, frame, clearZones);
     }
     if (compiledTopology?.markingPaths?.length) {
+        const bridgesByWayId = new Map();
+        for (const br of bridgePlan.bridges || []) {
+            for (const id of br.osmIds || []) {
+                const list = bridgesByWayId.get(String(id));
+                if (list) list.push(br);
+                else bridgesByWayId.set(String(id), [br]);
+            }
+        }
+        const bridgeMarkingAtForWay = (wayId) => {
+            const matches = bridgesByWayId.get(String(wayId));
+            const layer = bridgeWayLayers.get(String(wayId)) ?? 1;
+            return (x, z) => {
+                if (matches?.length) {
+                    let bestBr = matches[0];
+                    if (matches.length > 1) {
+                        let bestD = Infinity;
+                        for (const cand of matches) {
+                            const d = pointToPolylineDistM(x, z, cand.pts);
+                            if (d < bestD) { bestD = d; bestBr = cand; }
+                        }
+                    }
+                    return bestBr.elevAt(x, z) + 0.015 - CARRIAGEWAY_RECESS_M;
+                }
+                const sy = solved.queryBridgeY(x, z, layer, 'road');
+                return finite(sy)
+                    ? (sy + CARRIAGEWAY_RECESS_M + 0.015 - CARRIAGEWAY_RECESS_M)
+                    : roadMarkingAt(x, z);
+            };
+        };
+        const tunnelMarkingAt = (x, z) => {
+            const ty = solved.queryTunnelY(x, z, 'road');
+            return finite(ty) ? ty : roadMarkingAt(x, z);
+        };
         for (const pathItem of compiledTopology.markingPaths) {
+            const wayId = pathItem.sourceWayId != null ? String(pathItem.sourceWayId) : null;
+            if (wayId && bridgeWayLayers.has(wayId)) {
+                addTopologyMarkingPath(collectors.roadMarking, pathItem, bridgeMarkingAtForWay(wayId), frame);
+                continue;
+            }
+            if (wayId && tunnelWayIds.has(wayId)) {
+                addTopologyMarkingPath(collectors.roadMarking, pathItem, tunnelMarkingAt, frame);
+                continue;
+            }
             if (pathItem.geoPoints?.length >= 2) {
                 const midGeo = pathItem.geoPoints[Math.floor(pathItem.geoPoints.length * 0.5)];
                 const midLocal = geoToTileLocal(midGeo[0], midGeo[1], frame);
@@ -3722,7 +3796,7 @@ export function compileBakedCityTile({
     }
     const packedLamps = Float32Array.from(filteredLampCoords);
     const packedPropsArr = Float32Array.from(packedProps);
-    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...civilWalls]);
+    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...bridgeWalls, ...civilWalls]);
 
     const bytes = encodeBakedCityTile({
         tile,

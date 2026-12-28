@@ -8,12 +8,20 @@ import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import {
     decodeBakedCityTile,
+    lonLatToTile,
     tileBoundsGeo,
 } from '../../website/station-3d/core/baked-city-tile.js';
 import {
     decodeBakedLandmarkModel,
     MODEL_LEVELS,
 } from '../../website/station-3d/core/baked-landmark-model.js';
+import {
+    collectCivilElevationPins,
+    conformCivilLandmarkModelBytes,
+    filterStation3DCatalogModels,
+    isBespokeCivilModel,
+    normalizeCivilContract,
+} from '../../website/station-3d/core/baked-civil-structures.js';
 import { compileBakedCityTile } from '../../website/station-3d/core/baked-city-builder.js';
 import { solveRegionalElevations } from '../../website/station-3d/core/baked-elevation-solver.js';
 import { classifyWayRegime } from '../../website/station-3d/core/baked-way-regime.js';
@@ -32,6 +40,8 @@ export const BAKER_VERSION = (() => {
         '../../website/station-3d/core/baked-civil-formations.js',
         '../../website/station-3d/core/baked-grade-separations.js',
         '../../website/station-3d/core/baked-elevation-solver.js',
+        '../../website/station-3d/core/baked-civil-structures.js',
+        '../../website/station-3d/core/baked-landmark-model.js',
         '../../website/station-3d/core/baked-way-regime.js',
         '../../website/station-3d/core/lane-topology-surface.js',
         '../../website/station-3d/core/sparse-ldl.js',
@@ -414,11 +424,13 @@ export function createCityTileBaker({
             const mGrid = decodeTerrainResponse(mTerrainRes);
 
             const t0 = Date.now();
+            const macroCivilPins = collectCivilElevationPins(catalogModels, solvedBounds);
             const regionalSolve = solveRegionalElevations({
                 bounds: solvedBounds,
                 elevationGrid: mGrid,
                 roads: allMacroRoads,
                 water: mWaterRes?.features || [],
+                elevationPins: macroCivilPins,
             });
             logger(`[macro-solve] 14/${key} solved ${regionalSolve.ways.length} ways, ${regionalSolve.stats.nodes} heights in ${Date.now() - t0}ms; open tunnels: ${[...regionalSolve.openedTunnels].join(' ')}`);
             regionalSolve.fadeBox = qBox;
@@ -487,19 +499,24 @@ export function createCityTileBaker({
             }
         }
 
-        const [fcRes, allModelsCatalog, releaseModelsCatalog, kiosksRes] = await Promise.all([
+        const [fcRes, allModelsCatalog, releaseModelsCatalog, towersRes, kiosksRes] = await Promise.all([
             fetchJson(`${cleanApiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000, retries: 1 }),
             !skipModels
                 ? fetchJson(
                     `${cleanApiBase}/buildings/landmark-models?${massingRelease ? `release=${encodeURIComponent(massingRelease)}&` : ''}scope=all`,
                     { optional: true, timeoutMs: 25000, retries: 1 },
-                )
+                ).then(res => (res?.models?.length
+                    ? res
+                    : fetchJson(`${cleanApiBase}/buildings/landmark-models?scope=all`, { optional: true, timeoutMs: 25000, retries: 1 })))
                 : Promise.resolve(null),
             (!skipModels && massingRelease && cleanMassingBase !== cleanApiBase)
                 ? fetchJson(
                     `${cleanMassingBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
                     { optional: true, timeoutMs: 25000, retries: 1 },
                 )
+                : Promise.resolve(null),
+            !skipModels
+                ? fetchJson(`${cleanApiBase}/buildings/towers`, { optional: true, timeoutMs: 15000, retries: 1 })
                 : Promise.resolve(null),
             massingRelease
                 ? fetchJson(
@@ -525,26 +542,41 @@ export function createCityTileBaker({
             logger(`[baker] loaded ${Object.keys(facadeColorsMap).length} measured facade colours`);
         }
 
+        const towersMap = (towersRes?.towers && typeof towersRes.towers === 'object') ? towersRes.towers : null;
         const mergedById = new Map();
         for (const list of [releaseModelsCatalog?.models, allModelsCatalog?.models]) {
             if (!Array.isArray(list)) continue;
             for (const m of list) {
                 if (!Number.isFinite(m?.lon) || !Number.isFinite(m?.lat)) continue;
+                const towerCivil = towersMap?.[m.id]?._meta?.civil || null;
+                const civil = m.civil || towerCivil || null;
                 const prev = mergedById.get(m.id);
                 if (!prev) {
-                    mergedById.set(m.id, { ...m, hides: Array.isArray(m.hides) ? [...m.hides] : [] });
+                    mergedById.set(m.id, {
+                        ...m,
+                        ...(civil ? { civil } : {}),
+                        hides: Array.isArray(m.hides) ? [...m.hides] : [],
+                    });
                 } else {
                     const hides = new Set([...(prev.hides || []), ...(m.hides || [])]);
-                    mergedById.set(m.id, { ...prev, ...m, hides: [...hides] });
+                    mergedById.set(m.id, {
+                        ...prev,
+                        ...m,
+                        ...((civil || prev.civil) ? { civil: civil || prev.civil } : {}),
+                        hides: [...hides],
+                    });
                 }
             }
         }
         if (mergedById.size > 0) {
-            catalogModels = [...mergedById.values()];
+            const allMerged = [...mergedById.values()];
+            catalogModels = filterStation3DCatalogModels(allMerged);
+            const standinSkipped = allMerged.length - catalogModels.length;
+            const bespokeCount = catalogModels.filter(isBespokeCivilModel).length;
             for (const m of catalogModels) {
                 for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
             }
-            logger(`[baker] loaded ${catalogModels.length} landmark models (hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs)`);
         } else {
             const existingManifestPath = join(cacheDir, 'manifest.json');
             if (existsSync(existingManifestPath)) {
@@ -744,15 +776,17 @@ export function createCityTileBaker({
                 k.lon >= bounds.west && k.lon <= bounds.east
                 && k.lat >= bounds.south && k.lat <= bounds.north
             ));
-            const tileCustomModels = catalogModels.filter(m => (
-                m.lon >= queryBbox[0] - 0.001 && m.lon <= queryBbox[2] + 0.001
-                && m.lat >= queryBbox[1] - 0.001 && m.lat <= queryBbox[3] + 0.001
-            )).map(m => ({
+            const tileCustomModels = catalogModels.filter((m) => {
+                const reachDeg = Math.max(0.0015, ((Number(m.radius_m) || 25) + 80) / 75000);
+                return m.lon >= queryBbox[0] - reachDeg && m.lon <= queryBbox[2] + reachDeg
+                    && m.lat >= queryBbox[1] - reachDeg && m.lat <= queryBbox[3] + reachDeg;
+            }).map(m => ({
                 id: m.id,
                 lon: m.lon,
                 lat: m.lat,
                 radiusM: Number(m.radius_m) || 25,
                 groundM: Number(m.ground_z_m),
+                ...(m.civil ? { civil: m.civil } : {}),
             }));
 
             const elevationGrid = decodeTerrainResponse(terrainRes);
@@ -839,18 +873,33 @@ export function createCityTileBaker({
     async function bakeModelLevel(id, level) {
         if (!MODEL_LEVELS.includes(level)) return null;
         if (!/^[a-zA-Z0-9._-]+$/.test(id)) return null;
+        await ensureInitialized();
+        const catalogEntry = catalogModels.find(m => m.id === id) || null;
+        const civilContract = catalogEntry ? normalizeCivilContract(catalogEntry) : null;
+        if (civilContract?.role === 'auto-standin') return null;
+        const expectedModelVersion = `${BAKER_VERSION}:${catalogEntry?.version || ''}:${civilContract ? 'civil' : 'std'}`;
+
         const relPath = `models/${id}/${level}.lmd1`;
         const filePath = join(cacheDir, relPath);
         const brPath = `${filePath}.br`;
         const metaPath = `${filePath}.json`;
-        if ((existsSync(filePath) || !keepRaw) && existsSync(brPath)) {
+        const storedValid = () => {
+            if (!(existsSync(filePath) || !keepRaw) || !existsSync(brPath) || !existsSync(metaPath)) return false;
+            try {
+                const m = JSON.parse(readFileSync(metaPath, 'utf8'));
+                return m?.cacheStamp === expectedModelVersion;
+            } catch {
+                return false;
+            }
+        };
+        if (storedValid()) {
             return { filePath, brPath, cached: true };
         }
         const key = `${id}/${level}`;
         if (modelInFlight.has(key)) return modelInFlight.get(key);
 
         const job = sem.run(async () => {
-            if ((existsSync(filePath) || !keepRaw) && existsSync(brPath)) {
+            if (storedValid()) {
                 return { filePath, brPath, cached: true };
             }
             let bytes = await fetchBytes(
@@ -864,6 +913,20 @@ export function createCityTileBaker({
                 );
             }
             if (!bytes) return null;
+            let conformStats = null;
+            if (civilContract?.role === 'bespoke-civil' && Number.isFinite(catalogEntry?.lon) && Number.isFinite(catalogEntry?.lat)) {
+                const centerTile = lonLatToTile(catalogEntry.lon, catalogEntry.lat, 16);
+                const macroCtx = await fetchTileElevationSolve(16, centerTile.x, centerTile.y);
+                const conformed = conformCivilLandmarkModelBytes(bytes, {
+                    civil: civilContract,
+                    regionalSolve: macroCtx.regionalSolve,
+                });
+                bytes = conformed.bytes;
+                conformStats = conformed.stats;
+                if (conformStats.changed) {
+                    logger(`[civil-conform] ${key}: pins=${conformStats.matchedPins}/${conformStats.pinCount} preDelta=${(conformStats.maxPreDeltaM * 100).toFixed(1)}cm -> postDelta=${(conformStats.maxPostDeltaM * 100).toFixed(2)}cm strippedPaint=${conformStats.strippedTriangles}tris recessedAsphalt=${conformStats.recessedVertices}verts`);
+                }
+            }
             const decoded = decodeBakedLandmarkModel(bytes);
             const brBytes = brotliCompressSync(bytes, {
                 params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
@@ -871,10 +934,12 @@ export function createCityTileBaker({
             const meta = {
                 id,
                 level,
+                cacheStamp: expectedModelVersion,
                 sha256: sha256(bytes),
                 rawBytes: bytes.byteLength,
                 brBytes: brBytes.byteLength,
                 triangles: decoded.triangleCount,
+                ...(conformStats ? { civilConform: conformStats } : {}),
             };
             if (keepRaw) atomicWrite(filePath, bytes);
             else rmSync(filePath, { force: true });

@@ -999,6 +999,7 @@ function buildPlanarMarkings(network, surface, nodes) {
                         dashed: mode === 'dashed',
                         widthM: 0.14,
                         kind: mode === 'dashed' ? 'divider' : 'line',
+                        sourceWayId: lane.sourceWayId != null ? String(lane.sourceWayId) : null,
                     });
                 }
             }
@@ -1048,6 +1049,7 @@ function buildPlanarMarkings(network, surface, nodes) {
                 dashed: false,
                 widthM: 0.36,
                 kind: 'stop-line',
+                sourceWayId: lane.sourceWayId != null ? String(lane.sourceWayId) : null,
             });
         }
 
@@ -1073,6 +1075,7 @@ function buildPlanarMarkings(network, surface, nodes) {
                             dashed: false,
                             widthM: 0.16,
                             kind: 'turn-arrow',
+                            sourceWayId: lane.sourceWayId != null ? String(lane.sourceWayId) : null,
                         });
                     }
                 }
@@ -1097,6 +1100,7 @@ function buildPlanarMarkings(network, surface, nodes) {
                         dashed: !opposingAdjacent(from, 1),
                         widthM: 0.14,
                         kind: 'divider',
+                        sourceWayId: from.sourceWayId != null ? String(from.sourceWayId) : null,
                     });
                 }
             }
@@ -1275,6 +1279,7 @@ export function compileLaneTopologyGeometry(
         dashed: item.dashed,
         widthM: item.widthM,
         kind: item.kind,
+        sourceWayId: item.sourceWayId ?? null,
     }));
 
     const lanes = [];

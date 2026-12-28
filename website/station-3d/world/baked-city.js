@@ -1831,6 +1831,83 @@ export function bakedCityStats() {
     };
 }
 
+const BAKED_DRIVABLE_SURFACE_KINDS = new Set(['bridgeDeck', 'asphalt', 'tramBed', 'curb']);
+const BAKED_WALKABLE_EXTRA_SURFACE_KINDS = new Set(['sidewalk', 'cycleway', 'footpath', 'platform']);
+
+function getEntryRoadColliderParts(entry) {
+    if (entry.roadColliderParts) return entry.roadColliderParts;
+    const drivable = [];
+    const all = [];
+    const ox = entry.offsetX;
+    const oz = entry.offsetZ;
+    // Order bridgeDeck first so elevated spans and tunnel floors always lead local queries.
+    const surfaces = (entry.decoded?.surfaces || []).slice().sort((a, b) => (
+        (a?.kind === 'bridgeDeck' ? 0 : 1) - (b?.kind === 'bridgeDeck' ? 0 : 1)
+    ));
+    for (let sIdx = 0; sIdx < surfaces.length; sIdx += 1) {
+        const s = surfaces[sIdx];
+        const kind = s?.kind;
+        const isDrivable = BAKED_DRIVABLE_SURFACE_KINDS.has(kind);
+        const isWalkableExtra = !isDrivable && BAKED_WALKABLE_EXTRA_SURFACE_KINDS.has(kind);
+        if ((!isDrivable && !isWalkableExtra) || !s.positions?.length || !s.indices?.length) continue;
+        const src = s.positions;
+        const positions = new Float32Array(src.length);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < src.length; i += 3) {
+            const wx = src[i] + ox;
+            const wy = src[i + 1];
+            const wz = src[i + 2] + oz;
+            positions[i] = wx;
+            positions[i + 1] = wy;
+            positions[i + 2] = wz;
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+        }
+        if (!Number.isFinite(minX)) continue;
+        const part = Object.freeze({
+            id: `baked-road:${entry.key}:${kind}:${sIdx}`,
+            osmId: `${entry.key}:${kind}`,
+            kind,
+            bounds: Object.freeze({ minX, minZ, maxX, maxZ }),
+            positions,
+            indices: s.indices,
+        });
+        if (isDrivable) drivable.push(part);
+        all.push(part);
+    }
+    entry.roadColliderParts = { drivable, all };
+    return entry.roadColliderParts;
+}
+
+export function bakedCityRoadSurfaceRevision() {
+    return active ? (active.roadSurfaceRevision || 1) : 0;
+}
+
+export function bakedCityRoadSurfacePartsNear(x, z, radiusM, { drivableOnly = false } = {}) {
+    if (!active || !Number.isFinite(x) || !Number.isFinite(z) || !(radiusM > 0)) return [];
+    const out = [];
+    for (const entry of active.resident.values()) {
+        if (x + radiusM < entry.offsetX - 24 || x - radiusM > entry.offsetX + entry.decoded.spanX + 24) continue;
+        if (z + radiusM < entry.offsetZ - 24 || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 24) continue;
+        const cached = getEntryRoadColliderParts(entry);
+        const list = drivableOnly ? cached.drivable : cached.all;
+        for (let i = 0; i < list.length; i += 1) {
+            const p = list[i];
+            const b = p.bounds;
+            if (x + radiusM < b.minX || x - radiusM > b.maxX || z + radiusM < b.minZ || z - radiusM > b.maxZ) {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    return out;
+}
+
 function createTerrainReferenceAdapter() {
     const sample = (x, z) => {
         const y = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
@@ -1838,8 +1915,12 @@ function createTerrainReferenceAdapter() {
     };
     const captureReadSnapshot = () => {
         // Freeze the currently resident tile list so Rapier collider sampling
-        // reads an immutable set of decoded height grids across cooperative steps.
+        // reads an immutable set of decoded ground meshes across cooperative steps.
+        // Using `collision.groundYAt` respects carved tunnel mouths (returning null
+        // inside open portal cutouts so terrain never walls off an underpass) and
+        // avoids lifting coarse 8 m height-grid vertices above recessed road asphalt.
         const entries = active ? Array.from(active.resident.values()) : [];
+        const rev = active ? (active.roadSurfaceRevision || entries.length) : 0;
         const evidenceSceneYAtLocal = (x, z) => {
             for (let i = 0; i < entries.length; i += 1) {
                 const entry = entries[i];
@@ -1847,15 +1928,25 @@ function createTerrainReferenceAdapter() {
                 const lz = z - entry.offsetZ;
                 if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
                     && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
+                    const exact = entry.collision?.groundYAt?.(x, z, Infinity);
+                    if (Number.isFinite(exact)) return exact;
+                    // Inside a tile where `exact` is null, the surface was intentionally
+                    // carved open (a tunnel/underpass mouth) — return null so the terrain
+                    // collider leaves the opening clear for vehicles entering the bore.
+                    if (lx >= 0.5 && lx <= entry.decoded.spanX - 0.5
+                        && lz >= 0.5 && lz <= entry.decoded.spanZ - 0.5
+                        && entry.decoded?.tunnelMarkers?.length) {
+                        return null;
+                    }
                     const g = sampleTileHeightGrid(entry.decoded, lx, lz);
-                    if (Number.isFinite(g)) return g + 0.13;
+                    if (Number.isFinite(g)) return g;
                 }
             }
             return null;
         };
         return Object.freeze({
             contract: 'station3d-ground-read-snapshot-v1',
-            revision: entries.length,
+            revision: rev,
             bounded: true,
             evidenceSceneYAtLocal,
             sceneYAtLocal: evidenceSceneYAtLocal,
@@ -1865,7 +1956,7 @@ function createTerrainReferenceAdapter() {
         });
     };
     return Object.freeze({
-        get revision() { return active ? active.resident.size : 0; },
+        get revision() { return active ? (active.roadSurfaceRevision || active.resident.size) : 0; },
         sceneYAtLocal: sample,
         evidenceSceneYAtLocal: sample,
         heightAtLocal: sample,
@@ -2134,6 +2225,7 @@ function publishDecodedTile(state, key, decoded) {
     };
     state.resident.set(key, entry);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
+    state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
     state.seaHorizonDirty = true;
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
@@ -2405,6 +2497,7 @@ function pumpStreaming(state, lon, lat) {
             disposeTileEntry(entry);
             state.resident.delete(key);
             state.minimapRevision = (state.minimapRevision || 0) + 1;
+            state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
             state.seaHorizonDirty = true;
         }
     }

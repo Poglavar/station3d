@@ -217,29 +217,49 @@ export function buildLandmarkCollisionData(decoded) {
         const key = (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
             ? `${qx0},${qz0}|${qx1},${qz1}`
             : `${qx1},${qz1}|${qx0},${qz0}`;
-        const existing = edgeMap.get(key);
-        if (existing) {
-            if (baseY < existing.baseY) existing.baseY = baseY;
-            if (topY > existing.topY) existing.topY = topY;
+        const existingList = edgeMap.get(key);
+        if (existingList) {
+            let merged = false;
+            for (let k = 0; k < existingList.length; k += 1) {
+                const seg = existingList[k];
+                if (baseY <= seg.topY + 0.4 && topY >= seg.baseY - 0.4) {
+                    if (baseY < seg.baseY) seg.baseY = baseY;
+                    if (topY > seg.topY) seg.topY = topY;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                existingList.push({
+                    ax: p[0], az: p[1], bx: q[0], bz: q[1],
+                    baseY, topY, nx: Number.NaN, nz: Number.NaN,
+                });
+            }
         } else {
             // DoubleSide landmark shells can have inward normals; omit normal so walker slides from either side.
-            edgeMap.set(key, {
+            // Keep disjoint vertical intervals separate so an under-deck bridge pier and an
+            // overhead portal tie beam never fuse into a wall across the carriageway.
+            edgeMap.set(key, [{
                 ax: p[0], az: p[1], bx: q[0], bz: q[1],
                 baseY, topY, nx: Number.NaN, nz: Number.NaN,
-            });
+            }]);
         }
     }
-    const walls = new Float32Array(edgeMap.size * 8);
+    let totalSegments = 0;
+    for (const list of edgeMap.values()) totalSegments += list.length;
+    const walls = new Float32Array(totalSegments * 8);
     let wPtr = 0;
-    for (const w of edgeMap.values()) {
-        walls[wPtr++] = w.ax;
-        walls[wPtr++] = w.az;
-        walls[wPtr++] = w.bx;
-        walls[wPtr++] = w.bz;
-        walls[wPtr++] = w.baseY;
-        walls[wPtr++] = w.topY;
-        walls[wPtr++] = w.nx;
-        walls[wPtr++] = w.nz;
+    for (const list of edgeMap.values()) {
+        for (const w of list) {
+            walls[wPtr++] = w.ax;
+            walls[wPtr++] = w.az;
+            walls[wPtr++] = w.bx;
+            walls[wPtr++] = w.bz;
+            walls[wPtr++] = w.baseY;
+            walls[wPtr++] = w.topY;
+            walls[wPtr++] = w.nx;
+            walls[wPtr++] = w.nz;
+        }
     }
     const spatialIndex = buildBakedTileSpatialIndex(
         { buildings: { positions, indices }, walls },

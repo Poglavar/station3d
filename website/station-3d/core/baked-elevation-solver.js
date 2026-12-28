@@ -560,7 +560,12 @@ function solveHeights(nodes, squares, intervals, groundWeight) {
             diag[i] = weight[i];
             rhs[i] = weight[i] * nodes[i].ground;
         }
-        for (const s of squares) addRow(s.row, s.w);
+        for (const s of squares) {
+            addRow(s.row, s.w);
+            if (s.target) {
+                for (let a = 0; a < s.row.length; a += 2) rhs[s.row[a]] += s.w * s.target * s.row[a + 1];
+            }
+        }
         for (let k = 0; k < m; k += 1) {
             const c = intervals[k];
             at[k] = dot(c.row, z);
@@ -582,7 +587,7 @@ function solveHeights(nodes, squares, intervals, groundWeight) {
         }
         for (const s of squares) {
             const r = dot(s.row, step);
-            g0 += s.w * dot(s.row, z) * r;
+            g0 += s.w * (dot(s.row, z) - (s.target || 0)) * r;
             g1 += s.w * r * r;
         }
         for (let k = 0; k < m; k += 1) rate[k] = dot(intervals[k].row, step);
@@ -620,6 +625,7 @@ export function solveRegionalElevations({
     elevationGrid,
     roads = [],
     water = [],
+    elevationPins = [],
 }) {
     const frame = createRegionalMetricFrame(bounds);
     const prior = createGroundPrior(elevationGrid, frame, water);
@@ -774,6 +780,50 @@ export function solveRegionalElevations({
             const a = heightRowAt(A, sa);
             const b = heightRowAt(B, sb);
             squares.push({ row: [...a, b[0], -b[1], b[2], -b[3]], w: 1 / 0.05 ** 2 });
+        }
+    }
+
+    // 6. Surveyed / engineered civil structure elevation pins (bridge arch crowns,
+    //    navigation clearances, multi-level flyover decks, fixed rail trusses).
+    //    Solved jointly with grade limits and shared junction vertices so approach
+    //    corridors grade smoothly into custom structures with zero step.
+    if (Array.isArray(elevationPins) && elevationPins.length > 0) {
+        const waysByOsmId = new Map();
+        for (const w of ways) {
+            const osmId = w.key.split(':')[0];
+            const list = waysByOsmId.get(osmId);
+            if (list) list.push(w);
+            else waysByOsmId.set(osmId, [w]);
+        }
+        for (const pin of elevationPins) {
+            if (!pin || !Number.isFinite(pin.lon) || !Number.isFinite(pin.lat) || !Number.isFinite(pin.y)) continue;
+            const [px, pz] = frame.toLocal(pin.lon, pin.lat);
+            if (px < -40 || px > frame.spanX + 40 || pz < -40 || pz > frame.spanZ + 40) continue;
+            const candidates = pin.osmId
+                ? (waysByOsmId.get(String(pin.osmId)) || [])
+                : ways.filter(w => (!pin.regime || w.regime === pin.regime) && (pin.layer == null || w.layer === pin.layer));
+            let bestWay = null;
+            let bestHit = null;
+            for (const w of candidates) {
+                if (pin.layer != null && Number.isFinite(pin.layer) && w.layer !== pin.layer) continue;
+                const hit = nearestOnWay(w, [px, pz]);
+                if (hit.d <= Math.max(14, w.halfW * 2.5) && (!bestHit || hit.d < bestHit.d)) {
+                    bestWay = w;
+                    bestHit = hit;
+                }
+            }
+            if (!bestWay || !bestHit) continue;
+            // Convert wearing-surface height to solver formation-top height (elevated/tunnel
+            // road decks sit 0.12 m below formation top, matching at-grade kerbs).
+            const formationOffset = (pin.datum !== 'formation' && bestWay.category === 'road' && bestWay.regime !== 'at-grade')
+                ? 0.12
+                : 0;
+            const sigma = Number.isFinite(pin.sigmaM) ? clamp(pin.sigmaM, 0.03, 4.0) : 0.06;
+            squares.push({
+                row: heightRowAt(bestWay, bestHit.s),
+                target: pin.y + formationOffset,
+                w: 1 / (sigma * sigma),
+            });
         }
     }
 
