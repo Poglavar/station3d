@@ -210,6 +210,27 @@ the renderer uses reversed depth. Other devices keep logarithmic depth. Both
 paths preserve lift distances and leave picking, support and collision
 geometry unchanged. No host configuration change is needed.
 
+### Spoken lines
+
+Everything a person says out loud belongs to the consuming application; motors,
+tyres, rain and other wordless sounds ship with the engine. The engine names
+events and plays a random recording the application lists for them in
+`station-3d/audio/manifest.json`, resolved beside the page:
+
+```json
+{ "buckets": { "collision": [{ "file": "audio/collision/1.mp3", "text": "Watch it!" }] } }
+```
+
+| Bucket | Played when |
+|---|---|
+| `collision`, `collision-severe` | the player's vehicle hits another vehicle |
+| `shoot`, `wreck` | a civilian car is hit by gunfire, or destroyed |
+| `enemy-shoot`, `enemy-hit`, `enemy-wreck` | an enemy vehicle fires, is hit, or is destroyed |
+| `friendly-fire` | the player hits an allied vehicle |
+
+File paths start at `station-3d/`. A missing bucket or manifest means silence.
+The same recording may be listed in several buckets.
+
 ## Upgrade procedure
 
 1. Change the exact Station3D dependency version.

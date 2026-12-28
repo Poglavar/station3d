@@ -16,7 +16,6 @@ import {
     setPedestrianConversationClips,
 } from '../core/pedestrian-conversations.js';
 import { textHash } from '../core/campaign-voice-lines.js';
-import { gtaCollisionReactionTexts } from '../ui/cab-voice.js';
 import { resolveSpatialLocation } from '../core/locations.js';
 
 test('every city gets generic chatter plus only its own local exchanges', () => {
@@ -64,28 +63,6 @@ test('conversation audio attenuates and pans with the actual speaker', () => {
         cameraRightX: 1, cameraRightZ: 0,
     }), null);
 });
-
-test('GTA collision reactions use exactly the approved civilian pools', () => {
-    assert.deepEqual(gtaCollisionReactionTexts('medium'), [
-        'Ej, pazi majmune!',
-        'Promet je u ovom gradu sve gori, majkemi',
-        'Alooooo jesi ti normalan??',
-        'Koji ti je??',
-        'Budalo!',
-        'ej!',
-        'Heeeeeej',
-    ]);
-    assert.deepEqual(gtaCollisionReactionTexts('severe'), [
-        'Danas stvarno nije moj dan',
-        'Ponekad poželim da imam tenk',
-        'Još jedna rata lizinga mi je ostala, još jedna',
-        'I tako je od punice auto, briga me',
-        'Ajme meni i kaj bum sad? Ne bum niš',
-        'Jesu ovo pripreme za vojnu paradu ili kaj? El možete pazit malo?',
-        'Ode životna ušteđevina',
-    ]);
-});
-
 
 test('GTA pedestrian layer supplies the player pose and live audio controls to the shared controller', async () => {
     const [pedestrians, cab] = await Promise.all([

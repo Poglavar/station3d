@@ -73,6 +73,7 @@
     "__tests__/building-tile-source.test.mjs",
     "__tests__/building-travel.test.mjs",
     "__tests__/building-visual-quality.test.mjs",
+    "__tests__/cab-voice.test.mjs",
     "__tests__/cab-walk-world-reuse.test.mjs",
     "__tests__/cached-shadow-map.test.mjs",
     "__tests__/campaign-actor-activity.test.mjs",
