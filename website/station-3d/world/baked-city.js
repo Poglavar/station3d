@@ -15,6 +15,7 @@ import {
     tileBoundsGeo,
 } from '../core/baked-city-tile.js';
 import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availability.js';
+import { fractionalTile, modelFetchLimit, orderBakedTiles, tileFetchLimit } from '../core/baked-tile-order.js';
 import {
     buildLandmarkCollision,
     DEFAULT_MODEL_TRIANGLE_BUDGET,
@@ -38,7 +39,6 @@ import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
 const DEFAULT_KEEP_RADIUS = 3;
-const MAX_CONCURRENT_FETCHES = 6;
 const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 1;
 const MAX_MODEL_UPLOADS_PER_FRAME = 1;
@@ -2127,12 +2127,14 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     state.inFlight.set(key, controller);
     try {
         const url = resolveTileUrl(state, tile.z, tile.x, tile.y);
+        const askedAt = performance.now();
         const res = await fetch(url, { signal: controller.signal });
         if (res.status === 404) {
             state.missing.add(key);
             return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+        state.lastTileMs = performance.now() - askedAt;
         const buffer = await res.arrayBuffer();
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
@@ -2355,7 +2357,8 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
     state.pendingModelCount = pendingTarget;
 
     const queue = fetchBuckets.flat();
-    const slots = Math.max(0, MAX_CONCURRENT_MODEL_FETCHES - state.modelInFlight.size);
+    const tilesWaiting = state.inFlight.size + state.pendingTileCount > 0;
+    const slots = Math.max(0, modelFetchLimit(state.lastTileMs, tilesWaiting, MAX_CONCURRENT_MODEL_FETCHES) - state.modelInFlight.size);
     for (let i = 0; i < Math.min(slots, queue.length); i += 1) {
         const item = queue[i];
         fetchAndDecodeModel(state, item.record, item.level, {
@@ -2364,6 +2367,23 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         });
     }
     trimKeptModels(state);
+}
+
+// Where the player is going: the way they moved over the last stretch, or where they look before
+// they have moved. Scene x is east and z is south, as tile numbers grow.
+const TRAVEL_STRETCH_M = 12;
+
+function updateTravelHeading(state, x, z) {
+    const dx = x - state.travelFromX;
+    const dz = z - state.travelFromZ;
+    if (Math.hypot(dx, dz) >= TRAVEL_STRETCH_M) {
+        state.travelHeading = { x: dx, y: dz };
+        state.travelFromX = x;
+        state.travelFromZ = z;
+    } else if (!state.travelHeading) {
+        const forward = getCameraForwardXZ();
+        if (forward) state.travelHeading = { x: forward.x, y: forward.z };
+    }
 }
 
 function pumpStreaming(state, lon, lat) {
@@ -2383,25 +2403,19 @@ function pumpStreaming(state, lon, lat) {
         }
     }
 
-    // Build sorted wanted list (nearest first)
+    // The road ahead first, then the rest by distance.
     const now = performance.now();
-    const wanted = [];
-    for (let dy = -radius; dy <= radius; dy += 1) {
-        for (let dx = -radius; dx <= radius; dx += 1) {
-            const x = center.x + dx;
-            const y = center.y + dy;
+    const wanted = orderBakedTiles(fractionalTile(lon, lat, state.zoom), state.travelHeading, radius)
+        .map(tile => ({ z: state.zoom, x: tile.x, y: tile.y }))
+        .filter(({ x, y }) => {
             const key = tileKey(state.zoom, x, y);
-            if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) continue;
-            if (state.availableKeys && !state.availableKeys.has(key)) continue;
-            const retryAt = state.retryAfter?.get(key) || 0;
-            if (retryAt > now) continue;
-            wanted.push({ z: state.zoom, x, y, distSq: dx * dx + dy * dy });
-        }
-    }
-    wanted.sort((a, b) => a.distSq - b.distSq);
+            if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) return false;
+            if (state.availableKeys && !state.availableKeys.has(key)) return false;
+            return (state.retryAfter?.get(key) || 0) <= now;
+        });
 
     state.streamDirty = false;
-    const slots = Math.max(0, MAX_CONCURRENT_FETCHES - state.inFlight.size);
+    const slots = Math.max(0, tileFetchLimit(state.lastTileMs) - state.inFlight.size);
     const launchCount = Math.min(slots, wanted.length);
     state.pendingTileCount = Math.max(0, wanted.length - launchCount);
     for (let i = 0; i < launchCount; i += 1) {
@@ -2921,6 +2935,10 @@ export const bakedCityLayer = {
             totalBytesDownloaded: 0,
             initialRevealMs: null,
             lastCenterKey: '',
+            lastTileMs: 0,
+            travelHeading: null,
+            travelFromX: 0,
+            travelFromZ: 0,
             simTimeSec: 0,
         };
         active = state;
@@ -3331,9 +3349,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const playerPos = geoToLocal(lon, lat, state.anchorLon, state.anchorLat);
         state.lastPlayerX = playerPos.x;
         state.lastPlayerZ = playerPos.z;
+        updateTravelHeading(state, playerPos.x, playerPos.z);
         const center = lonLatToTile(lon, lat, state.zoom);
         const centerKey = tileKey(center.z, center.x, center.y);
-        if (centerKey !== state.lastCenterKey || state.streamDirty || (state.inFlight.size < MAX_CONCURRENT_FETCHES && state.uploadQueue.length === 0 && state.pendingTileCount > 0)) {
+        if (centerKey !== state.lastCenterKey || state.streamDirty || (state.inFlight.size < tileFetchLimit(state.lastTileMs) && state.uploadQueue.length === 0 && state.pendingTileCount > 0)) {
             state.lastCenterKey = centerKey;
             pumpStreaming(state, lon, lat);
         }
