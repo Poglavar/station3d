@@ -3472,6 +3472,11 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const fc = await res.json();
     const topoTile = topoBody ? decodeLaneTopologyTileBody(topoBody)?.features?.[0] || null : null;
     const coveredWayIds = new Set((topoTile?.coveredWayIds || []).map(String));
+    for (const lane of [...(topoTile?.lanes || []), ...(topoTile?.surfaceLanes || [])]) {
+        if (lane?.sourceWayId != null && lane.sourceWayId !== '') {
+            coveredWayIds.add(String(lane.sourceWayId));
+        }
+    }
     const features = Array.isArray(fc?.features) ? fc.features : [];
     const railSegs = [];
     const rawTrams = [];
