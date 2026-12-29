@@ -17,3 +17,4 @@
 - Walking support on a face whose storage flips it upward (strips tens of µm wide on steep overhangs) stays a follow-up: the fix needs a per-triangle source-up flag through road batching, curb tiles and instancing (2026-12-18).
 - Baked worlds get every road, track, deck and tunnel height from one convex solve per z14 block; terrain, decks, portals and abutments only read it, because separate local repairs kept opening steps where two objects met (2026-12-24).
 - Bridge, tunnel and at-grade are decided only in `core/baked-way-regime.js`; the solver, tile builder and live traffic share it so no two of them can disagree about a way (2026-12-24).
+- Spoken lines and their recordings belong to the consuming project; the engine only names the event and ships wordless sounds, because which words fit depends on the product, its language and its place (2026-12-29).
