@@ -49,7 +49,7 @@ import {
 import { createBakedCityLife } from './baked-city-life.js';
 import { getExternalControlledOrParkedVehiclesNear } from './cars.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
-import { geoToLocal, localToGeo } from '../core/math.js';
+import { finiteOrNull, geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
@@ -2979,7 +2979,7 @@ function trimKeptModels(state) {
     }
 }
 
-function pumpModels(state, playerX, playerZ, camFwd = null) {
+function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
     if (!state.models.length || !state.modelUrlTemplate) {
         state.pendingModelCount = 0;
         state.loadedModelCount = 0;
@@ -2991,6 +2991,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         models: state.models,
         playerX,
         playerZ,
+        playerY,
         camFwdX: fwd?.x,
         camFwdZ: fwd?.z,
         budgetTriangles: state.modelBudgetTriangles,
@@ -3028,7 +3029,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
             if (!state.modelInFlight.has(targetKey)) {
                 fetchBuckets[0].push({ record, level: 'fine', needCollision: !record.collision });
             }
-        } else if (!bestLoaded && targetRank > 0) {
+        } else if (!bestLoaded) {
             const farKey = `${record.id}:far`;
             if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
                 fetchBuckets[1].push({ record, level: 'far', needCollision: false });
@@ -3579,6 +3580,7 @@ export const bakedCityLayer = {
                 sceneX: pos.x,
                 sceneZ: pos.z,
                 radiusM: Number(m.radiusM) || 30,
+                groundM: finiteOrNull(m.groundM),
                 triangles: Number(m.triangles) || 1000,
                 levelTriangles: m.levelTriangles || {},
                 civil: m.civil || null,
@@ -4221,6 +4223,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         if (state.seaHorizonDirty) {
             rebuildSeaHorizon(state);
         }
+        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         const modelTurned = Boolean(curFwd && (
             !Number.isFinite(state.lastModelFwdX)
@@ -4233,11 +4236,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 state.lastModelFwdX = curFwd.x;
                 state.lastModelFwdZ = curFwd.z;
             }
-            pumpModels(state, playerPos.x, playerPos.z, curFwd);
+            pumpModels(state, playerPos.x, playerPos.z, curFwd, playerY);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
         state.debris?.update(simDt !== null ? simDt : 0.016, (dx, dz, dy) => bakedCitySupportYAtLocal(dx, dz, { maxY: dy + 1.5 }));
-        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY);
     },
 

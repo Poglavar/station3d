@@ -611,6 +611,42 @@ test('loaded landmarks never blank out when stepping down LOD and evict fine bef
         budgetTriangles: 300_000,
     });
     assert.ok(orbitPlan.some(p => p.model.id === 'cathedral'), 'prominent loaded landmark must remain admitted when facing away on orbit');
+
+    // Airborne camera at 260 m AGL uses 3D slant distance so roofs directly underneath
+    // do not consume 'fine' budget and starve skyline landmarks 800 m ahead.
+    const airborneModels = [
+        {
+            id: 'skyline-cathedral',
+            sceneX: 800,
+            sceneZ: 0,
+            radiusM: 42,
+            groundM: 132,
+            triangles: 134_000,
+            levelTriangles: { far: 19_000, coarse: 35_000, fine: 134_000 },
+        },
+    ];
+    for (let i = 0; i < 16; i += 1) {
+        airborneModels.push({
+            id: `below-${i}`,
+            sceneX: (i % 4) * 20 - 30,
+            sceneZ: Math.floor(i / 4) * 20 - 30,
+            radiusM: 18,
+            groundM: 132,
+            triangles: 80_000,
+            levelTriangles: { far: 8_000, coarse: 20_000, fine: 80_000 },
+        });
+    }
+    const airbornePlan = planBakedModels({
+        models: airborneModels,
+        playerX: 0,
+        playerZ: 0,
+        playerY: 132 + 260,
+        camFwdX: 1,
+        camFwdZ: 0,
+        budgetTriangles: 450_000,
+    });
+    assert.equal(airbornePlan.filter(p => p.level === 'fine').length, 0, 'airborne view at 260 m AGL must not waste fine LOD on roofs below');
+    assert.ok(airbornePlan.some(p => p.model.id === 'skyline-cathedral'), 'skyline landmark 800 m ahead must stay admitted while airborne');
 });
 
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {

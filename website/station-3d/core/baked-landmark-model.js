@@ -477,13 +477,16 @@ export function selectModelLevelsToEvict(models, maxKeptTriangles) {
 }
 
 // Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
-// around the player's local (x, z) position within a hard triangle budget.
+// around the player's local (x, z, optional y) position within a hard triangle budget.
 // Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
-// distant landmarks) can never starve buildings right in front of the player into 'far'.
+// distant landmarks) can never starve buildings right in front of the player into 'far',
+// and accounts for 3D altitude so airborne views do not burn 'fine' budget on roofs
+// 200+ m directly beneath the aircraft while starving the visible skyline.
 export function planBakedModels({
     models,
     playerX,
     playerZ,
+    playerY = null,
     camFwdX = null,
     camFwdZ = null,
     maxRangeM = 1100,
@@ -492,25 +495,35 @@ export function planBakedModels({
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
 }) {
     const hasView = Number.isFinite(camFwdX) && Number.isFinite(camFwdZ);
+    const hasPlayerY = Number.isFinite(playerY);
+    let minAgl = Infinity;
     const candidates = [];
     for (const m of models || []) {
         const dx = m.sceneX - playerX;
         const dz = m.sceneZ - playerZ;
-        const centerDist = Math.hypot(dx, dz);
+        const groundM = Number.isFinite(m.groundM) ? m.groundM : null;
+        const dy = (hasPlayerY && groundM != null) ? Math.max(0, playerY - groundM) : 0;
+        const horizDist = Math.hypot(dx, dz);
+        if (hasPlayerY && groundM != null && horizDist < 300 && dy < minAgl) minAgl = dy;
+        const centerDist = Math.hypot(horizDist, dy);
         const radiusM = Number(m.radiusM) || 0;
         const edgeDist = Math.max(0, centerDist - radiusM);
-        if (edgeDist > maxRangeM) continue;
+        const effectiveMaxRange = dy > 100 ? Math.max(maxRangeM, 1400) : maxRangeM;
+        if (edgeDist > effectiveMaxRange) continue;
         // Gently prioritize models in the camera's forward cone, keep major wide
-        // landmarks (cathedrals, towers, complexes) admitted, and apply modest
-        // retention hysteresis so circling an area does not blink loaded models out.
+        // or high-detail monuments (cathedrals, towers, complexes) admitted, and
+        // apply retention hysteresis so orbiting an area does not blink models out.
         let sortDist = edgeDist;
-        if (hasView && centerDist > 1) {
-            const dot = (dx * camFwdX + dz * camFwdZ) / centerDist;
-            if (dot > 0.25) sortDist = Math.max(0, sortDist - 22 * dot);
-            else if (dot < -0.25) sortDist += 22 * (-dot);
+        if (hasView && horizDist > 1) {
+            const dot = (dx * camFwdX + dz * camFwdZ) / horizDist;
+            if (dot > 0.25) sortDist = Math.max(0, sortDist - (dy > 100 ? 110 : 22) * dot);
+            else if (dot < -0.25) sortDist += (dy > 100 ? 110 : 22) * (-dot);
         }
-        if (radiusM > 32) {
-            sortDist = Math.max(0, sortDist - Math.min(180, (radiusM - 32) * 3.5));
+        const tris = Number(m.triangles) || 0;
+        const prominenceBonus = (radiusM > 32 ? Math.min(180, (radiusM - 32) * 3.5) : 0)
+            + (tris >= 60_000 ? Math.min(140, (tris - 60_000) / 800) : 0);
+        if (prominenceBonus > 0) {
+            sortDist = Math.max(0, sortDist - Math.min(240, prominenceBonus));
         }
         if (m.drawn) {
             sortDist = Math.max(0, sortDist - 45);
@@ -521,10 +534,11 @@ export function planBakedModels({
     }
     candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
-    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% of budget)
-    // while always admitting immediate foreground models so distant landmarks never eat the
-    // whole triangle budget before close-up upgrades run.
-    const farBaseCap = Math.round(budgetTriangles * 0.28);
+    const airborne = Number.isFinite(minAgl) && minAgl > 90;
+    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% on the
+    // ground so foreground 'fine' buildings are never starved; 58% when airborne so the
+    // whole visible city skyline stays populated instead of being crowded out by nearby roofs).
+    const farBaseCap = Math.round(budgetTriangles * (airborne ? 0.58 : 0.28));
     const planned = [];
     const deferred = [];
     let usedTris = 0;
