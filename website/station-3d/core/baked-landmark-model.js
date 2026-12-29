@@ -408,6 +408,74 @@ function estimateLevelTriangles(model, level, fallbackRatio) {
     return Math.max(50, Math.round((model?.triangles || 1000) * fallbackRatio));
 }
 
+// Picks the best already-loaded LOD mesh for a target level without ever
+// blanking out a loaded landmark. Prefers the highest loaded level <= target,
+// then falls back upward to the nearest loaded higher-detail mesh until the
+// lighter level finishes downloading.
+export function selectBestLoadedModelLevel(levels, targetLevel) {
+    if (!levels || !targetLevel) return null;
+    const targetRank = MODEL_LEVELS.indexOf(targetLevel);
+    if (targetRank < 0) return null;
+    for (let r = targetRank; r >= 0; r -= 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    for (let r = targetRank + 1; r < MODEL_LEVELS.length; r += 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    return null;
+}
+
+// Decides whether a freshly decoded LOD level should immediately replace the
+// currently drawn mesh: upgrades toward wanted, or steps down cleanly from an
+// upward-fallback mesh once the requested lighter LOD arrives.
+export function shouldAdoptArrivedModelLevel(wantedLevel, drawnLevel, arrivedLevel) {
+    const wantedIdx = wantedLevel ? MODEL_LEVELS.indexOf(wantedLevel) : -1;
+    const arrivedIdx = arrivedLevel ? MODEL_LEVELS.indexOf(arrivedLevel) : -1;
+    if (wantedIdx < 0 || arrivedIdx < 0) return false;
+    const drawnIdx = drawnLevel ? MODEL_LEVELS.indexOf(drawnLevel) : -1;
+    if (drawnIdx < 0) return true;
+    if (arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) return true;
+    if (drawnIdx > wantedIdx && arrivedIdx <= wantedIdx) return true;
+    return false;
+}
+
+// Chooses unused cached LOD geometries to dispose when total kept triangles
+// exceed maxKeptTriangles. Frees heavy unused 'fine' meshes first, then
+// 'coarse', keeping lightweight 'far' silhouettes resident longest (LRU within
+// each tier). Never evicts a model's currently drawn level.
+export function selectModelLevelsToEvict(models, maxKeptTriangles) {
+    const cap = Math.max(0, Number(maxKeptTriangles) || 0);
+    let total = 0;
+    const evictable = [];
+    for (const m of models || []) {
+        for (const level of MODEL_LEVELS) {
+            const slot = m?.levels?.[level];
+            if (!slot) continue;
+            const tris = Number(slot.triangles) || 0;
+            total += tris;
+            if (m.drawn !== level) {
+                const tierPriority = level === 'fine' ? 0 : level === 'coarse' ? 1 : 2;
+                evictable.push({
+                    record: m,
+                    level,
+                    tierPriority,
+                    used: Number(m.used) || 0,
+                    triangles: tris,
+                });
+            }
+        }
+    }
+    if (total <= cap) return [];
+    evictable.sort((a, b) => a.tierPriority - b.tierPriority || a.used - b.used || b.triangles - a.triangles);
+    const chosen = [];
+    for (const item of evictable) {
+        if (total <= cap) break;
+        chosen.push(item);
+        total -= item.triangles;
+    }
+    return chosen;
+}
+
 // Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
 // around the player's local (x, z) position within a hard triangle budget.
 // Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
@@ -429,14 +497,25 @@ export function planBakedModels({
         const dx = m.sceneX - playerX;
         const dz = m.sceneZ - playerZ;
         const centerDist = Math.hypot(dx, dz);
-        const edgeDist = Math.max(0, centerDist - (m.radiusM || 0));
+        const radiusM = Number(m.radiusM) || 0;
+        const edgeDist = Math.max(0, centerDist - radiusM);
         if (edgeDist > maxRangeM) continue;
-        // Gently prioritize models in the camera's forward cone when competing for budget.
+        // Gently prioritize models in the camera's forward cone, keep major wide
+        // landmarks (cathedrals, towers, complexes) admitted, and apply modest
+        // retention hysteresis so circling an area does not blink loaded models out.
         let sortDist = edgeDist;
         if (hasView && centerDist > 1) {
             const dot = (dx * camFwdX + dz * camFwdZ) / centerDist;
-            if (dot > 0.25) sortDist = Math.max(0, edgeDist - 22 * dot);
-            else if (dot < -0.25) sortDist = edgeDist + 22 * (-dot);
+            if (dot > 0.25) sortDist = Math.max(0, sortDist - 22 * dot);
+            else if (dot < -0.25) sortDist += 22 * (-dot);
+        }
+        if (radiusM > 32) {
+            sortDist = Math.max(0, sortDist - Math.min(180, (radiusM - 32) * 3.5));
+        }
+        if (m.drawn) {
+            sortDist = Math.max(0, sortDist - 45);
+        } else if (m.levels && (m.levels.far || m.levels.coarse || m.levels.fine)) {
+            sortDist = Math.max(0, sortDist - 20);
         }
         candidates.push({ model: m, edgeDist, centerDist, sortDist });
     }

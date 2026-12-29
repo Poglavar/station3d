@@ -22,6 +22,9 @@ import {
     extractCivilLandmarkCollisionParts,
     MODEL_LEVELS,
     planBakedModels,
+    selectBestLoadedModelLevel,
+    selectModelLevelsToEvict,
+    shouldAdoptArrivedModelLevel,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { getLocation, resolveRegionalLocation } from '../core/locations.js';
@@ -56,7 +59,20 @@ const DEFAULT_KEEP_RADIUS = 3;
 const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 1;
 const MAX_MODEL_UPLOADS_PER_FRAME = 1;
-const MODEL_KEEP_MULTIPLIER = 4;
+const MODEL_KEEP_MULTIPLIER_DESKTOP = 12;
+const MODEL_KEEP_MULTIPLIER_MOBILE = 5;
+
+function resolveModelKeepMultiplier() {
+    if (typeof navigator === 'undefined') return MODEL_KEEP_MULTIPLIER_DESKTOP;
+    const mem = Number(navigator.deviceMemory);
+    const coarsePointer = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(pointer: coarse)').matches;
+    if ((Number.isFinite(mem) && mem > 0 && mem <= 4) || coarsePointer) {
+        return MODEL_KEEP_MULTIPLIER_MOBILE;
+    }
+    return MODEL_KEEP_MULTIPLIER_DESKTOP;
+}
 const TREE_LOD_NEAR_M = 150;
 const TREE_LOD_FAR_M = 185;
 const DETAIL_LOD_NEAR_M = 175;
@@ -2904,10 +2920,7 @@ function publishDecodedModel(state, record, level, decoded) {
         state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
         record.civilColliderSeq = state.roadSurfaceRevision;
     }
-    const wantedIdx = record.wanted ? MODEL_LEVELS.indexOf(record.wanted) : -1;
-    const drawnIdx = record.drawn ? MODEL_LEVELS.indexOf(record.drawn) : -1;
-    const arrivedIdx = MODEL_LEVELS.indexOf(level);
-    if (wantedIdx >= 0 && arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) {
+    if (shouldAdoptArrivedModelLevel(record.wanted, record.drawn, level)) {
         setModelDrawnLevel(record, level);
     }
     if (record.wanted && level === record.wanted) {
@@ -2955,27 +2968,14 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
 }
 
 function trimKeptModels(state) {
-    const cap = state.modelBudgetTriangles * MODEL_KEEP_MULTIPLIER;
-    let total = 0;
-    const evictable = [];
-    for (const m of state.models) {
-        for (const level of MODEL_LEVELS) {
-            const slot = m.levels[level];
-            if (!slot) continue;
-            total += slot.triangles;
-            if (m.drawn !== level) evictable.push({ record: m, level, used: m.used, triangles: slot.triangles });
-        }
-    }
-    if (total <= cap) return;
-    evictable.sort((a, b) => a.used - b.used);
-    for (const item of evictable) {
-        if (total <= cap) break;
+    const cap = state.modelBudgetTriangles * resolveModelKeepMultiplier();
+    const toEvict = selectModelLevelsToEvict(state.models, cap);
+    for (const item of toEvict) {
         const slot = item.record.levels[item.level];
         if (!slot) continue;
         slot.mesh.parent?.remove(slot.mesh);
         slot.geometry.dispose();
         item.record.levels[item.level] = null;
-        total -= item.triangles;
     }
 }
 
@@ -3006,14 +3006,10 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         record.used = state.modelClock;
         record.wanted = entry.level;
         const targetRank = MODEL_LEVELS.indexOf(entry.level);
-        // Display the highest already-loaded level up to targetRank
-        let bestLoaded = null;
-        for (let r = targetRank; r >= 0; r -= 1) {
-            if (record.levels[MODEL_LEVELS[r]]) {
-                bestLoaded = MODEL_LEVELS[r];
-                break;
-            }
-        }
+        // Display the highest already-loaded level <= target, or fall back upward to
+        // an already-loaded higher-detail mesh so landmarks never vanish while a
+        // lighter LOD downloads.
+        const bestLoaded = selectBestLoadedModelLevel(record.levels, entry.level);
         setModelDrawnLevel(record, bestLoaded);
         if (bestLoaded && record.levels[bestLoaded]?.mesh) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);

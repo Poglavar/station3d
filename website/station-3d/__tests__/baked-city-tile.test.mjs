@@ -27,6 +27,9 @@ import {
     decodeBakedLandmarkModel,
     LMD1_MAGIC,
     planBakedModels,
+    selectBestLoadedModelLevel,
+    selectModelLevelsToEvict,
+    shouldAdoptArrivedModelLevel,
 } from '../core/baked-landmark-model.js';
 import {
     buildBakedTrafficNetwork,
@@ -545,6 +548,69 @@ test('planBakedModels never lets dense distant landmarks starve foreground build
     for (let i = 0; i < 8; i += 1) {
         assert.equal(byId[`fg-${i}`], 'fine', `foreground building fg-${i} must not stay stuck in far LOD`);
     }
+});
+
+test('loaded landmarks never blank out when stepping down LOD and evict fine before far silhouettes', () => {
+    const fineOnly = { far: null, coarse: null, fine: { triangles: 120_000 } };
+    assert.equal(selectBestLoadedModelLevel(fineOnly, 'far'), 'fine');
+    assert.equal(selectBestLoadedModelLevel(fineOnly, 'coarse'), 'fine');
+    assert.equal(selectBestLoadedModelLevel({ far: { triangles: 5000 }, coarse: null, fine: { triangles: 120_000 } }, 'coarse'), 'far');
+
+    assert.equal(shouldAdoptArrivedModelLevel('far', 'fine', 'far'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('coarse', 'fine', 'coarse'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('fine', 'far', 'fine'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('fine', 'fine', 'far'), false);
+
+    const models = [
+        {
+            id: 'older-landmark',
+            drawn: null,
+            used: 1,
+            levels: { far: { triangles: 4_000 }, fine: { triangles: 150_000 } },
+        },
+        {
+            id: 'newer-landmark',
+            drawn: 'far',
+            used: 5,
+            levels: { far: { triangles: 4_000 }, fine: { triangles: 150_000 } },
+        },
+    ];
+    const evicted = selectModelLevelsToEvict(models, 160_000);
+    assert.deepEqual(evicted.map(e => `${e.record.id}:${e.level}`), ['older-landmark:fine']);
+
+    const circleModels = [
+        {
+            id: 'cathedral',
+            sceneX: -480,
+            sceneZ: 0,
+            radiusM: 65,
+            triangles: 195_000,
+            drawn: 'far',
+            levels: { far: { triangles: 15_000 }, coarse: null, fine: { triangles: 195_000 } },
+            levelTriangles: { far: 15_000, coarse: 60_000, fine: 195_000 },
+        },
+    ];
+    for (let i = 0; i < 60; i += 1) {
+        circleModels.push({
+            id: `house-${i}`,
+            sceneX: 240 + (i % 10) * 25,
+            sceneZ: -120 + Math.floor(i / 10) * 40,
+            radiusM: 18,
+            triangles: 45_000,
+            drawn: null,
+            levels: { far: null, coarse: null, fine: null },
+            levelTriangles: { far: 6_000, coarse: 15_000, fine: 45_000 },
+        });
+    }
+    const orbitPlan = planBakedModels({
+        models: circleModels,
+        playerX: 0,
+        playerZ: 0,
+        camFwdX: 1,
+        camFwdZ: 0,
+        budgetTriangles: 300_000,
+    });
+    assert.ok(orbitPlan.some(p => p.model.id === 'cathedral'), 'prominent loaded landmark must remain admitted when facing away on orbit');
 });
 
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {
