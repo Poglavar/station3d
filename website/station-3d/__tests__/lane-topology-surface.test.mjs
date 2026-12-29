@@ -423,3 +423,57 @@ test('compileBakedCityTile consumes laneTopology and faces snapped traffic-light
     }
     assert.equal(foundSignal, true);
 });
+
+test('compileLaneTopologyGeometry consumes pre-solved surfaceGeometryVersion=1 payloads directly without duplicating solver math', () => {
+    const centerLon = 10.0;
+    const centerLat = 48.0;
+    const p = (x, y) => meterPoint(x, y, centerLon, centerLat);
+    const tile = {
+        surfaceGeometryVersion: 1,
+        coveredWayIds: ['777'],
+        nodes: [{ id: 'n1', point: p(0, 0), degree: 2 }],
+        surfaceLanes: [{
+            id: 'l1', sectionId: 's1', sourceWayId: '777', fromNode: 'n0', toNode: 'n1',
+            direction: 'forward', ordinal: 0, stripIndex: 0, width: 3.2, highway: 'primary',
+            points: [p(-40, 0), p(0, 0)],
+            solvedPoints: [p(-40, 0), p(-12, 0)],
+        }],
+        lanes: [{
+            id: 'l1', sectionId: 's1', sourceWayId: '777', fromNode: 'n0', toNode: 'n1',
+            direction: 'forward', ordinal: 0, stripIndex: 0, width: 3.2, highway: 'primary',
+            points: [p(-40, 0), p(0, 0)],
+            solvedPoints: [p(-40, 0), p(-12, 0)],
+            startTrim: 0, endTrim: 12, startTaper: false, endTaper: true,
+        }, {
+            id: 'l2', sectionId: 's2', sourceWayId: '777', fromNode: 'n1', toNode: 'n2',
+            direction: 'forward', ordinal: 0, stripIndex: 0, width: 3.2, highway: 'primary',
+            points: [p(0, 1.5), p(40, 1.5)],
+            solvedPoints: [p(12, 1.5), p(40, 1.5)],
+            startTrim: 12, endTrim: 0, startTaper: true, endTaper: false,
+        }],
+        connections: [{
+            id: 'c1', fromLaneId: 'l1', toLaneId: 'l2', nodeId: 'n1', type: 'continue',
+            geometryKind: 'taper', portalGap: 0,
+            points: [p(0, 0), p(0, 1.5)],
+            solvedPoints: [p(-12, 0), p(0, 0.75), p(12, 1.5)],
+        }],
+        markings: [{
+            points: [p(-12, 1.6), p(0, 2.35), p(12, 3.1)],
+            dashed: true,
+            filled: false,
+            widthM: 0.14,
+            kind: 'divider',
+            sourceWayId: '777',
+            laneId: null,
+        }],
+        signals: [],
+    };
+    const compiled = compileLaneTopologyGeometry(tile, { centerLon, centerLat });
+    assert.equal(compiled.merged.surfaceGeometryVersion, 1);
+    assert.equal(compiled.connections.length, 1);
+    assert.equal(compiled.connections[0].geometryKind, 'taper');
+    assert.equal(compiled.markingPaths.length, 1);
+    assert.equal(compiled.markingPaths[0].dashed, true);
+    assert.equal(compiled.markingPaths[0].points.length, 3);
+    assert.ok(compiled.polygonsByWayId.has('777'));
+});
