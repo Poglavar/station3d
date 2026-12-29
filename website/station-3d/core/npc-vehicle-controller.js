@@ -9,6 +9,7 @@ import {
     createSeededRng,
     createSimulacijaDriverProfile,
     followingSpeedLimitMps,
+    laneReturnBlocked,
     planLateralBypassOffset,
     planReverseSetback,
     updateDriverDelayState,
@@ -116,6 +117,8 @@ function computeSimulacijaRoadMotion(ctx, dt) {
     const {
         vehicleId = 'npc',
         pose,
+        // Where the car's body is when it trails the pose that follows the route.
+        bodyPose = null,
         cruiseSpeedMps = 10,
         currentSpeedMps = 0,
         signalFactor = 1,
@@ -227,6 +230,7 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             obbIndex,
             roadbedSpace,
             obstacleGapM: forwardConflict?.gapM,
+            obstacleId: forwardConflict?.id,
         });
         if (bypass) {
             driver.bypassTargetM = bypass.offsetM;
@@ -253,20 +257,24 @@ function computeSimulacijaRoadMotion(ctx, dt) {
 
     // Release lateral bypass smoothly once past the obstacle and hold window expires
     if (Math.abs(driver.bypassTargetM) > 0.05 && !stationaryObstacleAhead && nowS >= driver.bypassHoldUntilS) {
-        // Verify returning to lane center (offset 0) doesn't clip the obstacle we just passed
         driver.bypassTargetM = 0;
     }
 
-    const maxLateralStep = 1.95 * Math.max(0.001, dt);
+    // A car returns to its lane while it rolls, and only once the lane beside it is free.
+    const returning = Math.abs(driver.bypassTargetM) < 0.05 && Math.abs(driver.bypassOffsetM) > 0.05;
+    const mayShift = !returning || (currentSpeedMps > 0.5 && [pose, bodyPose].every(egoPose => !laneReturnBlocked({
+        egoId: vehicleId, egoPose, offsetM: driver.bypassOffsetM, speedMps: currentSpeedMps, obbIndex,
+    })));
+    const maxLateralStep = mayShift ? 1.95 * Math.max(0.001, dt) : 0;
     const latDelta = driver.bypassTargetM - driver.bypassOffsetM;
     driver.bypassOffsetM = Math.abs(latDelta) <= maxLateralStep
         ? driver.bypassTargetM
         : driver.bypassOffsetM + Math.sign(latDelta) * maxLateralStep;
 
     // Once laterally displaced past half a lane width, allow cautious bypass creep speed
-    // around the stationary obstacle unless a fresh OBB conflict blocks the shifted pose!
+    // around the stationary obstacle, but never up to one that stands on the shifted path.
     if (stationaryObstacleAhead && Math.abs(driver.bypassOffsetM) >= 2.1 && !waitingAtRedSignal) {
-        const creepSpeedMps = Math.min(cruiseSpeedMps * 0.55, 4.8);
+        const creepSpeedMps = Math.min(cruiseSpeedMps * 0.55, 4.8, brakingSpeedLimitMps(forwardConflict.gapM - 0.8));
         targetSpeedMps = Math.max(targetSpeedMps, creepSpeedMps);
     }
 
@@ -405,6 +413,7 @@ export const TramTransitSignalPolicy = Object.freeze({
         signalFactorOverride = null,
         elapsedSeconds = 0,
         obbIndex = null,
+        pathSamples = null,
         selfId = 'tram',
         tramWidthM = 2.4,
         tramFrontOffsetM = 0,
@@ -433,24 +442,21 @@ export const TramTransitSignalPolicy = Object.freeze({
         let shouldRingBell = false;
 
         if (obbIndex) {
-            const conflict = obbIndex.nearestForwardConflict(
-                {
-                    x: noseX,
-                    y: tramY,
-                    z: noseZ,
-                    fwdX,
-                    fwdZ,
-                    // Probe from front bogie/bumper forward along the rail corridor
-                    lengthM: 2.0,
-                    widthM: tramWidthM,
-                    heightM: 3.3,
-                },
-                {
-                    selfId,
-                    lookaheadM: 16.5,
-                    lateralMarginM: 0.32,
-                },
-            );
+            const nose = {
+                x: noseX,
+                y: tramY,
+                z: noseZ,
+                fwdX,
+                fwdZ,
+                // Probe from front bogie/bumper forward along the rail corridor
+                lengthM: 2.0,
+                widthM: tramWidthM,
+                heightM: 3.3,
+            };
+            // The rails say where the tram goes; its heading only does on a straight.
+            const conflict = pathSamples?.length
+                ? obbIndex.nearestPathConflict(nose, pathSamples, { selfId, lateralMarginM: 0.32 })
+                : obbIndex.nearestForwardConflict(nose, { selfId, lookaheadM: 16.5, lateralMarginM: 0.32 });
             if (conflict) {
                 blockedByObstacle = true;
                 obstacleId = conflict.id;

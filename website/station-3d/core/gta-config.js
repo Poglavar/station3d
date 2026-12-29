@@ -133,6 +133,15 @@ export const GTA_TRAFFIC_TUNING = Object.freeze({
     routeTargetBaseLeadM: 1.5,
     routeTargetLeadTimeS: 0.35,
     routeTargetMaxLeadM: 5,
+    // A shadow whose body has not followed for this long comes back to it.
+    routeTargetRecallAfterS: 3,
+    routeTargetRecallMps: 2,
+    // A car knocked this far off its route that has stood there this long, say
+    // against a tram that waits for it, is put back on the route. If something
+    // keeps its place there taken, it leaves and drives on elsewhere.
+    strandedDistanceM: 6,
+    strandedAfterS: 6,
+    strandedLeavesAfterS: 20,
     collisionReleaseSteps: 15,
     contactPrioritySteps: 30,
 });

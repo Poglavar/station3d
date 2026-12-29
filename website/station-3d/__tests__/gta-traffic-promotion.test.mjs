@@ -6,6 +6,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import {
     planTrafficPhysicsBubble,
     promotedTrafficRouteMayAdvance,
+    promotedTrafficRouteStepM,
+    railBodyStep,
+    strandedSeconds,
     trafficGuidanceCommand,
     trafficPhysicsMode,
     trafficRideVelocityY,
@@ -240,4 +243,71 @@ test('a promoted car moves off and crosses a kerb under route guidance alone', a
     world.free();
     assert.match(gtaSource, /velocity\.y = trafficRideVelocityY\(\{/);
     assert.match(gtaSource, /\.setGravityScale\(0\)/);
+});
+
+test('a tram hits a standing car at tram speed, whatever the frame rate', async () => {
+    await RAPIER.init();
+    const dt = 1 / 60;
+    const speedMps = 7;
+    for (const stepsPerFrame of [1, 3, 4]) {
+        const world = new RAPIER.World({ x: 0, y: 0, z: 0 });
+        world.timestep = dt;
+        const tram = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+        world.createCollider(RAPIER.ColliderDesc.cuboid(1.2, 1.5, 7), tram);
+        const car = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, 0, 11));
+        world.createCollider(RAPIER.ColliderDesc.cuboid(0.9, 0.7, 2.2).setDensity(150), car);
+        let fastest = 0;
+        const to = { x: 0, y: 0, z: 0, heading: 0 };
+        for (let step = 0; step < 90; step += 1) {
+            if (step % stepsPerFrame === 0) to.z += speedMps * dt * stepsPerFrame;
+            const next = railBodyStep({ from: { ...tram.translation(), heading: 0 }, to, speedMps, dt });
+            assert.equal(next.teleport, false);
+            tram.setNextKinematicTranslation(next);
+            world.step();
+            fastest = Math.max(fastest, car.linvel().z);
+        }
+        assert.ok(Math.abs(tram.translation().z - to.z) < 0.5, 'the body keeps up with the tram');
+        assert.ok(fastest > 5 && fastest < 13, `car thrown at ${fastest.toFixed(1)} m/s`);
+        world.free();
+    }
+    const far = railBodyStep({ from: { x: 0, y: 0, z: 0, heading: 0 }, to: { x: 0, y: 0, z: 40, heading: 1 }, speedMps, dt });
+    assert.deepEqual([far.teleport, far.z, far.heading], [true, 40, 1]);
+});
+
+test('only a car that stands far off its route counts as stranded', () => {
+    const after = (seconds, state) => {
+        let strandedS = 0;
+        for (let t = 0; t < seconds; t += 0.05) {
+            strandedS = strandedSeconds({ strandedS, dt: 0.05, tuning: GTA_TRAFFIC_TUNING, ...state });
+        }
+        return strandedS >= GTA_TRAFFIC_TUNING.strandedAfterS;
+    };
+    assert.equal(after(8, { distanceM: 9, speedMps: 0 }), true);
+    assert.equal(after(4, { distanceM: 9, speedMps: 0 }), false);
+    assert.equal(after(8, { distanceM: 9, speedMps: 3 }), false);
+    assert.equal(after(8, { distanceM: GTA_TRAFFIC_TUNING.routeTargetMaxLeadM, speedMps: 0 }), false);
+});
+
+test('the route shadow of a car that stays stuck returns to it instead of dragging it on', () => {
+    // Heading +z; the body is held at z = 0 and the shadow has got 4 m ahead.
+    const run = seconds => {
+        const hold = {};
+        let z = 4;
+        for (let t = 0; t < seconds; t += 0.05) {
+            z += promotedTrafficRouteStepM({
+                hold, stepM: 0, dt: 0.05, tuning: GTA_TRAFFIC_TUNING,
+                actual: { x: 0, z: 0, speedMps: 0 }, target: { x: 0, z, heading: 0 },
+            });
+        }
+        return z;
+    };
+    assert.equal(run(GTA_TRAFFIC_TUNING.routeTargetRecallAfterS - 0.5), 4, 'a short hold-up only pauses it');
+    assert.ok(run(8) < 0.05);
+
+    const step = z => promotedTrafficRouteStepM({
+        hold: {}, stepM: 0.4, dt: 0.05, tuning: GTA_TRAFFIC_TUNING,
+        actual: { x: 0, z: 0, speedMps: 8 }, target: { x: 0, z, heading: 0 },
+    });
+    assert.equal(step(1), 0.4);
+    assert.equal(step(6), 0);
 });

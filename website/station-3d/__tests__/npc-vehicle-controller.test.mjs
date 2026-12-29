@@ -7,6 +7,7 @@ import {
     EscapeManeuverSearch,
     RoadbedSpace,
     createSeededRng,
+    planLateralBypassOffset,
 } from '../core/npc-obstacle-avoidance.js';
 import {
     DEFAULT_NPC_ROAD_POLICY_ID,
@@ -277,4 +278,87 @@ test('cars keep out of lanes that only lead to a dead end', () => {
     const next = { 1: [2], 2: [1, 4], 3: [1], 4: [5], 5: [], 6: [6] };
     assert.deepEqual([...computeEndlessEdges([1, 2, 3, 4, 5, 6], id => next[id])], [1, 2, 3, 6]);
     assert.deepEqual([...computeEndlessEdges([4, 5], id => next[id])], []);
+});
+
+test('a tram watches the rails around a bend, not the ground straight ahead', () => {
+    const pathSamples = [];
+    for (let arcM = 1.2; arcM <= 16.5; arcM += 1.2) {
+        const heading = arcM / 15;
+        pathSamples.push({
+            arcM, heading, x: 15 * (1 - Math.cos(heading)), z: 15 * Math.sin(heading),
+            fwdX: Math.sin(heading), fwdZ: Math.cos(heading),
+        });
+    }
+    const decide = (car) => {
+        const obbIndex = new VehicleSpatialIndex();
+        obbIndex.set('ext:car', { ...car, y: 0, lengthM: 4.5, widthM: 1.8, heightM: 1.5, speedMps: 0 });
+        return TramTransitSignalPolicy.decideTramMotion({
+            tramX: 0, tramY: 0, tramZ: 0, fwdX: 0, fwdZ: 1, cruiseSpeedMps: 9, obbIndex, pathSamples,
+        });
+    };
+    const onTheBend = pathSamples[9];
+    assert.equal(decide({ ...onTheBend, fwdX: 1, fwdZ: 0 }).blockedByObstacle, true);
+    assert.equal(decide({ x: -1.5, z: 14, fwdX: 0, fwdZ: 1 }).blockedByObstacle, false);
+});
+
+test('a car that overtook something returns to its lane only once it is past', () => {
+    const policy = getNpcDriverPolicy(DEFAULT_NPC_ROAD_POLICY_ID);
+    const settle = ({ obstacleZ, speedMps, bodyZ = null }) => {
+        const driver = policy.createDriverState({}, createSeededRng(5), 0);
+        driver.bypassOffsetM = 2.85;
+        const obbIndex = new VehicleSpatialIndex();
+        // Heading +z, so right is −x: the lane it left lies at x = 0.
+        obbIndex.set('ext:car', { x: 0, y: 0, z: obstacleZ, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.8, heightM: 1.5 });
+        for (let step = 0; step < 60; step += 1) {
+            policy.decideMotion({
+                vehicleId: 'ego',
+                pose: { x: -driver.bypassOffsetM, y: 0, z: 0, heading: 0, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.8, heightM: 1.5 },
+                bodyPose: bodyZ === null ? null : { x: -driver.bypassOffsetM, y: 0, z: bodyZ, heading: 0, lengthM: 4.5, widthM: 1.8, heightM: 1.5 },
+                currentSpeedMps: speedMps, obbIndex, driver, nowS: 10,
+            }, 0.05);
+        }
+        return driver.bypassOffsetM;
+    };
+    assert.equal(settle({ obstacleZ: -1, speedMps: 5 }), 2.85, 'still alongside');
+    assert.equal(settle({ obstacleZ: -30, speedMps: 0 }), 2.85, 'a standing car does not slide sideways');
+    assert.equal(settle({ obstacleZ: -30, speedMps: 5 }), 0);
+    assert.equal(settle({ obstacleZ: -8, speedMps: 5 }), 0);
+    assert.equal(settle({ obstacleZ: -8, speedMps: 5, bodyZ: -6 }), 2.85, 'its body still trails alongside');
+});
+
+test('a car swinging round one obstacle stops for the next one standing there', () => {
+    const policy = getNpcDriverPolicy(DEFAULT_NPC_ROAD_POLICY_ID);
+    const speedAt = gapM => {
+        const driver = policy.createDriverState({}, createSeededRng(5), 0);
+        Object.assign(driver, { bypassOffsetM: 2.85, bypassTargetM: 2.85, bypassHoldUntilS: 20 });
+        return policy.decideMotion({
+            pose: { x: 0, y: 0, z: 0, heading: 0, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.8, heightM: 1.5 },
+            forwardConflict: { id: 'ext:player', gapM, otherSpeedMps: 0, headDot: -1, isStalledBypassable: true },
+            driver, nowS: 10,
+        }, 0.05).targetSpeedMps;
+    };
+    assert.equal(speedAt(0), 0);
+    assert.equal(speedAt(0.7), 0);
+    assert.ok(speedAt(6) > 3);
+});
+
+test('a car goes round an obstacle only with the borrowed lane free and room to return', () => {
+    // Driving towards +Z; the lane for the other direction lies 3 m to the left.
+    const egoPose = { x: 0, y: 0, z: 0, heading: 0, lengthM: 4.5, widthM: 1.8, heightM: 1.5 };
+    const car = (x, z, heading, speedMps = 0) => ({ ...egoPose, x, z, heading, speedMps });
+    const plan = (...others) => {
+        const obbIndex = new VehicleSpatialIndex();
+        obbIndex.set('wreck', car(0, 9, 0));
+        others.forEach((other, i) => obbIndex.set(`car:${i}`, other));
+        return planLateralBypassOffset({
+            egoId: 'ego', egoPose, obbIndex, obstacleGapM: 4.5, obstacleId: 'wreck', candidateOffsetsM: [-2.85],
+        });
+    };
+    assert.ok(plan());
+    assert.equal(plan(car(2.85, 45, Math.PI, 10)), null, 'someone is coming');
+    assert.equal(plan(car(2.85, 16, Math.PI, 0)), null, 'someone stands nose to nose');
+    assert.ok(plan(car(2.85, 90, Math.PI, 5)), 'far enough away');
+    assert.ok(plan(car(2.85, 30, 0, 8)), 'driving the same way');
+    assert.equal(plan(car(0, 16, 0, 0)), null, 'no room to return behind the next car');
+    assert.ok(plan(car(0, 40, 0, 0)));
 });

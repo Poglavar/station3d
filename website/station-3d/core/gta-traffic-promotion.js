@@ -43,6 +43,25 @@ export function promotedTrafficRouteMayAdvance({ actual, target, tuning } = {}) 
     return Math.hypot(leadX, leadZ) <= allowedLeadM;
 }
 
+// Distance the route shadow of a promoted car moves in one step. It waits while its
+// body cannot keep up; if the body stays stuck, say behind a car that stands in the
+// lane, the shadow returns to it, since a shadow beyond the obstacle would go on
+// dragging the body into it. `hold` keeps { heldS, recalled } between steps.
+export function promotedTrafficRouteStepM({ hold, stepM, dt, actual, target, tuning }) {
+    const mayAdvance = promotedTrafficRouteMayAdvance({ actual, target, tuning });
+    hold.heldS = mayAdvance ? 0 : (hold.heldS || 0) + dt;
+    if (hold.heldS >= tuning.routeTargetRecallAfterS) hold.recalled = true;
+    if (hold.recalled) {
+        const leadM = (target.x - actual.x) * Math.sin(target.heading)
+            + (target.z - actual.z) * Math.cos(target.heading);
+        const recallM = Math.min(tuning.routeTargetRecallMps * dt, leadM);
+        if (recallM > 0.01) return -recallM;
+        hold.recalled = false;
+        hold.heldS = 0;
+    }
+    return mayAdvance ? stepM : 0;
+}
+
 // Reject a streamed traffic spawn whose physical footprint would begin inside
 // an existing moving car, parked car, wreck or controlled car. Rapier must not
 // be asked to depenetrate an overlap the traffic scheduler created itself.
@@ -202,4 +221,29 @@ export function planTrafficPhysicsBubble({
         capacityHit: eligible.length > limit,
         eligibleCount: eligible.length,
     };
+}
+
+const RAIL_BODY_TELEPORT_M = 6;
+
+// Next pose of a rail vehicle's body on its way to where the vehicle was drawn.
+// The solver reads the length of one physics step as speed, so a whole frame's
+// travel at once would hit a car at several times the vehicle's real speed.
+export function railBodyStep({ from, to, speedMps, dt }) {
+    const gapM = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    if (gapM > RAIL_BODY_TELEPORT_M) return { ...to, teleport: true };
+    const reachM = (Math.max(0, Number(speedMps) || 0) * 1.25 + 2) * dt;
+    const share = gapM > reachM ? reachM / gapM : 1;
+    const turn = Math.atan2(Math.sin(to.heading - from.heading), Math.cos(to.heading - from.heading));
+    return {
+        x: from.x + (to.x - from.x) * share,
+        y: from.y + (to.y - from.y) * share,
+        z: from.z + (to.z - from.z) * share,
+        heading: from.heading + turn * share,
+        teleport: false,
+    };
+}
+
+// Seconds a traffic car has stood knocked off its route; 0 while it moves or is near it.
+export function strandedSeconds({ strandedS, distanceM, speedMps, dt, tuning }) {
+    return distanceM > tuning.strandedDistanceM && speedMps < 0.4 ? (strandedS || 0) + dt : 0;
 }

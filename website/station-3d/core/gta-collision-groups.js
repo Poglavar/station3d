@@ -37,6 +37,13 @@ export const GTA_COLLISION_GROUPS = Object.freeze({
             | GTA_COLLISION_MEMBERSHIP.WORLD
             | GTA_COLLISION_MEMBERSHIP.TRAFFIC_STATIC,
     ),
+    // A car that follows its route keeps to a mapped lane at road height. Lanes can
+    // pass within half a car's width of a railing, where a solid world would wedge
+    // the car for good, so the world is solid for it only after an impact.
+    trafficOnRoute: interactionGroups(
+        GTA_COLLISION_MEMBERSHIP.TRAFFIC_MOVING,
+        GTA_COLLISION_MEMBERSHIP.VEHICLE | GTA_COLLISION_MEMBERSHIP.TRAFFIC_STATIC,
+    ),
     trafficStatic: interactionGroups(
         GTA_COLLISION_MEMBERSHIP.TRAFFIC_STATIC,
         GTA_COLLISION_MEMBERSHIP.VEHICLE
@@ -56,3 +63,10 @@ export const GTA_COLLISION_GROUPS = Object.freeze({
         GTA_COLLISION_MEMBERSHIP.SUPPORT | GTA_COLLISION_MEMBERSHIP.WORLD,
     ),
 });
+
+// Collision groups of a moving traffic car, by the physics steps since something hit it.
+export function movingTrafficGroups(stepsSinceContact, collisionReleaseSteps) {
+    return stepsSinceContact <= collisionReleaseSteps
+        ? GTA_COLLISION_GROUPS.trafficMoving
+        : GTA_COLLISION_GROUPS.trafficOnRoute;
+}

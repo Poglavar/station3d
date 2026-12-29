@@ -6,14 +6,19 @@ import {
     JunctionReservations,
     crossingMeetsApproach,
     exitHasRoom,
+    isHeldUpBy,
     junctionQueueHops,
     laneHoldsVehicle,
+    aheadOnRoute,
     mayPullThroughDeadlock,
+    queuedLengthM,
     shouldRequestJunction,
     standsAcross,
+    standsInQueue,
     stopLineDistanceM,
     stopLineSpeedLimitMps,
 } from '../core/junction-flow.js';
+import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
 
 // A 20 m crossroads: 1>2 runs east, 3>4 runs south across it, 5>6 runs east 10 m away.
 const CONNECTORS = {
@@ -22,6 +27,7 @@ const CONNECTORS = {
     '5>6': [[-10, 14], [10, 14]],
     '1>7': [[-10, 0], [0, 2], [2, 10]],
     '8>2': [[0, 12], [4, 2], [10, 0]],
+    '9>10': [[4, 10], [4, 20]],
 };
 const junction = () => new JunctionReservations((from, to) => CONNECTORS[`${from}>${to}`]);
 
@@ -95,6 +101,11 @@ test('a car enters a junction only when it fits on the far side', () => {
     assert.equal(exitHasRoom({ rearM: 3, speedMps: 0 }, { vehicleLengthM: 5 }), false);
     assert.equal(exitHasRoom({ rearM: 6, speedMps: 0 }, { vehicleLengthM: 5 }), true);
     assert.equal(exitHasRoom({ rearM: 3, speedMps: 6 }, { vehicleLengthM: 5 }), true);
+    // Rolling now, but it will stop at the end of a lane that holds only one car.
+    const rolling = { rearM: 3, speedMps: 6, queueM: queuedLengthM(4.5) };
+    assert.equal(exitHasRoom(rolling, { vehicleLengthM: 4.5, laneLengthM: 7.5 }), false);
+    assert.equal(exitHasRoom(rolling, { vehicleLengthM: 4.5, laneLengthM: 40 }), true);
+    assert.equal(exitHasRoom({ ...rolling, queueM: 0 }, { vehicleLengthM: 4.5, laneLengthM: 7.5 }), true, 'it drives on');
     assert.equal(laneHoldsVehicle(4, 4.5), false);
     assert.equal(laneHoldsVehicle(6, 4.5), true);
 });
@@ -123,4 +134,63 @@ test('a leader in the same lane does not stand across the way', () => {
     assert.equal(standsAcross(ego, { ...ego, x: 6 }), false);
     assert.equal(standsAcross(ego, { ...ego, x: 1, z: 2 }), true);
     assert.equal(standsAcross(ego, { ...ego, x: 6, fwdX: 0, fwdZ: 1 }), true);
+});
+
+test('a car does not give way to one that stands behind it', () => {
+    // 'late' waited longer and 'claimed' even holds a crossing, but both stand in a
+    // queue behind 'front', which alone can move.
+    const blockers = { late: 'claimed', claimed: 'front', front: null };
+    const behindFront = id => isHeldUpBy(id, 'front', at => blockers[at]);
+    const j = junction();
+    j.request('claimed', [[3, 4]], 0);
+    j.request('late', [[8, 2]], 0);
+    assert.equal(j.request('front', [[1, 2]], 20), false);
+    assert.equal(j.request('front', [[1, 2]], 20, behindFront), true);
+
+    assert.equal(isHeldUpBy('front', 'late', at => blockers[at]), false);
+    const ring = { a: 'b', b: 'a' };
+    assert.equal(isHeldUpBy('a', 'c', at => ring[at]), false, 'a ring ends the search');
+});
+
+test('a player standing behind standing traffic counts as part of the queue', () => {
+    const player = { id: 'player', x: 0, y: 0, z: 0, fwdX: 0, fwdZ: 1, heading: 0, lengthM: 4.5, widthM: 1.8, heightM: 1.5, speedMps: 0 };
+    const queued = (id, z, speedMps = 0, vehicle = player) => {
+        const index = new VehicleSpatialIndex();
+        index.set(id, { ...player, id, z, speedMps });
+        return standsInQueue(vehicle, index);
+    };
+    assert.equal(queued('car:1', 7), true);
+    assert.equal(queued('car:1', 7, 6), false, 'the traffic ahead is moving off');
+    assert.equal(queued('car:1', 30), false);
+    assert.equal(queued('parked:1', 7), false);
+    assert.equal(queued('car:1', 7, 0, { ...player, speedMps: 5 }), false);
+});
+
+test('two cars that each wait for a car queued behind the other do not wait for ever', () => {
+    // 'a' and 'b' wait at two crossings; 'behindB' still stands on the crossing of
+    // 'a', and 'behindA' on the crossing of 'b'.
+    const j = junction();
+    j.request('behindB', [[3, 4]], 0);
+    j.request('behindA', [[5, 6]], 0);
+    const blockedBy = { behindA: 'a', behindB: 'b' };
+    const blockerOf = id => blockedBy[id] ?? j.refusedBy(id);
+    const ask = (id, legs) => j.request(id, legs, 1, other => isHeldUpBy(other, id, blockerOf));
+    assert.equal(ask('a', [[1, 2]]), false);
+    assert.equal(j.refusedBy('a'), 'behindB');
+    assert.equal(ask('b', [[9, 10]]), true);
+});
+
+test('a car further along the same lanes is a queue to join, also round a bend', () => {
+    const lanes = [1, 2, 3];
+    const car = { edgeIdx: 1, dist: 10 };
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 1, dist: 16 }), true);
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 1, dist: 4 }), false);
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 3, dist: 1 }), true);
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 1, inTurn: true, turnNextEdge: 2, turnDist: 3 }), true);
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 1, inTurn: true, turnNextEdge: 9, turnDist: 3 }), false);
+    assert.equal(aheadOnRoute(car, lanes, { edgeIdx: 7, inTurn: true, turnNextEdge: 2, turnDist: 3 }), false);
+    const turning = { edgeIdx: 1, inTurn: true, turnNextEdge: 2, turnDist: 5 };
+    assert.equal(aheadOnRoute(turning, lanes, { ...turning, turnDist: 9 }), true);
+    assert.equal(aheadOnRoute(turning, lanes, { ...turning, turnDist: 2 }), false);
+    assert.equal(aheadOnRoute(turning, lanes, { edgeIdx: 1, dist: 30 }), false);
 });

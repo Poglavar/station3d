@@ -12,6 +12,7 @@ const OVERDUE_WAIT_S = 6;
 // closed ring of cars from calling itself one.
 export const MAX_QUEUE_HOPS = 24;
 const DEADLOCK_AFTER_S = 8;
+const QUEUE_GAP_M = 8;
 const ABANDONED_AFTER_S = 25;
 const DEADLOCK_RADIUS_M = 12;
 
@@ -106,10 +107,16 @@ export class JunctionReservations {
         return Boolean(this.holders.get(id)?.some(claim => claim.connector.from === from && claim.connector.to === to));
     }
 
+    holdsFrom(id, from) {
+        return Boolean(this.holders.get(id)?.some(claim => claim.connector.from === from));
+    }
+
     // Claims every connector of the route [[from, to], …] or none of them. Refused
     // while a crossing car holds any part of it, or while a crossing car has been
-    // waiting clearly longer. A refusal keeps the place in line.
-    request(id, legs, nowS) {
+    // waiting clearly longer. A refusal keeps the place in line. standsBehind(otherId)
+    // names cars that cannot move before this one does; giving way to them would
+    // leave both standing.
+    request(id, legs, nowS, standsBehind = () => false) {
         const wanted = legs.filter(([from, to]) => !this.holds(id, from, to))
             .map(([from, to]) => this.connector(from, to));
         if (!wanted.length) return true;
@@ -117,12 +124,19 @@ export class JunctionReservations {
         let wait = this.waiting.get(id);
         if (!wait) this.waiting.set(id, wait = { sinceS: nowS });
         wait.connectors = wanted;
+        wait.refusedBy = null;
         for (const [otherId, claims] of this.holders) {
-            if (otherId !== id && claims.some(claim => crosses(claim.connector))) return false;
+            if (otherId !== id && claims.some(claim => crosses(claim.connector)) && !standsBehind(otherId)) {
+                wait.refusedBy = otherId;
+                return false;
+            }
         }
         for (const [otherId, other] of this.waiting) {
             if (otherId === id || nowS - other.sinceS <= OVERDUE_WAIT_S || other.sinceS >= wait.sinceS) continue;
-            if (other.connectors.some(crosses)) return false;
+            if (other.connectors.some(crosses) && !standsBehind(otherId)) {
+                wait.refusedBy = otherId;
+                return false;
+            }
         }
         this.waiting.delete(id);
         this.holders.set(id, [
@@ -130,6 +144,11 @@ export class JunctionReservations {
             ...wanted.map(connector => ({ connector, clearAtM: Infinity })),
         ]);
         return true;
+    }
+
+    // The car whose claim or longer wait keeps this one at the stop line, or null.
+    refusedBy(id) {
+        return this.waiting.get(id)?.refusedBy ?? null;
     }
 
     stopWaiting(id) {
@@ -177,10 +196,18 @@ export function laneHoldsVehicle(laneLengthM, vehicleLengthM) {
     return laneLengthM >= vehicleLengthM + EXIT_GAP_M;
 }
 
-// tail is the rearmost car on the exit lane: { rearM, speedMps }, or null.
-export function exitHasRoom(tail, { entryM = 0, vehicleLengthM }) {
-    if (!tail || tail.speedMps > MOVING_EXIT_MPS) return true;
-    return tail.rearM - entryM >= vehicleLengthM + EXIT_GAP_M;
+// tail is the rearmost car on the exit lane: { rearM, speedMps, queueM }, or null.
+// queueM is the length all cars bound to stop on that lane take up. A rolling tail
+// makes room only if the lane still holds one more car once they have stopped.
+export function exitHasRoom(tail, { entryM = 0, vehicleLengthM, laneLengthM = Infinity }) {
+    if (!tail) return true;
+    const rearM = tail.speedMps > MOVING_EXIT_MPS ? laneLengthM - (tail.queueM || 0) : tail.rearM;
+    return rearM - entryM >= vehicleLengthM + EXIT_GAP_M;
+}
+
+// Length a car that stops on a lane takes away from the ones behind it.
+export function queuedLengthM(vehicleLengthM) {
+    return vehicleLengthM + STOP_LINE_GAP_M;
 }
 
 // Place in the queue at a red light or stop line: 0 = not queueing, 1 = first.
@@ -191,12 +218,48 @@ export function junctionQueueHops({ first, leader }) {
     return ahead + 1;
 }
 
+// True when the car cannot move before the given one does: it stands behind it, or
+// waits for a car that does. blockerOf(id) names the car it waits for, or null.
+export function isHeldUpBy(id, holderId, blockerOf) {
+    let at = id;
+    for (let hop = 0; hop < MAX_QUEUE_HOPS; hop += 1) {
+        at = blockerOf(at);
+        if (at === null || at === undefined) return false;
+        if (at === holderId) return true;
+    }
+    return false;
+}
+
 // True when the other car stands across this one's way or right beside it, false
 // when it is simply the next car ahead in the same direction.
 export function standsAcross(car, other) {
     if (car.fwdX * other.fwdX + car.fwdZ * other.fwdZ < 0.7) return true;
     const aheadM = (other.x - car.x) * car.fwdX + (other.z - car.z) * car.fwdZ;
     return aheadM < (car.lengthM + other.lengthM) * 0.5 - 0.5;
+}
+
+// True when the other car is further along the lanes this one will follow. In a bend
+// such a car looks as if it stood across, yet it is only the next one in the queue.
+// lanes: the car's lane and the ones it goes on to, in driving order.
+export function aheadOnRoute(car, lanes, other) {
+    const at = lanes.indexOf(other.edgeIdx);
+    if (at < 0) return false;
+    if (other.inTurn) {
+        if (lanes[at + 1] !== other.turnNextEdge) return false;
+        return at > 0 || !car.inTurn || other.turnDist > car.turnDist;
+    }
+    return at > 0 || (!car.inTurn && other.dist > car.dist);
+}
+
+// True when a standing vehicle has traffic standing right ahead of it, so whoever
+// comes up behind should join the queue rather than go round.
+export function standsInQueue(vehicle, index) {
+    if (vehicle.speedMps > 0.5) return false;
+    const ahead = index.nearestForwardConflict(vehicle, {
+        selfId: `ext:${vehicle.id}`, lookaheadM: QUEUE_GAP_M, lateralMarginM: 0.2,
+    });
+    return Boolean(ahead && /^(car|tram):/.test(ahead.id)
+        && ahead.otherSpeedMps < 0.5 && ahead.headDot > 0.7);
 }
 
 // Last resort for cars that are already wedged: only the longest-stuck wedged car

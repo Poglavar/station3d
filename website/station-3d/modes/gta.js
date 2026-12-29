@@ -48,7 +48,7 @@ import {
     vehicleDamageForImpact,
     repairedVehicleHealth,
 } from '../core/gta-config.js';
-import { GTA_COLLISION_GROUPS, isSupportCollisionGroups } from '../core/gta-collision-groups.js';
+import { GTA_COLLISION_GROUPS, isSupportCollisionGroups, movingTrafficGroups } from '../core/gta-collision-groups.js';
 import { prepareFixedSurfacePublicationSteps } from '../core/fixed-surface-publication.js';
 import { partitionRoadSurfaceMeshesSteps } from '../core/gta-road-surface-chunks.js';
 import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM } from '../core/frame-chunk-queue.js';
@@ -119,8 +119,11 @@ import {
 } from '../core/gta-collider-bubble.js';
 import {
     planTrafficPhysicsBubble,
+    railBodyStep,
+    strandedSeconds,
     trafficGuidanceCommand,
     trafficRideVelocityY,
+    trafficSpawnHasClearance,
 } from '../core/gta-traffic-promotion.js';
 import { scene } from '../scene/setup.js';
 import * as cabVoice from '../ui/cab-voice.js';
@@ -684,10 +687,10 @@ export function createGtaSession({
         };
     }
 
-    function removeTrafficEntry(entry, { release = true } = {}) {
+    function removeTrafficEntry(entry, { release = true, leavesScene = false } = {}) {
         if (!entry) return;
         if (release && entry.mode === 'dynamic' && entry.claimed) {
-            releaseAnyTrafficCarFromPhysics(entry.obstacle.id, trafficBodyPose(entry) || {});
+            releaseAnyTrafficCarFromPhysics(entry.obstacle.id, { ...trafficBodyPose(entry), leavesScene });
             entry.claimed = false;
         }
         if (entry.collider) colliderMetadata.delete(entry.collider.handle);
@@ -2119,12 +2122,12 @@ export function createGtaSession({
             }
             if (entry.mode === 'kinematic') {
                 const point = toPhysics(obstacle.x, obstacle.z);
-                entry.body.setNextKinematicTranslation({
+                entry.railTarget = {
                     x: point.x,
                     y: obstacle.y + entry.halfY,
                     z: point.z,
-                });
-                entry.body.setNextKinematicRotation(yawQuaternion(obstacle.heading));
+                    heading: obstacle.heading,
+                };
             }
             entry.obstacle = obstacle;
             Object.assign(entry.spec, {
@@ -2133,6 +2136,57 @@ export function createGtaSession({
                 z: obstacle.z,
             });
         }
+    }
+
+    function advanceRailBodies(dt) {
+        for (const entry of trafficBodies.values()) {
+            if (!entry.railTarget) continue;
+            const next = railBodyStep({
+                from: { ...entry.body.translation(), heading: yawFromQuaternion(entry.body.rotation()) },
+                to: entry.railTarget,
+                speedMps: entry.obstacle.speedMps,
+                dt,
+            });
+            const position = { x: next.x, y: next.y, z: next.z };
+            const rotation = yawQuaternion(next.heading);
+            if (next.teleport) {
+                entry.body.setTranslation(position, true);
+                entry.body.setRotation(rotation, true);
+            } else {
+                entry.body.setNextKinematicTranslation(position);
+                entry.body.setNextKinematicRotation(rotation);
+            }
+        }
+    }
+
+    function returnStrandedTraffic(entry, target, targetPoint, dt) {
+        const translation = entry.body.translation();
+        const velocity = entry.body.linvel();
+        entry.strandedS = strandedSeconds({
+            strandedS: entry.strandedS,
+            distanceM: Math.hypot(targetPoint.x - translation.x, targetPoint.z - translation.z),
+            speedMps: Math.hypot(velocity.x, velocity.z),
+            dt,
+            tuning: GTA_TRAFFIC_TUNING,
+        });
+        if (entry.strandedS < GTA_TRAFFIC_TUNING.strandedAfterS) return false;
+        const { widthM, lengthM } = entry.obstacle;
+        const others = [...trafficBodies.values()].filter(other => other !== entry)
+            .map(other => ({ ...other.obstacle, ...trafficBodyPose(other) }));
+        const player = currentVehiclePose();
+        if (player) others.push({ ...player, widthM: (controlled?.halfWidthM || 0.95) * 2, lengthM: (controlled?.halfLengthM || 2.35) * 2 });
+        if (!trafficSpawnHasClearance({ ...target, widthM, lengthM }, others, 0.3)) {
+            if (entry.strandedS < GTA_TRAFFIC_TUNING.strandedLeavesAfterS) return false;
+            removeTrafficEntry(entry, { leavesScene: true });
+            trafficBodies.delete(entry.obstacle.id);
+            return true;
+        }
+        entry.strandedS = 0;
+        entry.body.setTranslation({ x: targetPoint.x, y: target.y + entry.halfY, z: targetPoint.z }, true);
+        entry.body.setRotation(yawQuaternion(target.heading), true);
+        entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        entry.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        return true;
     }
 
     function applyDynamicTrafficGuidance(dt) {
@@ -2148,11 +2202,17 @@ export function createGtaSession({
                 tuning: GTA_TRAFFIC_TUNING,
             });
             entry.body.setLinvel(velocity, true);
+            const stepsSinceContact = physicsStepCount - entry.lastContactStep;
+            const groups = movingTrafficGroups(stepsSinceContact, GTA_TRAFFIC_TUNING.collisionReleaseSteps);
+            if (entry.collisionGroups !== groups) {
+                entry.collisionGroups = groups;
+                entry.collider.setCollisionGroups(groups);
+            }
             // Let an impact play out before the route follower starts pulling
             // the ambient car back toward its lane.
-            if (physicsStepCount - entry.lastContactStep
-                <= GTA_TRAFFIC_TUNING.collisionReleaseSteps) continue;
+            if (stepsSinceContact <= GTA_TRAFFIC_TUNING.collisionReleaseSteps) continue;
             const targetPoint = toPhysics(target.x, target.z);
+            if (returnStrandedTraffic(entry, target, targetPoint, dt)) continue;
             const currentYaw = yawFromQuaternion(entry.body.rotation());
             const angularVelocity = entry.body.angvel();
             const command = trafficGuidanceCommand({
@@ -3086,6 +3146,7 @@ export function createGtaSession({
         const stepStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const controlState = applyVehicleControls(dt);
         applyDynamicTrafficGuidance(dt);
+        advanceRailBodies(dt);
         const validTranslation = { ...chassisBody.translation() };
         const validRotation = { ...chassisBody.rotation() };
         world.timestep = dt;

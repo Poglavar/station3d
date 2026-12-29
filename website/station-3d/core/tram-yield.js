@@ -47,3 +47,18 @@ export function tramSpotTaken({ x, z, fwdX, fwdZ, lengthM }, trams, gapM = 12) {
     }
     return false;
 }
+
+// The tram as one straight vehicle from tail to head, for checks against car routes.
+export function tramAsVehicle(tram) {
+    const dx = tram.headX - tram.tailX;
+    const dz = tram.headZ - tram.tailZ;
+    const lengthM = Math.hypot(dx, dz);
+    return {
+        x: (tram.headX + tram.tailX) * 0.5,
+        z: (tram.headZ + tram.tailZ) * 0.5,
+        fwdX: lengthM > 0 ? dx / lengthM : tram.fwdX,
+        fwdZ: lengthM > 0 ? dz / lengthM : tram.fwdZ,
+        lengthM,
+        speedMps: tram.curSpeed,
+    };
+}

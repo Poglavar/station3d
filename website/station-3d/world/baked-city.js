@@ -46,6 +46,7 @@ import {
 import { createBakedCityLife } from './baked-city-life.js';
 import { getExternalControlledOrParkedVehiclesNear } from './cars.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
+import { createLaneSegmentIndex, openWallForLanes } from '../core/lane-wall-openings.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
@@ -2208,6 +2209,18 @@ export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = n
     return out;
 }
 
+const laneSegmentsByTopology = new WeakMap();
+
+function laneSegmentsOf(topology) {
+    if (!topology) return null;
+    let segments = laneSegmentsByTopology.get(topology);
+    if (!segments) {
+        segments = createLaneSegmentIndex([...topology.lanes, ...topology.connections].map(path => path.points || []));
+        laneSegmentsByTopology.set(topology, segments);
+    }
+    return segments;
+}
+
 export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders = 64, options = {}) {
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM, {
         minY: options.minY ?? -Infinity,
@@ -2215,8 +2228,10 @@ export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders =
     }, { excludeBespokeCivilWithTrimesh: true });
     const specs = [];
     const halfThick = Math.max(0.05, Number(options.wallThicknessM) || 0.45) * 0.5;
+    const lanes = laneSegmentsOf(active?.compiledTopology);
+    const roadYAt = (wallX, wallZ) => bakedCityGroundAtLocal(wallX, wallZ)?.y;
     for (const fp of footprints) {
-        for (const s of fp.segments) {
+        for (const s of lanes ? fp.segments.flatMap(wall => openWallForLanes(wall, lanes, roadYAt)) : fp.segments) {
             const mx = (s.ax + s.bx) * 0.5;
             const mz = (s.az + s.bz) * 0.5;
             const distSq = (mx - x) ** 2 + (mz - z) ** 2;

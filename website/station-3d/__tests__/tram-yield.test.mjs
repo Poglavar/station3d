@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
+import { crossingMeetsApproach } from '../core/junction-flow.js';
+import { tramAsVehicle, tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
 
 const tram = (id, headX, headZ, fwdX, fwdZ, extra = {}) => ({
     id, headX, headZ, fwdX, fwdZ,
@@ -36,4 +37,14 @@ test('a tram never spawns on top of another one', () => {
     assert.equal(tramSpotTaken({ ...spot, x: 20 }, placed), true);
     assert.equal(tramSpotTaken({ ...spot, x: 80 }, placed), false);
     assert.equal(tramSpotTaken({ ...spot, x: 0, z: 3.5, fwdX: -1 }, placed), false);
+});
+
+test('a car stays at its stop line while a tram is on its route or about to be', () => {
+    const route = [[0, -10], [0, 10]];
+    const meets = t => crossingMeetsApproach(route, tramAsVehicle(t));
+    const at = (headX, curSpeed) => ({ headX, headZ: 0, tailX: headX - 20, tailZ: 0, fwdX: 1, fwdZ: 0, curSpeed });
+    assert.equal(meets(at(5, 0)), true, 'it stands across the route');
+    assert.equal(meets(at(-15, 6)), true, 'it is about to cross');
+    assert.equal(meets(at(-15, 0)), false, 'it waits before the route');
+    assert.equal(meets(at(25, 6)), false, 'it has passed');
 });

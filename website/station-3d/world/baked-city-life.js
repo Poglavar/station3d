@@ -17,17 +17,24 @@ import {
     JunctionReservations,
     crossingMeetsApproach,
     exitHasRoom,
+    queuedLengthM,
+    isHeldUpBy,
     junctionQueueHops,
     laneHoldsVehicle,
+    aheadOnRoute,
     mayPullThroughDeadlock,
     shouldRequestJunction,
     standsAcross,
+    standsInQueue,
     stopLineDistanceM,
     stopLineSpeedLimitMps,
 } from '../core/junction-flow.js';
 import { TramCrossings, tramStopSpeedLimitMps } from '../core/tram-crossings.js';
-import { pointToSegmentDistSqXZ, tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
-import { promotedTrafficRouteMayAdvance } from '../core/gta-traffic-promotion.js';
+import { placeOnBogies } from '../core/tram-placement.js';
+import { tramAsVehicle, pointToSegmentDistSqXZ, tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
+import { promotedTrafficRouteStepM } from '../core/gta-traffic-promotion.js';
+import { kerbParkingSpot } from '../core/kerb-parking.js';
+import { bendApproachSpeedMps, pathOfPoints, sampleRouteAhead } from '../core/route-lookahead.js';
 import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
 import { RoadbedSpace } from '../core/npc-obstacle-avoidance.js';
 import {
@@ -87,6 +94,7 @@ import {
 const MAX_TRAMS = 26;
 const TRAM_ACTIVE_RADIUS_M = 480;
 const TRAM_SPAWN_MIN_M = 210;
+const TRAM_LEAVES_MIN_M = 40;
 const TRAM_RAIL_TOP_LIFT_M = 0.03;
 const HEAVY_RAIL_TOP_LIFT_M = 0.05;
 
@@ -554,6 +562,8 @@ function buildCompactSubsetGeometry(posArray, triIndices, offX, offY, offZ) {
     g.computeVertexNormals();
     return g;
 }
+
+const FALLBACK_TRAM_SECTIONS = [{ lengthM: TMK_2400_FLEET_GEOMETRY.length }];
 
 function buildFallbackTramGeometries() {
     const src = TMK_2400_FLEET_GEOMETRY;
@@ -1503,6 +1513,24 @@ export function createBakedCityLife({
         return [t.edgeIdx, ...t.plannedEdges];
     }
 
+    // Poses along the rails ahead of a tram's nose, for its look-out.
+    function sampleTramRoute(t, aheadM) {
+        const samples = [];
+        let edgeStartM = -t.dist;
+        for (const edgeIdx of tramRouteAhead(t, aheadM)) {
+            const edge = tramEdges[edgeIdx];
+            for (let arcM = 1.2 * (samples.length + 1); arcM <= aheadM && arcM <= edgeStartM + edge.total; arcM += 1.2) {
+                const at = { x: 0, z: 0, tx: 0, tz: 1 };
+                if (!sampleLocalPolyline(edge, arcM - edgeStartM, at)) break;
+                samples.push({
+                    arcM, x: at.x, z: at.z, fwdX: at.tx, fwdZ: at.tz, heading: Math.atan2(at.tx, at.tz),
+                });
+            }
+            edgeStartM += edge.total;
+        }
+        return samples;
+    }
+
     const outgoingRoadEdges = idx => (roadEdges[idx]?.next || []).map(item => (Array.isArray(item) ? item[0] : item));
     const roadCirculationRegions = computeCirculationRegions(validRoadIndices, outgoingRoadEdges);
     const endlessRoadEdges = computeEndlessEdges(validRoadIndices, outgoingRoadEdges);
@@ -1563,7 +1591,9 @@ export function createBakedCityLife({
             const edgeIdx = tramSeedPool[i % tramSeedPool.length];
             const modelIdx = useArticulatedTrams
                 ? pickWeightedTramModelIndex(articTramPools.length, rng()) : 0;
-            const totalLength = useArticulatedTrams ? articTramPools[modelIdx].totalLength : 20.8;
+            const totalLength = useArticulatedTrams
+                ? articTramPools[modelIdx].totalLength
+                : TMK_2400_FLEET_GEOMETRY.length;
             trams.push({
                 id: i,
                 edgeIdx,
@@ -1635,6 +1665,8 @@ export function createBakedCityLife({
                 isBraking: false,
                 waitingAtRed: false,
                 waitsForJunction: false,
+                blockedByCarId: null,
+                routeHold: {},
                 queueHops: 0,
                 travelledM: 0,
                 pullThroughUntilS: 0,
@@ -1662,16 +1694,28 @@ export function createBakedCityLife({
     });
     // Rearmost car on every lane, refreshed each frame.
     const laneTails = new Map();
-    const noteLaneTail = (edgeIdx, rearM, speedMps) => {
-        const tail = laneTails.get(edgeIdx);
-        if (!tail || rearM < tail.rearM) laneTails.set(edgeIdx, { rearM, speedMps });
+    const blockerOf = id => (cars[id]?.active ? cars[id].blockedByCarId ?? junctions.refusedBy(id) : null);
+    const noteLaneTail = (edgeIdx, rearM, car) => {
+        let tail = laneTails.get(edgeIdx);
+        if (!tail) laneTails.set(edgeIdx, tail = { rearM: Infinity, speedMps: 0, carId: null, queueM: 0 });
+        if (rearM < tail.rearM) Object.assign(tail, { rearM, speedMps: car.curSpeed, carId: car.id });
+        if (!junctions.holdsFrom(car.id, edgeIdx)) tail.queueM += queuedLengthM(car.lengthM);
     };
 
     // While a car pulls out of a knot it passes the cars standing across its way,
     // never the ones ahead of it in the same direction.
     function deadlockIgnore(c, simSec) {
         if (simSec >= c.pullThroughUntilS) return null;
-        return (id, other) => id.startsWith('car:') && standsAcross(c, other);
+        return (id, other) => blocksAcross(c, id, other);
+    }
+
+    function blocksAcross(c, id, other) {
+        if (!id.startsWith('car:') || !standsAcross(c, other)) return false;
+        const lanes = [c.edgeIdx];
+        if (c.inTurn) lanes.push(c.turnNextEdge);
+        else if (c.plannedNextTr) lanes.push(c.plannedNextTr.edgeIdx);
+        for (const transition of c.crossingRoute) lanes.push(transition.edgeIdx);
+        return !aheadOnRoute(c, lanes, cars[Number(id.slice(4))]);
     }
 
     function deadlockView(c) {
@@ -1692,6 +1736,39 @@ export function createBakedCityLife({
             at = onward.edgeIdx;
         }
         return legs;
+    }
+
+    // The way a car will take as far as it has been chosen, junction curves included.
+    function routeAhead(c) {
+        const stretches = [];
+        let at = c.edgeIdx;
+        let onward = c.crossingRoute;
+        if (c.inTurn) {
+            stretches.push({ path: c.turnArc, fromM: c.turnDist });
+            at = c.turnNextEdge;
+            if (roadEdges[at]) stretches.push({ path: roadEdges[at], fromM: c.turnArc.resumeDist });
+        } else {
+            stretches.push({ path: roadEdges[at], fromM: c.dist });
+            onward = c.plannedNextTr ? [c.plannedNextTr, ...c.crossingRoute] : [];
+        }
+        for (const transition of onward) {
+            const next = roadEdges[transition.edgeIdx];
+            if (!next) break;
+            stretches.push(
+                { path: pathOfPoints(junctions.connector(at, transition.edgeIdx).points), fromM: 0 },
+                { path: next, fromM: transition.dist },
+            );
+            at = transition.edgeIdx;
+        }
+        return stretches;
+    }
+
+    function bendsAhead(c) {
+        const bend = (from, to, startM) => ({ path: pathOfPoints(junctions.connector(from, to).points), startM });
+        if (c.inTurn) return [bend(c.edgeIdx, c.turnNextEdge, 0)];
+        return c.plannedNextTr
+            ? [bend(c.edgeIdx, c.plannedNextTr.edgeIdx, roadEdges[c.edgeIdx].total - c.dist)]
+            : [];
     }
 
     // A car keeps its spot from the moment it is placed, also in the frames before
@@ -1771,6 +1848,7 @@ export function createBakedCityLife({
         c.blinkerDir = 0;
         c.yawInit = false;
         c.lateralBypassM = 0;
+        c.blockedByCarId = null;
         c.waitsForJunction = false;
         c.queueHops = 0;
         c.needsSpawn = false;
@@ -1848,6 +1926,17 @@ export function createBakedCityLife({
 
     // Curbside parked cars along residential/tertiary streets (0 extra draw calls — reuses roadFleetSlots!)
     const parkedCurbCars = [];
+    const nearestLaneCentreM = (x, z, withinM) => {
+        let nearestSq = Infinity;
+        for (const edge of roadEdges) {
+            if (!pathNearPoint(edge, x, z, withinM)) continue;
+            const { pts } = edge;
+            for (let k = 2; k < pts.length; k += 2) {
+                nearestSq = Math.min(nearestSq, pointToSegmentDistSqXZ(x, z, pts[k - 2], pts[k - 1], pts[k], pts[k + 1]));
+            }
+        }
+        return Math.sqrt(nearestSq);
+    };
     if (validRoadIndices.length) {
         const resRoadIndices = validRoadIndices.filter(idx => {
             const hw = roadEdges[idx]?.hw;
@@ -1862,12 +1951,19 @@ export function createBakedCityLife({
                 const dist = 12 + rng() * Math.max(4, e.total - 24);
                 const tmpS = { x: 0, z: 0, tx: 1, tz: 0 };
                 if (!sampleLocalPolyline(e, dist, tmpS)) continue;
-                const px = tmpS.x - tmpS.tz * 1.95;
-                const pz = tmpS.z + tmpS.tx * 1.95;
-                if (usedSpots.some(s => (s.x - px) ** 2 + (s.z - pz) ** 2 < 9.5 * 9.5)) continue;
-                usedSpots.push({ x: px, z: pz });
                 const specIdx = Math.floor(rng() * 4); // sedan, hatchback, suv, van
                 const spec = ROAD_FLEET_SPECS[specIdx];
+                const spot = kerbParkingSpot({
+                    lane: tmpS,
+                    laneWidthM: e.widthM || 3,
+                    carWidthM: spec.widthM,
+                    carLengthM: spec.lengthM,
+                    centreDistanceM: nearestLaneCentreM,
+                });
+                if (!spot) continue;
+                const { x: px, z: pz } = spot;
+                if (usedSpots.some(s => (s.x - px) ** 2 + (s.z - pz) ** 2 < 9.5 * 9.5)) continue;
+                usedSpots.push({ x: px, z: pz });
                 parkedCurbCars.push({
                     id: 1000 + i,
                     specIdx,
@@ -2198,9 +2294,9 @@ export function createBakedCityLife({
             if (!o.active || o.hijacked) continue;
             const rearM = -o.lengthM * 0.5;
             if (o.inTurn) {
-                noteLaneTail(o.turnNextEdge, o.turnArc.resumeDist - (o.turnArc.total - o.turnDist) + rearM, o.curSpeed);
+                noteLaneTail(o.turnNextEdge, o.turnArc.resumeDist - (o.turnArc.total - o.turnDist) + rearM, o);
             } else {
-                noteLaneTail(o.edgeIdx, o.dist + rearM, o.curSpeed);
+                noteLaneTail(o.edgeIdx, o.dist + rearM, o);
             }
         }
         for (let j = 0; j < parkedCurbCars.length; j += 1) {
@@ -2228,7 +2324,10 @@ export function createBakedCityLife({
             if (ext.controlled) {
                 playerStoppedS = ext.speedMps < 0.3 ? playerStoppedS + dt : 0;
                 ext.stuckForS = playerStoppedS;
-                // Others queue behind a player at a red light instead of going round.
+                const reachM = ext.lengthM * 0.5 + 14;
+                const wayAhead = [[ext.x, ext.z], [ext.x + ext.fwdX * reachM, ext.z + ext.fwdZ * reachM]];
+                // Others queue behind a player at a red light, in a queue or before a
+                // passing tram instead of going round.
                 ext.waitingAtRed = coordinatedSignalBrakeFactor({
                     vehicleX: ext.x,
                     vehicleZ: ext.z,
@@ -2236,7 +2335,8 @@ export function createBakedCityLife({
                     fwdZ: ext.fwdZ,
                     signals: cachedSignals,
                     elapsedSeconds: simSec,
-                }) < 0.32;
+                }) < 0.32 || standsInQueue(ext, roadObbIndex)
+                    || trams.some(t => t.active && crossingMeetsApproach(wayAhead, tramAsVehicle(t)));
             }
             roadObbIndex.set(`ext:${ext.id}`, ext);
         }
@@ -2369,6 +2469,7 @@ export function createBakedCityLife({
                             signals: cachedSignals,
                             elapsedSeconds: simSec,
                             obbIndex: roadObbIndex,
+                            pathSamples: sampleTramRoute(t, 16.5),
                             selfId: `tram:${t.id}`,
                             tramWidthM: 2.42,
                             bellCooldownS: t.bellCooldown,
@@ -2465,17 +2566,14 @@ export function createBakedCityLife({
                         t.dist = edge.total;
                         t.curSpeed = 0;
                     } else {
-                        // Bbox perimeter dead-end: only recycle when comfortably far from player
-                        const curDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
-                        if (curDistSq > TRAM_SPAWN_MIN_M * TRAM_SPAWN_MIN_M) {
-                            if (respawnTram(t, playerX, playerZ)) {
-                                edge = tramEdges[t.edgeIdx];
-                            } else {
-                                t.dist = edge.total;
-                                t.curSpeed = 0;
-                            }
+                        // End of the known track. A tram that stood here for good would hold up
+                        // the whole line behind it, so it leaves unless the player is right beside it.
+                        const besideM = Math.sqrt(pointToSegmentDistSqXZ(
+                            playerX, playerZ, t.tailX, t.tailZ, t.headX, t.headZ,
+                        ));
+                        if (besideM > TRAM_LEAVES_MIN_M && respawnTram(t, playerX, playerZ)) {
+                            edge = tramEdges[t.edgeIdx];
                         } else {
-                            // Hold cleanly at terminal bumper rather than vanishing in front of player
                             t.dist = edge.total;
                             t.curSpeed = 0;
                         }
@@ -2504,83 +2602,50 @@ export function createBakedCityLife({
                 t.heading = Math.atan2(sample.tx, -sample.tz);
                 t.active = true;
 
-                if (useArticulatedTrams) {
-                    const pool = articTramPools[t.modelIdx];
-                    const idx = pool.drawn;
-                    let cursor = t.dist;
-                    let tailX = sample.x;
-                    let tailZ = sample.z;
-                    scaleVec.set(1, 1, 1);
-                    if (!t.roofSections) t.roofSections = [];
-                    t.roofSections.length = 0;
-
-                    for (let sIdx = 0; sIdx < pool.sections.length; sIdx += 1) {
-                        const sec = pool.sections[sIdx];
-                        const secLen = sec.lengthM;
-                        const secCenter = cursor - secLen * 0.5;
-                        const halfBogie = secLen * 0.34;
-                        sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter + halfBogie, bogieFront);
-                        sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter - halfBogie, bogieRear);
-                        let cx = (bogieFront.x + bogieRear.x) * 0.5;
-                        let cz = (bogieFront.z + bogieRear.z) * 0.5;
-                        let fx = bogieFront.x - bogieRear.x;
-                        let fz = bogieFront.z - bogieRear.z;
-                        const fLen = Math.hypot(fx, fz);
-                        if (fLen < 0.05) {
-                            sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter, probePt);
-                            cx = probePt.x; cz = probePt.z;
-                            fx = probePt.tx; fz = probePt.tz;
-                        } else {
-                            fx /= fLen; fz /= fLen;
-                        }
-                        const gy = sampleRoadSurfaceY(cx, cz, edge.isBridge, t.lastGroundY);
-                        const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
-                        const yaw = Math.atan2(-fz, fx);
-                        const hideSection = isDriven && (
-                            (tramInput.cameraMode === 'front' && sIdx === 0)
-                            || (tramInput.cameraMode === 'rear' && sIdx === pool.sections.length - 1)
-                        );
-                        if (hideSection) {
-                            mat4.makeScale(0, 0, 0);
-                        } else {
-                            pos.set(cx, y, cz);
-                            quat.setFromAxisAngle(UP_AXIS, yaw);
-                            mat4.compose(pos, quat, scaleVec);
-                        }
-                        pool.meshes[sIdx].setMatrixAt(idx, mat4);
-                        t.roofSections.push({
-                            cx, cz,
-                            roofY: y + (sec.roofH || 3.25),
-                            fx, fz,
-                            halfLen: secLen * 0.5 + 0.14,
-                            halfW: (sec.halfW || 1.16) + 0.08,
-                        });
-                        tailX = bogieRear.x;
-                        tailZ = bogieRear.z;
-                        cursor -= (secLen + pool.couplingGapM);
-                    }
-                    t.tailX = tailX;
-                    t.tailZ = tailZ;
-                    pool.drawn += 1;
-                    drawnTramTotal += 1;
-                } else {
-                    const yaw = Math.atan2(-sample.tz, sample.tx);
-                    if (isDriven && tramInput.cameraMode !== 'third') {
+                const pool = useArticulatedTrams ? articTramPools[t.modelIdx] : null;
+                const sections = pool ? pool.sections : FALLBACK_TRAM_SECTIONS;
+                const drawIdx = pool ? pool.drawn : drawnFallback;
+                let cursor = t.dist;
+                t.roofSections ||= [];
+                t.roofSections.length = 0;
+                for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
+                    const sec = sections[sIdx];
+                    const at = placeOnBogies(
+                        sec.lengthM,
+                        cursor - sec.lengthM * 0.5,
+                        (distM, out) => sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, distM, out),
+                    );
+                    const gy = sampleRoadSurfaceY(at.x, at.z, edge.isBridge, t.lastGroundY);
+                    const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
+                    const hideSection = isDriven && (pool
+                        ? (tramInput.cameraMode === 'front' && sIdx === 0)
+                            || (tramInput.cameraMode === 'rear' && sIdx === sections.length - 1)
+                        : tramInput.cameraMode !== 'third');
+                    if (hideSection) {
                         mat4.makeScale(0, 0, 0);
                     } else {
-                        pos.set(sample.x, t.lastGroundY + TRAM_RAIL_TOP_LIFT_M, sample.z);
-                        quat.setFromAxisAngle(UP_AXIS, yaw);
+                        pos.set(at.x, y, at.z);
+                        quat.setFromAxisAngle(UP_AXIS, Math.atan2(-at.fwdZ, at.fwdX));
                         scaleVec.set(1, 1, 1);
                         mat4.compose(pos, quat, scaleVec);
                     }
-                    tramMesh.setMatrixAt(drawnFallback, mat4);
-                    tramGlassMesh.setMatrixAt(drawnFallback, mat4);
-                    tramLightsMesh.setMatrixAt(drawnFallback, mat4);
-                    t.tailX = sample.x - sample.tx * t.totalLength;
-                    t.tailZ = sample.z - sample.tz * t.totalLength;
-                    drawnFallback += 1;
-                    drawnTramTotal += 1;
+                    for (const mesh of pool ? [pool.meshes[sIdx]] : [tramMesh, tramGlassMesh, tramLightsMesh]) {
+                        mesh.setMatrixAt(drawIdx, mat4);
+                    }
+                    t.roofSections.push({
+                        cx: at.x, cz: at.z,
+                        roofY: y + (sec.roofH || 3.25),
+                        fx: at.fwdX, fz: at.fwdZ,
+                        halfLen: sec.lengthM * 0.5 + 0.14,
+                        halfW: (sec.halfW || 1.16) + 0.08,
+                    });
+                    t.tailX = at.x - at.fwdX * sec.lengthM * 0.5;
+                    t.tailZ = at.z - at.fwdZ * sec.lengthM * 0.5;
+                    cursor -= sec.lengthM + (pool ? pool.couplingGapM : 0);
                 }
+                if (pool) pool.drawn += 1;
+                else drawnFallback += 1;
+                drawnTramTotal += 1;
             }
 
             if (useArticulatedTrams) {
@@ -2644,9 +2709,7 @@ export function createBakedCityLife({
                 // Slow down realistically for curves & intersections + yield to cars/trams ahead
                 const edgeSpeedCap = Number.isFinite(edge.speedKph) ? (edge.speedKph / 3.6) : c.speed;
                 const cruiseCap = Math.min(c.speed, edgeSpeedCap * 1.08);
-                let targetSpeed = c.inTurn ? Math.min(cruiseCap, c.isBus ? 4.6 : 5.8) : cruiseCap;
-                const curActivePath = c.inTurn ? c.turnArc : edge;
-                const curActiveDist = c.inTurn ? c.turnDist : c.dist;
+                let targetSpeed = Math.min(cruiseCap, bendApproachSpeedMps(bendsAhead(c)) * (c.isBus ? 0.8 : 1));
 
                 if (c.active) {
                     if (!c.npcDriver && typeof roadPolicy.createDriverState === 'function') {
@@ -2679,38 +2742,18 @@ export function createBakedCityLife({
                         ignore: ignoreConflict,
                     });
                     // 2) Curved path-swept OBB lookahead along current curve / roundabout / turnArc
-                    let sampleCount = 0;
                     const latOff = Number(c.lateralBypassM) || 0;
-                    for (let k = 0; k < LOOKAHEAD_ARCS.length; k += 1) {
-                        const arcM = LOOKAHEAD_ARCS[k];
-                        const probeDist = curActiveDist + arcM;
-                        let ok = false;
-                        if (probeDist <= curActivePath.total) {
-                            ok = sampleLocalPolyline(curActivePath, probeDist, probePt);
-                        } else if (c.inTurn && roadEdges[c.turnNextEdge]) {
-                            ok = sampleLocalPolyline(
-                                roadEdges[c.turnNextEdge],
-                                c.turnArc.resumeDist + (probeDist - curActivePath.total),
-                                probePt,
-                            );
-                        } else if (!c.inTurn && c.plannedNextTr && roadEdges[c.plannedNextTr.edgeIdx]) {
-                            ok = sampleLocalPolyline(
-                                roadEdges[c.plannedNextTr.edgeIdx],
-                                c.plannedNextTr.dist + (probeDist - curActivePath.total),
-                                probePt,
-                            );
-                        }
-                        if (!ok) break;
-                        const ps = pathSamples[sampleCount];
-                        ps.arcM = arcM;
-                        ps.x = probePt.x - probePt.tz * latOff;
+                    let sampled = 0;
+                    const sampleCount = sampleRouteAhead(routeAhead(c), LOOKAHEAD_ARCS, point => {
+                        const ps = pathSamples[sampled];
+                        ps.x = point.x - point.tz * latOff;
                         ps.y = c.y;
-                        ps.z = probePt.z + probePt.tx * latOff;
-                        ps.fwdX = probePt.tx;
-                        ps.fwdZ = probePt.tz;
-                        ps.heading = Math.atan2(probePt.tx, probePt.tz);
-                        sampleCount += 1;
-                    }
+                        ps.z = point.z + point.tx * latOff;
+                        ps.fwdX = point.tx;
+                        ps.fwdZ = point.tz;
+                        ps.heading = Math.atan2(point.tx, point.tz);
+                        sampled += 1;
+                    });
                     const curveConflict = sampleCount > 0
                         ? roadObbIndex.nearestPathConflict(
                             egoPose,
@@ -2728,11 +2771,12 @@ export function createBakedCityLife({
                     // things that will not move: parked cars, wrecks, a stopped player.
                     const blockingCar = conflict?.id.startsWith('car:') ? roadObbIndex.positions.get(conflict.id) : null;
                     if (blockingCar) conflict.isStalledBypassable = false;
-                    c.wedged = Boolean(blockingCar && standsAcross(c, blockingCar));
+                    c.wedged = Boolean(blockingCar && blocksAcross(c, blockingCar.id, blockingCar));
 
                     const decision = roadPolicy.decideMotion({
                         vehicleId: `car:${c.id}`,
                         pose: egoPose,
+                        bodyPose: c.physicsControlled ? { ...egoPose, x: c.physicsX, z: c.physicsZ } : null,
                         cruiseSpeedMps: targetSpeed,
                         currentSpeedMps: c.curSpeed,
                         signals: c.inTurn ? null : cachedSignals,
@@ -2750,6 +2794,7 @@ export function createBakedCityLife({
                     c.reverseStepMps = decision.reverseSpeedMps || 0;
                     c.waitingAtRed = Boolean(decision.waitingAtRedSignal);
                     c.waitsForJunction = false;
+                    let waitsForExitOf = null;
                     if (!c.inTurn && c.plannedNextTr && !junctions.holds(c.id, c.edgeIdx, c.plannedNextTr.edgeIdx)) {
                         const stopGapM = stopLineDistanceM({
                             laneLengthM: edge.total,
@@ -2763,27 +2808,38 @@ export function createBakedCityLife({
                             && !(o.plannedNextTr && junctions.holds(o.id, o.edgeIdx, o.plannedNextTr.edgeIdx)));
                         if (shouldRequestJunction(stopGapM, c.curSpeed)) {
                             const legs = planJunctionCrossing(c);
-                            const hasRoom = legs.every(([, to], k) => exitHasRoom(laneTails.get(to), {
+                            const fullLeg = legs.find(([, to], k) => !exitHasRoom(laneTails.get(to), {
                                 entryM: k === 0 ? c.plannedNextTr.dist : 0,
                                 vehicleLengthM: c.lengthM,
+                                laneLengthM: roadEdges[to].total,
                             }));
+                            waitsForExitOf = fullLeg ? laneTails.get(fullLeg[1]).carId : null;
                             let granted = false;
-                            // The player has no claim. Let a car that is already on its way
-                            // through pass, unless it comes from behind on the same lane.
+                            // The player and trams have no claim. Let one that is already on
+                            // its way through pass, unless it comes from behind on the same lane.
                             const givesWay = legs.some(([from, to]) => externalVehicles.some(ext => (
                                 ext.fwdX * c.fwdX + ext.fwdZ * c.fwdZ < 0.7
                                 && crossingMeetsApproach(junctions.connector(from, to).points, ext)
+                            )) || trams.some(t => (
+                                t.active && t.waitsForVehicleId !== `car:${c.id}`
+                                && t.fwdX * c.fwdX + t.fwdZ * c.fwdZ < 0.7
+                                && crossingMeetsApproach(junctions.connector(from, to).points, tramAsVehicle(t))
                             )));
-                            if (c.waitingAtRed || !hasRoom || !claimsInTurn || givesWay) junctions.stopWaiting(c.id);
-                            else granted = junctions.request(c.id, legs, simSec);
+                            if (c.waitingAtRed || fullLeg || !claimsInTurn || givesWay) junctions.stopWaiting(c.id);
+                            else granted = junctions.request(c.id, legs, simSec, otherId => isHeldUpBy(otherId, c.id, blockerOf));
                             if (!granted) {
                                 targetSpeed = Math.min(targetSpeed, stopLineSpeedLimitMps(stopGapM));
                                 c.waitsForJunction = claimsInTurn && c.curSpeed < 0.5;
                                 // Held back by the stop line, so it has no say in the knot beyond it.
                                 c.wedged = false;
                             }
+                        } else {
+                            junctions.stopWaiting(c.id);
                         }
                     }
+                    c.blockedByCarId = c.curSpeed < 0.5
+                        ? (blockingCar ? Number(blockingCar.id.slice(4)) : waitsForExitOf)
+                        : null;
                     c.queueHops = junctionQueueHops({
                         first: c.waitingAtRed || c.waitsForJunction,
                         leader: c.curSpeed < 0.5 ? conflict : null,
@@ -2900,14 +2956,17 @@ export function createBakedCityLife({
                 const prevYaw = c.yaw;
                 const wasActive = c.active;
 
-                const routeMayStep = !c.physicsControlled || promotedTrafficRouteMayAdvance({
-                    actual: { x: c.physicsX, z: c.physicsZ, speedMps: c.physicsSpeed ?? c.curSpeed },
-                    target: { x: c.x, z: c.z, heading: Math.atan2(c.fwdX, c.fwdZ) },
-                    tuning: GTA_TRAFFIC_TUNING,
-                });
-                const signedStepM = routeMayStep
-                    ? (c.reverseStepMps > 0 ? -c.reverseStepMps * dt : c.curSpeed * dt)
-                    : 0;
+                const wantedStepM = c.reverseStepMps > 0 ? -c.reverseStepMps * dt : c.curSpeed * dt;
+                const signedStepM = c.physicsControlled
+                    ? promotedTrafficRouteStepM({
+                        hold: c.routeHold,
+                        stepM: wantedStepM,
+                        dt,
+                        actual: { x: c.physicsX, z: c.physicsZ, speedMps: c.physicsSpeed ?? c.curSpeed },
+                        target: { x: c.x, z: c.z, heading: Math.atan2(c.fwdX, c.fwdZ) },
+                        tuning: GTA_TRAFFIC_TUNING,
+                    })
+                    : wantedStepM;
                 c.travelledM += signedStepM;
                 junctions.advance(c.id, c.travelledM);
                 if (c.inTurn) {
@@ -3039,7 +3098,7 @@ export function createBakedCityLife({
                             c.turnDist = prevTurnDist;
                             c.curSpeed = 0;
                             c.isBraking = true;
-                            c.wedged = Boolean(hitOther && hitId.startsWith('car:') && standsAcross(c, hitOther));
+                            c.wedged = Boolean(hitOther && blocksAcross(c, hitId, hitOther));
                             candX = prevX;
                             candZ = prevZ;
                             nextYaw = prevYaw;
@@ -4514,8 +4573,8 @@ export function createBakedCityLife({
         t.lastGroundY = gy;
         t.headX = probe.x;
         t.headZ = probe.z;
-        t.tailX = probe.x - probe.tx * (t.totalLength || 20.8);
-        t.tailZ = probe.z - probe.tz * (t.totalLength || 20.8);
+        t.tailX = probe.x - probe.tx * t.totalLength;
+        t.tailZ = probe.z - probe.tz * t.totalLength;
         t.fwdX = probe.tx;
         t.fwdZ = probe.tz;
         t.heading = Math.atan2(probe.tx, -probe.tz);
@@ -4680,28 +4739,16 @@ export function createBakedCityLife({
             best = { y: roofY, vx, vz, kind };
         };
 
-        // 1. Articulated & fallback trams
+        // 1. Trams
         for (let i = 0; i < trams.length; i += 1) {
             const t = trams[i];
             if (!t.active) continue;
             const spd = t.curSpeed || 0;
-            if (t.roofSections?.length) {
-                for (let s = 0; s < t.roofSections.length; s += 1) {
-                    const sec = t.roofSections[s];
-                    considerObb(
-                        sec.cx, sec.cz, sec.fx, sec.fz,
-                        sec.halfLen, sec.halfW, sec.roofY,
-                        sec.fx * spd, sec.fz * spd, 'tram',
-                    );
-                }
-            } else {
-                const mx = (t.headX + t.tailX) * 0.5;
-                const mz = (t.headZ + t.tailZ) * 0.5;
+            for (const sec of t.roofSections || []) {
                 considerObb(
-                    mx, mz, t.fwdX, t.fwdZ,
-                    t.totalLength * 0.5 + 0.15, 1.22,
-                    (t.lastGroundY || 0) + TRAM_RAIL_TOP_LIFT_M + 3.25,
-                    t.fwdX * spd, t.fwdZ * spd, 'tram',
+                    sec.cx, sec.cz, sec.fx, sec.fz,
+                    sec.halfLen, sec.halfW, sec.roofY,
+                    sec.fx * spd, sec.fz * spd, 'tram',
                 );
             }
         }
@@ -4823,45 +4870,23 @@ export function createBakedCityLife({
         for (let i = 0; i < trams.length; i += 1) {
             const t = trams[i];
             if (!t.active || i === controlledTramIdx) continue;
-            if (t.roofSections?.length) {
-                for (let s = 0; s < t.roofSections.length; s += 1) {
-                    const sec = t.roofSections[s];
-                    if ((sec.cx - x) ** 2 + (sec.cz - z) ** 2 > rSq) continue;
-                    const id = `baked:tram:${t.id}:${s}`;
-                    if (id === excludeId) continue;
-                    out.push({
-                        id,
-                        kind: 'vehicle',
-                        state: 'rail-moving',
-                        x: sec.cx,
-                        y: Math.max(0, sec.roofY - 3.25),
-                        z: sec.cz,
-                        heading: Math.atan2(sec.fx, sec.fz),
-                        speedMps: Math.max(0, Number(t.curSpeed) || 0),
-                        physicsControlled: false,
-                        widthM: sec.halfW * 2,
-                        lengthM: sec.halfLen * 2,
-                        heightM: 3.3,
-                    });
-                }
-            } else {
-                const mx = (t.headX + t.tailX) * 0.5;
-                const mz = (t.headZ + t.tailZ) * 0.5;
-                if ((mx - x) ** 2 + (mz - z) ** 2 > rSq) continue;
-                const id = `baked:tram:${t.id}:0`;
+            for (let s = 0; s < (t.roofSections?.length || 0); s += 1) {
+                const sec = t.roofSections[s];
+                if ((sec.cx - x) ** 2 + (sec.cz - z) ** 2 > rSq) continue;
+                const id = `baked:tram:${t.id}:${s}`;
                 if (id === excludeId) continue;
                 out.push({
                     id,
                     kind: 'vehicle',
                     state: 'rail-moving',
-                    x: mx,
-                    y: (t.lastGroundY || 0) + TRAM_RAIL_TOP_LIFT_M,
-                    z: mz,
-                    heading: Math.atan2(t.fwdX, t.fwdZ),
+                    x: sec.cx,
+                    y: Math.max(0, sec.roofY - 3.25),
+                    z: sec.cz,
+                    heading: Math.atan2(sec.fx, sec.fz),
                     speedMps: Math.max(0, Number(t.curSpeed) || 0),
                     physicsControlled: false,
-                    widthM: 2.38,
-                    lengthM: t.totalLength,
+                    widthM: sec.halfW * 2,
+                    lengthM: sec.halfLen * 2,
                     heightM: 3.3,
                 });
             }
@@ -4908,6 +4933,7 @@ export function createBakedCityLife({
         const spec = ROAD_FLEET_SPECS[c.specIdx];
         const heading = Math.atan2(c.fwdX, c.fwdZ);
         c.physicsControlled = true;
+        c.routeHold = {};
         c.physicsX = c.x;
         c.physicsY = c.y;
         c.physicsZ = c.z;
@@ -4971,6 +4997,7 @@ export function createBakedCityLife({
             c.yaw = Math.atan2(-c.fwdZ, c.fwdX);
         }
         c.physicsControlled = false;
+        if (pose.leavesScene) c.needsSpawn = true;
         return true;
     }
 
