@@ -3,6 +3,8 @@
 // into Station3D's local XZ conventions (forward = (sin(heading), cos(heading)),
 // right = (cos(heading), -sin(heading)), y = wheel-contact surface elevation).
 
+import { finiteOrNull } from './math.js';
+
 export const DEFAULT_VEHICLE_LENGTH_M = 4.4;
 export const DEFAULT_VEHICLE_WIDTH_M = 1.8;
 export const DEFAULT_VEHICLE_HEIGHT_M = 1.55;
@@ -169,7 +171,7 @@ export class VehicleSpatialIndex {
     }
 
     set(id, pose) {
-        if (!pose || !Number.isFinite(Number(pose.x)) || !Number.isFinite(Number(pose.z))) return;
+        if (!pose || finiteOrNull(pose.x) == null || finiteOrNull(pose.z) == null) return;
         const keyId = String(id);
         const old = this.positions.get(keyId);
         if (old) {
@@ -190,7 +192,7 @@ export class VehicleSpatialIndex {
             speedMps: Math.max(0, Number(pose.speedMps ?? pose.speed ?? pose.curSpeed) || 0),
             isStatic: Boolean(pose.isStatic || pose.parked || pose.isWreck),
             stuckForS: Math.max(0, Number(pose.stuckForS) || 0),
-            priority: Number.isFinite(Number(pose.priority)) ? Number(pose.priority) : 0.5,
+            priority: finiteOrNull(pose.priority) ?? 0.5,
             isRoundabout: Boolean(pose.isRoundabout),
             waitingAtRed: Boolean(pose.waitingAtRed),
         };
@@ -347,8 +349,8 @@ export class VehicleSpatialIndex {
                 } else {
                     const egoStuck = Number(ego?.stuckForS) || 0;
                     const otherStuck = Number(other.stuckForS) || 0;
-                    const egoPrio = Number.isFinite(Number(ego?.priority)) ? Number(ego.priority) : 0.5;
-                    const otherPrio = Number.isFinite(Number(other.priority)) ? Number(other.priority) : 0.5;
+                    const egoPrio = finiteOrNull(ego?.priority) ?? 0.5;
+                    const otherPrio = finiteOrNull(other.priority) ?? 0.5;
                     // When both vehicles are stalled/crawling at an angle, higher priority or longer wait proceeds
                     if (egoStuck >= 2.2 && otherStuck >= 1.5 && gapM > 0.45) {
                         const egoWins = (ego?.isRoundabout && !other.isRoundabout)

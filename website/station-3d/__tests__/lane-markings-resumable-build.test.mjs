@@ -88,8 +88,8 @@ test('tile revisions ignore empty and identical redeliveries before rebuild fan-
 
 test('terrain-only rebuilds reuse the immutable OSM path topology', () => {
     assert.match(SRC,
-        /const verticalRevision = finiteOrNull\(roadVerticalAlignmentModel\?\.revision\);[\s\S]*return `\$\{tileRevision\}\|\$\{verticalRevision \?\? -1\}`\s*\+ `\|\$\{proposalMaskRevision\}`/,
-        'the topology key changes only with OSM, authored alignment, or proposal ownership');
+        /const verticalRevision = finiteOrNull\(roadVerticalAlignmentModel\?\.revision\);[\s\S]*return `\$\{tileRevision\}\|\$\{laneTopologyRevision\}\|\$\{verticalRevision \?\? -1\}`\s*\+ `\|\$\{proposalMaskRevision\}`/,
+        'the topology key changes only with OSM, lane topology, authored alignment, or proposal ownership');
     assert.match(SRC, /if \(solvedPathTopology\?\.key === topologyKey\) \{/,
         'a formation-only rebuild has an explicit immutable-topology reuse path');
     assert.match(SRC,

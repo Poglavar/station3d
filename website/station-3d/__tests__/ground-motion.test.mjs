@@ -131,7 +131,7 @@ test('the GTA exit gate and prompt both read the ground speed', () => {
     // chassis velocity and restart the displacement tracker before returning.
     assert.match(source, /function holdRoadVehicleForSurface\(pose\)[\s\S]{0,900}groundMotion\.reset\(\);[\s\S]{0,160}recordGroundMotion\(heldPose\);/);
     assert.match(source, /if \(!Number\.isFinite\(physicsSupportY\([\s\S]{0,180}return holdRoadVehicleForSurface\(beforeStep\);/);
-    assert.match(source, /if \(!groundCoverageAllowsStep\(beforeStep\)\)[\s\S]{0,260}return holdRoadVehicleForSurface\(beforeStep\);/);
+    assert.match(source, /const coverageReady = groundCoverageAllowsStep\(beforeStep\);[\s\S]{0,5000}if \(!coverageReady\)[\s\S]{0,260}return holdRoadVehicleForSurface\(beforeStep\);/);
 });
 
 

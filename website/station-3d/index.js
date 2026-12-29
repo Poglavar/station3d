@@ -21,6 +21,7 @@ import {
     resizeScene,
     unbindSceneResize,
 } from './scene/setup.js';
+import { finiteOrNull } from './core/math.js';
 import { DRIVER_TUNING } from './modes/driver.js';
 import {
     normalizeQualityMode,
@@ -314,7 +315,7 @@ function setCampaignFrameHandler(handler) {
 
 function getPose() {
     const pose = state.cabState?.lastRenderedPose || state.cabState?.lastAutoPose;
-    if (!pose || !Number.isFinite(Number(pose.lat)) || !Number.isFinite(Number(pose.lon))) {
+    if (!pose || finiteOrNull(pose.lat) == null || finiteOrNull(pose.lon) == null) {
         return null;
     }
     const look = getCameraLook();

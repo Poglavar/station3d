@@ -1,6 +1,8 @@
 // Pure, city-agnostic driving rules infraction tracker and A->B / instructor
 // driving exam evaluator. Zero DOM or Three.js dependencies.
 
+import { finiteOrNull } from './math.js';
+
 const DEG_TO_RAD = Math.PI / 180;
 const EARTH_RADIUS_M = 6378137;
 
@@ -133,14 +135,15 @@ export function createDrivingRulesTracker({
     } = {}) {
         const stepDt = Math.max(0.001, Math.min(0.5, Number(dt) || 0.05));
         totalSeconds += stepDt;
-        const t = Number.isFinite(Number(nowS)) ? Number(nowS) : totalSeconds;
+        const t = finiteOrNull(nowS) ?? totalSeconds;
 
         if (!Number.isFinite(x) || !Number.isFinite(z)) {
             return getSnapshot();
         }
         const absSpeedMps = Math.abs(Number(speedMps) || 0);
-        const resolvedSpeedKmh = Number.isFinite(Number(speedKmh))
-            ? Math.abs(Number(speedKmh))
+        const speedKmhNum = finiteOrNull(speedKmh);
+        const resolvedSpeedKmh = speedKmhNum != null
+            ? Math.abs(speedKmhNum)
             : absSpeedMps * 3.6;
         const headingRad = (Number(headingDeg) || 0) * DEG_TO_RAD;
         // Compass heading: 0 = North (-Z), 90 = East (+X), 180 = South (+Z)
@@ -149,7 +152,7 @@ export function createDrivingRulesTracker({
 
         // 1. Crash detection via physics impact history delta OR vehicle health drop
         const impCount = Math.max(0, Number(impactCount) || 0);
-        const curHealth = Number.isFinite(Number(health)) ? Number(health) : null;
+        const curHealth = finiteOrNull(health);
         let crashed = false;
         let crashDetail = {};
         if (prevImpactCount === null) {
@@ -198,8 +201,9 @@ export function createDrivingRulesTracker({
         }
 
         const activeLane = nearestSameDir?.lane || nearestAny?.lane || null;
-        currentSpeedLimitKph = Number.isFinite(Number(activeLane?.speedKph))
-            ? Number(activeLane.speedKph)
+        const laneLimit = finiteOrNull(activeLane?.speedKph);
+        currentSpeedLimitKph = laneLimit != null
+            ? laneLimit
             : defaultSpeedLimitKph;
 
         // 3. Speeding detection

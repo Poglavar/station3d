@@ -5,7 +5,7 @@
 
 import { Clipper64, ClipType, FillRule, PolyTree64 } from 'clipper2-ts';
 import { classifyWayRegime } from './baked-way-regime.js';
-import { geoToLocal, localToGeo } from './math.js';
+import { finiteOrNull, geoToLocal, localToGeo } from './math.js';
 
 const CLIP_SCALE = 1000; // 1 mm precision in local planar metres
 const MIN_POLYGON_AREA_M2 = 0.08;
@@ -1533,7 +1533,7 @@ export function compileLaneTopologyGeometry(
         if (!lane?.path?.points || lane.path.points.length < 2) continue;
         const sk = `${lane.sectionId}:${lane.direction}`;
         const siblings = lanesBySectionDir.get(sk) || [lane];
-        const ord = Number.isFinite(Number(lane.ordinal)) ? Number(lane.ordinal) : 0;
+        const ord = finiteOrNull(lane.ordinal) ?? 0;
         const laneW = Number(lane.width) || 3.2;
         const leftSiblings = siblings.filter(other => Number(other.ordinal) < ord);
         const rightSiblings = siblings.filter(other => Number(other.ordinal) > ord);
@@ -1559,7 +1559,7 @@ export function compileLaneTopologyGeometry(
             toNode: lane.toNode,
             direction: lane.direction,
             ordinal: ord,
-            stripIndex: Number.isFinite(Number(lane.stripIndex)) ? Number(lane.stripIndex) : ord,
+            stripIndex: finiteOrNull(lane.stripIndex) ?? ord,
             sectionLaneCount: siblings.length,
             leftClearM,
             rightClearM,
@@ -1699,7 +1699,8 @@ export function buildTopologyCurbFeatures(compiled, fallbackCabFeatures = [], ti
         if (!ringsByLayer.has(layer)) ringsByLayer.set(layer, []);
         ringsByLayer.get(layer).push(ring);
         if (!idsByLayer.has(layer)) idsByLayer.set(layer, new Set());
-        if (osmId != null && osmId !== '' && Number.isFinite(Number(osmId))) {
+        const osmNum = finiteOrNull(osmId);
+        if (osmNum != null) {
             idsByLayer.get(layer).add(Number(osmId));
         }
     };

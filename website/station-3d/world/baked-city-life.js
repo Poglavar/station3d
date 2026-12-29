@@ -673,10 +673,10 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {
                 isRoundabout: item.isRoundabout === true,
                 laneId: item.laneId || null,
                 sectionId: item.sectionId || null,
-                widthM: Number.isFinite(Number(item.widthM)) ? Number(item.widthM) : 3.2,
-                speedKph: Number.isFinite(Number(item.speedKph)) ? Number(item.speedKph) : null,
-                leftClearM: Number.isFinite(Number(item.leftClearM)) ? Number(item.leftClearM) : 0,
-                rightClearM: Number.isFinite(Number(item.rightClearM)) ? Number(item.rightClearM) : 0,
+                widthM: finiteOrNull(item.widthM) ?? 3.2,
+                speedKph: finiteOrNull(item.speedKph),
+                leftClearM: finiteOrNull(item.leftClearM) ?? 0,
+                rightClearM: finiteOrNull(item.rightClearM) ?? 0,
                 turn: item.turn || null,
                 tunnelFlags: Array.isArray(item.tunnelFlags) && item.tunnelFlags.length === coords.length
                     ? Uint8Array.from(item.tunnelFlags)

@@ -49,5 +49,6 @@ test('the road driving keys are unchanged', () => {
     assert.equal(semanticActionForKey('ArrowDown', 'road'), SESSION_ACTIONS.BRAKE_REVERSE);
     assert.equal(semanticActionForKey('a', 'road'), SESSION_ACTIONS.STEER_LEFT);
     assert.equal(semanticActionForKey('b', 'road'), SESSION_ACTIONS.STOP);
-    assert.equal(semanticActionForKey('x', 'road'), null);
+    assert.equal(semanticActionForKey('x', 'road'), SESSION_ACTIONS.BLINKER_RIGHT);
+    assert.equal(semanticActionForKey('m', 'road'), null);
 });
