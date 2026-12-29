@@ -1874,6 +1874,51 @@ export function bakedCityStats() {
 // flat sidewalk slabs so mounting a curb lands on exact triangulated surface heights.
 const BAKED_DRIVABLE_SURFACE_KINDS = new Set(['bridgeDeck', 'asphalt', 'tramBed', 'sidewalk']);
 const BAKED_WALKABLE_EXTRA_SURFACE_KINDS = new Set(['cycleway', 'footpath', 'platform']);
+// Exact non-road ground partition surfaces for the GTA terrain collider (disjoint from
+// BAKED_DRIVABLE_SURFACE_KINDS, so terrain never bridges ramps across depressed roads).
+const BAKED_TERRAIN_SURFACE_KINDS = new Set([
+    'terrain', 'greenery', 'footpath', 'cycleway', 'platform', 'rail', 'passage', 'water',
+]);
+const BAKED_OUTER_ROAD_TERRAIN_KINDS = new Set(['asphalt', 'sidewalk', 'tramBed']);
+const BAKED_OUTER_ROAD_TERRAIN_MIN_RADIUS_M = 106;
+
+function getEntryTerrainColliderParts(entry) {
+    if (entry.terrainColliderParts) return entry.terrainColliderParts;
+    const parts = [];
+    const ox = entry.offsetX;
+    const oz = entry.offsetZ;
+    for (const s of entry.decoded?.surfaces || []) {
+        const kind = s?.kind;
+        const isTerrain = BAKED_TERRAIN_SURFACE_KINDS.has(kind);
+        const isOuterRoad = !isTerrain && BAKED_OUTER_ROAD_TERRAIN_KINDS.has(kind);
+        if ((!isTerrain && !isOuterRoad) || !s.positions?.length || !s.indices?.length) continue;
+        const pos = s.positions;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < pos.length; i += 3) {
+            const wx = ox + pos[i];
+            const wz = oz + pos[i + 2];
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+        }
+        if (!Number.isFinite(minX)) continue;
+        parts.push({
+            kind,
+            offsetX: ox,
+            offsetZ: oz,
+            minRadiusM: isOuterRoad ? BAKED_OUTER_ROAD_TERRAIN_MIN_RADIUS_M : 0,
+            bounds: { minX, maxX, minZ, maxZ },
+            positions: pos,
+            indices: s.indices,
+        });
+    }
+    entry.terrainColliderParts = parts;
+    return parts;
+}
 
 function getEntryRoadColliderParts(entry) {
     if (entry.roadColliderParts) return entry.roadColliderParts;
@@ -2040,12 +2085,32 @@ function createTerrainReferenceAdapter() {
             const g = sampleTileHeightGrid(fallbackEntry.decoded, fallbackLx, fallbackLz);
             return Number.isFinite(g) ? g : null;
         };
+        const exactTerrainPartsForBounds = (bounds) => {
+            if (!bounds || entries.length === 0) return null;
+            const out = [];
+            let coveredTiles = 0;
+            for (let i = 0; i < entries.length; i += 1) {
+                const entry = entries[i];
+                const minX = entry.offsetX;
+                const maxX = entry.offsetX + entry.decoded.spanX;
+                const minZ = entry.offsetZ;
+                const maxZ = entry.offsetZ + entry.decoded.spanZ;
+                if (maxX < bounds.minX || minX > bounds.maxX || maxZ < bounds.minZ || minZ > bounds.maxZ) {
+                    continue;
+                }
+                coveredTiles += 1;
+                const parts = getEntryTerrainColliderParts(entry);
+                for (let j = 0; j < parts.length; j += 1) out.push(parts[j]);
+            }
+            return coveredTiles > 0 ? out : null;
+        };
         return Object.freeze({
             contract: 'station3d-ground-read-snapshot-v1',
             revision: rev,
             bounded: true,
             evidenceSceneYAtLocal,
             sceneYAtLocal: evidenceSceneYAtLocal,
+            exactTerrainPartsForBounds,
             absoluteToSceneY: (absY) => absY,
             sampleStepMForBounds: () => 8,
             release: () => {},

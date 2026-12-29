@@ -47,7 +47,12 @@ import { GTA_COLLISION_GROUPS } from '../core/gta-collision-groups.js';
 import { prepareFixedSurfacePublicationSteps } from '../core/fixed-surface-publication.js';
 import { partitionRoadSurfaceMeshesSteps } from '../core/gta-road-surface-chunks.js';
 import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM } from '../core/frame-chunk-queue.js';
-import { sampleTerrainColliderGrid, sampleTerrainColliderGridSteps, buildTerrainColliderMeshSteps } from '../core/terrain-collider-grid.js';
+import {
+    sampleTerrainColliderGrid,
+    sampleTerrainColliderGridSteps,
+    buildTerrainColliderMeshSteps,
+    buildExactTerrainPartsSupportSteps,
+} from '../core/terrain-collider-grid.js';
 import { buildTerrainReceiverSupportSteps } from '../core/terrain-receiver-support.js';
 import { captureGroundReadSnapshot } from '../core/terrain-snapshot.js';
 import { retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
@@ -737,7 +742,9 @@ export function createGtaSession({
                     && versionKeys.every((key, k) => (Number(model?.[key]) || 0) === versions[index][k])));
         if (candidate && (!candidate.terrain || !Object.isFrozen(candidate.terrain)
             || typeof candidate.terrain.evidenceSceneYAtLocal !== 'function'
-            || (typeof candidate.terrain.receiverTilesForBounds !== 'function' && typeof candidate.cutoutQuery?.contains !== 'function')
+            || (typeof candidate.terrain.receiverTilesForBounds !== 'function'
+                && typeof candidate.terrain.exactTerrainPartsForBounds !== 'function'
+                && typeof candidate.cutoutQuery?.contains !== 'function')
             || typeof candidate.isCurrent !== 'function')) {
             throw new TypeError('Candidate terrain support requires captured receivers or an explicit lattice cut query, and validity');
         }
@@ -788,6 +795,31 @@ export function createGtaSession({
                     onPublished: () => {
                         colliderCenter = { x: centerX, z: centerZ };
                         lastTerrainReference = terrain; lastTerrainRevision = revision;
+                    },
+                };
+            }
+            if (typeof read?.exactTerrainPartsForBounds === 'function') {
+                const parts = read.exactTerrainPartsForBounds(sampleBounds);
+                if (!parts) return false;
+                const support = yield* prepare(buildExactTerrainPartsSupportSteps({
+                    parts, bounds: sampleBounds, centerX, centerZ, originX, originZ,
+                    now: monotonicNowMs, isCurrent: current,
+                    limits: {
+                        maxTriangles: GTA_PHYSICS.maxTerrainSupportTriangles,
+                        maxTrianglesPerMesh: GTA_PHYSICS.maxTerrainColliderTriangles,
+                        maxMeshes: Math.min(64, Math.ceil(GTA_PHYSICS.maxTerrainSupportTriangles / GTA_PHYSICS.maxTerrainColliderTriangles)),
+                    },
+                }));
+                if (!support || !current()) return false;
+                return {
+                    key: 'terrain',
+                    spec: { id: 'terrain', kind: 'terrain', coverage: { centerX, centerZ, radiusM: size * 0.5 } },
+                    isCurrent: current,
+                    meshes: support.meshes.map(mesh => ({ ...mesh, friction: 1.15, collisionGroups: GTA_COLLISION_GROUPS.support })),
+                    onPublished: () => {
+                        colliderCenter = { x: centerX, z: centerZ };
+                        lastTerrainReference = terrain;
+                        lastTerrainRevision = revision;
                     },
                 };
             }
