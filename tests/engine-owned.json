@@ -626,6 +626,7 @@
     "__tests__/sky-real-clock.test.mjs",
     "__tests__/sliding-door-motion.test.mjs",
     "__tests__/solar-site.test.mjs",
+    "__tests__/solid-line-openings.test.mjs",
     "__tests__/source-entity-data.test.mjs",
     "__tests__/spatial-audio.test.mjs",
     "__tests__/special-vehicle-audio-mix.test.mjs",
