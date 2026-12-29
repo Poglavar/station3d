@@ -139,6 +139,14 @@ export function followingSpeedLimitMps(driver, currentSpeedMps, clearanceM, dt) 
     return Math.max(0, capped >= cap / h ? capped : (clearanceM + current) / (dt + h));
 }
 
+// Fastest speed from which a car can still slow to its leader's speed within the
+// gap. followingSpeedLimitMps alone keeps the headway but assumes instant brakes.
+export function brakingSpeedLimitMps(gapM, leaderSpeedMps = 0, brakingMps2 = 5) {
+    if (!(gapM > 0)) return 0;
+    const leader = Math.max(0, Number(leaderSpeedMps) || 0);
+    return Math.sqrt(leader * leader + 2 * brakingMps2 * gapM);
+}
+
 export function updateDriverDelayState(driver, {
     dt = 0.016,
     movedDistanceM = 0,

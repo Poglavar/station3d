@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { GTA_PHYSICS } from '../core/gta-config.js';
 
 import {
     buildingWallColliderSpecs,
     colliderSpecOverlapsVehicle,
+    colliderBubbleCenter,
     colliderBubbleNeedsRefresh,
+    colliderCoverageContains,
+    colliderCoverageRunwayS,
     colliderBubbleTouchesChanges,
     collisionInvolvesHandle,
     entryPathCrossesColliderBoxes,
@@ -339,4 +343,39 @@ test('failed support preparation retries at the content rate or immediately for 
     assert.equal(fixedSurfaceRetryReady(null, inputs, 1001, 2000), true);
     assert.equal(fixedSurfaceRetryReady({ ...failed, attempts: 3 }, inputs, 1e9, 2000), false);
     assert.equal(fixedSurfaceRetryReady({ ...failed, attempts: 3 }, [10, 20, owner, 4], 1001, 2000), true);
+});
+
+test('a car at speed never outruns its collider bubble while the next one is prepared', () => {
+    const lead = { leadS: GTA_PHYSICS.colliderLeadS, maxLeadM: GTA_PHYSICS.colliderMaxLeadM };
+    assert.deepEqual(colliderBubbleCenter({ x: 5, z: 7, heading: 1, speedMps: 0 }, lead), { x: 5, z: 7 });
+    // One rebuild costs about 190 ms of work, at 2 ms a frame unless it must hurry.
+    for (const [speedMps, fps] of [[11, 20], [20, 20], [33, 20], [55, 30]]) {
+        const pose = { x: 0, z: 0, heading: 0, speedMps };
+        const coverageAt = center => ({
+            centerX: center.x, centerZ: center.z, radiusM: GTA_PHYSICS.roadSurfaceColliderRadiusM,
+        });
+        let center = colliderBubbleCenter(pose, lead), pending = null;
+        for (let frame = 0; frame < 40 * fps; frame += 1) {
+            pose.z += speedMps / fps;
+            const next = colliderBubbleCenter(pose, lead);
+            if (!pending && colliderBubbleNeedsRefresh(center, next, GTA_PHYSICS.colliderRefreshMoveM)) {
+                pending = { center: next, workMs: 190 };
+            }
+            if (pending) {
+                const hurry = colliderCoverageRunwayS(coverageAt(center), pose, speedMps) < GTA_PHYSICS.colliderHurryS;
+                pending.workMs -= 2 + (hurry ? GTA_PHYSICS.colliderHurryBudgetMs : 0);
+                if (pending.workMs <= 0) { center = pending.center; pending = null; }
+            }
+            assert.ok(colliderCoverageContains(coverageAt(center), pose, 5),
+                `lost the ground at ${speedMps} m/s after ${(frame / fps).toFixed(1)} s`);
+        }
+    }
+});
+
+test('only a vehicle about to leave known coverage makes its replacement urgent', () => {
+    const coverage = { centerX: 0, centerZ: 0, radiusM: 100 };
+    assert.equal(colliderCoverageRunwayS(coverage, { x: 60, z: 0 }, 10), 4);
+    assert.equal(colliderCoverageRunwayS(coverage, { x: 60, z: 0 }, 0), Infinity);
+    assert.equal(colliderCoverageRunwayS(coverage, { x: 101, z: 0 }, 0), 0);
+    assert.equal(colliderCoverageRunwayS(undefined, { x: 0, z: 0 }, 10), Infinity);
 });

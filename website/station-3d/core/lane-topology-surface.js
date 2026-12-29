@@ -5,6 +5,7 @@
 
 import { Clipper64, ClipType, FillRule, PolyTree64 } from 'clipper2-ts';
 import { classifyWayRegime } from './baked-way-regime.js';
+import { inferLaneConnections } from './lane-connection-inference.js';
 import { finiteOrNull, geoToLocal, localToGeo } from './math.js';
 
 const CLIP_SCALE = 1000; // 1 mm precision in local planar metres
@@ -1592,6 +1593,8 @@ export function compileLaneTopologyGeometry(
             points: conn.path.points.map(planarToScenePair),
         });
     }
+
+    connections.push(...inferLaneConnections({ lanes, connections, nodes: merged.nodes }));
 
     const solidLines = markingPaths
         .filter(item => !item.dashed && (item.kind === 'line' || item.kind === 'divider') && item.points?.length >= 2)

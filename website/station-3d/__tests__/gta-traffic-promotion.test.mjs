@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import RAPIER from '@dimforge/rapier3d-compat';
 
 import {
     planTrafficPhysicsBubble,
     promotedTrafficRouteMayAdvance,
     trafficGuidanceCommand,
     trafficPhysicsMode,
+    trafficRideVelocityY,
     trafficSpawnHasClearance,
 } from '../core/gta-traffic-promotion.js';
 import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
@@ -190,4 +192,52 @@ test('traffic spawning refuses malformed candidates instead of inventing zero co
         widthM: 1.8,
         lengthM: 4.5,
     }), false);
+});
+
+test('a body ahead of its route shadow lets the shadow catch up', () => {
+    const target = { x: 0, z: 0, heading: 0, speedMps: 0 };
+    const tuning = GTA_TRAFFIC_TUNING;
+    assert.equal(promotedTrafficRouteMayAdvance({ actual: { x: 0, z: 12 }, target, tuning }), true);
+    assert.equal(promotedTrafficRouteMayAdvance({ actual: { x: 0, z: -12 }, target, tuning }), false);
+});
+
+test('ambient cars ride at the height of their route without jumping', () => {
+    const at = (wheelY, routeY) => trafficRideVelocityY({ wheelY, routeY, tuning: GTA_TRAFFIC_TUNING });
+    assert.equal(at(100, 100), 0);
+    assert.ok(at(99.9, 100) > 0 && at(100.1, 100) < 0);
+    assert.equal(at(90, 100), GTA_TRAFFIC_TUNING.maxRideHeightMps);
+    assert.equal(at(100, undefined), 0);
+});
+
+test('a promoted car moves off and crosses a kerb under route guidance alone', async () => {
+    await RAPIER.init();
+    const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    const dt = 1 / 60;
+    world.timestep = dt;
+    world.createCollider(RAPIER.ColliderDesc.cuboid(20, 0.5, 60).setTranslation(0, -0.5, 0).setFriction(1));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(20, 0.07, 1).setTranslation(0, 0.07, 10).setFriction(1));
+    const halfY = 0.72, clearanceM = GTA_TRAFFIC_TUNING.groundClearanceM;
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(0, halfY, 0).enabledRotations(false, true, false).setGravityScale(0)
+        .setLinearDamping(GTA_TRAFFIC_TUNING.linearDamping));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.9, halfY - clearanceM * 0.5, 2.3)
+        .setTranslation(0, clearanceM * 0.5, 0)
+        .setDensity(GTA_TRAFFIC_TUNING.bodyDensityKgM3).setFriction(0.9), body);
+    for (let step = 0; step < 240; step += 1) {
+        const translation = body.translation();
+        const velocity = { ...body.linvel() };
+        velocity.y = trafficRideVelocityY({ wheelY: translation.y - halfY, routeY: 0, tuning: GTA_TRAFFIC_TUNING });
+        const command = trafficGuidanceCommand({
+            translation, velocity, yaw: 0, angularVelocity: body.angvel(),
+            target: { x: 0, z: translation.z + 2, heading: 0, speedMps: 8 },
+            dt, tuning: GTA_TRAFFIC_TUNING,
+        });
+        body.setLinvel(command.linearVelocity, true);
+        body.setAngvel(command.angularVelocity, true);
+        world.step();
+    }
+    assert.ok(body.translation().z > 20, `the car only reached z=${body.translation().z.toFixed(1)}`);
+    world.free();
+    assert.match(gtaSource, /velocity\.y = trafficRideVelocityY\(\{/);
+    assert.match(gtaSource, /\.setGravityScale\(0\)/);
 });

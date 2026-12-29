@@ -5,6 +5,7 @@
 // and activated globally or per vehicle via `setNpcDriverPolicy(id)`.
 
 import {
+    brakingSpeedLimitMps,
     createSeededRng,
     createSimulacijaDriverProfile,
     followingSpeedLimitMps,
@@ -21,6 +22,29 @@ export const DEFAULT_NPC_TRAM_POLICY_ID = 'tram-transit-signal';
 // Iterative two-pass Kosaraju strongly-connected components ported from
 // companion lane-traffic simulator (`circulationRegions`).
 // Ensures ambient traffic circulates indefinitely without draining into dead-end stubs.
+// Edges from which a vehicle can drive on without end. The rest only lead to a dead
+// end, where a car would stand for good and block the street behind it.
+export function computeEndlessEdges(edgeIds, getOutgoingEdgeIds) {
+    const endless = new Set(edgeIds);
+    const previous = new Map([...endless].map(id => [id, []]));
+    const waysOn = new Map();
+    for (const id of endless) {
+        const outs = new Set((getOutgoingEdgeIds(id) || []).filter(to => previous.has(to)));
+        waysOn.set(id, outs.size);
+        for (const to of outs) previous.get(to).push(id);
+    }
+    const queue = [...endless].filter(id => waysOn.get(id) === 0);
+    while (queue.length) {
+        const id = queue.pop();
+        endless.delete(id);
+        for (const from of previous.get(id)) {
+            waysOn.set(from, waysOn.get(from) - 1);
+            if (waysOn.get(from) === 0) queue.push(from);
+        }
+    }
+    return endless;
+}
+
 export function computeCirculationRegions(edgeIds, getOutgoingEdgeIds) {
     const ids = [...edgeIds];
     const next = new Map();
@@ -139,7 +163,11 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             targetSpeedMps = 0;
         } else {
             const conflictCap = followingSpeedLimitMps(driver, currentSpeedMps, netGapM, Math.max(0.01, dt));
-            targetSpeedMps = Math.min(targetSpeedMps, conflictCap);
+            const leaderSpeedMps = (Number(forwardConflict.otherSpeedMps) || 0)
+                * Math.max(0, Number(forwardConflict.headDot) || 0);
+            targetSpeedMps = Math.min(
+                targetSpeedMps, conflictCap, brakingSpeedLimitMps(netGapM, leaderSpeedMps),
+            );
         }
         const bypassable = forwardConflict.isStalledBypassable !== undefined
             ? forwardConflict.isStalledBypassable
@@ -401,6 +429,7 @@ export const TramTransitSignalPolicy = Object.freeze({
 
         let targetSpeedMps = cruiseSpeedMps * Math.max(0, Math.min(1, sigFactor));
         let blockedByObstacle = false;
+        let obstacleId = null;
         let shouldRingBell = false;
 
         if (obbIndex) {
@@ -424,6 +453,7 @@ export const TramTransitSignalPolicy = Object.freeze({
             );
             if (conflict) {
                 blockedByObstacle = true;
+                obstacleId = conflict.id;
                 const stopMarginM = 2.4;
                 if (conflict.gapM <= stopMarginM) {
                     targetSpeedMps = 0;
@@ -442,6 +472,7 @@ export const TramTransitSignalPolicy = Object.freeze({
             signalFactor: sigFactor,
             blockedBySignal: sigFactor < 0.25,
             blockedByObstacle,
+            obstacleId,
             shouldRingBell,
         };
     },

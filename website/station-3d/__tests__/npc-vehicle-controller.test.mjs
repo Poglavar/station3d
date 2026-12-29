@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { brakingSpeedLimitMps } from '../core/npc-obstacle-avoidance.js';
 import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
 import {
     EscapeManeuverSearch,
@@ -12,6 +13,7 @@ import {
     TramTransitSignalPolicy,
     WAYPOINT_NPC_ROAD_POLICY_ID,
     computeCirculationRegions,
+    computeEndlessEdges,
     getNpcDriverPolicy,
     listNpcDriverPolicies,
     registerNpcDriverPolicy,
@@ -252,4 +254,27 @@ test('Simulacija road policy breaks non-red angled deadlocks via priority creep 
     }, 0.2);
     assert.equal(creepDecision.maneuverKind, 'deadlock-creep');
     assert.ok(creepDecision.targetSpeedMps > 1.5, 'higher-priority driver creeps through angled deadlock');
+});
+
+test('a following car can always brake to its leader within the gap', () => {
+    assert.equal(brakingSpeedLimitMps(0, 10), 0);
+    assert.ok(brakingSpeedLimitMps(10, 0) <= 10);
+    assert.ok(brakingSpeedLimitMps(10, 8) > brakingSpeedLimitMps(10, 0));
+    // Approach a standing car at 12 m/s and never brake harder than a car can.
+    let gapM = 30, speed = 12, hardest = 0;
+    for (let step = 0; step < 400 && gapM > 0.01; step += 1) {
+        const next = Math.min(speed, brakingSpeedLimitMps(gapM, 0));
+        if (gapM > 0.5) hardest = Math.max(hardest, (speed - next) / 0.05);
+        speed = next;
+        gapM -= speed * 0.05;
+    }
+    assert.ok(hardest < 8, `braked at ${hardest.toFixed(1)} m/s2`);
+    assert.ok(gapM > -0.05);
+});
+
+test('cars keep out of lanes that only lead to a dead end', () => {
+    // 1 → 2 → 1 is a loop, 3 leads into it, 2 → 4 → 5 ends.
+    const next = { 1: [2], 2: [1, 4], 3: [1], 4: [5], 5: [], 6: [6] };
+    assert.deepEqual([...computeEndlessEdges([1, 2, 3, 4, 5, 6], id => next[id])], [1, 2, 3, 6]);
+    assert.deepEqual([...computeEndlessEdges([4, 5], id => next[id])], []);
 });

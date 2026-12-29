@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import RAPIER from '@dimforge/rapier3d-compat';
 
-import { GTA_COLLISION_GROUPS } from '../core/gta-collision-groups.js';
+import { GTA_COLLISION_GROUPS, isSupportCollisionGroups } from '../core/gta-collision-groups.js';
 
 await RAPIER.init();
 
@@ -112,4 +112,14 @@ test('moving traffic still collides with parked cars, wrecks and trams', () => {
         /mode === 'dynamic'[\s\S]{0,100}trafficMoving[\s\S]{0,100}trafficStatic/,
         'the Rapier integration must assign the group from traffic ownership mode',
     );
+});
+
+test('standing on the ground is not a crash and collisions reach driving telemetry', async () => {
+    assert.equal(isSupportCollisionGroups(GTA_COLLISION_GROUPS.support), true);
+    assert.equal(isSupportCollisionGroups(GTA_COLLISION_GROUPS.chassis), false);
+    assert.match(gtaSource, /registerImpact\(spec, force, \{ support: groundContact \}\)/);
+    const facade = await readFile(new URL('../index.js', import.meta.url), 'utf8');
+    assert.match(facade, /gta\.getPlayerCollisionState\?\.\(\)/);
+    assert.match(facade, /impactCount: collisions\?\.count \|\| 0/);
+    assert.match(facade, /lastImpactForce: collisions\?\.lastForceN \|\| 0/);
 });

@@ -18,6 +18,16 @@ export function colliderBubbleNeedsRefresh(center, next, refreshMoveM) {
         && dx * dx + dz * dz >= Math.max(0, Number(refreshMoveM) || 0) ** 2;
 }
 
+// A bubble is prepared over many frames while the vehicle keeps driving, so it is
+// centred on where the vehicle is heading. Centred on the vehicle itself, a slow
+// frame rate or a fast car runs off the old bubble before the new one is ready.
+export function colliderBubbleCenter(pose, { leadS, maxLeadM }) {
+    const speedMps = finiteOrNull(pose?.speedMps) ?? 0;
+    const heading = finiteOrNull(pose?.heading) ?? 0;
+    const leadM = Math.max(-maxLeadM, Math.min(maxLeadM, speedMps * leadS));
+    return { x: pose.x + Math.sin(heading) * leadM, z: pose.z + Math.cos(heading) * leadM };
+}
+
 // A replacement may build privately while the vehicle uses the complete old
 // bubble. Include its footprint and next-step travel before admitting motion.
 export function colliderCoverageContains(coverage, pose, paddingM) {
@@ -27,6 +37,16 @@ export function colliderCoverageContains(coverage, pose, paddingM) {
     const [centerX, centerZ, radiusM, x, z, padding] = values;
     return padding >= 0 && radiusM >= padding
         && Math.hypot(x - centerX, z - centerZ) <= radiusM - padding;
+}
+
+// Seconds until a vehicle at this speed could leave the coverage. Unknown coverage
+// is still being loaded, which has its own budget, and never counts as urgent.
+export function colliderCoverageRunwayS(coverage, pose, speedMps) {
+    const marginM = Number(coverage?.radiusM)
+        - Math.hypot(Number(pose?.x) - Number(coverage?.centerX), Number(pose?.z) - Number(coverage?.centerZ));
+    if (!Number.isFinite(marginM)) return Infinity;
+    if (marginM <= 0) return 0;
+    return speedMps > 0 ? marginM / speedMps : Infinity;
 }
 
 // Streamed road/alignment sources publish one global revision even when the

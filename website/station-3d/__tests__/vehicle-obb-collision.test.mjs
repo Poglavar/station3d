@@ -154,3 +154,14 @@ test('nearestForwardConflict breaks symmetric 0 m/s angled deadlocks determinist
     assert.equal(conflictForA, null, 'vehicle inside roundabout with higher priority proceeds without deadlocking');
     assert.ok(conflictForB, 'entering vehicle must still yield to roundabout vehicle');
 });
+
+test('nearestPathConflict ignores a car behind, even bumper to bumper', () => {
+    const index = new VehicleSpatialIndex();
+    const car = (x, id) => index.set(id, { x, z: 0, heading: Math.PI / 2, lengthM: 4.5, widthM: 1.8, speedMps: 0 });
+    const ego = { id: 'ego', x: 0, z: 0, heading: Math.PI / 2, lengthM: 4.5, widthM: 1.8 };
+    const path = [2.2, 4.4, 6.8, 9.4].map(arcM => ({ x: arcM, z: 0, heading: Math.PI / 2, arcM }));
+    car(-4.6, 'behind');
+    assert.equal(index.nearestPathConflict(ego, path, { selfId: 'ego' }), null);
+    car(8, 'ahead');
+    assert.equal(index.nearestPathConflict(ego, path, { selfId: 'ego' })?.id, 'ahead');
+});

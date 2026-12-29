@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 import { GTA_PHYSICS } from '../core/gta-config.js';
-import { colliderBubbleNeedsRefresh, colliderBubbleTouchesChanges, fixedSurfaceRetryReady } from '../core/gta-collider-bubble.js';
+import { colliderBubbleCenter, colliderBubbleNeedsRefresh, colliderBubbleTouchesChanges, fixedSurfaceRetryReady } from '../core/gta-collider-bubble.js';
 
 const GTA_SOURCE = readFileSync(new URL('../modes/gta.js', import.meta.url), 'utf8');
 const CAB_SOURCE = readFileSync(new URL('../modes/cab.js', import.meta.url), 'utf8');
@@ -23,8 +23,8 @@ test('the live road step preserves velocity during background preparation and st
     const pose = { x: 0, z: 0, y: 0, velocityX: 10, velocityZ: 0 };
     const authored = Object.freeze({ revision: 0, surfacesNear: () => [] });
     const c = vm.createContext({
-        GTA_PHYSICS, colliderBubbleNeedsRefresh, colliderBubbleTouchesChanges, fixedSurfaceRetryReady,
-        currentVehiclePose: () => pose, physicsSupportY: () => 0, maybeRebase() {},
+        GTA_PHYSICS, colliderBubbleCenter, colliderBubbleNeedsRefresh, colliderBubbleTouchesChanges, fixedSurfaceRetryReady,
+        currentVehiclePose: () => pose, physicsSupportY: () => 0, maybeRebase() {}, hurryBubbleBuild() {},
         groundCoverageAllowsStep: () => coverage,
         holdRoadVehicleForSurface() { holds++; pose.velocityX = 0; return pose; },
         pendingBubbleBuild: {}, groundPublicationLease: null, frameDt: 1 / 60, colliderContentRefreshElapsed: 2,

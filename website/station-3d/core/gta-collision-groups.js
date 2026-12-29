@@ -16,6 +16,12 @@ export function interactionGroups(membership, filter) {
         | (Number(filter) & 0xffff)) >>> 0;
 }
 
+// True for ground a vehicle stands on. A car's own weight keeps such a contact
+// loaded on every step, so it must never be read as a crash.
+export function isSupportCollisionGroups(groups) {
+    return (((Number(groups) >>> 16) & GTA_COLLISION_MEMBERSHIP.SUPPORT) !== 0);
+}
+
 export const GTA_COLLISION_GROUPS = Object.freeze({
     chassis: interactionGroups(GTA_COLLISION_MEMBERSHIP.VEHICLE, ALL_MEMBERSHIPS),
     support: interactionGroups(GTA_COLLISION_MEMBERSHIP.SUPPORT, ALL_MEMBERSHIPS),

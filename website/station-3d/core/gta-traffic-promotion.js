@@ -13,7 +13,9 @@ export function trafficPhysicsMode(obstacle) {
 // collisions and a route shadow that owns graph progress. Keep the shadow only
 // a short, speed-scaled distance ahead. This preserves a useful steering target
 // without allowing a blocked body's route state and heading to escape down the
-// road while the visible car remains in the traffic queue.
+// road while the visible car remains in the traffic queue. With a target heading,
+// a body that has got ahead of its shadow lets the shadow catch up: holding it
+// back would leave the body steering by a point it has already passed.
 export function promotedTrafficRouteMayAdvance({ actual, target, tuning } = {}) {
     const actualX = finiteOrNull(actual?.x);
     const actualZ = finiteOrNull(actual?.z);
@@ -34,7 +36,11 @@ export function promotedTrafficRouteMayAdvance({ actual, target, tuning } = {}) 
         configuredMaxLeadM === null ? baseLeadM : configuredMaxLeadM,
     );
     const allowedLeadM = Math.min(maxLeadM, baseLeadM + speedMps * leadTimeS);
-    return Math.hypot(targetX - actualX, targetZ - actualZ) <= allowedLeadM;
+    const leadX = targetX - actualX;
+    const leadZ = targetZ - actualZ;
+    const heading = finiteOrNull(target?.heading);
+    if (heading !== null && leadX * Math.sin(heading) + leadZ * Math.cos(heading) < 0) return true;
+    return Math.hypot(leadX, leadZ) <= allowedLeadM;
 }
 
 // Reject a streamed traffic spawn whose physical footprint would begin inside
@@ -134,6 +140,13 @@ export function trafficGuidanceCommand({
             z: Number(angularVelocity?.z) || 0,
         },
     };
+}
+
+// Vertical speed that keeps an ambient car's wheels at the height of its route.
+export function trafficRideVelocityY({ wheelY, routeY, tuning }) {
+    const errorM = Number(routeY) - Number(wheelY);
+    if (!Number.isFinite(errorM)) return 0;
+    return Math.max(-tuning.maxRideHeightMps, Math.min(tuning.maxRideHeightMps, errorM * tuning.rideHeightGain));
 }
 
 export function planTrafficPhysicsBubble({
