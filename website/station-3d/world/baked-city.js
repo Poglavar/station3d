@@ -22,9 +22,11 @@ import {
     extractCivilLandmarkCollisionParts,
     MODEL_LEVELS,
     planBakedModels,
+    resolveBakedModelUrl,
     selectBestLoadedModelLevel,
     selectModelLevelsToEvict,
     shouldAdoptArrivedModelLevel,
+    shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { getLocation, resolveRegionalLocation } from '../core/locations.js';
@@ -2866,11 +2868,14 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     }
 }
 
-function resolveModelUrl(state, id, level) {
-    const template = state.modelUrlTemplate
-        .replace('{id}', encodeURIComponent(id))
-        .replace('{level}', encodeURIComponent(level));
-    return new URL(template, state.manifestBaseUrl).href;
+function resolveModelUrl(state, record, level) {
+    return resolveBakedModelUrl({
+        modelUrlTemplate: state.modelUrlTemplate,
+        directModelUrlTemplate: state.directModelUrlTemplate,
+        manifestBaseUrl: state.manifestBaseUrl,
+        record,
+        level,
+    });
 }
 
 function setModelDrawnLevel(record, level) {
@@ -2936,7 +2941,8 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
     const controller = new AbortController();
     state.modelInFlight.set(reqKey, controller);
     try {
-        const url = resolveModelUrl(state, record.id, level);
+        const url = resolveModelUrl(state, record, level);
+        if (!url) return;
         const res = await fetch(url, { signal: controller.signal });
         if (res.status === 404) {
             state.modelMissing.add(reqKey);
@@ -2949,7 +2955,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
             type: 'model',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
-            needCollision: needCollision || (!record.collision && level === 'fine'),
+            needCollision: shouldPrepareModelCollisionInWorker(level, Boolean(record.collision), needCollision),
         });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -2980,7 +2986,7 @@ function trimKeptModels(state) {
 }
 
 function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
-    if (!state.models.length || !state.modelUrlTemplate) {
+    if (!state.models.length || (!state.modelUrlTemplate && !state.directModelUrlTemplate)) {
         state.pendingModelCount = 0;
         state.loadedModelCount = 0;
         return;
@@ -3605,6 +3611,7 @@ export const bakedCityLayer = {
             manifestBaseUrl: new URL('./', manifestUrl).href,
             tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
             modelUrlTemplate: cfg.modelUrlTemplate || manifest.modelUrlTemplate || null,
+            directModelUrlTemplate: cfg.directModelUrlTemplate || manifest.directModelUrlTemplate || null,
             onDemandTiles,
             availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
@@ -3714,7 +3721,7 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        const startupModels = (state.modelUrlTemplate && state.models.length > 0)
+        const startupModels = ((state.modelUrlTemplate || state.directModelUrlTemplate) && state.models.length > 0)
             ? planBakedModels({
                 models: state.models,
                 playerX: 0,

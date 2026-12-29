@@ -27,9 +27,11 @@ import {
     decodeBakedLandmarkModel,
     LMD1_MAGIC,
     planBakedModels,
+    resolveBakedModelUrl,
     selectBestLoadedModelLevel,
     selectModelLevelsToEvict,
     shouldAdoptArrivedModelLevel,
+    shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
 import {
     buildBakedTrafficNetwork,
@@ -647,6 +649,63 @@ test('loaded landmarks never blank out when stepping down LOD and evict fine bef
     });
     assert.equal(airbornePlan.filter(p => p.level === 'fine').length, 0, 'airborne view at 260 m AGL must not waste fine LOD on roofs below');
     assert.ok(airbornePlan.some(p => p.model.id === 'skyline-cathedral'), 'skyline landmark 800 m ahead must stay admitted while airborne');
+});
+
+test('resolveBakedModelUrl routes ordinary versioned models directly and keeps civil models on baked route', () => {
+    const base = 'https://example.test/api/station3d/baked-city/';
+    const modelUrlTemplate = 'models/{id}/{level}.lmd1?v=abc123';
+    const directModelUrlTemplate = 'https://cdn.example.test/stalno/api/buildings/landmark-models/{id}/{level}?v={version}';
+
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'cathedral', version: 'v42-1', civil: null },
+            level: 'coarse',
+        }),
+        'https://cdn.example.test/stalno/api/buildings/landmark-models/cathedral/coarse?v=v42-1',
+    );
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate: '../../buildings/landmark-models/{id}/{level}?v={version}',
+            manifestBaseUrl: base,
+            record: { id: 'cathedral', version: 'v42-1', civil: null },
+            level: 'far',
+        }),
+        'https://example.test/api/buildings/landmark-models/cathedral/far?v=v42-1',
+    );
+    // Bespoke-civil models need terrain-conformed baking so they stay on modelUrlTemplate.
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'bridge-rotor', version: 'v99-1', civil: { role: 'bespoke-civil' } },
+            level: 'fine',
+        }),
+        'https://example.test/api/station3d/baked-city/models/bridge-rotor/fine.lmd1?v=abc123',
+    );
+    // Models without a version stamp fall back safely to modelUrlTemplate.
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'legacy-building', version: '' },
+            level: 'far',
+        }),
+        'https://example.test/api/station3d/baked-city/models/legacy-building/far.lmd1?v=abc123',
+    );
+});
+
+test('shouldPrepareModelCollisionInWorker always prepares coarse and first-arrival collision off-thread', () => {
+    assert.equal(shouldPrepareModelCollisionInWorker('coarse', true, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('far', false, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('fine', false, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('far', true, false), false);
+    assert.equal(shouldPrepareModelCollisionInWorker('fine', true, true), true);
 });
 
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {

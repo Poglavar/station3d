@@ -9,6 +9,40 @@ export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
 
+// Resolves the download URL for a custom 3D model LOD. Ordinary models with a
+// version stamp use directModelUrlTemplate when advertised (serving pre-encoded
+// immutable LMD1 files directly without duplicating them through the tile baker),
+// while bespoke-civil models (which need terrain-conformed baking) and older
+// manifests remain on modelUrlTemplate.
+export function resolveBakedModelUrl({
+    modelUrlTemplate,
+    directModelUrlTemplate = null,
+    manifestBaseUrl,
+    record,
+    level,
+}) {
+    const id = String(record?.id || '');
+    const version = String(record?.version || '');
+    const isBespokeCivil = Boolean(record?.civil?.role);
+    const chosen = (!isBespokeCivil && directModelUrlTemplate && version)
+        ? directModelUrlTemplate
+        : modelUrlTemplate;
+    if (!chosen) return null;
+    const filled = chosen
+        .replace(/\{id\}/g, encodeURIComponent(id))
+        .replace(/\{level\}/g, encodeURIComponent(level))
+        .replace(/\{detail\}/g, encodeURIComponent(level))
+        .replace(/\{version\}/g, encodeURIComponent(version));
+    return manifestBaseUrl ? new URL(filled, manifestBaseUrl).href : filled;
+}
+
+// Decides whether the Web Worker must pre-build landmark wall/roof collision
+// data during decode so publishDecodedModel never falls back to synchronous
+// collision building on the main thread (even when an LMD1 header omits `detail`).
+export function shouldPrepareModelCollisionInWorker(level, hasCollision, explicitNeed = false) {
+    return Boolean(explicitNeed || level === 'coarse' || !hasCollision);
+}
+
 const FALLBACK_GREY = 128;
 
 export function linearByte(srgbByte) {
