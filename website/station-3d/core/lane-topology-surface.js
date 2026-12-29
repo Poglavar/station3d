@@ -107,9 +107,15 @@ export function mergeLaneTopologyTiles(tiles) {
             if (wayId != null && wayId !== '') coveredWayIds.add(String(wayId));
         }
         for (const item of tile.surfaceLanes || []) {
+            if (item?.sourceWayId != null && item.sourceWayId !== '') {
+                coveredWayIds.add(String(item.sourceWayId));
+            }
             if (item?.id && !surfaceLanes.has(item.id)) surfaceLanes.set(item.id, item);
         }
         for (const item of tile.lanes || []) {
+            if (item?.sourceWayId != null && item.sourceWayId !== '') {
+                coveredWayIds.add(String(item.sourceWayId));
+            }
             if (item?.id && !lanes.has(item.id)) lanes.set(item.id, item);
         }
         for (const item of tile.connections || []) {
@@ -1101,45 +1107,163 @@ function buildPlanarMarkings(network, surface, nodes) {
         }
     };
 
-    const extendPortalPath = (route, atEnd, extraM) => {
-        if (!(extraM > 0.05) || !route?.points?.length) return route;
-        const pose = samplePlanarPath(route, atEnd ? route.length : 0);
-        const dx = Math.cos(pose.angle) * extraM;
-        const dy = Math.sin(pose.angle) * extraM;
-        if (atEnd) return createPlanarPath([...route.points, [pose.x + dx, pose.y + dy]]);
-        return createPlanarPath([[pose.x - dx, pose.y - dy], ...route.points]);
+    const blendBetweenMoves = (moveL, moveR, wL, wR, { minSepRatio = 0 } = {}) => {
+        if (!moveL?.path || !moveR?.path) return null;
+        const lenL = moveL.path.length;
+        const lenR = moveR.path.length;
+        const maxLen = Math.max(lenL, lenR);
+        if (maxLen < 0.4) return null;
+        const steps = Math.max(12, Math.ceil(maxLen / 0.65));
+        const totalW = Math.max(0.5, (wL || 3) + (wR || 3));
+        const alpha = (wL || 3) / totalW;
+        const minSep = minSepRatio > 0 ? minSepRatio * (totalW * 0.5) : 0;
+        const pts = [];
+        for (let s = 0; s <= steps; s += 1) {
+            const t = s / steps;
+            const pL = samplePlanarPath(moveL.path, lenL * t);
+            const pR = samplePlanarPath(moveR.path, lenR * t);
+            const sep = Math.hypot(pR.x - pL.x, pR.y - pL.y);
+            if (minSep > 0 && sep < minSep) continue;
+            pts.push([
+                pL.x * (1 - alpha) + pR.x * alpha,
+                pL.y * (1 - alpha) + pR.y * alpha,
+            ]);
+        }
+        if (pts.length < 2) return null;
+        const route = createPlanarPath(pts);
+        return route.length >= 0.4 ? route : null;
     };
+
+    const emitTaperGroupDividers = (group) => {
+        const before = [...group.before].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+        const after = [...group.after].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+        if (!before.length || !after.length || !group.moves.length) return;
+
+        const movesFrom = new Map();
+        const movesTo = new Map();
+        for (const move of group.moves) {
+            add(movesFrom, move.fromLaneId, move);
+            add(movesTo, move.toLaneId, move);
+        }
+        for (const list of movesFrom.values()) {
+            list.sort((a, b) => (network.lanes.get(a.toLaneId)?.ordinal ?? 0)
+                - (network.lanes.get(b.toLaneId)?.ordinal ?? 0));
+        }
+        for (const list of movesTo.values()) {
+            list.sort((a, b) => (network.lanes.get(a.fromLaneId)?.ordinal ?? 0)
+                - (network.lanes.get(b.fromLaneId)?.ordinal ?? 0));
+        }
+
+        const pushDivider = (route, isSolid, sourceWayId) => {
+            if (!route || route.length < 0.4) return;
+            markings.push({
+                points: route.points,
+                dashed: !isSolid,
+                widthM: 0.14,
+                kind: isSolid ? 'line' : 'divider',
+                sourceWayId: sourceWayId != null ? String(sourceWayId) : null,
+            });
+        };
+
+        // 1. Continuous interior dividers: smoothly connect every incoming lane seam
+        //    to its corresponding outgoing lane seam along the adjacent taper curves.
+        for (let i = 1; i < before.length; i += 1) {
+            const leftLane = before[i - 1];
+            const rightLane = before[i];
+            const leftList = movesFrom.get(leftLane.id) || [];
+            const rightList = movesFrom.get(rightLane.id) || [];
+            if (!leftList.length || !rightList.length) continue;
+            const moveL = leftList[leftList.length - 1];
+            const moveR = rightList[0];
+            if (moveL.toLaneId === moveR.toLaneId) continue;
+            const toL = network.lanes.get(moveL.toLaneId);
+            const toR = network.lanes.get(moveR.toLaneId);
+            const wL = ((leftLane.width || 3) + (toL?.width || leftLane.width || 3)) * 0.5;
+            const wR = ((rightLane.width || 3) + (toR?.width || rightLane.width || 3)) * 0.5;
+            const route = blendBetweenMoves(moveL, moveR, wL, wR);
+            const isSolid = laneChangeBlockedOnSide(leftLane, -1)
+                || laneChangeBlockedOnSide(rightLane, 1)
+                || (toL && laneChangeBlockedOnSide(toL, -1))
+                || (toR && laneChangeBlockedOnSide(toR, 1));
+            pushDivider(route, Boolean(isSolid), leftLane.sourceWayId);
+        }
+
+        // 2. Expansion split dividers: when one incoming lane fans into 2+ outgoing lanes,
+        //    open the new divider mid-taper once the streams separate and join the outgoing seam.
+        for (const lane of before) {
+            const outList = movesFrom.get(lane.id) || [];
+            if (outList.length < 2) continue;
+            for (let m = 0; m < outList.length - 1; m += 1) {
+                const moveL = outList[m];
+                const moveR = outList[m + 1];
+                const toL = network.lanes.get(moveL.toLaneId);
+                const toR = network.lanes.get(moveR.toLaneId);
+                const route = blendBetweenMoves(
+                    moveL,
+                    moveR,
+                    toL?.width || lane.width || 3,
+                    toR?.width || lane.width || 3,
+                    { minSepRatio: 0.52 },
+                );
+                const isSolid = (toL && laneChangeBlockedOnSide(toL, -1))
+                    || (toR && laneChangeBlockedOnSide(toR, 1));
+                pushDivider(route, Boolean(isSolid), toR?.sourceWayId ?? lane.sourceWayId);
+            }
+        }
+
+        // 3. Contraction merge dividers: when 2+ incoming lanes merge into one outgoing lane,
+        //    carry the incoming divider into the taper and taper it off smoothly before collapse.
+        for (const lane of after) {
+            const inList = movesTo.get(lane.id) || [];
+            if (inList.length < 2) continue;
+            for (let m = 0; m < inList.length - 1; m += 1) {
+                const moveL = inList[m];
+                const moveR = inList[m + 1];
+                const fromL = network.lanes.get(moveL.fromLaneId);
+                const fromR = network.lanes.get(moveR.fromLaneId);
+                const route = blendBetweenMoves(
+                    moveL,
+                    moveR,
+                    fromL?.width || lane.width || 3,
+                    fromR?.width || lane.width || 3,
+                    { minSepRatio: 0.52 },
+                );
+                const isSolid = (fromL && laneChangeBlockedOnSide(fromL, -1))
+                    || (fromR && laneChangeBlockedOnSide(fromR, 1));
+                pushDivider(route, Boolean(isSolid), fromL?.sourceWayId ?? lane.sourceWayId);
+            }
+        }
+
+        // 4. Outermost opposing centreline (+1 of leftmost lane) and motorway solid edges.
+        const firstLeftMove = (movesFrom.get(before[0].id) || [])[0];
+        if (firstLeftMove) {
+            const wantCentre = (opposingAdjacent(before[0], 1) && canonicalDividerOwner(before[0], 1))
+                || (opposingAdjacent(after[0], 1) && canonicalDividerOwner(after[0], 1));
+            const wantMotorwayLeft = !opposingAdjacent(before[0], 1)
+                && MOTORWAY_EDGE_LINE_TYPES.has(String(before[0].highway || '').toLowerCase());
+            if (wantCentre || wantMotorwayLeft) {
+                const w = ((before[0].width || 3) + (after[0].width || 3)) * 0.5;
+                const offsetPts = offsetPolylinePlanar(firstLeftMove.path.points, w * 0.5);
+                if (offsetPts) pushDivider(createPlanarPath(offsetPts), true, before[0].sourceWayId);
+            }
+        }
+        const lastBefore = before[before.length - 1];
+        const lastAfter = after[after.length - 1];
+        const lastMoves = movesFrom.get(lastBefore.id) || [];
+        const lastRightMove = lastMoves[lastMoves.length - 1];
+        if (lastRightMove && MOTORWAY_EDGE_LINE_TYPES.has(String(lastBefore.highway || '').toLowerCase())) {
+            const w = ((lastBefore.width || 3) + (lastAfter.width || 3)) * 0.5;
+            const offsetPts = offsetPolylinePlanar(lastRightMove.path.points, -w * 0.5);
+            if (offsetPts) pushDivider(createPlanarPath(offsetPts), true, lastBefore.sourceWayId);
+        }
+    };
+
+    for (const group of groups.values()) {
+        emitTaperGroupDividers(group);
+    }
 
     for (const lane of network.lanes.values()) {
         emitEdges(lane.path, lane);
-        if (starts.has(lane.id) || ends.has(lane.id)) {
-            const raw = roundPlanarCorners(lane.rawPath, {
-                protectedStations: lane.sourceStops.map(stop => stop.sourceS),
-            });
-            for (const [atEnd, group] of [[false, starts.get(lane.id)], [true, ends.get(lane.id)]]) {
-                if (!group || !(atEnd ? (lane.endTrim || lane.endTaper) : (lane.startTrim || lane.startTaper)) || !lane.path.points.length) continue;
-                const refPt = lane.path.points[atEnd ? lane.path.points.length - 1 : 0];
-                const station = nearestOnPlanarPath(raw, refPt).s;
-                let run = slicePlanarPath(raw, atEnd ? station : 0, atEnd ? raw.length : station);
-                const portalExtend = group.portalGap > 0.1 ? Math.min(28, group.portalGap * 0.55 + 0.5) : 0;
-                if (portalExtend > 0) run = extendPortalPath(run, atEnd, portalExtend);
-                if (run.length < 0.05) continue;
-                emitEdges(run, lane, group.roads, (side) => {
-                    if (canonicalDividerOwner(lane, side)) {
-                        return opposingAdjacent(lane, side) ? 'solid' : 'dashed';
-                    }
-                    if (!sameDirAdjacent(lane, side) && !opposingAdjacent(lane, side)
-                        && boundaryBecomesDivider(lane, side, atEnd, atEnd ? group.after : group.before)) {
-                        return 'dashed';
-                    }
-                    if (!sameDirAdjacent(lane, side) && !opposingAdjacent(lane, side)
-                        && MOTORWAY_EDGE_LINE_TYPES.has(String(lane.highway || '').toLowerCase())) {
-                        return 'solid';
-                    }
-                    return null;
-                });
-            }
-        }
 
         // Stop lines on signal-controlled approaches.
         if (lane.sourceStops.length > 0 && lane.path.length >= 3.5) {

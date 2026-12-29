@@ -3850,7 +3850,8 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             pumpModels(state, playerPos.x, playerPos.z, curFwd);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
-        state.cityLife?.update(playerPos.x, playerPos.z, simDt);
+        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
+        state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY);
     },
 
     endSession() {

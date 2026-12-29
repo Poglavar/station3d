@@ -1,4 +1,5 @@
 import { resolveActorSupportY } from '../core/actor-support.js';
+import { setSpatialAudioListener } from '../core/spatial-audio.js';
 import { collectVisibleRayHits } from '../core/visible-raycast.js';
 import { jetpackShopLayer, getNearbyJetpackShop } from '../world/jetpack-shop.js';
 import { readFreeRoamProgress, purchaseJetpack, reduceJetpackShop } from '../core/free-roam-progress.js';
@@ -6131,6 +6132,76 @@ function cabStep() {
             }
         }
     }
+    // Update the shared 3D spatial-audio listener every frame (true 3D camera
+    // position in absolute session metres, stereo right vector, 3D velocity for
+    // acoustic Doppler, and closed-cabin / high-AGL aircraft isolation).
+    {
+        soundRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+        const ro = getRenderOrigin();
+        const earX = camera.position.x + (ro?.x || 0);
+        const earY = camera.position.y;
+        const earZ = camera.position.z + (ro?.z || 0);
+        let earVx = 0;
+        let earVy = 0;
+        let earVz = 0;
+        if (Number.isFinite(cabState.lastSpatialEarMs) && nowMs > cabState.lastSpatialEarMs) {
+            const earDt = (nowMs - cabState.lastSpatialEarMs) * 0.001;
+            if (earDt > 0.001 && earDt < 0.35) {
+                const rawVx = (earX - cabState.lastSpatialEarX) / earDt;
+                const rawVy = (earY - cabState.lastSpatialEarY) / earDt;
+                const rawVz = (earZ - cabState.lastSpatialEarZ) / earDt;
+                if (Math.hypot(rawVx, rawVy, rawVz) < 150) {
+                    earVx = rawVx;
+                    earVy = rawVy;
+                    earVz = rawVz;
+                }
+            }
+        }
+        cabState.lastSpatialEarX = earX;
+        cabState.lastSpatialEarY = earY;
+        cabState.lastSpatialEarZ = earZ;
+        cabState.lastSpatialEarMs = nowMs;
+
+        const isAircraftMode = activeControllerId === 'aircraft';
+        const aglM = Number.isFinite(vehicleGroundY) ? Math.max(0, earY - vehicleGroundY) : 0;
+        const isClosedCab = !cabState.buildingInterior && (
+            (activeControllerId === 'road' && cabState.cameraMode !== 'chase' && cabState.cameraMode !== 'third')
+            || (Boolean(cabState.bakedTramDrive) && cabState.bakedTramDrive.camera !== 'third')
+            || !status.walkMode
+        );
+        let exteriorGain = 1.0;
+        let exteriorLowpassHz = 20000;
+        if (cabState.buildingInterior) {
+            exteriorGain = 0.16;
+            exteriorLowpassHz = 1800;
+        } else if (isAircraftMode) {
+            // Inside the aircraft cockpit / flight view, propeller & wind dominate:
+            // street honks, bells, and barks fade quickly with AGL and go silent once airborne.
+            const aglFade = Math.max(0, 1 - aglM / 28);
+            exteriorGain = 0.18 * aglFade * aglFade;
+            exteriorLowpassHz = 2400;
+        } else if (aglM > 20) {
+            // High jetpack / parachute flight naturally reduces street bustle.
+            exteriorGain = Math.max(0, 1 - (aglM - 20) / 70);
+            exteriorLowpassHz = 6000;
+        } else if (isClosedCab) {
+            exteriorGain = 0.56;
+            exteriorLowpassHz = 4600;
+        }
+        setSpatialAudioListener({
+            x: earX,
+            y: earY,
+            z: earZ,
+            rightX: soundRight.x,
+            rightZ: soundRight.z,
+            vx: earVx,
+            vy: earVy,
+            vz: earVz,
+            exteriorGain,
+            exteriorLowpassHz,
+        });
+    }
+
     // Sample after the camera and fleet have moved. A glance to the side
     // must rotate the stereo field even while the player stands still.
     if (modelLoading || photoLoading || cabState.simPaused || cabState.campaignFilmActive
@@ -6142,10 +6213,19 @@ function cabStep() {
             soundRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
             const { x, y, z } = camera.position;
             const onRoad = activeControllerId === 'road' && gtaPose && !gtaPose.airborne && gtaPose.grounded !== false;
+            const isAircraftMode = activeControllerId === 'aircraft';
+            const aglM = Number.isFinite(vehicleGroundY) ? Math.max(0, y - vehicleGroundY) : 0;
+            const streetExposure = cabState.buildingInterior
+                ? 0.18
+                : isAircraftMode
+                    ? Math.max(0, 0.2 * (1 - aglM / 30))
+                    : aglM > 20
+                        ? Math.max(0, 1 - (aglM - 20) / 75)
+                        : (status.walkMode ? 1 : 0.55);
             return {
                 now: nowMs / 1000,
                 ear: { x, y, z, rightX: soundRight.x, rightZ: soundRight.z, groundY: vehicleGroundY },
-                exposure: cabState.buildingInterior ? 0.18 : status.walkMode ? 1 : 0.55,
+                exposure: streetExposure,
                 traffic: isBakedCityActive()
                     ? [
                         ...getTrafficObstaclesNear(x, z, SOUND_RADIUS_M, cabState.ambientTramClaim?.id, { movingOnly: true }),

@@ -207,8 +207,29 @@ export function updateTramSounds(pose) {
     // via the exported playDoorOpen/playDoorClose — no latch here.)
 }
 
+function buildTramCueTarget({ gain = 1, pan = 0, lowpassHz = 20000 } = {}) {
+    const dest = getAudioDestination(ctx);
+    let head = dest;
+    if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.005) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-1, Math.min(1, pan));
+        panner.connect(head);
+        head = panner;
+    }
+    if (lowpassHz < 16000 && typeof ctx.createBiquadFilter === 'function') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = Math.max(600, Math.min(20000, lowpassHz));
+        lp.Q.value = 0.7;
+        lp.connect(head);
+        head = lp;
+    }
+    const scale = Math.max(0, Math.min(1, gain));
+    return { target: head, scale };
+}
+
 // Air-hiss burst: 0.4 s of noise through a highpass with a decaying envelope.
-function playHiss(startAt, peak) {
+function playHiss(startAt, peak, target) {
     const dur = 0.4;
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
@@ -219,76 +240,86 @@ function playHiss(startAt, peak) {
     g.gain.setValueAtTime(0, startAt);
     g.gain.linearRampToValueAtTime(peak, startAt + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
-    src.connect(hp).connect(g).connect(getAudioDestination(ctx));
+    src.connect(hp).connect(g).connect(target);
     const maxOffset = Math.max(0, noiseBuffer.duration - dur - 0.02);
     src.start(startAt, maxOffset > 0 ? Math.random() * maxOffset : 0, dur);
     src.stop(startAt + dur + 0.02);
 }
 
 // Single sine ping with a quick attack and exponential decay.
-function playPing(freq, startAt, decay, peak) {
+function playPing(freq, startAt, decay, peak, target) {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.value = freq;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, startAt);
-    g.gain.exponentialRampToValueAtTime(peak, startAt + 0.008);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), startAt + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, startAt + decay);
-    osc.connect(g).connect(getAudioDestination(ctx));
+    osc.connect(g).connect(target);
     osc.start(startAt);
     osc.stop(startAt + decay + 0.02);
 }
 
 // ARRIVAL cue: air hiss, then a two-tone chime a quarter-second later.
-// Exported: the cab's door state machine triggers these on door edges.
-export function playDoorOpen() {
+// Exported: accepts optional spatial options ({ gain, pan, playbackRate, lowpassHz }).
+export function playDoorOpen(spatial = {}) {
     if (!ctx) return;
+    const { target, scale } = buildTramCueTarget(spatial);
+    if (scale <= 0.004) return;
+    const rate = Math.max(0.75, Math.min(1.3, Number(spatial?.playbackRate) || 1));
     const now = ctx.currentTime;
-    playHiss(now, 0.12);
-    playPing(987, now + 0.25, 0.4, 0.25);
-    playPing(784, now + 0.25 + 0.18, 0.4, 0.25);
+    playHiss(now, 0.12 * scale, target);
+    playPing(987 * rate, now + 0.25, 0.4, 0.25 * scale, target);
+    playPing(784 * rate, now + 0.25 + 0.18, 0.4, 0.25 * scale, target);
 }
 
 // DEPARTURE cue: three fast warning pings, then a closing hiss burst.
-export function playDoorClose() {
+export function playDoorClose(spatial = {}) {
     if (!ctx) return;
+    const { target, scale } = buildTramCueTarget(spatial);
+    if (scale <= 0.004) return;
+    const rate = Math.max(0.75, Math.min(1.3, Number(spatial?.playbackRate) || 1));
     const now = ctx.currentTime;
-    playPing(660, now, 0.25, 0.2);
-    playPing(660, now + 0.14, 0.25, 0.2);
-    playPing(660, now + 0.28, 0.25, 0.2);
-    playHiss(now + 0.42, 0.12);
+    playPing(660 * rate, now, 0.25, 0.2 * scale, target);
+    playPing(660 * rate, now + 0.14, 0.25, 0.2 * scale, target);
+    playPing(660 * rate, now + 0.28, 0.25, 0.2 * scale, target);
+    playHiss(now + 0.42, 0.12 * scale, target);
 }
 
 // One inharmonic partial of a bell strike.
-function bellPartial(freq, peak, startAt) {
+function bellPartial(freq, peak, startAt, target) {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.value = freq;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(peak, startAt);
+    g.gain.setValueAtTime(Math.max(0.0002, peak), startAt);
     g.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.7);
-    osc.connect(g).connect(getAudioDestination(ctx));
+    osc.connect(g).connect(target);
     osc.start(startAt);
     osc.stop(startAt + 0.72);
 }
 
-function strikeBell(startAt) {
-    bellPartial(1150, 0.3, startAt);
-    bellPartial(1730, 0.12, startAt);
+function strikeBell(startAt, scale, rate, target) {
+    bellPartial(1150 * rate, 0.3 * scale, startAt, target);
+    bellPartial(1730 * rate, 0.12 * scale, startAt, target);
 }
 
-// Zagreb "ding-ding": two strikes 0.25 s apart. Works any time while running.
-export function playTramBell() {
+// Two-strike tram bell. Works for own cab (default full gain, centered) or
+// passing ambient trams via optional spatial parameters.
+export function playTramBell(spatial = {}) {
     if (!running) return;
     if (!ctx && !initTramSoundsAudio()) return;
     if (!ctx) return;
+    const { target, scale } = buildTramCueTarget(spatial);
+    if (scale <= 0.004) return;
     const nowMs = perfNow();
     if (nowMs - lastBellMs < BELL_MIN_INTERVAL_MS) return;
     lastBellMs = nowMs;
     resumeUnlockedAudioContext(ctx);
+    const rate = Math.max(0.75, Math.min(1.3, Number(spatial?.playbackRate) || 1));
     const now = ctx.currentTime;
-    strikeBell(now);
-    strikeBell(now + 0.25);
+    strikeBell(now, scale, rate, target);
+    strikeBell(now + 0.25, scale, rate, target);
 }
 
 export function stopTramSounds() {

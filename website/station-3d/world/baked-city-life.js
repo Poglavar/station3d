@@ -40,6 +40,7 @@ import {
 } from '../core/pedestrian-conversations.js';
 import { dogClipCount, playDogBark, playDogPant, preloadDogSfx } from '../ui/dog-sfx.js';
 import { playHonk, preloadHonkSfx } from '../ui/honk-sfx.js';
+import { computeSpatialSound } from '../core/spatial-audio.js';
 import {
     playPedestrianConversationLine,
     preloadPedestrianConversations,
@@ -1876,7 +1877,7 @@ export function createBakedCityLife({
     }
 
     let simTimeAccumSec = 0;
-    function update(playerX, playerZ, simDt = null) {
+    function update(playerX, playerZ, simDt = null, playerY = null) {
         const now = performance.now();
         const wallDt = Math.min(0.05, Math.max(0.001, (now - lastTimeMs) * 0.001));
         lastTimeMs = now;
@@ -2123,8 +2124,15 @@ export function createBakedCityLife({
                                 t.dwellLeft = 4.2 + rng() * 2.2;
                                 t.lastStoppedDist = stopD;
                                 targetSpeed = 0;
-                                const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
-                                if (pDistSq < 36 * 36) playDoorOpen();
+                                const sp = computeSpatialSound({
+                                    x: t.headX,
+                                    y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + 1.4 : null,
+                                    z: t.headZ,
+                                    refDistM: 5,
+                                    maxDistM: 42,
+                                    baseGain: 0.9,
+                                });
+                                if (sp.audible) playDoorOpen(sp);
                             }
                             break;
                         }
@@ -2153,9 +2161,18 @@ export function createBakedCityLife({
                         });
                         targetSpeed = Math.min(targetSpeed, tramDecision.targetSpeedMps);
                         if (tramDecision.shouldRingBell) {
-                            const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
-                            if (pDistSq < 58 * 58) {
-                                playTramBell();
+                            const sp = computeSpatialSound({
+                                x: t.headX,
+                                y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + 1.6 : null,
+                                z: t.headZ,
+                                vx: t.fwdX * t.curSpeed,
+                                vz: t.fwdZ * t.curSpeed,
+                                refDistM: 7,
+                                maxDistM: 72,
+                                baseGain: 0.9,
+                            });
+                            if (sp.audible) {
+                                playTramBell(sp);
                                 t.bellCooldown = 7.5;
                             }
                         }
@@ -2164,11 +2181,18 @@ export function createBakedCityLife({
                 if (!isDriven && t.dwellLeft > 0) {
                     t.dwellLeft -= dt;
                     targetSpeed = 0;
-                    if (t.dwellLeft <= 0) {
-                        const pDistSq = (t.headX - playerX) ** 2 + (t.headZ - playerZ) ** 2;
-                        if (pDistSq < 36 * 36 && t.bellCooldown <= 0) {
-                            playDoorClose();
-                            playTramBell();
+                    if (t.dwellLeft <= 0 && t.bellCooldown <= 0) {
+                        const sp = computeSpatialSound({
+                            x: t.headX,
+                            y: Number.isFinite(t.lastGroundY) ? t.lastGroundY + 1.5 : null,
+                            z: t.headZ,
+                            refDistM: 6,
+                            maxDistM: 44,
+                            baseGain: 0.85,
+                        });
+                        if (sp.audible) {
+                            playDoorClose(sp);
+                            playTramBell(sp);
                             t.bellCooldown = 14;
                         }
                     }
@@ -2518,12 +2542,24 @@ export function createBakedCityLife({
                     c.reverseStepMps = decision.reverseSpeedMps || 0;
                     c.waitingAtRed = Boolean(decision.waitingAtRedSignal);
                     if (decision.shouldHonk && c.honkCooldown <= 0) {
-                        const distM = Math.hypot(playerX - c.x, playerZ - c.z);
-                        if (distM < 34) {
+                        const sp = computeSpatialSound({
+                            x: c.x,
+                            y: Number.isFinite(c.lastGroundY) ? c.lastGroundY + 1.0 : null,
+                            z: c.z,
+                            vx: c.fwdX * c.curSpeed,
+                            vz: c.fwdZ * c.curSpeed,
+                            refDistM: 7,
+                            maxDistM: 82,
+                            baseGain: 0.85,
+                            basePitch: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                        });
+                        if (sp.audible) {
                             c.honkCooldown = 5.5 + rng() * 3.0;
                             playHonk({
-                                gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 34)),
-                                playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                                gain: sp.gain,
+                                pan: sp.pan,
+                                playbackRate: sp.playbackRate,
+                                lowpassHz: sp.lowpassHz,
                                 allowSynth: true,
                             });
                         }
@@ -2540,23 +2576,41 @@ export function createBakedCityLife({
                             break;
                         }
                     }
-                    // Brake and honk if player steps directly into the lane ahead!
+                    // Brake and honk if player steps directly into the lane ahead at street level!
+                    // (Never brake/honk at an airplane or jetpack overhead or an overpass above/below.)
                     c.honkCooldown = Math.max(0, c.honkCooldown - dt);
+                    const sameVerticalLevel = !Number.isFinite(playerY)
+                        || !Number.isFinite(c.lastGroundY)
+                        || Math.abs(playerY - c.lastGroundY) <= 3.5;
                     const pdx = playerX - c.x;
                     const pdz = playerZ - c.z;
                     const pFwd = pdx * c.fwdX + pdz * c.fwdZ;
                     const pLat = Math.abs(-pdx * c.fwdZ + pdz * c.fwdX);
                     const noseClear = c.lengthM * 0.5;
-                    if (pFwd > noseClear && pFwd < noseClear + 11.5 && pLat < c.widthM * 0.5 + 0.9) {
+                    if (sameVerticalLevel && pFwd > noseClear && pFwd < noseClear + 11.5 && pLat < c.widthM * 0.5 + 0.9) {
                         targetSpeed = pFwd < noseClear + 4.5 ? 0 : Math.min(targetSpeed, 2.0);
                         if (c.honkCooldown <= 0 && c.curSpeed > 1.8) {
-                            c.honkCooldown = 5.5 + rng() * 3.0;
-                            const distM = Math.hypot(pdx, pdz);
-                            playHonk({
-                                gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 30)),
-                                playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
-                                allowSynth: true,
+                            const sp = computeSpatialSound({
+                                x: c.x,
+                                y: Number.isFinite(c.lastGroundY) ? c.lastGroundY + 1.0 : null,
+                                z: c.z,
+                                vx: c.fwdX * c.curSpeed,
+                                vz: c.fwdZ * c.curSpeed,
+                                refDistM: 7,
+                                maxDistM: 75,
+                                baseGain: 0.9,
+                                basePitch: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
                             });
+                            if (sp.audible) {
+                                c.honkCooldown = 5.5 + rng() * 3.0;
+                                playHonk({
+                                    gain: sp.gain,
+                                    pan: sp.pan,
+                                    playbackRate: sp.playbackRate,
+                                    lowpassHz: sp.lowpassHz,
+                                    allowSynth: true,
+                                });
+                            }
                         }
                     }
                     // Update NPC brake lamps & turn-signal blinkers (~85% compliant drivers)
@@ -2877,8 +2931,28 @@ export function createBakedCityLife({
                     drawnFar += 1;
                 }
                 if (c.isEmergency) {
-                    const distM = Math.sqrt(dSq);
-                    if (distM <= 260) activeSirens.push({ key: c, livery: c.livery, distanceM: distM });
+                    const sp = computeSpatialSound({
+                        x: c.x,
+                        y: Number.isFinite(c.lastGroundY) ? c.lastGroundY + c.roofH : null,
+                        z: c.z,
+                        vx: c.fwdX * c.curSpeed,
+                        vz: c.fwdZ * c.curSpeed,
+                        refDistM: 12,
+                        maxDistM: 260,
+                        rolloff: 1.8,
+                        baseGain: 1.0,
+                    });
+                    if (sp.audible) {
+                        activeSirens.push({
+                            key: c,
+                            livery: c.livery,
+                            distanceM: sp.distanceM,
+                            gain: sp.gain,
+                            pan: sp.pan,
+                            dopplerRate: sp.dopplerRate,
+                            lowpassHz: sp.lowpassHz,
+                        });
+                    }
                 }
                 drawnCarTotal += 1;
             }
@@ -3547,20 +3621,22 @@ export function createBakedCityLife({
                 }
                 if (nearbyDogs.length > 0) {
                     const pick = nearbyDogs[Math.floor(rng() * nearbyDogs.length)];
-                    const spatial = dogBarkSpatial({
-                        dogX: pick.dogX,
-                        dogZ: pick.dogZ,
-                        cameraX: playerX,
-                        cameraZ: playerZ,
-                        maxDistanceM: DOG_BARK_MAX_DISTANCE_M,
+                    const pitch = pick.dogBreedIdx === 0 ? 1.24 : pick.dogBreedIdx === 2 ? 0.84 : 1.0;
+                    const sp = computeSpatialSound({
+                        x: pick.dogX,
+                        y: Number.isFinite(pick.dogY) ? pick.dogY + 0.45 : null,
+                        z: pick.dogZ,
+                        refDistM: 4,
+                        maxDistM: DOG_BARK_MAX_DISTANCE_M,
+                        baseGain: 0.42,
+                        basePitch: pitch * (0.94 + rng() * 0.12),
                     });
-                    if (spatial) {
-                        const pitch = pick.dogBreedIdx === 0 ? 1.24 : pick.dogBreedIdx === 2 ? 0.84 : 1.0;
+                    if (sp.audible) {
                         playDogBark({
                             clipIndex: Math.floor(rng() * dogClipCount()),
-                            gain: spatial.gain,
-                            pan: spatial.pan,
-                            playbackRate: pitch * (0.94 + rng() * 0.12),
+                            gain: sp.gain,
+                            pan: sp.pan,
+                            playbackRate: sp.playbackRate,
                         });
                     }
                 }
@@ -3587,19 +3663,31 @@ export function createBakedCityLife({
                     }
                 }
                 if (nearestPair) {
-                    const script = conversations[convScriptIdx % conversations.length];
-                    const rawLine = script.lines[convLineIdx % script.lines.length];
-                    const line = pedestrianConversationLine(rawLine, getLang());
-                    const distM = Math.sqrt(nearestDSq);
-                    const prox = Math.max(0, 1 - distM / 28);
-                    playPedestrianConversationLine(line, { gain: 0.10 + 0.28 * prox * prox, pan: 0 });
-                    convLineIdx += 1;
-                    if (convLineIdx >= script.lines.length) {
-                        convLineIdx = 0;
-                        convScriptIdx = (convScriptIdx + 1) % conversations.length;
-                        nextConvAudioAtS = 14 + rng() * 16;
+                    const sp = computeSpatialSound({
+                        x: nearestPair.x,
+                        y: Number.isFinite(sampleGroundY(nearestPair.x, nearestPair.z))
+                            ? sampleGroundY(nearestPair.x, nearestPair.z) + 1.5
+                            : null,
+                        z: nearestPair.z,
+                        refDistM: 3.5,
+                        maxDistM: 28,
+                        baseGain: 0.38,
+                    });
+                    if (sp.audible) {
+                        const script = conversations[convScriptIdx % conversations.length];
+                        const rawLine = script.lines[convLineIdx % script.lines.length];
+                        const line = pedestrianConversationLine(rawLine, getLang());
+                        playPedestrianConversationLine(line, { gain: sp.gain, pan: sp.pan });
+                        convLineIdx += 1;
+                        if (convLineIdx >= script.lines.length) {
+                            convLineIdx = 0;
+                            convScriptIdx = (convScriptIdx + 1) % conversations.length;
+                            nextConvAudioAtS = 14 + rng() * 16;
+                        } else {
+                            nextConvAudioAtS = 3.2 + rng() * 2.0;
+                        }
                     } else {
-                        nextConvAudioAtS = 3.2 + rng() * 2.0;
+                        nextConvAudioAtS = 6 + rng() * 6;
                     }
                 } else {
                     nextConvAudioAtS = 6 + rng() * 6;

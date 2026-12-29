@@ -125,7 +125,6 @@ test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval 
     ];
 
     const tile = {
-        coveredWayIds: [101, 102],
         surfaceLanes: [...beforeLanes, ...afterLanes],
         lanes: [...beforeLanes, ...afterLanes],
         connections,
@@ -134,6 +133,7 @@ test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval 
     };
 
     const compiled = compileLaneTopologyGeometry(tile, { centerLon, centerLat });
+    assert.ok(compiled.coveredWayIds.has('101') && compiled.coveredWayIds.has('102'), 'derives coveredWayIds from lane sourceWayId');
 
     // Degree-2 split connections must become a quintic taper borrowing from both sections.
     assert.equal(compiled.network.connections.get('c-1-2')?.geometryKind, 'taper');
@@ -157,7 +157,15 @@ test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval 
     assert.ok(Math.abs(minSouthEast - (-6.015)) < 0.06, `east south curb at -6m: ${minSouthEast}`);
 
     // Markings include dashed lane dividers, 3 stop lines, and filled solid-head turn arrows.
-    assert.ok(compiled.markingPaths.some(m => m.kind === 'divider' && m.dashed === true));
+    const dividers = compiled.markingPaths.filter(m => m.kind === 'divider' && m.dashed === true);
+    assert.ok(dividers.length >= 5, `expected continuous + split dividers across 2->3 taper, got ${dividers.length}`);
+    // Verify the incoming 0|1 divider flows continuously across x=0 into the outgoing 0|1 divider
+    // with zero lateral step discontinuity.
+    const midSpanDividers = dividers.filter((m) => {
+        const xs = m.points.map(p => (Array.isArray(p) ? p[0] : p.x));
+        return Math.min(...xs) < -2 && Math.max(...xs) > 2;
+    });
+    assert.ok(midSpanDividers.length >= 1, 'expected smooth continuous divider bridging the 2->3 taper');
     assert.equal(compiled.markingPaths.filter(m => m.kind === 'stop-line').length, 3);
     const turnArrows = compiled.markingPaths.filter(m => m.kind === 'turn-arrow');
     assert.ok(turnArrows.length >= 6 && turnArrows.every(m => m.filled === true));
