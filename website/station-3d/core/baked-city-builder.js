@@ -3365,7 +3365,8 @@ export function compileBakedCityTile({
             for (const line of lines) {
                 roadCenterlines.push(line);
                 if (offsets.length) drivableRoads.push({ line, offsets });
-                // Track road vertices to find 3+ way intersections for zebra crosswalks.
+                // Track road vertices to find 3+ way intersections so dashed lane markings
+                // stop cleanly inside junction clear zones.
                 for (let i = 0; i < line.length; i += 1) {
                     const p = line[i];
                     if (!insideTile(p[0], p[1], frame, 2)) continue;
@@ -3590,8 +3591,9 @@ export function compileBakedCityTile({
         outMarkers: tunnelMarkers,
     });
 
-    // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
-    // so dashed lane markings stop cleanly before entering intersections.
+    // Record clear zones at 3+ way drivable road junctions so dashed lane markings stop cleanly
+    // before entering intersections. Zebra crosswalks are emitted strictly from real OSM
+    // pedestrian crossings below (never synthesized onto every 3-way road vertex).
     const clearZones = [];
     const placedZebras = [];
     for (const node of junctionNodes.values()) {
@@ -3602,29 +3604,6 @@ export function compileBakedCityTile({
         }
         const crossRadius = Math.min(10, maxHalfW + 3.2);
         clearZones.push({ x: node.x, z: node.z, r2: crossRadius * crossRadius });
-        for (const arm of node.arms) {
-            const setback = Math.min(9.5, Math.max(5.2, maxHalfW + 1.8));
-            const zx = node.x + arm.dx * setback;
-            const zz = node.z + arm.dz * setback;
-            if (!insideTile(zx, zz, frame, 0)) continue;
-            if (tunnelPlan.isInPortalCutout2D(zx, zz)) continue;
-            let dup = false;
-            for (const prev of placedZebras) {
-                if (Math.hypot(prev[0] - zx, prev[1] - zz) < 4.5) { dup = true; break; }
-            }
-            if (dup) continue;
-            placedZebras.push([zx, zz]);
-            addZebraCrosswalk(
-                collectors.roadMarking,
-                zx,
-                zz,
-                arm.dx,
-                arm.dz,
-                arm.halfW,
-                roadMarkingAt,
-                frame,
-            );
-        }
     }
 
     for (const road of drivableRoads) {
@@ -3686,7 +3665,7 @@ export function compileBakedCityTile({
     // Procedural European parking stall lines on OSM parking bays & surface lots
     addParkingBayMarkings(collectors.roadMarking, parkingPolys, tramSurfaceHeightAt, frame);
 
-    // Add real OSM pedestrian crossings (deduped against junction zebras).
+    // Emit zebra crosswalks strictly from real OSM pedestrian crossings, sized to the road they cross.
     for (const item of crossings) {
         if (!Array.isArray(item) || item.length < 2) continue;
         const p = geoToTileLocal(item[1], item[0], frame);
@@ -3697,9 +3676,18 @@ export function compileBakedCityTile({
             if (Math.hypot(prev[0] - p.x, prev[1] - p.z) < 5.0) { dup = true; break; }
         }
         if (dup) continue;
+        let crossingHalfW = 3.6;
+        let bestRoadDist = 7.5;
+        for (const lr of lampRoads) {
+            const d = pointToPolylineDistM(p.x, p.z, lr.line);
+            if (d < bestRoadDist) {
+                bestRoadDist = d;
+                crossingHalfW = Math.max(2.4, Math.min(7.5, lr.halfW || 3.6));
+            }
+        }
         placedZebras.push([p.x, p.z]);
         const rad = (Number(item[2]) || 0) * Math.PI / 180;
-        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, roadMarkingAt, frame);
+        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), crossingHalfW, roadMarkingAt, frame);
     }
 
     // Bake 3D hedges (park footpaths are already part of the exact planar ground partition above).
