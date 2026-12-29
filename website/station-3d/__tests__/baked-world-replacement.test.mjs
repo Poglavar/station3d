@@ -19,6 +19,7 @@ import { compileBakedCityTile } from '../core/baked-city-builder.js';
 import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
 import {
     compileReplacementDecisions,
+    extractProjectRailClearanceSamples,
     matchPointTangentToDecisions,
     resolveBakedTileReplacements,
     splitPortalCapWallsAgainstCutouts,
@@ -379,4 +380,19 @@ test('splitPortalCapWallsAgainstCutouts trims cap collision wall segments inside
     const kept = splitPortalCapWallsAgainstCutouts(rawWalls, 0, 0, (x) => x >= 3 && x <= 7);
     assert.equal(kept.length, 2, 'wall should split into left and right surviving shoulders');
     assert.ok(kept[0].bx <= 3.1 && kept[1].ax >= 6.9);
+});
+
+test('extractProjectRailClearanceSamples reads RailFormationModel.alignments (not section profiles)', () => {
+    const formation = {
+        alignments: [{
+            samples: [
+                { x: 10, z: 20, railY: 8.5 },
+                { x: 30, z: 20, railY: 8.1 },
+            ],
+        }],
+        profiles: [{ segments: [] }],
+    };
+    const runs = extractProjectRailClearanceSamples(formation);
+    assert.equal(runs.length, 1);
+    assert.deepEqual(runs[0].pts, [[10, 8.5, 20], [30, 8.1, 20]]);
 });

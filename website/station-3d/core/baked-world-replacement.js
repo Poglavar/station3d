@@ -192,7 +192,10 @@ export function matchPointTangentToDecisions(x, z, tx, tz, wayRef, compiledDecis
 export function extractProjectRailClearanceSamples(railFormation) {
     if (!railFormation) return [];
     const runs = [];
-    for (const profile of railFormation.profiles || []) {
+    const sources = Array.isArray(railFormation.alignments) && railFormation.alignments.length > 0
+        ? railFormation.alignments
+        : (Array.isArray(railFormation.profiles) ? railFormation.profiles : []);
+    for (const profile of sources) {
         const samples = profile?.samples;
         if (!Array.isArray(samples) || samples.length < 2) continue;
         let minX = Infinity;
