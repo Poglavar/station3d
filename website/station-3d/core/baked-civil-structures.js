@@ -239,7 +239,7 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
             const absDelta = Math.abs(deltaY);
             if (absDelta > maxPreDeltaM) maxPreDeltaM = absDelta;
             const loc = geoToLocal(pin.lon, pin.lat, oLon, oLat);
-            samples.push({ x: loc.x, z: loc.z, deckY: pin.y, deltaY });
+            samples.push({ x: loc.x, z: loc.z, deckY: pin.y, deltaY, authored: true });
         }
     }
 
@@ -248,37 +248,23 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
     const asphaltColorSet = new Set(contract.recessAsphaltColors || []);
     const parts = Array.isArray(header.parts) ? header.parts : [];
     const recessVertexMask = contract.deckRecessM > 0 ? new Uint8Array(vertexCount) : null;
+    const asphaltVertexMask = new Uint8Array(vertexCount);
     let recessedVertices = 0;
     let hasPaintToStrip = false;
     for (const part of parts) {
         const hex = String(part?.color || '').trim().replace(/^#/, '').toLowerCase();
         if (paintColorSet.has(hex) && part.indexCount > 0) {
             hasPaintToStrip = true;
-        } else if (recessVertexMask && asphaltColorSet.has(hex) && part.vertexCount > 0) {
+        } else if (asphaltColorSet.has(hex) && part.vertexCount > 0) {
             const end = Math.min(vertexCount, part.vertexStart + part.vertexCount);
             for (let v = Math.max(0, part.vertexStart); v < end; v += 1) {
-                if (!recessVertexMask[v]) {
+                asphaltVertexMask[v] = 1;
+                if (recessVertexMask && !recessVertexMask[v]) {
                     recessVertexMask[v] = 1;
                     recessedVertices += 1;
                 }
             }
         }
-    }
-
-    const needsWarp = samples.length > 0 && maxPreDeltaM >= 0.002;
-    if (!needsWarp && !hasPaintToStrip && recessedVertices === 0) {
-        return {
-            bytes,
-            stats: {
-                pinCount: contract.elevationPins.length,
-                matchedPins: samples.length,
-                maxPreDeltaM,
-                maxPostDeltaM: maxPreDeltaM,
-                strippedTriangles: 0,
-                recessedVertices: 0,
-                changed: false,
-            },
-        };
     }
 
     const posByteLen = vertexCount * 6;
@@ -301,18 +287,192 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
     const baseY = Number(header.frame.minZ) || 0;
     const sizeY = Number(header.frame.sizeZ) || 0;
     const inv = 1 / 65535;
-    const newYs = new Float64Array(vertexCount);
-    let minY = Infinity;
-    let maxY = -Infinity;
-
+    const vxArr = new Float64Array(vertexCount);
+    const vyArr = new Float64Array(vertexCount);
+    const vzArr = new Float64Array(vertexCount);
     for (let v = 0; v < vertexCount; v += 1) {
         const off = v * 3;
         const uEast = rawPos[off] * inv;
         const uUp = rawPos[off + 1] * inv;
         const uSouth = rawPos[off + 2] * inv;
-        const vx = uEast * eastVec.x + uSouth * southVec.x;
-        let vy = baseY + uUp * sizeY;
-        const vz = uEast * eastVec.z + uSouth * southVec.z;
+        vxArr[v] = uEast * eastVec.x + uSouth * southVec.x;
+        vyArr[v] = baseY + uUp * sizeY;
+        vzArr[v] = uEast * eastVec.z + uSouth * southVec.z;
+    }
+
+    // 2b. Augment warp samples automatically wherever the bespoke model's own
+    // wearing-asphalt deck extends past authored bridge pins onto at-grade or
+    // embankment approach roads. Without these approach pins, IDW extrapolates
+    // mid-span elevation flat across 50–100 m approaches, leaving a concrete curb
+    // step where the model meets the solved road.
+    let autoApproachPins = 0;
+    if (regionalSolve?.ways?.length && typeof regionalSolve.frame?.toGeo === 'function') {
+        const deckTris = [];
+        let dMinX = Infinity;
+        let dMaxX = -Infinity;
+        let dMinZ = Infinity;
+        let dMaxZ = -Infinity;
+        for (let i = 0; i + 2 < origIndices.length; i += 3) {
+            const ia = origIndices[i];
+            const ib = origIndices[i + 1];
+            const ic = origIndices[i + 2];
+            if (!asphaltVertexMask[ia] || !asphaltVertexMask[ib] || !asphaltVertexMask[ic]) continue;
+            const ax = vxArr[ia], ay = vyArr[ia], az = vzArr[ia];
+            const bx = vxArr[ib], by = vyArr[ib], bz = vzArr[ib];
+            const cx = vxArr[ic], cy = vyArr[ic], cz = vzArr[ic];
+            const abx = bx - ax, aby = by - ay, abz = bz - az;
+            const acx = cx - ax, acy = cy - ay, acz = cz - az;
+            const nx = aby * acz - abz * acy;
+            const ny = abz * acx - abx * acz;
+            const nz = abx * acy - aby * acx;
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 1e-6) || Math.abs(ny) / len < 0.7) continue;
+            const minX = Math.min(ax, bx, cx), maxX = Math.max(ax, bx, cx);
+            const minZ = Math.min(az, bz, cz), maxZ = Math.max(az, bz, cz);
+            if (minX < dMinX) dMinX = minX;
+            if (maxX > dMaxX) dMaxX = maxX;
+            if (minZ < dMinZ) dMinZ = minZ;
+            if (maxZ > dMaxZ) dMaxZ = maxZ;
+            deckTris.push({ ax, ay, az, bx, by, bz, cx, cy, cz, minX, maxX, minZ, maxZ });
+        }
+        if (deckTris.length > 0) {
+            const cellM = 8;
+            const grid = new Map();
+            const addCell = (gx, gz, idx) => {
+                const key = `${gx},${gz}`;
+                let bucket = grid.get(key);
+                if (!bucket) grid.set(key, bucket = []);
+                bucket.push(idx);
+            };
+            for (let tIdx = 0; tIdx < deckTris.length; tIdx += 1) {
+                const t = deckTris[tIdx];
+                const x0 = Math.floor((t.minX - 2.5) / cellM);
+                const x1 = Math.floor((t.maxX + 2.5) / cellM);
+                const z0 = Math.floor((t.minZ - 2.5) / cellM);
+                const z1 = Math.floor((t.maxZ + 2.5) / cellM);
+                for (let gz = z0; gz <= z1; gz += 1) {
+                    for (let gx = x0; gx <= x1; gx += 1) addCell(gx, gz, tIdx);
+                }
+            }
+            const segDistY = (qx, qz, x0, y0, z0, x1, y1, z1) => {
+                const dx = x1 - x0, dz = z1 - z0;
+                const l2 = dx * dx + dz * dz;
+                const s = l2 > 1e-8 ? clamp(((qx - x0) * dx + (qz - z0) * dz) / l2, 0, 1) : 0;
+                return {
+                    d: Math.hypot(qx - (x0 + dx * s), qz - (z0 + dz * s)),
+                    y: y0 + (y1 - y0) * s,
+                };
+            };
+            const sampleAuthoredDeckY = (qx, qz, targetY, maxVertDeltaM = 2.5) => {
+                const bucket = grid.get(`${Math.floor(qx / cellM)},${Math.floor(qz / cellM)}`);
+                if (!bucket) return null;
+                let bestD = Infinity;
+                let bestVertD = Infinity;
+                let bestY = null;
+                for (let k = 0; k < bucket.length; k += 1) {
+                    const t = deckTris[bucket[k]];
+                    if (qx < t.minX - 2.5 || qx > t.maxX + 2.5 || qz < t.minZ - 2.5 || qz > t.maxZ + 2.5) continue;
+                    const v0x = t.bx - t.ax, v0z = t.bz - t.az;
+                    const v1x = t.cx - t.ax, v1z = t.cz - t.az;
+                    const v2x = qx - t.ax, v2z = qz - t.az;
+                    const den = v0x * v1z - v1x * v0z;
+                    if (Math.abs(den) < 1e-8) continue;
+                    const invDen = 1 / den;
+                    const u = (v2x * v1z - v1x * v2z) * invDen;
+                    const v = (v0x * v2z - v2x * v0z) * invDen;
+                    const w = 1 - u - v;
+                    let d;
+                    let y;
+                    if (u >= -1e-4 && v >= -1e-4 && w >= -1e-4) {
+                        d = 0;
+                        y = w * t.ay + u * t.by + v * t.cy;
+                    } else {
+                        const e0 = segDistY(qx, qz, t.ax, t.ay, t.az, t.bx, t.by, t.bz);
+                        const e1 = segDistY(qx, qz, t.bx, t.by, t.bz, t.cx, t.cy, t.cz);
+                        const e2 = segDistY(qx, qz, t.cx, t.cy, t.cz, t.ax, t.ay, t.az);
+                        const bestEdge = e0.d <= e1.d ? (e0.d <= e2.d ? e0 : e2) : (e1.d <= e2.d ? e1 : e2);
+                        d = bestEdge.d;
+                        y = bestEdge.y;
+                    }
+                    if (d > 2.5) continue;
+                    const vd = Math.abs(y - targetY);
+                    if (vd > maxVertDeltaM) continue;
+                    if (d < bestD - 1e-3 || (Math.abs(d - bestD) <= 1e-3 && vd < bestVertD)) {
+                        bestD = d;
+                        bestVertD = vd;
+                        bestY = y;
+                    }
+                }
+                return bestY;
+            };
+
+            const STEP_M = 6;
+            for (const w of regionalSolve.ways) {
+                if (w.category !== 'road' || (w.regime !== 'at-grade' && w.regime !== 'bridge')) continue;
+                if (!w.pts || w.pts.length < 2 || !w.ys || w.ys.length !== w.pts.length) continue;
+                for (let i = 1; i < w.pts.length; i += 1) {
+                    const a = w.pts[i - 1], b = w.pts[i];
+                    const ya = w.ys[i - 1], yb = w.ys[i];
+                    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+                    const steps = Math.max(1, Math.ceil(segLen / STEP_M));
+                    for (let s = 0; s <= steps; s += 1) {
+                        if (i > 1 && s === 0) continue;
+                        const t = s / steps;
+                        const rx = a[0] + (b[0] - a[0]) * t;
+                        const rz = a[1] + (b[1] - a[1]) * t;
+                        const [wLon, wLat] = regionalSolve.frame.toGeo(rx, rz);
+                        const loc = geoToLocal(wLon, wLat, oLon, oLat);
+                        if (loc.x < dMinX - 3 || loc.x > dMaxX + 3 || loc.z < dMinZ - 3 || loc.z > dMaxZ + 3) continue;
+                        const solvedWearingY = ya + (yb - ya) * t + roadDeckDropM;
+                        const authoredY = sampleAuthoredDeckY(loc.x, loc.z, solvedWearingY, 2.5);
+                        if (!FINITE(authoredY)) continue;
+                        let covered = false;
+                        for (let p = 0; p < samples.length; p += 1) {
+                            const sp = samples[p];
+                            const minSep = sp.authored ? 12 : 5.5;
+                            if (Math.hypot(sp.x - loc.x, sp.z - loc.z) < minSep
+                                && Math.abs(sp.deckY - authoredY) < 2.5) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                        if (covered) continue;
+                        const deltaY = solvedWearingY - authoredY;
+                        const absDelta = Math.abs(deltaY);
+                        if (absDelta > maxPreDeltaM) maxPreDeltaM = absDelta;
+                        samples.push({ x: loc.x, z: loc.z, deckY: authoredY, deltaY, authored: false });
+                        autoApproachPins += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    const needsWarp = samples.length > 0 && maxPreDeltaM >= 0.002;
+    if (!needsWarp && !hasPaintToStrip && recessedVertices === 0) {
+        return {
+            bytes,
+            stats: {
+                pinCount: contract.elevationPins.length,
+                matchedPins: samples.length,
+                autoApproachPins,
+                maxPreDeltaM,
+                maxPostDeltaM: maxPreDeltaM,
+                strippedTriangles: 0,
+                recessedVertices: 0,
+                changed: false,
+            },
+        };
+    }
+
+    const newYs = new Float64Array(vertexCount);
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (let v = 0; v < vertexCount; v += 1) {
+        const vx = vxArr[v];
+        let vy = vyArr[v];
+        const vz = vzArr[v];
 
         if (needsWarp) {
             let wSum = 0;
@@ -323,8 +483,8 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
                 const dx = vx - sp.x;
                 const dz = vz - sp.z;
                 const dy = Math.max(0, Math.abs(vy - sp.deckY) - 2.4) * 3.0;
-                const d2 = dx * dx + dz * dz + dy * dy + 16.0;
-                const w = 1 / (d2 * Math.sqrt(d2));
+                const d2 = dx * dx + dz * dz + dy * dy + 2.0;
+                const w = 1 / (d2 * d2);
                 wSum += w;
                 dSum += w * sp.deltaY;
                 refDeckSum += w * sp.deckY;
@@ -424,6 +584,7 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
         stats: {
             pinCount: contract.elevationPins.length,
             matchedPins: samples.length,
+            autoApproachPins,
             maxPreDeltaM,
             maxPostDeltaM,
             strippedTriangles,

@@ -403,3 +403,119 @@ test('sloped under-deck girders subdivide along slope and extractCivilLandmarkCo
     assert.equal(trimesh.surfaces.find(s => s.id.includes('civilDeck'))?.collisionRole, 'support');
     assert.equal(trimesh.surfaces.find(s => s.id.includes('civilBarrier'))?.collisionRole, 'obstacle');
 });
+
+test('conformCivilLandmarkModelBytes auto-pins unpinned approach ramps onto solved at-grade roads', () => {
+    // Model with a flat authored deck at y = 120.00 m spanning 90 m north-south (z = 0..90 m):
+    // - Authored bridge pin sits only at the south end (z = 85 m, solved bridge wearing Y = 120.0 m).
+    // - North approach (z = 0..75 m) overlaps an at-grade road sloping down to 119.0 m at z = 0 m!
+    const originLon = 15.95;
+    const originLat = 45.78;
+    const eastLon = originLon + 20 / (111320 * Math.cos((originLat * Math.PI) / 180));
+    const southLat = originLat - 90 / 111320;
+    const minZ = 114.0;
+    const sizeZ = 10.0;
+    const q = (v, lo, span) => Math.round(((v - lo) / span) * 65535);
+    const uUp120 = q(120.0, minZ, sizeZ);
+    const verts = [
+        // North approach quad (z = 0..45 m) at x = 5..15 m, y = 120.0 m
+        [q(5, 0, 20), uUp120, q(0, 0, 90)],
+        [q(15, 0, 20), uUp120, q(0, 0, 90)],
+        [q(15, 0, 20), uUp120, q(45, 0, 90)],
+        [q(5, 0, 20), uUp120, q(45, 0, 90)],
+        // South bridge quad (z = 45..90 m) at x = 5..15 m, y = 120.0 m
+        [q(5, 0, 20), uUp120, q(45, 0, 90)],
+        [q(15, 0, 20), uUp120, q(45, 0, 90)],
+        [q(15, 0, 20), uUp120, q(90, 0, 90)],
+        [q(5, 0, 20), uUp120, q(90, 0, 90)],
+    ];
+    const indices = [0, 3, 2, 0, 2, 1, 4, 7, 6, 4, 6, 5];
+    const header = {
+        version: 1,
+        id: 'test-rotor-approach',
+        detail: 'fine',
+        vertexCount: verts.length,
+        triangleCount: indices.length / 3,
+        indexBytes: 2,
+        anchor: { origin: [originLon, originLat], east: [eastLon, originLat], south: [originLon, southLat] },
+        frame: { minZ, sizeZ },
+        parts: [{ color: '555962', vertexStart: 0, vertexCount: verts.length, indexStart: 0, indexCount: indices.length }],
+    };
+    const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+    const posStart = 8 + headerBytes.byteLength;
+    const idxStart = posStart + Math.ceil((verts.length * 6) / 4) * 4;
+    const raw = new Uint8Array(idxStart + indices.length * 2);
+    const dv = new DataView(raw.buffer);
+    dv.setUint32(0, LMD1_MAGIC, true);
+    dv.setUint32(4, headerBytes.byteLength, true);
+    raw.set(headerBytes, 8);
+    verts.forEach((v, i) => {
+        dv.setUint16(posStart + i * 6, v[0], true);
+        dv.setUint16(posStart + i * 6 + 2, v[1], true);
+        dv.setUint16(posStart + i * 6 + 4, v[2], true);
+    });
+    indices.forEach((ix, i) => dv.setUint16(idxStart + i * 2, ix, true));
+
+    const bounds = { west: originLon - 0.002, south: southLat - 0.002, east: eastLon + 0.002, north: originLat + 0.002 };
+    const roadLon = originLon + 10 / (111320 * Math.cos((originLat * Math.PI) / 180));
+    const width = 5;
+    const height = 9;
+    const heights = new Float32Array(width * height);
+    for (let r = 0; r < height; r += 1) {
+        const latR = bounds.north - (r / (height - 1)) * (bounds.north - bounds.south);
+        const zM = (originLat - latR) * 111320;
+        // Slopes smoothly from 119.12 m at z=0 m (so wearing asphalt = 119.00 m) up to 120.12 m at z=90 m
+        const h = 119.12 + Math.max(0, Math.min(1, zM / 90)) * 1.0;
+        for (let c = 0; c < width; c += 1) heights[r * width + c] = h;
+    }
+    const midLat = originLat - 75 / 111320;
+    const roads = [
+        {
+            type: 'Feature',
+            properties: { osm_id: 9101, highway_type: 'primary' },
+            geometry: { type: 'LineString', coordinates: [[roadLon, originLat + 0.0005], [roadLon, midLat]] },
+        },
+        {
+            type: 'Feature',
+            properties: { osm_id: 9102, highway_type: 'primary', bridge: true, layer: 1 },
+            geometry: { type: 'LineString', coordinates: [[roadLon, midLat], [roadLon, southLat]] },
+        },
+    ];
+    const bridgePinLat = originLat - 85 / 111320;
+    const regionalSolve = solveRegionalElevations({
+        bounds,
+        elevationGrid: { width, height, bounds, heights },
+        roads,
+        elevationPins: [{ osmId: 9102, lon: roadLon, lat: bridgePinLat, y: 120.0, sigmaM: 0.05, layer: 1, regime: 'bridge' }],
+    });
+
+    const conformed = conformCivilLandmarkModelBytes(raw, {
+        civil: {
+            role: 'bespoke-civil',
+            structureWays: [9102],
+            deckRecessM: 0.08,
+            elevationPins: [{ osmId: 9102, lon: roadLon, lat: bridgePinLat, y: 120.0, sigmaM: 0.05, layer: 1, regime: 'bridge' }],
+        },
+        regionalSolve,
+    });
+    assert.ok(conformed.stats.autoApproachPins >= 5, `expected auto approach pins along 75 m ramp, got ${conformed.stats.autoApproachPins}`);
+    const dec = decodeBakedLandmarkModel(conformed.bytes);
+    // Compute the exact solved at-grade wearing Y at z = 0 (originLat) from way 9101
+    const way9101 = regionalSolve.ways.find(w => w.key.startsWith('9101:'));
+    const [, rz0] = regionalSolve.frame.toLocal(roadLon, originLat);
+    let solvedAtZ0 = null;
+    for (let i = 1; i < way9101.pts.length; i += 1) {
+        const zA = way9101.pts[i - 1][1], zB = way9101.pts[i][1];
+        if ((rz0 >= Math.min(zA, zB) - 1e-4) && (rz0 <= Math.max(zA, zB) + 1e-4)) {
+            const t = Math.abs(zB - zA) > 1e-6 ? (rz0 - zA) / (zB - zA) : 0;
+            solvedAtZ0 = way9101.ys[i - 1] + (way9101.ys[i] - way9101.ys[i - 1]) * t - 0.12;
+            break;
+        }
+    }
+    assert.ok(Number.isFinite(solvedAtZ0), 'expected solved wearing Y at z = 0');
+    const expectedNorthAsphaltY = solvedAtZ0 - 0.08;
+    const northAsphaltY = dec.positions[1];
+    assert.ok(
+        Math.abs(northAsphaltY - expectedNorthAsphaltY) < 0.05,
+        `expected north approach edge warped down to ~${expectedNorthAsphaltY.toFixed(3)} m (flush below ${solvedAtZ0.toFixed(3)} m road), got ${northAsphaltY.toFixed(3)} m`,
+    );
+});
