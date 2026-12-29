@@ -33,6 +33,12 @@ import {
 import { classifyWayRegime } from '../core/baked-way-regime.js';
 import { stitchRailRoutes } from '../core/baked-traffic-network.js';
 import {
+    checkVehicleBreakableHits,
+    createDebrisPiecesForBreak,
+    stepBreakableDebris,
+} from '../core/breakable-props.js';
+import { playBreakSound } from '../ui/break-sfx.js';
+import {
     compileLaneTopologyGeometry,
     decodeLaneTopologyTileBody,
     getLaneTopologyEndpoint,
@@ -812,6 +818,27 @@ function createSharedPropGeometries() {
     const kioskGlassGeo = mergeSimpleGeometries([kioskFrontGlass]);
     kioskFrontGlass.dispose();
 
+    // European urban street trash bin (anthracite cylindrical body + galvanized hood).
+    const trashBinGeo = mergeColoredGeometries([
+        createColoredCyl(0.22, 0.20, 0.78, 8, 0, 0.39, 0, 0x2b323b),
+        createColoredCyl(0.24, 0.24, 0.07, 8, 0, 0.81, 0, 0x7b8591),
+        createColoredBox(0.14, 0.14, 0.22, 0.14, 0.72, 0, 0x171b20),
+        createColoredCyl(0.05, 0.05, 0.22, 6, 0, 0.11, 0, 0x20252b),
+    ]);
+
+    // European circular roadside sign (galvanized 2.35 m pole + red-bordered white disc facing +X).
+    const signDiscOuter = new THREE.CylinderGeometry(0.34, 0.34, 0.035, 12);
+    signDiscOuter.rotateZ(Math.PI * 0.5);
+    signDiscOuter.translate(0.03, 2.25, 0);
+    const signDiscInner = new THREE.CylinderGeometry(0.26, 0.26, 0.042, 12);
+    signDiscInner.rotateZ(Math.PI * 0.5);
+    signDiscInner.translate(0.032, 2.25, 0);
+    const roadSignGeo = mergeColoredGeometries([
+        createColoredCyl(0.034, 0.038, 2.25, 6, 0, 1.125, 0, 0x8c96a0),
+        [signDiscOuter, 0xdc2626],
+        [signDiscInner, 0xf8fafc],
+    ]);
+
     return {
         trunkGeo,
         crownGeoA,
@@ -831,6 +858,8 @@ function createSharedPropGeometries() {
         shelterGlassGeo,
         kioskOpaqueGeo,
         kioskGlassGeo,
+        trashBinGeo,
+        roadSignGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeoA.dispose();
@@ -850,6 +879,8 @@ function createSharedPropGeometries() {
             shelterGlassGeo.dispose();
             kioskOpaqueGeo.dispose();
             kioskGlassGeo.dispose();
+            trashBinGeo.dispose();
+            roadSignGeo.dispose();
         },
     };
 }
@@ -1008,6 +1039,14 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         group.add(buildingMesh);
     }
 
+    const breakables = [];
+    const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+    const hideInstancedSlot = (mesh, index) => {
+        if (!mesh || index < 0) return;
+        mesh.setMatrixAt(index, ZERO_MATRIX);
+        mesh.instanceMatrix.needsUpdate = true;
+    };
+
     const trees = decoded.trees;
     const treeCount = trees ? Math.floor(trees.length / 6) : 0;
     let treeNearGroup = null;
@@ -1028,6 +1067,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         const broadleafB = [];
         const broadleafAll = [];
         const conifers = [];
+        const treeBatchSlot = new Array(treeCount);
         const treeHash = (tx, tz) => {
             const h = Math.sin(tx * 12.9898 + tz * 78.233) * 43758.5453;
             return h - Math.floor(h);
@@ -1036,11 +1076,18 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             const off = i * 6;
             const kindAndTone = Math.round(trees[off + 5]);
             if (kindAndTone >= 4) {
+                treeBatchSlot[i] = { kind: 'conifer', idx: conifers.length };
                 conifers.push(i);
             } else {
+                const allIdx = broadleafAll.length;
                 broadleafAll.push(i);
-                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) broadleafA.push(i);
-                else broadleafB.push(i);
+                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) {
+                    treeBatchSlot[i] = { kind: 'broadA', idx: broadleafA.length, allIdx };
+                    broadleafA.push(i);
+                } else {
+                    treeBatchSlot[i] = { kind: 'broadB', idx: broadleafB.length, allIdx };
+                    broadleafB.push(i);
+                }
             }
         }
         const dummy = new THREE.Matrix4();
@@ -1125,13 +1172,16 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             crowns.computeBoundingSphere();
             crowns.updateMatrix();
             targetGroup.add(crowns);
+            return crowns;
         };
-        addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
-        addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
-        addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
+        const crownsMeshA = addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
+        const crownsMeshB = addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
+        const crownsMeshFar = addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
 
+        let conesMesh = null;
         if (conifers.length > 0) {
             const cones = new THREE.InstancedMesh(propGeos.coniferGeo, materials.treeConifer, conifers.length);
+            conesMesh = cones;
             cones.name = 'BakedConiferCrowns';
             cones.castShadow = true;
             cones.receiveShadow = true;
@@ -1169,7 +1219,46 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             conesFar.updateMatrix();
             treeFarGroup.add(conesFar);
         }
+
+        // Register street trees as breakable (snapping at the stump when struck at speed).
+        for (let i = 0; i < treeCount; i += 1) {
+            const off = i * 6;
+            const slot = treeBatchSlot[i];
+            const toneBase = Math.round(trees[off + 5]);
+            const crownColorHex = toneBase >= 4
+                ? CONIFER_TONE_COLORS[Math.max(0, toneBase - 4) % CONIFER_TONE_COLORS.length].getHex()
+                : TREE_TONE_COLORS[(toneBase * 2) % TREE_TONE_COLORS.length].getHex();
+            breakables.push({
+                kind: 'tree',
+                x: offsetX + trees[off],
+                y: trees[off + 1],
+                z: offsetZ + trees[off + 2],
+                yaw: 0,
+                height: trees[off + 3],
+                radius: trees[off + 4],
+                color: crownColorHex,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(trunks, i);
+                    if (slot?.kind === 'conifer') hideInstancedSlot(conesMesh, slot.idx);
+                    else if (slot?.kind === 'broadA') {
+                        hideInstancedSlot(crownsMeshA, slot.idx);
+                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
+                    } else if (slot?.kind === 'broadB') {
+                        hideInstancedSlot(crownsMeshB, slot.idx);
+                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
+                    }
+                },
+            });
+        }
     }
+
+    const extraTrashBins = [];
+    const extraRoadSigns = [];
+    const propHash = (a, b) => {
+        const h = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+        return h - Math.floor(h);
+    };
 
     const lamps = decoded.lamps;
     const lampCount = lamps ? Math.floor(lamps.length / 4) : 0;
@@ -1220,6 +1309,37 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         detailNearGroup.add(poles, bulbs);
         group.add(halos);
         lampHaloMesh = halos;
+
+        for (let i = 0; i < lampCount; i += 1) {
+            const off = i * 4;
+            const lx = lamps[off];
+            const ly = lamps[off + 1];
+            const lz = lamps[off + 2];
+            const lyaw = lamps[off + 3];
+            breakables.push({
+                kind: 'lamp',
+                x: offsetX + lx,
+                y: ly,
+                z: offsetZ + lz,
+                yaw: lyaw,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(poles, i);
+                    hideInstancedSlot(bulbs, i);
+                    hideInstancedSlot(halos, i);
+                },
+            });
+            const h = propHash(offsetX + lx, offsetZ + lz);
+            const cosY = Math.cos(lyaw);
+            const sinY = Math.sin(lyaw);
+            if (h < 0.22 && extraTrashBins.length < 48) {
+                const side = h < 0.11 ? 1.45 : -1.45;
+                extraTrashBins.push([lx - cosY * 0.35 + sinY * side, ly, lz + sinY * 0.35 + cosY * side, lyaw]);
+            } else if (h >= 0.22 && h < 0.50 && extraRoadSigns.length < 56) {
+                const side = h < 0.36 ? 2.1 : -2.1;
+                extraRoadSigns.push([lx - cosY * 0.25 + sinY * side, ly, lz + sinY * 0.25 + cosY * side, lyaw + Math.PI * 0.5]);
+            }
+        }
     }
 
     // Instanced street furniture & transit props (benches, traffic lights, fountains, catenary masts, shelters).
@@ -1293,7 +1413,110 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 glassMesh.updateMatrix();
                 propTarget.add(glassMesh);
             }
+            const breakKind = kind === PROP_KINDS.BENCH ? 'bench'
+                : kind === PROP_KINDS.TRAFFIC_LIGHT ? 'traffic-light'
+                : kind === PROP_KINDS.SHELTER ? 'shelter'
+                : null;
+            if (breakKind) {
+                for (let k = 0; k < indices.length; k += 1) {
+                    const off = indices[k] * 6;
+                    const px = props[off + 1];
+                    const py = props[off + 2];
+                    const pz = props[off + 3];
+                    const pyaw = props[off + 4];
+                    breakables.push({
+                        kind: breakKind,
+                        x: offsetX + px,
+                        y: py,
+                        z: offsetZ + pz,
+                        yaw: pyaw,
+                        broken: false,
+                        hideInstance() {
+                            hideInstancedSlot(mesh, k);
+                            if (glassMesh) hideInstancedSlot(glassMesh, k);
+                        },
+                    });
+                    if ((kind === PROP_KINDS.BENCH || kind === PROP_KINDS.SHELTER) && extraTrashBins.length < 64) {
+                        const sinY = Math.sin(pyaw);
+                        const cosY = Math.cos(pyaw);
+                        const along = kind === PROP_KINDS.SHELTER ? 2.65 : 1.32;
+                        extraTrashBins.push([px + sinY * along, py, pz + cosY * along, pyaw]);
+                    }
+                }
+            }
         }
+    }
+
+    // Instanced breakable urban trash bins & roadside European traffic signs
+    if (extraTrashBins.length > 0) {
+        const binMesh = new THREE.InstancedMesh(propGeos.trashBinGeo, materials.propOpaque, extraTrashBins.length);
+        binMesh.name = 'BakedTrashBins';
+        binMesh.castShadow = false;
+        binMesh.receiveShadow = true;
+        binMesh.matrixAutoUpdate = false;
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const unitScale = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < extraTrashBins.length; i += 1) {
+            const [bx, by, bz, byaw] = extraTrashBins[i];
+            pos.set(bx, by, bz);
+            quat.setFromAxisAngle(upAxis, byaw);
+            dummy.compose(pos, quat, unitScale);
+            binMesh.setMatrixAt(i, dummy);
+            breakables.push({
+                kind: 'trash-bin',
+                x: offsetX + bx,
+                y: by,
+                z: offsetZ + bz,
+                yaw: byaw,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(binMesh, i);
+                },
+            });
+        }
+        binMesh.instanceMatrix.needsUpdate = true;
+        binMesh.computeBoundingSphere();
+        binMesh.updateMatrix();
+        detailNearGroup.add(binMesh);
+    }
+
+    if (extraRoadSigns.length > 0) {
+        const signMesh = new THREE.InstancedMesh(propGeos.roadSignGeo, materials.propOpaque, extraRoadSigns.length);
+        signMesh.name = 'BakedRoadSigns';
+        signMesh.castShadow = false;
+        signMesh.receiveShadow = true;
+        signMesh.matrixAutoUpdate = false;
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const unitScale = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < extraRoadSigns.length; i += 1) {
+            const [sx, sy, sz, syaw] = extraRoadSigns[i];
+            pos.set(sx, sy, sz);
+            quat.setFromAxisAngle(upAxis, syaw);
+            dummy.compose(pos, quat, unitScale);
+            signMesh.setMatrixAt(i, dummy);
+            breakables.push({
+                kind: 'road-sign',
+                x: offsetX + sx,
+                y: sy,
+                z: offsetZ + sz,
+                yaw: syaw,
+                color: 0xdc2626,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(signMesh, i);
+                },
+            });
+        }
+        signMesh.instanceMatrix.needsUpdate = true;
+        signMesh.computeBoundingSphere();
+        signMesh.updateMatrix();
+        detailNearGroup.add(signMesh);
     }
 
     // Classic bidirectional tunnel exit-distance wall markings (batched 1-draw canvas atlas per tile)
@@ -1323,6 +1546,130 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         groundNearGroup,
         groundFarMesh,
         detailNearGroup,
+        breakables,
+    };
+}
+
+// Lightweight shared GPU debris renderer (3 draw calls total for all broken
+// lamp posts, trees, signs, bins, benches, and shelter shards across the city).
+const MAX_DEBRIS_PIECES = 240;
+
+function createBakedDebrisSystem(root) {
+    const pieces = [];
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const cylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 7);
+    const foliageGeo = new THREE.IcosahedronGeometry(0.5, 1);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    mat.name = 'BakedBreakableDebris';
+
+    const makeMesh = (geo, name) => {
+        const mesh = new THREE.InstancedMesh(geo, mat, MAX_DEBRIS_PIECES);
+        mesh.name = name;
+        // Pre-allocate instanceColor before first render so Three.js compiles
+        // USE_INSTANCING_COLOR into the shader from frame 0.
+        mesh.setColorAt(0, new THREE.Color(0xffffff));
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.count = 0;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        root.add(mesh);
+        return mesh;
+    };
+    const boxMesh = makeMesh(boxGeo, 'BakedDebrisBoxes');
+    const cylMesh = makeMesh(cylGeo, 'BakedDebrisCylinders');
+    const foliageMesh = makeMesh(foliageGeo, 'BakedDebrisFoliage');
+
+    const dummy = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scale = new THREE.Vector3();
+    const color = new THREE.Color();
+    let dirty = false;
+
+    function syncMeshes() {
+        let nBox = 0;
+        let nCyl = 0;
+        let nFol = 0;
+        for (let i = 0; i < pieces.length; i += 1) {
+            const p = pieces[i];
+            pos.set(p.x, p.y, p.z);
+            euler.set(p.rx, p.ry, p.rz, 'YXZ');
+            quat.setFromEuler(euler);
+            scale.set(p.sx, p.sy, p.sz);
+            dummy.compose(pos, quat, scale);
+            color.setHex(p.color ?? 0x888888);
+            if (p.shape === 'cyl') {
+                cylMesh.setMatrixAt(nCyl, dummy);
+                cylMesh.setColorAt(nCyl, color);
+                nCyl += 1;
+            } else if (p.shape === 'foliage') {
+                foliageMesh.setMatrixAt(nFol, dummy);
+                foliageMesh.setColorAt(nFol, color);
+                nFol += 1;
+            } else {
+                boxMesh.setMatrixAt(nBox, dummy);
+                boxMesh.setColorAt(nBox, color);
+                nBox += 1;
+            }
+        }
+        boxMesh.count = nBox;
+        cylMesh.count = nCyl;
+        foliageMesh.count = nFol;
+        if (nBox > 0) {
+            boxMesh.instanceMatrix.needsUpdate = true;
+            if (boxMesh.instanceColor) boxMesh.instanceColor.needsUpdate = true;
+        }
+        if (nCyl > 0) {
+            cylMesh.instanceMatrix.needsUpdate = true;
+            if (cylMesh.instanceColor) cylMesh.instanceColor.needsUpdate = true;
+        }
+        if (nFol > 0) {
+            foliageMesh.instanceMatrix.needsUpdate = true;
+            if (foliageMesh.instanceColor) foliageMesh.instanceColor.needsUpdate = true;
+        }
+        dirty = false;
+    }
+
+    return {
+        addPieces(newPieces) {
+            if (!Array.isArray(newPieces) || newPieces.length === 0) return;
+            for (const piece of newPieces) {
+                if (pieces.length >= MAX_DEBRIS_PIECES) {
+                    const restIdx = pieces.findIndex(item => item.resting);
+                    pieces.splice(restIdx >= 0 ? restIdx : 0, 1);
+                }
+                pieces.push(piece);
+            }
+            dirty = true;
+            syncMeshes();
+        },
+        update(dt, groundYAt) {
+            if (pieces.length === 0) return;
+            const moved = stepBreakableDebris(pieces, dt, groundYAt, (piece, speed) => {
+                playBreakSound({
+                    material: piece.bounceSound,
+                    x: piece.x,
+                    y: piece.y,
+                    z: piece.z,
+                    impactSpeedMps: speed * 1.4,
+                    secondary: true,
+                });
+            });
+            if (moved || dirty) syncMeshes();
+        },
+        count: () => pieces.length,
+        dispose() {
+            pieces.length = 0;
+            boxMesh.parent?.remove(boxMesh);
+            cylMesh.parent?.remove(cylMesh);
+            foliageMesh.parent?.remove(foliageMesh);
+            boxGeo.dispose();
+            cylGeo.dispose();
+            foliageGeo.dispose();
+            mat.dispose();
+        },
     };
 }
 
@@ -1590,6 +1937,46 @@ export function bakedCitySetBoatInput(input) {
 
 export function bakedCityDrivenBoatPose() {
     return active?.cityLife?.getDrivenBoatPose?.() || null;
+}
+
+export function bakedCityCheckVehicleBreakables(vehiclePose) {
+    const state = active;
+    if (!state || !vehiclePose || !Number.isFinite(vehiclePose.x) || !Number.isFinite(vehiclePose.z)) {
+        return { hitCount: 0, speedRetention: 1.0 };
+    }
+    const candidates = [];
+    for (const entry of state.resident.values()) {
+        if (!entry.breakables?.length) continue;
+        const lx = vehiclePose.x - entry.offsetX;
+        const lz = vehiclePose.z - entry.offsetZ;
+        if (lx < -12 || lx > entry.decoded.spanX + 12 || lz < -12 || lz > entry.decoded.spanZ + 12) continue;
+        for (let i = 0; i < entry.breakables.length; i += 1) {
+            const b = entry.breakables[i];
+            if (!b.broken) candidates.push(b);
+        }
+    }
+    if (candidates.length === 0) return { hitCount: 0, speedRetention: 1.0 };
+
+    const { hits, speedRetention } = checkVehicleBreakableHits(vehiclePose, candidates);
+    if (hits.length === 0) return { hitCount: 0, speedRetention: 1.0 };
+
+    for (const hit of hits) {
+        const prop = hit.prop;
+        if (prop.broken) continue;
+        prop.broken = true;
+        prop.hideInstance?.();
+        const debris = createDebrisPiecesForBreak(prop, hit);
+        state.debris?.addPieces(debris);
+        playBreakSound({
+            material: hit.spec?.soundMaterial || prop.kind,
+            x: prop.x,
+            y: prop.y + 0.8,
+            z: prop.z,
+            impactSpeedMps: hit.impactSpeedMps,
+            secondary: false,
+        });
+    }
+    return { hitCount: hits.length, speedRetention };
 }
 
 // Blits the worker-precomputed 128x128 dark-themed minimap bitmap into a cached
@@ -2373,6 +2760,7 @@ function publishDecodedTile(state, key, decoded) {
         groundNearGroup,
         groundFarMesh,
         detailNearGroup,
+        breakables,
     } = buildTileGroup(
         decoded, offset.x, offset.z, state.materials, state.propGeos,
     );
@@ -2398,6 +2786,7 @@ function publishDecodedTile(state, key, decoded) {
         groundNear: null,
         detailNearGroup,
         detailNear: null,
+        breakables,
         seaEdges: detectTileSeaEdges(decoded),
         collision,
     };
@@ -3225,6 +3614,7 @@ export const bakedCityLayer = {
             materials,
             propGeos,
             streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
+            debris: createBakedDebrisSystem(root),
             cityLife: null,
             lifeAbort: new AbortController(),
             halosVisible: null,
@@ -3850,6 +4240,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             pumpModels(state, playerPos.x, playerPos.z, curFwd);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
+        state.debris?.update(simDt !== null ? simDt : 0.016, (dx, dz, dy) => bakedCitySupportYAtLocal(dx, dz, { maxY: dy + 1.5 }));
         const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY);
     },
@@ -3882,6 +4273,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             m.collision = null;
         }
         state.streetSigns?.dispose();
+        state.debris?.dispose();
         if (state.seaHorizon) {
             state.seaHorizon.mesh.parent?.remove(state.seaHorizon.mesh);
             state.seaHorizon.geo.dispose();

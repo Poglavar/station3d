@@ -44,6 +44,7 @@
     "__tests__/boat-moorings.test.mjs",
     "__tests__/boat-navigation.test.mjs",
     "__tests__/bounds-grid.test.mjs",
+    "__tests__/breakable-props.test.mjs",
     "__tests__/brick-texture.test.mjs",
     "__tests__/build-contract.test.mjs",
     "__tests__/building-aggregate-drain-policy.test.mjs",

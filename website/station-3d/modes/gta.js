@@ -1,5 +1,6 @@
 import { playHonk } from '../ui/honk-sfx.js';
 import {
+    bakedCityCheckVehicleBreakables,
     bakedCityNotifyPlayerHorn,
 } from '../world/baked-city.js';
 import { createVehicleExitPreview } from '../core/vehicle-exit-preview.js';
@@ -4042,6 +4043,22 @@ export function createGtaSession({
             updateEngineAudio();
             const pose = currentVehiclePose();
             if (!pose) return null;
+            const breakResult = bakedCityCheckVehicleBreakables({
+                x: pose.x,
+                y: pose.y,
+                z: pose.z,
+                fwdX: Math.sin(pose.heading),
+                fwdZ: Math.cos(pose.heading),
+                halfWidthM: controlled.halfWidthM || 0.95,
+                halfLengthM: controlled.halfLengthM || 2.35,
+                speedMps: pose.speedMps,
+            });
+            if (breakResult?.hitCount > 0 && chassisBody) {
+                const lv = chassisBody.linvel();
+                const keep = Math.max(0.65, Math.min(1.0, breakResult.speedRetention || 0.9));
+                chassisBody.setLinvel({ x: lv.x * keep, y: lv.y, z: lv.z * keep }, true);
+                impactShake = Math.max(impactShake, Math.min(0.42, 0.14 + Math.abs(pose.speedMps || 0) * 0.012));
+            }
             lastPose = pose;
             recordGroundMotion(pose);
             syncControlledRoadMesh(pose);
