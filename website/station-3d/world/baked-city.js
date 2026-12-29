@@ -1495,6 +1495,19 @@ export function bakedCityPropsNear(kind, x, z, radiusM = 180) {
     return out;
 }
 
+export function bakedCityTopologySnapshot() {
+    if (!active?.compiledTopology) return null;
+    return active.compiledTopology;
+}
+
+export function bakedCityNotifyPlayerHorn(x, z) {
+    return active?.cityLife?.notifyPlayerHorn?.(x, z) || 0;
+}
+
+export function bakedCityActiveSignals() {
+    return active?.cityLife?.getActiveSignals?.() || [];
+}
+
 export function bakedCityNearbyDog(x, z, y = null) {
     return active?.cityLife?.getNearbyDog?.(x, z, y) || null;
 }
@@ -3505,6 +3518,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const nodeKey = (pt) => `${Math.round(pt[0] * 12000)}:${Math.round(pt[1] * 12000)}`;
     const roadEdges = [];
     const outgoingByNode = new Map();
+    let compiledTopology = null;
     if (topoTile) {
         const compiled = compileLaneTopologyGeometry(
             topoTile,
@@ -3512,8 +3526,17 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 const p = geoToLocal(lon, lat, anchorLon, anchorLat);
                 return [p.x, p.z];
             },
-            { includeMarkings: false, includeCurbs: false },
+            { includeSurface: false, includeMarkings: true, includeCurbs: false },
         );
+        compiledTopology = {
+            anchorLon,
+            anchorLat,
+            lanes: compiled.lanes || [],
+            connections: compiled.connections || [],
+            solidLines: compiled.solidLines || [],
+            signals: Array.isArray(topoTile.signals) ? topoTile.signals : [],
+            nodes: Array.isArray(topoTile.nodes) ? topoTile.nodes : [],
+        };
         const toGeoPair = (pt) => {
             const g = localToGeo(pt[0], pt[1], anchorLon, anchorLat);
             return [g.lon, g.lat];
@@ -3527,7 +3550,16 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 coords: lane.points.map(toGeoPair),
                 hw: lane.highway || 'secondary',
                 isBridge: Boolean(lane.tags?.bridge && lane.tags.bridge !== 'no'),
+                isRoundabout: Boolean(lane.isRoundabout),
+                laneId: String(lane.id),
+                sectionId: lane.sectionId || null,
+                widthM: Number(lane.width) || 3.2,
+                speedKph: Number(lane.speedKph) || 50,
+                leftClearM: Number(lane.leftClearM) || 0,
+                rightClearM: Number(lane.rightClearM) || 0,
+                turn: lane.turn || null,
                 next: [],
+                nextMeta: {},
                 _topoOnly: true,
             });
         }
@@ -3538,6 +3570,12 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             if (!roadEdges[fromIdx].next.includes(toIdx)) {
                 roadEdges[fromIdx].next.push(toIdx);
             }
+            roadEdges[fromIdx].nextMeta[toIdx] = {
+                type: conn.type || 'continue',
+                turnType: conn.turnType || null,
+                geometryKind: conn.geometryKind || null,
+                points: Array.isArray(conn.points) && conn.points.length >= 2 ? conn.points : null,
+            };
         }
     }
     const pushDirEdge = (pts, hw, isBridge) => {
@@ -3579,7 +3617,14 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     }
     const trains = stitchRailRoutes(railSegs).slice(0, 12).map(route => ({ ...route, oneway: false }));
     if (!trains.length && !roadEdges.length && !walks.length) return null;
-    return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
+    return {
+        trams: [],
+        trains,
+        roadGraph: { edges: roadEdges },
+        roads: roadEdges,
+        walks,
+        topology: compiledTopology,
+    };
 }
 
         if (cfg.life !== false && (manifest.networkUrl || apiBase)) {
@@ -3608,6 +3653,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         ).catch(() => null);
                     }
                     if (!network || active !== state) return;
+                    state.compiledTopology = network.topology || null;
                     state.cityLife = createBakedCityLife({
                         network,
                         tramModels,

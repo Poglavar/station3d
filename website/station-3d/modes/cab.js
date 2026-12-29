@@ -4405,6 +4405,7 @@ function canonicalKeyForAction(action) {
         [SESSION_ACTIONS.JETPACK]: ' ',
         [SESSION_ACTIONS.WALK_BOOST]: 'shift',
         [SESSION_ACTIONS.HANDBRAKE]: ' ',
+        [SESSION_ACTIONS.SERVICE_BRAKE]: 'shift',
         [SESSION_ACTIONS.THROTTLE]: 'w',
         [SESSION_ACTIONS.BRAKE_REVERSE]: 's',
         [SESSION_ACTIONS.STEER_LEFT]: 'a',
@@ -4625,6 +4626,18 @@ function createSessionControllerRouter(cabState) {
         }
         if (action === SESSION_ACTIONS.RESET && phase === 'press') {
             return cabState.gtaSession?.resetVehicle?.() || false;
+        }
+        if (action === SESSION_ACTIONS.BLINKER_LEFT && phase === 'press') {
+            return Boolean(cabState.gtaSession?.toggleTurnSignal?.('left'));
+        }
+        if (action === SESSION_ACTIONS.BLINKER_RIGHT && phase === 'press') {
+            return Boolean(cabState.gtaSession?.toggleTurnSignal?.('right'));
+        }
+        if (action === SESSION_ACTIONS.HAZARD_LIGHTS && phase === 'press') {
+            return Boolean(cabState.gtaSession?.toggleTurnSignal?.('hazard'));
+        }
+        if (action === SESSION_ACTIONS.HORN && phase === 'press') {
+            return Boolean(cabState.gtaSession?.triggerHorn?.());
         }
         const key = canonicalKeyForAction(action);
         if (!key) return false;

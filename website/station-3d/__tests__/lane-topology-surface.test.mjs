@@ -200,6 +200,87 @@ test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval 
     assert.deepEqual(curbs[0].properties.osm_ids, [101, 102]);
 });
 
+test('degree-3 dual-carriageway 2->4 split tapers smoothly without square shoulders and emits solidLines + roadbedSpace metadata', () => {
+    const centerLon = 10.0;
+    const centerLat = 48.0;
+    const makeLane = (id, sectionId, wayId, direction, ordinal, stripIndex, yM, x0, x1, extra = {}) => ({
+        id,
+        sectionId,
+        sourceWayId: wayId,
+        fromNode: 'nA',
+        toNode: 'nB',
+        direction,
+        type: 'driving',
+        ordinal,
+        stripIndex,
+        width: 3.0,
+        highway: 'primary',
+        tags: { highway: 'primary', maxspeed: '60', ...(extra.tags || {}) },
+        points: [meterPoint(x0, yM, centerLon, centerLat), meterPoint(x1, yM, centerLon, centerLat)],
+        ...extra,
+    });
+    const surfaceLanes = [
+        makeLane('in-0', 's-in', 201, 'forward', 0, 0, 1.5, -100, 0),
+        makeLane('in-1', 's-in', 201, 'forward', 1, 1, -1.5, -100, 0),
+        makeLane('out-0', 's-out', 202, 'forward', 0, 0, 4.5, 0, 120),
+        makeLane('out-1', 's-out', 202, 'forward', 1, 1, 1.5, 0, 120),
+        makeLane('out-2', 's-out', 202, 'forward', 2, 2, -1.5, 0, 120),
+        makeLane('out-3', 's-out', 202, 'forward', 3, 3, -4.5, 0, 120),
+        makeLane('bw-0', 's-out', 202, 'backward', 0, -1, 7.5, 120, 0),
+        makeLane('bw-1', 's-out', 202, 'backward', 1, -2, 10.5, 120, 0),
+        makeLane('bw-out-0', 's-bw', 203, 'forward', 0, 0, 9.0, 0, -100),
+        makeLane('bw-out-1', 's-bw', 203, 'forward', 1, 1, 12.0, 0, -100),
+    ];
+    const routedLanes = [
+        makeLane('in-0', 's-in', 201, 'forward', 0, 0, 1.5, -100, -10),
+        makeLane('in-1', 's-in', 201, 'forward', 1, 1, -1.5, -100, -10),
+        makeLane('out-0', 's-out', 202, 'forward', 0, 0, 4.5, 10, 120),
+        makeLane('out-1', 's-out', 202, 'forward', 1, 1, 1.5, 10, 120),
+        makeLane('out-2', 's-out', 202, 'forward', 2, 2, -1.5, 10, 120),
+        makeLane('out-3', 's-out', 202, 'forward', 3, 3, -4.5, 10, 120),
+        makeLane('bw-0', 's-out', 202, 'backward', 0, -1, 7.5, 120, 10),
+        makeLane('bw-1', 's-out', 202, 'backward', 1, -2, 10.5, 120, 10),
+        makeLane('bw-out-0', 's-bw', 203, 'forward', 0, 0, 9.0, -10, -100),
+        makeLane('bw-out-1', 's-bw', 203, 'forward', 1, 1, 12.0, -10, -100),
+    ];
+    const movePairs = [
+        ['in-0', 'out-0', 'split'], ['in-0', 'out-1', 'split'],
+        ['in-1', 'out-2', 'split'], ['in-1', 'out-3', 'split'],
+        ['bw-0', 'bw-out-0', 'continue'], ['bw-1', 'bw-out-1', 'continue'],
+    ];
+    const connections = movePairs.map(([fromId, toId, type], i) => {
+        const from = routedLanes.find(l => l.id === fromId);
+        const to = routedLanes.find(l => l.id === toId);
+        return {
+            id: `deg3-${i}`,
+            fromLaneId: fromId,
+            toLaneId: toId,
+            nodeId: 'n-split',
+            type,
+            points: [from.points[from.points.length - 1], to.points[0]],
+        };
+    });
+    const nodes = [{ id: 'n-split', point: meterPoint(0, 0, centerLon, centerLat), degree: 3 }];
+    const compiled = compileLaneTopologyGeometry(
+        { coveredWayIds: [201, 202, 203], surfaceLanes, lanes: routedLanes, connections, nodes, signals: [] },
+        { centerLon, centerLat },
+    );
+
+    assert.equal(compiled.network.connections.get('deg3-0')?.geometryKind, 'taper');
+    assert.equal(compiled.network.connections.get('deg3-3')?.geometryKind, 'taper');
+    // At x ≈ 0 (middle of the 2->4 taper), the south curb must be sloped inward (not already at -6.0 m square shoulder)
+    const outer = compiled.unionedByLayer.get(0).polygons[0].outer;
+    const southAtMid = Math.min(...outer.filter(p => p[0] > -2 && p[0] < 2).map(p => p[1]));
+    assert.ok(southAtMid > -5.5 && southAtMid < -3.5, `expected sloped taper curb at x=0, got ${southAtMid}`);
+
+    // Enriched runtime lane metadata: speedKph, leftClearM, rightClearM, solidLines
+    const out1 = compiled.lanes.find(l => l.id === 'out-1');
+    assert.equal(out1.speedKph, 60);
+    assert.equal(out1.leftClearM, 3);
+    assert.equal(out1.rightClearM, 6);
+    assert.ok(compiled.solidLines.length >= 1, 'expected solid centreline between opposing directions');
+});
+
 test('compileBakedCityTile consumes laneTopology and faces snapped traffic-light poles toward oncoming traffic', () => {
     const tile = { z: 16, x: 35675, y: 23090 };
     const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);

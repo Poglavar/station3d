@@ -89,3 +89,68 @@ test('VehicleSpatialIndex detects swept-path blockers and true bumper-to-OBB for
         'swept-pose interpolation catches tunneling through a perpendicular bus',
     );
 });
+
+test('nearestPathConflict catches curved roundabout leaders missed by straight ray lookahead', () => {
+    const index = new VehicleSpatialIndex();
+    // Quarter-circle roundabout curve (radius 20 m): ego at (20, 0) heading +Z; leader 9 m along arc (~25 deg)
+    const R = 20;
+    const leaderAngle = 9.0 / R;
+    index.set('leader', {
+        x: R * Math.cos(leaderAngle),
+        y: 120,
+        z: R * Math.sin(leaderAngle),
+        fwdX: -Math.sin(leaderAngle),
+        fwdZ: Math.cos(leaderAngle),
+        lengthM: 4.6,
+        widthM: 1.84,
+        heightM: 1.5,
+        speedMps: 0,
+        isRoundabout: true,
+    });
+    const ego = {
+        x: R,
+        y: 120,
+        z: 0,
+        fwdX: 0,
+        fwdZ: 1,
+        heading: 0,
+        lengthM: 4.6,
+        widthM: 1.84,
+        heightM: 1.5,
+        isRoundabout: true,
+    };
+    const samples = [2.2, 4.4, 6.8, 9.4, 12.2].map((arcM) => {
+        const a = arcM / R;
+        return {
+            arcM,
+            x: R * Math.cos(a),
+            y: 120,
+            z: R * Math.sin(a),
+            fwdX: -Math.sin(a),
+            fwdZ: Math.cos(a),
+            heading: Math.atan2(-Math.sin(a), Math.cos(a)),
+        };
+    });
+    const hit = index.nearestPathConflict(ego, samples, { selfId: 'ego' });
+    assert.ok(hit, 'curved path-swept OBB must detect roundabout leader');
+    assert.equal(hit.id, 'leader');
+    assert.ok(hit.gapM < 5.5 && hit.gapM >= 0, `expected reasonable curved bumper gap, got ${hit.gapM}`);
+});
+
+test('nearestForwardConflict breaks symmetric 0 m/s angled deadlocks deterministically and grants roundabout priority', () => {
+    const index = new VehicleSpatialIndex();
+    // Realistic 45-degree roundabout merge: car-a is inside the roundabout ring heading +Z,
+    // car-b is approaching from the right merging into the ring ahead of car-a.
+    index.set('car-a', {
+        x: 0, y: 120, z: 0, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.82, heightM: 1.5,
+        speedMps: 0, stuckForS: 3.5, priority: 0.9, isRoundabout: true,
+    });
+    index.set('car-b', {
+        x: 2.8, y: 120, z: 5.5, fwdX: -Math.SQRT1_2, fwdZ: -Math.SQRT1_2, lengthM: 4.5, widthM: 1.82, heightM: 1.5,
+        speedMps: 0, stuckForS: 3.5, priority: 0.2, isRoundabout: false,
+    });
+    const conflictForA = index.nearestForwardConflict(index.positions.get('car-a'), { selfId: 'car-a', lookaheadM: 10 });
+    const conflictForB = index.nearestForwardConflict(index.positions.get('car-b'), { selfId: 'car-b', lookaheadM: 10 });
+    assert.equal(conflictForA, null, 'vehicle inside roundabout with higher priority proceeds without deadlocking');
+    assert.ok(conflictForB, 'entering vehicle must still yield to roundabout vehicle');
+});

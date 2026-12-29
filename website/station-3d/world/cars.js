@@ -986,7 +986,55 @@ export function claimParkedCar(id) {
     return converted;
 }
 
-export function syncControlledParkedCar(id, { x, y, z, heading, quaternion, hideExterior = false } = {}) {
+function ensureExteriorSignalRig(car) {
+    if (car._signalRig || !car?.mesh) return car._signalRig || null;
+    const halfL = (Number(car.type?.lengthM ?? car.lengthM) || 4.4) * 0.5;
+    const halfW = (Number(car.type?.widthM ?? car.widthM) || 1.82) * 0.5;
+    const lampGeo = new THREE.BoxGeometry(0.16, 0.10, 0.08);
+    const brakeGeo = new THREE.BoxGeometry(0.26, 0.11, 0.06);
+    const leftAmberMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+    const rightAmberMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+    const brakeRedMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+    const rig = new THREE.Group();
+    rig.name = 'ControlledCarSignals';
+
+    // Local +Z is forward, +X is left (driver side) in controlled car meshes
+    const makePair = (geo, mat, positions) => positions.map(([x, y, z]) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.visible = false;
+        rig.add(m);
+        return m;
+    });
+    const leftMeshes = makePair(lampGeo, leftAmberMat, [
+        [halfW - 0.14, 0.62, halfL - 0.02],
+        [halfW - 0.14, 0.66, -halfL + 0.02],
+    ]);
+    const rightMeshes = makePair(lampGeo, rightAmberMat, [
+        [-(halfW - 0.14), 0.62, halfL - 0.02],
+        [-(halfW - 0.14), 0.66, -halfL + 0.02],
+    ]);
+    const brakeMeshes = makePair(brakeGeo, brakeRedMat, [
+        [halfW - 0.34, 0.68, -halfL + 0.01],
+        [-(halfW - 0.34), 0.68, -halfL + 0.01],
+        [0, 1.18, -halfL * 0.56],
+    ]);
+    car.mesh.add(rig);
+    car._signalRig = { rig, leftMeshes, rightMeshes, brakeMeshes };
+    return car._signalRig;
+}
+
+export function syncControlledParkedCar(id, {
+    x,
+    y,
+    z,
+    heading,
+    quaternion,
+    hideExterior = false,
+    turnSignal = 'off',
+    blinkOn = false,
+    braking = false,
+} = {}) {
     const car = parkedCars.get(id);
     if (!car || !car.controlled) return false;
     const nextX = Number(x);
@@ -1004,6 +1052,16 @@ export function syncControlledParkedCar(id, { x, y, z, heading, quaternion, hide
     if (quaternion) car.mesh.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
     else car.mesh.rotation.set(0, car.heading, 0);
     car.mesh.visible = !hideExterior;
+    if (!hideExterior && (turnSignal !== 'off' || braking || car._signalRig)) {
+        const rig = ensureExteriorSignalRig(car);
+        if (rig) {
+            const leftLit = (turnSignal === 'left' || turnSignal === 'hazard') && blinkOn;
+            const rightLit = (turnSignal === 'right' || turnSignal === 'hazard') && blinkOn;
+            for (const m of rig.leftMeshes) m.visible = leftLit;
+            for (const m of rig.rightMeshes) m.visible = rightLit;
+            for (const m of rig.brakeMeshes) m.visible = Boolean(braking);
+        }
+    }
     return true;
 }
 

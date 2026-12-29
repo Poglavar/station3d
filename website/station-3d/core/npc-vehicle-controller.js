@@ -141,7 +141,10 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             const conflictCap = followingSpeedLimitMps(driver, currentSpeedMps, netGapM, Math.max(0.01, dt));
             targetSpeedMps = Math.min(targetSpeedMps, conflictCap);
         }
-        if (forwardConflict.isStatic && forwardConflict.gapM <= 9.5 && !waitingAtRedSignal) {
+        const bypassable = forwardConflict.isStalledBypassable !== undefined
+            ? forwardConflict.isStalledBypassable
+            : forwardConflict.isStatic;
+        if (bypassable && forwardConflict.gapM <= 9.5 && !waitingAtRedSignal) {
             stationaryObstacleAhead = true;
         }
     }
@@ -167,6 +170,20 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             shouldHonk,
             maneuverKind: 'yield-reverse',
         };
+    }
+
+    // 3b. Deterministic deadlock creep: if stalled > 3 s at a non-red angled conflict
+    // with safe bumper margin and higher priority, creep cautiously so junctions never freeze.
+    let deadlockCreep = false;
+    if (!waitingAtRedSignal && forwardConflict && !forwardConflict.waitingAtRed
+        && driver.stuckForS >= 3.0 && forwardConflict.gapM >= 0.45
+        && Number.isFinite(forwardConflict.headDot) && forwardConflict.headDot < 0.72) {
+        const otherPrio = Number.isFinite(forwardConflict.priority) ? forwardConflict.priority : 0.5;
+        const otherStuck = Number(forwardConflict.stuckForS) || 0;
+        if (driver.priority > otherPrio || driver.stuckForS > otherStuck + 2.0) {
+            targetSpeedMps = Math.max(targetSpeedMps, Math.min(cruiseSpeedMps * 0.45, 2.6));
+            deadlockCreep = true;
+        }
     }
 
     // 4. Simulacija obstacle-avoidance intelligence: if held up by a stationary
@@ -232,7 +249,8 @@ function computeSimulacijaRoadMotion(ctx, dt) {
         reverseSteerUnit: 0,
         lateralOffsetM: driver.bypassOffsetM,
         shouldHonk,
-        maneuverKind: Math.abs(driver.bypassOffsetM) > 0.2 ? 'bypass' : null,
+        waitingAtRedSignal,
+        maneuverKind: deadlockCreep ? 'deadlock-creep' : (Math.abs(driver.bypassOffsetM) > 0.2 ? 'bypass' : null),
     };
 }
 

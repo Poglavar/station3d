@@ -23,6 +23,109 @@ let wiperPhase = 0;
 let lastFrameMs = 0;
 let lastDrawMs = 0;
 let lastDrawKey = '';
+let liveMirrorsEnabled = true;
+let mirrorState = null;
+let mirrorFrameCursor = 0;
+const mirrorOriginScratch = new THREE.Vector3();
+const mirrorLookScratch = new THREE.Vector3();
+const mirrorUpScratch = new THREE.Vector3();
+const mirrorQuatScratch = new THREE.Quaternion();
+
+export function setCarCabMirrorsEnabled(enabled) {
+    liveMirrorsEnabled = Boolean(enabled);
+    if (!liveMirrorsEnabled && group?.userData?.mirrorGlassMat) {
+        const ud = group.userData;
+        if (ud.rearMirrorFace) ud.rearMirrorFace.material = ud.mirrorGlassMat;
+        if (ud.leftMirrorFace) ud.leftMirrorFace.material = ud.mirrorGlassMat;
+        if (ud.rightMirrorFace) ud.rightMirrorFace.material = ud.mirrorGlassMat;
+    }
+}
+
+export function getCarCabMirrorsEnabled() {
+    return liveMirrorsEnabled;
+}
+
+function ensureMirrorState(cab) {
+    if (mirrorState) return mirrorState;
+    const makeChannel = (w, h, fov, far, localPos, lookDir) => {
+        const rt = new THREE.WebGLRenderTarget(w, h, {
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            depthBuffer: true,
+            stencilBuffer: false,
+            generateMipmaps: false,
+        });
+        rt.texture.colorSpace = THREE.SRGBColorSpace;
+        const mat = new THREE.MeshBasicMaterial({
+            map: rt.texture,
+            color: 0xe8eef4,
+            toneMapped: false,
+        });
+        const cam = new THREE.PerspectiveCamera(fov, w / h, 0.4, far);
+        return { rt, mat, cam, localPos, lookDir };
+    };
+    mirrorState = [
+        {
+            key: 'rear',
+            face: cab.userData.rearMirrorFace,
+            ...makeChannel(256, 96, 40, 160, new THREE.Vector3(-0.28, 0.28, -0.55), new THREE.Vector3(0, -0.04, -1)),
+        },
+        {
+            key: 'left',
+            face: cab.userData.leftMirrorFace,
+            ...makeChannel(160, 112, 48, 140, new THREE.Vector3(0.95, 0.08, 0.45), new THREE.Vector3(0.18, -0.05, -1)),
+        },
+        {
+            key: 'right',
+            face: cab.userData.rightMirrorFace,
+            ...makeChannel(160, 112, 48, 140, new THREE.Vector3(-1.15, 0.08, 0.45), new THREE.Vector3(-0.22, -0.05, -1)),
+        },
+    ];
+    return mirrorState;
+}
+
+function renderNextLiveMirror(cab) {
+    if (!renderer || !scene || typeof renderer.setRenderTarget !== 'function') return;
+    const channels = ensureMirrorState(cab);
+    // Attach live materials to all 3 mirror faces once active
+    for (let i = 0; i < channels.length; i += 1) {
+        const ch = channels[i];
+        if (ch.face && ch.face.material !== ch.mat) {
+            ch.face.material = ch.mat;
+        }
+    }
+    const ch = channels[mirrorFrameCursor % channels.length];
+    mirrorFrameCursor = (mirrorFrameCursor + 1) % channels.length;
+    if (!ch?.face) return;
+
+    mirrorQuatScratch.copy(cab.quaternion);
+    mirrorOriginScratch.copy(ch.localPos).applyQuaternion(mirrorQuatScratch).add(cab.position);
+    mirrorLookScratch.copy(ch.lookDir).normalize().applyQuaternion(mirrorQuatScratch).multiplyScalar(40).add(mirrorOriginScratch);
+    mirrorUpScratch.set(0, 1, 0).applyQuaternion(mirrorQuatScratch);
+    ch.cam.position.copy(mirrorOriginScratch);
+    ch.cam.up.copy(mirrorUpScratch);
+    ch.cam.lookAt(mirrorLookScratch);
+    ch.cam.updateMatrixWorld();
+
+    const prevTarget = renderer.getRenderTarget?.() ?? null;
+    const prevShadows = renderer.shadowMap ? renderer.shadowMap.enabled : false;
+    const prevAutoClear = renderer.autoClear;
+    cab.visible = false;
+    try {
+        if (renderer.shadowMap) renderer.shadowMap.enabled = false;
+        renderer.autoClear = true;
+        renderer.setRenderTarget(ch.rt);
+        renderer.clear();
+        renderer.render(scene, ch.cam);
+    } catch (_err) {
+        // Ignore headless / context-lost mirror frame failures
+    } finally {
+        renderer.setRenderTarget(prevTarget);
+        if (renderer.shadowMap) renderer.shadowMap.enabled = prevShadows;
+        renderer.autoClear = prevAutoClear;
+        cab.visible = true;
+    }
+}
 
 function ensureCarCabGroup() {
     if (group) return group;
@@ -117,12 +220,19 @@ export function updateCarCabInterior({
 
     const blinkOn = (Math.floor(nowMs / 380) % 2) === 0;
     const turnSignal = String(data.turnSignal || 'off');
-    cab.userData.leftSignalLampMat.color.setHex(
-        turnSignal === 'left' && blinkOn ? 0x22c55e : 0x132b1c,
-    );
-    cab.userData.rightSignalLampMat.color.setHex(
-        turnSignal === 'right' && blinkOn ? 0x22c55e : 0x132b1c,
-    );
+    const leftSignalLit = (turnSignal === 'left' || turnSignal === 'hazard') && blinkOn;
+    const rightSignalLit = (turnSignal === 'right' || turnSignal === 'hazard') && blinkOn;
+    cab.userData.leftSignalLampMat.color.setHex(leftSignalLit ? 0x22c55e : 0x132b1c);
+    cab.userData.rightSignalLampMat.color.setHex(rightSignalLit ? 0x22c55e : 0x132b1c);
+
+    const mirrorsOn = data.liveMirrors !== undefined ? Boolean(data.liveMirrors) : liveMirrorsEnabled;
+    if (mirrorsOn) {
+        renderNextLiveMirror(cab);
+    } else if (cab.userData.mirrorGlassMat) {
+        if (cab.userData.rearMirrorFace) cab.userData.rearMirrorFace.material = cab.userData.mirrorGlassMat;
+        if (cab.userData.leftMirrorFace) cab.userData.leftMirrorFace.material = cab.userData.mirrorGlassMat;
+        if (cab.userData.rightMirrorFace) cab.userData.rightMirrorFace.material = cab.userData.mirrorGlassMat;
+    }
 
     const canvas = cab.userData.clusterCanvas;
     const tex = cab.userData.clusterTexture;
@@ -151,6 +261,14 @@ export function updateCarCabInterior({
 }
 
 export function disposeCarCabInterior() {
+    if (mirrorState) {
+        for (const ch of mirrorState) {
+            ch.rt?.dispose?.();
+            ch.mat?.dispose?.();
+        }
+        mirrorState = null;
+        mirrorFrameCursor = 0;
+    }
     if (!group) return;
     if (group.parent) group.parent.remove(group);
     group.traverse((child) => {

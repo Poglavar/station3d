@@ -118,6 +118,18 @@ import {
     registerNpcDriverPolicy,
     setNpcDriverPolicy,
 } from './core/npc-vehicle-controller.js';
+import {
+    createDrivingExamSession,
+    createDrivingRulesTracker,
+} from './core/driving-rules-tracker.js';
+import {
+    bakedCityActiveSignals,
+    bakedCityTopologySnapshot,
+} from './world/baked-city.js';
+import {
+    getCarCabMirrorsEnabled,
+    setCarCabMirrorsEnabled,
+} from './vehicles/car-cab-interior.js';
 
 bindGlobalAudioUnlock();
 // Fire-and-forget funnel telemetry. Subscribes to the station3d:* window events
@@ -701,6 +713,59 @@ publicApi.npc = {
     setPolicy: setNpcDriverPolicy,
     getPolicy: getNpcDriverPolicy,
     listPolicies: listNpcDriverPolicies,
+};
+publicApi.driving = {
+    getTelemetry() {
+        const gta = state.cabState?.gtaSession;
+        if (!gta) return null;
+        const cabTel = gta.getCabTelemetry?.();
+        const resume = gta.getVehicleResumeState?.();
+        if (!cabTel && !resume) return null;
+        const impactHist = gta.debugState?.()?.impactHistory || [];
+        const lastImpact = impactHist.length ? impactHist[impactHist.length - 1] : null;
+        return {
+            ...(cabTel || {}),
+            lat: resume?.lat ?? null,
+            lon: resume?.lon ?? null,
+            x: resume?.x ?? null,
+            y: resume?.y ?? null,
+            z: resume?.z ?? null,
+            impactCount: impactHist.length,
+            lastImpactForce: Number(lastImpact?.force) || 0,
+            cameraMode: gta.getCameraMode?.() || 'cab',
+        };
+    },
+    toggleTurnSignal(mode) {
+        return state.cabState?.gtaSession?.toggleTurnSignal?.(mode) ?? 'off';
+    },
+    setTurnSignal(mode) {
+        return state.cabState?.gtaSession?.setTurnSignal?.(mode) ?? 'off';
+    },
+    getTurnSignal() {
+        return state.cabState?.gtaSession?.getTurnSignal?.() ?? 'off';
+    },
+    triggerHorn() {
+        return Boolean(state.cabState?.gtaSession?.triggerHorn?.());
+    },
+    setServiceBrake(active) {
+        return Boolean(state.cabState?.gtaSession?.setServiceBrake?.(active));
+    },
+    setLiveMirrors(enabled) {
+        setCarCabMirrorsEnabled(Boolean(enabled));
+        state.cabState?.gtaSession?.setLiveMirrors?.(Boolean(enabled));
+        return getCarCabMirrorsEnabled();
+    },
+    getLiveMirrors() {
+        return getCarCabMirrorsEnabled();
+    },
+    getTopology() {
+        return bakedCityTopologySnapshot();
+    },
+    getSignals() {
+        return bakedCityActiveSignals();
+    },
+    createRulesTracker: createDrivingRulesTracker,
+    createExamSession: createDrivingExamSession,
 };
 
 window.Station3D = publicApi;

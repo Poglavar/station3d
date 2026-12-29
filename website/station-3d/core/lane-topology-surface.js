@@ -417,7 +417,15 @@ function availableTrimM(lane, atStart, stops) {
 export function buildPlanarTopologyNetwork(sourceLanes, sourceConnections, nodes, signals = []) {
     const lanes = new Map([...sourceLanes].map(([id, lane]) => [
         id,
-        { ...lane, rawPath: lane.path, sourceStops: [], startTrim: 0, endTrim: 0 },
+        {
+            ...lane,
+            rawPath: lane.path,
+            sourceStops: [],
+            startTrim: 0,
+            endTrim: 0,
+            startTaper: false,
+            endTaper: false,
+        },
     ]));
     const connections = new Map([...sourceConnections].map(([id, connection]) => [id, { ...connection }]));
     const stops = new Map();
@@ -425,6 +433,7 @@ export function buildPlanarTopologyNetwork(sourceLanes, sourceConnections, nodes
     const groups = new Map();
     const starts = new Map();
     const ends = new Map();
+    const nodeAxial = new Map();
     const sectionKey = lane => `${lane.sectionId}:${lane.direction}`;
     const add = (map, key, value) => {
         if (!map.has(key)) map.set(key, []);
@@ -454,12 +463,23 @@ export function buildPlanarTopologyNetwork(sourceLanes, sourceConnections, nodes
     }
 
     for (const connection of connections.values()) {
+        const isAxial = ['continue', 'split', 'merge'].includes(connection.type);
+        if (!nodeAxial.has(connection.nodeId)) nodeAxial.set(connection.nodeId, true);
+        if (!isAxial) nodeAxial.set(connection.nodeId, false);
+    }
+    const isTransitionNode = (nodeId) => {
+        const degree = nodes.get(nodeId)?.degree;
+        if (degree === 2) return true;
+        return degree >= 3 && degree <= 4 && nodeAxial.get(nodeId) === true;
+    };
+
+    for (const connection of connections.values()) {
         const from = lanes.get(connection.fromLaneId);
         const to = lanes.get(connection.toLaneId);
         if (!from || !to) continue;
         add(ends, connection.fromLaneId, connection);
         add(starts, connection.toLaneId, connection);
-        if (nodes.get(connection.nodeId)?.degree !== 2
+        if (!isTransitionNode(connection.nodeId)
             || !['continue', 'split', 'merge'].includes(connection.type)) continue;
         const key = `${connection.nodeId}|${sectionKey(from)}|${sectionKey(to)}`;
         if (!groups.has(key)) {
@@ -510,9 +530,18 @@ export function buildPlanarTopologyNetwork(sourceLanes, sourceConnections, nodes
         let after = Math.min(length / 2, afterLimit);
         before = Math.min(beforeLimit, length - after);
         after = Math.min(afterLimit, length - before);
-        for (const lane of group.from) lane.endTrim = before;
-        for (const lane of group.to) lane.startTrim = after;
-        for (const move of group.moves) move.geometryKind = needed ? 'taper' : 'continuation';
+        for (const lane of group.from) {
+            lane.endTrim = before;
+            if (needed || gap > 0.25) lane.endTaper = true;
+        }
+        for (const lane of group.to) {
+            lane.startTrim = after;
+            if (needed || gap > 0.25) lane.startTaper = true;
+        }
+        for (const move of group.moves) {
+            move.geometryKind = needed ? 'taper' : 'continuation';
+            move.portalGap = Math.max(0, gap);
+        }
     }
 
     const cornerCandidates = new Map();
@@ -597,11 +626,11 @@ function buildPlanarSurfaceRibbons(network, projectedSurfaceLanes) {
     const lanes = projectedSurfaceLanes.map((source) => {
         let route = roundPlanarCorners(source.path);
         const lane = network.lanes.get(source.id);
-        if (lane?.startTrim || lane?.endTrim) {
-            const start = lane.startTrim && lane.path.points.length
+        if (lane?.startTrim || lane?.endTrim || lane?.startTaper || lane?.endTaper) {
+            const start = (lane.startTrim || lane.startTaper) && lane.path.points.length
                 ? nearestOnPlanarPath(route, lane.path.points[0]).s
                 : 0;
-            const end = lane.endTrim && lane.path.points.length
+            const end = (lane.endTrim || lane.endTaper) && lane.path.points.length
                 ? nearestOnPlanarPath(route, lane.path.points[lane.path.points.length - 1]).s
                 : route.length;
             route = slicePlanarPath(route, start, end);
@@ -902,6 +931,7 @@ function buildPlanarMarkings(network, surface, nodes) {
     const starts = new Map();
     const ends = new Map();
     for (const group of groups.values()) {
+        group.portalGap = Math.max(0, ...group.moves.map(move => Number(move.portalGap) || 0));
         group.roads = [
             ...(surfaceSections.get(sectionDirKey(group.before[0])) || []),
             ...(surfaceSections.get(sectionDirKey(group.after[0])) || []),
@@ -1006,6 +1036,15 @@ function buildPlanarMarkings(network, surface, nodes) {
         }
     };
 
+    const extendPortalPath = (route, atEnd, extraM) => {
+        if (!(extraM > 0.05) || !route?.points?.length) return route;
+        const pose = samplePlanarPath(route, atEnd ? route.length : 0);
+        const dx = Math.cos(pose.angle) * extraM;
+        const dy = Math.sin(pose.angle) * extraM;
+        if (atEnd) return createPlanarPath([...route.points, [pose.x + dx, pose.y + dy]]);
+        return createPlanarPath([[pose.x - dx, pose.y - dy], ...route.points]);
+    };
+
     for (const lane of network.lanes.values()) {
         emitEdges(lane.path, lane);
         if (starts.has(lane.id) || ends.has(lane.id)) {
@@ -1013,10 +1052,13 @@ function buildPlanarMarkings(network, surface, nodes) {
                 protectedStations: lane.sourceStops.map(stop => stop.sourceS),
             });
             for (const [atEnd, group] of [[false, starts.get(lane.id)], [true, ends.get(lane.id)]]) {
-                if (!group || !(atEnd ? lane.endTrim : lane.startTrim) || !lane.path.points.length) continue;
+                if (!group || !(atEnd ? (lane.endTrim || lane.endTaper) : (lane.startTrim || lane.startTaper)) || !lane.path.points.length) continue;
                 const refPt = lane.path.points[atEnd ? lane.path.points.length - 1 : 0];
                 const station = nearestOnPlanarPath(raw, refPt).s;
-                const run = slicePlanarPath(raw, atEnd ? station : 0, atEnd ? raw.length : station);
+                let run = slicePlanarPath(raw, atEnd ? station : 0, atEnd ? raw.length : station);
+                const portalExtend = group.portalGap > 0.1 ? Math.min(28, group.portalGap * 0.55 + 0.5) : 0;
+                if (portalExtend > 0) run = extendPortalPath(run, atEnd, portalExtend);
+                if (run.length < 0.05) continue;
                 emitEdges(run, lane, group.roads, (side) => {
                     if (canonicalDividerOwner(lane, side)) {
                         return opposingAdjacent(lane, side) ? 'solid' : 'dashed';
@@ -1083,23 +1125,27 @@ function buildPlanarMarkings(network, surface, nodes) {
         }
     }
 
-    // Channelizing continuation dividers across non-width-changing degree-2 moves.
+    // Channelizing continuation dividers across non-width-changing axial moves.
     for (const move of network.connections.values()) {
         if (widthMoves.has(move.id) || !move.geometryKind || move.path.length < 1) continue;
         const from = network.lanes.get(move.fromLaneId);
         const to = network.lanes.get(move.toLaneId);
         if (!from || !to) continue;
-        if (canonicalDividerOwner(from, 1) && canonicalDividerOwner(to, 1)) {
+        const drawLeft = canonicalDividerOwner(from, 1)
+            || (opposingAdjacent(to, 1) && !sameDirAdjacent(from, 1) && !sameDirAdjacent(to, 1));
+        if (drawLeft) {
             const width = ((from.width || 3) + (to.width || 3)) * 0.5;
             const offsetPts = offsetPolylinePlanar(move.path.points, width * 0.5);
             if (offsetPts) {
                 const part = createPlanarPath(offsetPts);
                 if (part.length >= 0.4) {
+                    const isSolid = opposingAdjacent(from, 1) || opposingAdjacent(to, 1)
+                        || laneChangeBlockedOnSide(from, 1) || laneChangeBlockedOnSide(to, 1);
                     markings.push({
                         points: part.points,
-                        dashed: !opposingAdjacent(from, 1),
+                        dashed: !isSolid,
                         widthM: 0.14,
-                        kind: 'divider',
+                        kind: isSolid ? 'line' : 'divider',
                         sourceWayId: from.sourceWayId != null ? String(from.sourceWayId) : null,
                     });
                 }
@@ -1282,9 +1328,37 @@ export function compileLaneTopologyGeometry(
         sourceWayId: item.sourceWayId ?? null,
     }));
 
+    const lanesBySectionDir = new Map();
+    for (const lane of network.lanes.values()) {
+        if (!lane?.path?.points || lane.path.points.length < 2) continue;
+        const sk = `${lane.sectionId}:${lane.direction}`;
+        if (!lanesBySectionDir.has(sk)) lanesBySectionDir.set(sk, []);
+        lanesBySectionDir.get(sk).push(lane);
+    }
+
     const lanes = [];
     for (const lane of network.lanes.values()) {
         if (!lane?.path?.points || lane.path.points.length < 2) continue;
+        const sk = `${lane.sectionId}:${lane.direction}`;
+        const siblings = lanesBySectionDir.get(sk) || [lane];
+        const ord = Number.isFinite(Number(lane.ordinal)) ? Number(lane.ordinal) : 0;
+        const laneW = Number(lane.width) || 3.2;
+        const leftSiblings = siblings.filter(other => Number(other.ordinal) < ord);
+        const rightSiblings = siblings.filter(other => Number(other.ordinal) > ord);
+        const leftClearM = leftSiblings.reduce((acc, s) => acc + (Number(s.width) || 3.2), 0);
+        const rightClearM = rightSiblings.reduce((acc, s) => acc + (Number(s.width) || 3.2), 0);
+        const rawMaxspeed = Number.parseFloat(String(lane.speedKph ?? lane.tags?.maxspeed ?? ''));
+        const hw = String(lane.highway || lane.tags?.highway || 'secondary').toLowerCase();
+        const fallbackSpeedKph = hw === 'motorway' ? 110
+            : hw === 'trunk' ? 80
+            : (hw === 'primary' || hw === 'primary_link') ? 60
+            : (hw === 'living_street') ? 20
+            : (hw === 'residential' || hw === 'service') ? 40 : 50;
+        const resolvedSpeedKph = (Number.isFinite(rawMaxspeed) && rawMaxspeed >= 10 && rawMaxspeed <= 160)
+            ? rawMaxspeed
+            : fallbackSpeedKph;
+        const junctionTag = String(lane.tags?.junction || '').toLowerCase();
+        const isRoundabout = junctionTag === 'roundabout' || junctionTag === 'circular';
         lanes.push({
             id: lane.id,
             sectionId: lane.sectionId,
@@ -1292,13 +1366,20 @@ export function compileLaneTopologyGeometry(
             fromNode: lane.fromNode,
             toNode: lane.toNode,
             direction: lane.direction,
+            ordinal: ord,
+            stripIndex: Number.isFinite(Number(lane.stripIndex)) ? Number(lane.stripIndex) : ord,
+            sectionLaneCount: siblings.length,
+            leftClearM,
+            rightClearM,
             type: lane.type || 'driving',
             kind: lane.type || lane.kind || 'driving',
-            width: Number(lane.width) || 3.2,
+            width: laneW,
             lengthM: lane.path.length,
             highway: lane.highway || lane.tags?.highway || 'secondary',
-            speedKph: lane.speedKph,
+            speedKph: resolvedSpeedKph,
             turn: lane.turn,
+            change: lane.change || null,
+            isRoundabout,
             tags: lane.tags || {},
             points: lane.path.points.map(planarToScenePair),
         });
@@ -1313,11 +1394,19 @@ export function compileLaneTopologyGeometry(
             toLaneId: conn.toLaneId,
             nodeId: conn.nodeId,
             type: conn.type || 'continue',
+            geometryKind: conn.geometryKind || null,
             turnType: conn.turnType || null,
             lengthM: conn.path.length,
             points: conn.path.points.map(planarToScenePair),
         });
     }
+
+    const solidLines = markingPaths
+        .filter(item => !item.dashed && (item.kind === 'line' || item.kind === 'divider') && item.points?.length >= 2)
+        .map(item => ({
+            points: item.points,
+            sourceWayId: item.sourceWayId,
+        }));
 
     return {
         centerLon: refLon,
@@ -1332,6 +1421,7 @@ export function compileLaneTopologyGeometry(
         metaByWayId,
         unionedByLayer,
         markingPaths,
+        solidLines,
         projectGeo,
         unprojectPlanarToGeo,
         planarToSceneLocal,

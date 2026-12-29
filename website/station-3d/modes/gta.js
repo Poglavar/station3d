@@ -1,3 +1,7 @@
+import { playHonk } from '../ui/honk-sfx.js';
+import {
+    bakedCityNotifyPlayerHorn,
+} from '../world/baked-city.js';
 import { createVehicleExitPreview } from '../core/vehicle-exit-preview.js';
 import * as THREE from 'three';
 
@@ -409,6 +413,71 @@ export function createGtaSession({
     let escapeRecoveryCount = 0;
     let lastEscapeRecovery = null;
     let lastTireTargets = gtaTireEffectTargets();
+    let turnSignalMode = 'off'; // 'off' | 'left' | 'right' | 'hazard'
+    let turnSignalPrevHeading = null;
+    let turnSignalTurnAccumRad = 0;
+    let turnSignalLastBlinkOn = false;
+    let lastHornAtMs = 0;
+    let serviceBrakeHeld = false;
+    let liveMirrorsEnabled = true;
+
+    function playBlinkerClick(on) {
+        const ctx = ensureGtaAudioContext();
+        if (!ctx) return;
+        try {
+            const now = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(on ? 1150 : 860, now);
+            gain.gain.setValueAtTime(0.032, now);
+            gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.028);
+            osc.connect(gain);
+            gain.connect(getAudioDestination(ctx));
+            osc.start(now);
+            osc.stop(now + 0.032);
+        } catch (_err) {
+            // Ignore headless audio restrictions
+        }
+    }
+
+    function setTurnSignalMode(nextMode) {
+        const normalized = (nextMode === 'left' || nextMode === 'right' || nextMode === 'hazard')
+            ? nextMode
+            : 'off';
+        turnSignalMode = normalized;
+        turnSignalPrevHeading = lastPose?.heading ?? null;
+        turnSignalTurnAccumRad = 0;
+        turnSignalLastBlinkOn = false;
+        return turnSignalMode;
+    }
+
+    function toggleTurnSignal(mode) {
+        return setTurnSignalMode(turnSignalMode === mode ? 'off' : mode);
+    }
+
+    function triggerPlayerHorn() {
+        if (!isGtaControlling() || !controlled || specialVehicleState) return false;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (nowMs - lastHornAtMs < 320) return false;
+        lastHornAtMs = nowMs;
+        playHonk({ gain: 0.78, playbackRate: 1.0 });
+        const pose = lastPose || currentVehiclePose();
+        if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)) {
+            bakedCityNotifyPlayerHorn(pose.x, pose.z);
+        }
+        return true;
+    }
+
+    function setServiceBrakeHeld(active) {
+        serviceBrakeHeld = Boolean(active);
+        return serviceBrakeHeld;
+    }
+
+    function setLiveMirrorsEnabled(enabled) {
+        liveMirrorsEnabled = Boolean(enabled);
+        return liveMirrorsEnabled;
+    }
     const engineAudio = createGtaEngineAudio({ ensureContext: ensureGtaAudioContext });
     const specialVehicleAudio = createGtaSpecialVehicleAudio({ ensureContext: ensureGtaAudioContext });
     // Automation reads the flown or sailed engine's level, pitch and film mix.
@@ -431,9 +500,19 @@ export function createGtaSession({
 
     function syncControlledRoadMesh(pose = currentVehiclePose()) {
         if (!controlled || !pose || specialVehicleState) return;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const blinkOn = (Math.floor(nowMs / 380) % 2) === 0;
+        const isBraking = serviceBrakeHeld
+            || controls.has('shift')
+            || controls.has(' ')
+            || stopRequested
+            || ((controls.has('s') || controls.has('arrowdown')) && (Number(pose.speedMps) || 0) > 0.25);
         syncControlledParkedCar(controlled.id, {
             ...pose,
             hideExterior: isRoadCabView(),
+            turnSignal: turnSignalMode,
+            blinkOn,
+            braking: isBraking,
         });
     }
 
@@ -2583,21 +2662,57 @@ export function createGtaSession({
         const forward = controls.has('w') || controls.has('arrowup');
         const reverse = controls.has('s') || controls.has('arrowdown');
         const handbrake = controls.has(' ');
+        const dedicatedBrake = serviceBrakeHeld || controls.has('shift');
         const command = driveCommandForKeys({
-            forward,
-            reverse,
+            forward: dedicatedBrake ? false : forward,
+            reverse: dedicatedBrake ? false : reverse,
             handbrake,
-            stop: stopRequested,
+            stop: stopRequested || dedicatedBrake,
             speedMps: speed,
         }, tuning);
+        // Auto-cancel active left/right turn signal after completing a real turn (>= 40 deg) and straightening wheel
+        if ((turnSignalMode === 'left' || turnSignalMode === 'right') && Number.isFinite(pose?.heading)) {
+            if (Number.isFinite(turnSignalPrevHeading)) {
+                const dh = Math.atan2(
+                    Math.sin(pose.heading - turnSignalPrevHeading),
+                    Math.cos(pose.heading - turnSignalPrevHeading),
+                );
+                if ((turnSignalMode === 'left' && dh > 0) || (turnSignalMode === 'right' && dh < 0)) {
+                    turnSignalTurnAccumRad += Math.abs(dh);
+                }
+            }
+            turnSignalPrevHeading = pose.heading;
+            if (turnSignalTurnAccumRad >= 0.72 && Math.abs(steering) < 0.12) {
+                turnSignalMode = 'off';
+                turnSignalTurnAccumRad = 0;
+            }
+        } else {
+            turnSignalPrevHeading = Number.isFinite(pose?.heading) ? pose.heading : null;
+        }
+        if (turnSignalMode !== 'off') {
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            const blinkOn = (Math.floor(nowMs / 380) % 2) === 0;
+            if (blinkOn !== turnSignalLastBlinkOn) {
+                turnSignalLastBlinkOn = blinkOn;
+                playBlinkerClick(blinkOn);
+            }
+        }
         const engine = command.engineForceN
             * (0.55 + 0.45 * Math.max(0, vehicleHealth) / 100);
+        // Crisp 4-wheel car brake: Space adds progressive front service braking when nearly straight
+        // so Space stops the car authoritatively while preserving rear handbrake feel in hard turns.
+        const spaceFrontBrake = (handbrake && Math.abs(steering) < 0.25)
+            ? (Number(tuning.serviceBrakeImpulseNs) || 260) * 0.72
+            : 0;
         for (let index = 0; index < 4; index += 1) {
             const front = index < 2;
-            const serviceBrake = command.serviceBrakeImpulseNs
-                * (front
-                    ? tuning.frontBrakeBias
-                    : tuning.rearBrakeBias);
+            const serviceBrake = Math.max(
+                command.serviceBrakeImpulseNs
+                    * (front
+                        ? tuning.frontBrakeBias
+                        : tuning.rearBrakeBias),
+                front ? spaceFrontBrake : 0,
+            );
             const handbrakeImpulse = front ? 0 : command.handbrakeImpulseNs;
             // A conventional rear-wheel-drive layout avoids multiplying engine
             // force across all four contact patches and keeps steering composed.
@@ -3476,19 +3591,18 @@ export function createGtaSession({
         const forward = controls.has('w') || controls.has('arrowup');
         const reverse = controls.has('s') || controls.has('arrowdown');
         const handbrake = controls.has(' ');
+        const dedicatedBrake = serviceBrakeHeld || controls.has('shift');
         const command = driveCommandForKeys({
-            forward,
-            reverse,
+            forward: dedicatedBrake ? false : forward,
+            reverse: dedicatedBrake ? false : reverse,
             handbrake,
-            stop: stopRequested,
+            stop: stopRequested || dedicatedBrake,
             speedMps,
         }, tuning);
         let gear = 'D';
         if (stopRequested && Math.abs(speedMps) <= 0.35) gear = 'P';
         else if (speedMps < -0.25 || command.engineForceN > 0) gear = 'R';
-        const turnSignal = Math.abs(steering) > 0.14
-            ? (steering > 0 ? 'left' : 'right')
-            : 'off';
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         return {
             speedMps,
             speedKmh,
@@ -3496,10 +3610,12 @@ export function createGtaSession({
             steeringRad: steering,
             maxSteerRad: Number(tuning.maxSteerLowSpeedRad) || 0.5,
             throttle: command.engineForceN !== 0 ? 1 : 0,
-            braking: command.serviceBrakeImpulseNs > 0,
+            braking: command.serviceBrakeImpulseNs > 0 || dedicatedBrake || handbrake,
             handbrake: handbrake || stopRequested,
             gear,
-            turnSignal,
+            turnSignal: turnSignalMode,
+            hornActive: (nowMs - lastHornAtMs) < 350,
+            liveMirrors: liveMirrorsEnabled,
             vehicleColor: controlled.bodyHex ?? controlled.color ?? null,
             vehicleKind: controlled.type?.id || controlled.type?.name || controlled.type || controlled.kind || 'car',
             health: vehicleHealth,
@@ -3598,6 +3714,7 @@ export function createGtaSession({
         clearControls() {
             controls.clear();
             steering = 0;
+            serviceBrakeHeld = false;
         },
         handleKeyDown(key, { repeat = false } = {}) {
             const airplaneThrottleKey = controlled?.kind === 'airplane'
@@ -3606,7 +3723,7 @@ export function createGtaSession({
             if (airplaneThrottleKey && key === 'q') {
                 return isGtaControlling();
             }
-            if (['w', 'a', 's', 'd', 'b', 'x', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright', ' '].includes(key)) {
+            if (['w', 'a', 's', 'd', 'b', 'x', 'shift', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright', ' '].includes(key)) {
                 // A physical non-repeat throttle press is authoritative even
                 // if the preceding key-up was lost and `controls` went stale.
                 // Auto-repeat must not defeat a Stop pressed while W is held.
@@ -3623,6 +3740,13 @@ export function createGtaSession({
             controls.delete(key);
             return isGtaControlling();
         },
+        toggleTurnSignal,
+        setTurnSignal: setTurnSignalMode,
+        getTurnSignal: () => turnSignalMode,
+        triggerHorn: triggerPlayerHorn,
+        setServiceBrake: setServiceBrakeHeld,
+        setLiveMirrors: setLiveMirrorsEnabled,
+        getLiveMirrors: () => liveMirrorsEnabled,
         requestStop,
         toggleVehicle({ local, walkState } = {}) {
             return isGtaControlling()

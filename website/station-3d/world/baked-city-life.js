@@ -15,6 +15,7 @@ import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
 import { promotedTrafficRouteMayAdvance } from '../core/gta-traffic-promotion.js';
 import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
+import { RoadbedSpace } from '../core/npc-obstacle-avoidance.js';
 import {
     coordinateSignalProps,
     coordinatedSignalStateCode,
@@ -663,10 +664,19 @@ function projectNetworkPaths(rawList, anchorLon, anchorLat, { minLenM = 12 } = {
                 minZ,
                 maxZ,
                 next: Array.isArray(item.next) ? item.next : [],
+                nextMeta: item.nextMeta && typeof item.nextMeta === 'object' ? item.nextMeta : null,
                 stops: Array.isArray(item.stops) ? item.stops : [],
                 hw: item.hw || 'residential',
                 oneway: item.oneway === true,
                 isBridge: item.isBridge === true,
+                isRoundabout: item.isRoundabout === true,
+                laneId: item.laneId || null,
+                sectionId: item.sectionId || null,
+                widthM: Number.isFinite(Number(item.widthM)) ? Number(item.widthM) : 3.2,
+                speedKph: Number.isFinite(Number(item.speedKph)) ? Number(item.speedKph) : null,
+                leftClearM: Number.isFinite(Number(item.leftClearM)) ? Number(item.leftClearM) : 0,
+                rightClearM: Number.isFinite(Number(item.rightClearM)) ? Number(item.rightClearM) : 0,
+                turn: item.turn || null,
                 tunnelFlags: Array.isArray(item.tunnelFlags) && item.tunnelFlags.length === coords.length
                     ? Uint8Array.from(item.tunnelFlags)
                     : null,
@@ -734,8 +744,41 @@ function sampleTramChain(edges, prevIdx, curIdx, nextIdx, distOnCur, out) {
     return sampleLocalPolyline(cur, distOnCur, out);
 }
 
-// Builds a smooth 7-point quadratic Bezier turn connector bridging edgeA end into edgeB(targetDist).
-function buildTurnConnector(edgeA, edgeB, targetDist, outArc) {
+// Builds a smooth 7-point turn connector bridging edgeA end into edgeB(targetDist),
+// preferring exact compiled lane-topology connection geometry when present.
+function buildTurnConnector(edgeA, edgeB, targetDist, outArc, targetEdgeIdx = -1) {
+    const topoPts = targetEdgeIdx >= 0 ? edgeA?.nextMeta?.[targetEdgeIdx]?.points : null;
+    if (Array.isArray(topoPts) && topoPts.length >= 2) {
+        const cumSrc = [0];
+        let srcTotal = 0;
+        for (let i = 1; i < topoPts.length; i += 1) {
+            srcTotal += Math.hypot(topoPts[i][0] - topoPts[i - 1][0], topoPts[i][1] - topoPts[i - 1][1]);
+            cumSrc.push(srcTotal);
+        }
+        if (srcTotal >= 0.4 && srcTotal <= 85) {
+            const steps = 6;
+            const pts = outArc.pts;
+            const cum = outArc.cum;
+            let total = 0;
+            for (let k = 0; k <= steps; k += 1) {
+                const targetS = (srcTotal * k) / steps;
+                let lo = 1;
+                while (lo < cumSrc.length - 1 && cumSrc[lo] < targetS) lo += 1;
+                const span = cumSrc[lo] - cumSrc[lo - 1] || 1;
+                const f = Math.max(0, Math.min(1, (targetS - cumSrc[lo - 1]) / span));
+                const x = topoPts[lo - 1][0] + (topoPts[lo][0] - topoPts[lo - 1][0]) * f;
+                const z = topoPts[lo - 1][1] + (topoPts[lo][1] - topoPts[lo - 1][1]) * f;
+                pts[k * 2] = x;
+                pts[k * 2 + 1] = z;
+                if (k > 0) total += Math.hypot(x - pts[(k - 1) * 2], z - pts[(k - 1) * 2 + 1]);
+                cum[k] = total;
+            }
+            outArc.total = total;
+            outArc.resumeDist = targetDist;
+            outArc.isBridge = Boolean(edgeA.isBridge || edgeB.isBridge);
+            return total >= 0.4;
+        }
+    }
     const aSample = { x: 0, z: 0, tx: 1, tz: 0 };
     const bSample = { x: 0, z: 0, tx: 1, tz: 0 };
     const setbackA = Math.min(5.0, edgeA.total * 0.28);
@@ -896,6 +939,21 @@ export function createBakedCityLife({
     enforceRightHandDoubleTrack(trainPaths);
     const roadEdges = projectNetworkPaths(rawRoadEdges, anchorLon, anchorLat, { minLenM: 12 });
     const walkPaths = projectNetworkPaths(network.walks, anchorLon, anchorLat, { minLenM: 18 }).filter(Boolean);
+    const roadbedSegments = [];
+    for (let i = 0; i < roadEdges.length; i += 1) {
+        const e = roadEdges[i];
+        if (!e || e.cum.length < 2) continue;
+        const pts = [];
+        for (let k = 0; k < e.cum.length; k += 1) {
+            pts.push([e.pts[k * 2], e.pts[k * 2 + 1]]);
+        }
+        const totalWidthM = Math.max(
+            3.4,
+            (Number(e.widthM) || 3.2) + (Number(e.leftClearM) || 0) + (Number(e.rightClearM) || 0),
+        );
+        roadbedSegments.push({ points: pts, widthM: totalWidthM });
+    }
+    const roadbedSpace = roadbedSegments.length > 0 ? new RoadbedSpace(roadbedSegments) : null;
 
     const validTramIndices = [];
     const connectedTramIndices = [];
@@ -1203,6 +1261,24 @@ export function createBakedCityLife({
     lightbarMesh.count = 0;
     group.add(lightbarMesh);
 
+    const npcBlinkerGeo = new THREE.BoxGeometry(0.14, 0.11, 0.16);
+    const npcBlinkerMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+    npcBlinkerMat.name = 'BakedNpcBlinkers';
+    const npcBlinkerMesh = new THREE.InstancedMesh(npcBlinkerGeo, npcBlinkerMat, MAX_CARS * 2);
+    npcBlinkerMesh.name = 'BakedNpcBlinkerLamps';
+    npcBlinkerMesh.frustumCulled = false;
+    npcBlinkerMesh.count = 0;
+    group.add(npcBlinkerMesh);
+
+    const npcBrakeGeo = new THREE.BoxGeometry(0.08, 0.12, 0.28);
+    const npcBrakeMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+    npcBrakeMat.name = 'BakedNpcBrakeLamps';
+    const npcBrakeMesh = new THREE.InstancedMesh(npcBrakeGeo, npcBrakeMat, MAX_CARS * 2);
+    npcBrakeMesh.name = 'BakedNpcBrakeLampMeshes';
+    npcBrakeMesh.frustumCulled = false;
+    npcBrakeMesh.count = 0;
+    group.add(npcBrakeMesh);
+
     // 3. Detailed Blender road fleet (near-field <= 148 m) with spinning & steering wheels.
     // Fetched docs queue into pendingFleetBuilds and compile at most 1 model per frame
     // inside update() so all 9 fleet models never stall a single microtask frame.
@@ -1295,7 +1371,7 @@ export function createBakedCityLife({
         return { dist: cum[bestIdx], distSq: bestDistSq };
     }
 
-    function pickEdge(edges, indices, playerX, playerZ, minR, maxR) {
+    function pickEdge(edges, indices, playerX, playerZ, minR, maxR, spawnGuard = null) {
         nearbyEdgeCandidates.length = 0;
         const minRSq = minR * minR;
         const maxRSq = maxR * maxR;
@@ -1310,29 +1386,42 @@ export function createBakedCityLife({
         }
         if (!nearbyEdgeCandidates.length) return null;
 
-        // When minR > 0 (runtime recycling), prefer spawn points strictly outside minR.
-        if (minR > 0) {
-            const outer = nearbyEdgeCandidates.filter(c => c.distSq >= minRSq);
-            const pool = outer.length ? outer : nearbyEdgeCandidates;
+        const maxAttempts = spawnGuard?.obbIndex ? 14 : 1;
+        const outer = minR > 0 ? nearbyEdgeCandidates.filter(c => c.distSq >= minRSq) : null;
+        const pool = (outer && outer.length) ? outer : nearbyEdgeCandidates;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             const chosen = pool[Math.floor(rng() * pool.length)];
             const edge = edges[chosen.idx];
-            // Pick start or an outer point on this edge outside minR
-            let dist = Math.min(edge.total * 0.2, rng() * 12);
-            if (sampleLocalPolyline(edge, dist, sample)) {
-                if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 < minRSq) {
-                    const alt = Math.min(edge.total * 0.85, chosen.closestDist + (rng() < 0.5 ? 1 : -1) * (minR + rng() * 60));
-                    dist = Math.max(0, Math.min(edge.total, alt));
+            let dist;
+            if (minR > 0) {
+                dist = Math.min(edge.total * 0.2, rng() * 12);
+                if (sampleLocalPolyline(edge, dist, sample)) {
+                    if ((sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2 < minRSq) {
+                        const alt = Math.min(edge.total * 0.85, chosen.closestDist + (rng() < 0.5 ? 1 : -1) * (minR + rng() * 60));
+                        dist = Math.max(0, Math.min(edge.total, alt));
+                    }
+                }
+            } else {
+                const spread = Math.min(edge.total * 0.5, maxR * 0.8);
+                dist = Math.max(0, Math.min(edge.total, chosen.closestDist + (rng() * 2 - 1) * spread));
+            }
+            if (spawnGuard?.obbIndex && sampleLocalPolyline(edge, dist, sample)) {
+                const candPose = {
+                    x: sample.x,
+                    z: sample.z,
+                    fwdX: sample.tx,
+                    fwdZ: sample.tz,
+                    heading: Math.atan2(sample.tx, sample.tz),
+                    lengthM: spawnGuard.lengthM || 4.5,
+                    widthM: spawnGuard.widthM || 1.9,
+                };
+                if (spawnGuard.obbIndex.blocked('spawn', candPose, candPose, null, 0.55)) {
+                    continue;
                 }
             }
             return { edgeIdx: chosen.idx, dist };
         }
-
-        // Initial seeding (minR === 0): distribute evenly along the portion near the player.
-        const chosen = nearbyEdgeCandidates[Math.floor(rng() * nearbyEdgeCandidates.length)];
-        const edge = edges[chosen.idx];
-        const spread = Math.min(edge.total * 0.5, maxR * 0.8);
-        const dist = Math.max(0, Math.min(edge.total, chosen.closestDist + (rng() * 2 - 1) * spread));
-        return { edgeIdx: chosen.idx, dist };
+        return null;
     }
 
     function pickWalkPathAndDist(playerX, playerZ, minR, maxR) {
@@ -1500,6 +1589,11 @@ export function createBakedCityLife({
                 steerRad: 0,
                 wheelSpin: rng() * Math.PI * 2,
                 honkCooldown: 0,
+                usesBlinkers: rng() < 0.85,
+                blinkerDir: 0, // -1 left, 0 off, +1 right
+                isBraking: false,
+                waitingAtRed: false,
+                plannedNextTr: null,
                 active: false,
                 x: 0, y: 0, z: 0,
                 fwdX: 1, fwdZ: 0,
@@ -1900,6 +1994,10 @@ export function createBakedCityLife({
                 heightM: o.roofH || 1.5,
                 speedMps: o.physicsControlled ? (o.physicsSpeed || 0) : o.curSpeed,
                 isStatic: false,
+                stuckForS: o.npcDriver?.stuckForS || 0,
+                priority: o.npcDriver?.priority ?? 0.5,
+                isRoundabout: Boolean(roadEdges[o.edgeIdx]?.isRoundabout),
+                waitingAtRed: Boolean(o.waitingAtRed),
             });
         }
         for (let j = 0; j < parkedCurbCars.length; j += 1) {
@@ -2279,7 +2377,10 @@ export function createBakedCityLife({
         drawnCarTotal = 0;
         activeSirens.length = 0;
         let lightbarsDrawn = 0;
+        let blinkersDrawn = 0;
+        let brakeLampsDrawn = 0;
         const flashPhase = Math.floor(simSec * 7.5) % 2 === 0;
+        const npcBlinkPhase = Math.floor(simSec * 2.6) % 2 === 0;
         if (carMesh && validRoadIndices.length) {
             let drawnFar = 0;
             for (const slot of roadFleetSlots) {
@@ -2289,6 +2390,8 @@ export function createBakedCityLife({
             const rSq = CAR_ACTIVE_RADIUS_M * CAR_ACTIVE_RADIUS_M;
             const detailRSq = CAR_DETAIL_RADIUS_M * CAR_DETAIL_RADIUS_M;
             const roadPolicy = getNpcDriverPolicy(null, { domain: 'road' });
+            const LOOKAHEAD_ARCS = [2.2, 4.4, 6.8, 9.4, 12.2];
+            const pathSamples = LOOKAHEAD_ARCS.map(arcM => ({ arcM, x: 0, y: 0, z: 0, fwdX: 1, fwdZ: 0, heading: 0 }));
 
             for (let i = 0; i < cars.length; i += 1) {
                 const c = cars[i];
@@ -2296,63 +2399,115 @@ export function createBakedCityLife({
                 let edge = roadEdges[c.edgeIdx];
                 if (!edge) continue;
 
-                // Only recycle far-away cars into outer spawn ring [195..340 m] (never pop-in!).
+                // Only recycle far-away cars into outer spawn ring [195..340 m] (never pop-in or overlap!).
                 if (!c.physicsControlled && !c.inTurn && !pathNearPoint(edge, playerX, playerZ, CAR_ACTIVE_RADIUS_M)) {
-                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92, {
+                        obbIndex: roadObbIndex,
+                        lengthM: c.lengthM,
+                        widthM: c.widthM,
+                    });
                     if (!pick) { c.active = false; continue; }
                     c.edgeIdx = pick.edgeIdx;
                     c.dist = pick.dist;
                     c.inTurn = false;
+                    c.plannedNextTr = null;
+                    c.blinkerDir = 0;
                     c.yawInit = false;
                     c.lateralBypassM = 0;
                     edge = roadEdges[c.edgeIdx];
                 }
 
+                // Pre-plan upcoming intersection transition ~50 m before the end of an edge
+                // so blinkers activate realistically ahead of turns and topology curves are ready.
+                if (!c.inTurn && !c.plannedNextTr && edge.next.length > 0 && (edge.total - c.dist) <= 52) {
+                    c.plannedNextTr = pickNextRoadTransition(c.edgeIdx, c);
+                }
+
                 // Slow down realistically for curves & intersections + yield to cars/trams ahead
-                let targetSpeed = c.inTurn ? Math.min(c.speed, c.isBus ? 4.6 : 5.8) : c.speed;
+                const edgeSpeedCap = Number.isFinite(edge.speedKph) ? (edge.speedKph / 3.6) : c.speed;
+                const cruiseCap = Math.min(c.speed, edgeSpeedCap * 1.08);
+                let targetSpeed = c.inTurn ? Math.min(cruiseCap, c.isBus ? 4.6 : 5.8) : cruiseCap;
+                const curActivePath = c.inTurn ? c.turnArc : edge;
+                const curActiveDist = c.inTurn ? c.turnDist : c.dist;
 
                 if (c.active) {
                     if (!c.npcDriver && typeof roadPolicy.createDriverState === 'function') {
                         c.npcDriver = roadPolicy.createDriverState(c, rng, simSec);
                     }
-                    // Exact oriented-OBB + 3D vertical-band conflict check (same-lane, buses, parked & player car)
-                    const conflict = roadObbIndex.nearestForwardConflict(
-                        {
-                            x: c.x,
-                            y: c.y,
-                            z: c.z,
-                            fwdX: c.fwdX,
-                            fwdZ: c.fwdZ,
-                            lengthM: c.lengthM,
-                            widthM: c.widthM,
-                            heightM: c.roofH || 1.5,
-                            heading: Math.atan2(c.fwdX, c.fwdZ),
-                        },
-                        {
-                            selfId: `car:${c.id}`,
-                            lookaheadM: 10.5,
-                            lateralMarginM: 0.28,
-                        },
-                    );
+                    const egoPose = {
+                        x: c.x,
+                        y: c.y,
+                        z: c.z,
+                        fwdX: c.fwdX,
+                        fwdZ: c.fwdZ,
+                        lengthM: c.lengthM,
+                        widthM: c.widthM,
+                        heightM: c.roofH || 1.5,
+                        heading: Math.atan2(c.fwdX, c.fwdZ),
+                        stuckForS: c.npcDriver?.stuckForS || 0,
+                        priority: c.npcDriver?.priority ?? 0.5,
+                        isRoundabout: Boolean(edge.isRoundabout),
+                    };
+                    // 1) Straight oriented-OBB conflict check (catches cross-traffic & merges)
+                    const straightConflict = roadObbIndex.nearestForwardConflict(egoPose, {
+                        selfId: `car:${c.id}`,
+                        lookaheadM: 11.5,
+                        lateralMarginM: 0.24,
+                    });
+                    // 2) Curved path-swept OBB lookahead along current curve / roundabout / turnArc
+                    let sampleCount = 0;
+                    const latOff = Number(c.lateralBypassM) || 0;
+                    for (let k = 0; k < LOOKAHEAD_ARCS.length; k += 1) {
+                        const arcM = LOOKAHEAD_ARCS[k];
+                        const probeDist = curActiveDist + arcM;
+                        let ok = false;
+                        if (probeDist <= curActivePath.total) {
+                            ok = sampleLocalPolyline(curActivePath, probeDist, probePt);
+                        } else if (c.inTurn && roadEdges[c.turnNextEdge]) {
+                            ok = sampleLocalPolyline(
+                                roadEdges[c.turnNextEdge],
+                                c.turnArc.resumeDist + (probeDist - curActivePath.total),
+                                probePt,
+                            );
+                        } else if (!c.inTurn && c.plannedNextTr && roadEdges[c.plannedNextTr.edgeIdx]) {
+                            ok = sampleLocalPolyline(
+                                roadEdges[c.plannedNextTr.edgeIdx],
+                                c.plannedNextTr.dist + (probeDist - curActivePath.total),
+                                probePt,
+                            );
+                        }
+                        if (!ok) break;
+                        const ps = pathSamples[sampleCount];
+                        ps.arcM = arcM;
+                        ps.x = probePt.x - probePt.tz * latOff;
+                        ps.y = c.y;
+                        ps.z = probePt.z + probePt.tx * latOff;
+                        ps.fwdX = probePt.tx;
+                        ps.fwdZ = probePt.tz;
+                        ps.heading = Math.atan2(probePt.tx, probePt.tz);
+                        sampleCount += 1;
+                    }
+                    const curveConflict = sampleCount > 0
+                        ? roadObbIndex.nearestPathConflict(
+                            egoPose,
+                            sampleCount === pathSamples.length ? pathSamples : pathSamples.slice(0, sampleCount),
+                            { selfId: `car:${c.id}`, lateralMarginM: 0.14 },
+                        )
+                        : null;
+                    const conflict = (straightConflict && curveConflict)
+                        ? (curveConflict.gapM < straightConflict.gapM ? curveConflict : straightConflict)
+                        : (curveConflict || straightConflict);
+
                     const decision = roadPolicy.decideMotion({
                         vehicleId: `car:${c.id}`,
-                        pose: {
-                            x: c.x,
-                            y: c.y,
-                            z: c.z,
-                            fwdX: c.fwdX,
-                            fwdZ: c.fwdZ,
-                            heading: Math.atan2(c.fwdX, c.fwdZ),
-                            lengthM: c.lengthM,
-                            widthM: c.widthM,
-                            heightM: c.roofH || 1.5,
-                        },
+                        pose: egoPose,
                         cruiseSpeedMps: targetSpeed,
                         currentSpeedMps: c.curSpeed,
                         signals: c.inTurn ? null : cachedSignals,
                         elapsedSeconds: simSec,
                         forwardConflict: conflict,
                         obbIndex: roadObbIndex,
+                        roadbedSpace,
                         isEmergency: c.isEmergency,
                         driver: c.npcDriver,
                         rng,
@@ -2361,6 +2516,7 @@ export function createBakedCityLife({
                     targetSpeed = Math.min(targetSpeed, decision.targetSpeedMps);
                     c.lateralBypassM = decision.lateralOffsetM || 0;
                     c.reverseStepMps = decision.reverseSpeedMps || 0;
+                    c.waitingAtRed = Boolean(decision.waitingAtRedSignal);
                     if (decision.shouldHonk && c.honkCooldown <= 0) {
                         const distM = Math.hypot(playerX - c.x, playerZ - c.z);
                         if (distM < 34) {
@@ -2401,11 +2557,37 @@ export function createBakedCityLife({
                             });
                         }
                     }
+                    // Update NPC brake lamps & turn-signal blinkers (~85% compliant drivers)
+                    c.isBraking = targetSpeed < c.curSpeed - 0.6
+                        || (c.curSpeed < 0.35 && (c.waitingAtRed || Boolean(conflict)));
+                    if (c.usesBlinkers) {
+                        if (Math.abs(c.lateralBypassM) > 0.35) {
+                            c.blinkerDir = c.lateralBypassM > 0 ? -1 : 1;
+                        } else if (c.inTurn && Number.isFinite(c.turnBlinkerDir)) {
+                            c.blinkerDir = c.turnBlinkerDir;
+                        } else if (!c.inTurn && c.plannedNextTr && (edge.total - c.dist) <= 45) {
+                            const ang = Number(c.plannedNextTr.turnAngleRad) || 0;
+                            c.blinkerDir = Math.abs(ang) > 0.28 ? (ang > 0 ? -1 : 1) : 0;
+                        } else {
+                            c.blinkerDir = 0;
+                        }
+                    } else {
+                        c.blinkerDir = 0;
+                    }
                 }
 
-                const accel = targetSpeed < c.curSpeed ? 5.2 : 2.6;
+                const accel = targetSpeed < c.curSpeed ? 6.8 : 2.6;
                 if (c.curSpeed < targetSpeed) c.curSpeed = Math.min(targetSpeed, c.curSpeed + accel * dt);
                 else c.curSpeed = Math.max(targetSpeed, c.curSpeed - accel * dt);
+
+                const prevEdgeIdx = c.edgeIdx;
+                const prevDist = c.dist;
+                const prevInTurn = c.inTurn;
+                const prevTurnDist = c.turnDist;
+                const prevX = c.x;
+                const prevZ = c.z;
+                const prevYaw = c.yaw;
+                const wasActive = c.active;
 
                 const routeMayStep = !c.physicsControlled || promotedTrafficRouteMayAdvance({
                     actual: { x: c.physicsX, z: c.physicsZ, speedMps: c.physicsSpeed ?? c.curSpeed },
@@ -2422,17 +2604,26 @@ export function createBakedCityLife({
                         c.edgeIdx = c.turnNextEdge;
                         c.dist = c.turnArc.resumeDist + overflow;
                         c.inTurn = false;
+                        c.plannedNextTr = null;
+                        c.turnBlinkerDir = 0;
                         edge = roadEdges[c.edgeIdx];
                     }
                 } else {
                     c.dist = Math.max(0, c.dist + signedStepM);
-                    const turnTrigger = Math.max(0, edge.total - Math.min(5.0, edge.total * 0.28));
+                    const hasTopoConn = c.plannedNextTr
+                        && Array.isArray(edge.nextMeta?.[c.plannedNextTr.edgeIdx]?.points);
+                    const turnTrigger = hasTopoConn
+                        ? Math.max(0, edge.total - 0.5)
+                        : Math.max(0, edge.total - Math.min(5.0, edge.total * 0.28));
                     if (c.dist >= turnTrigger && edge.next.length > 0) {
-                        const nextTr = pickNextRoadTransition(c.edgeIdx, c);
-                        if (nextTr && buildTurnConnector(edge, roadEdges[nextTr.edgeIdx], nextTr.dist, c.turnArc)) {
+                        const nextTr = c.plannedNextTr || pickNextRoadTransition(c.edgeIdx, c);
+                        c.plannedNextTr = null;
+                        if (nextTr && buildTurnConnector(edge, roadEdges[nextTr.edgeIdx], nextTr.dist, c.turnArc, nextTr.edgeIdx)) {
                             c.inTurn = true;
                             c.turnDist = Math.max(0, c.dist - turnTrigger);
                             c.turnNextEdge = nextTr.edgeIdx;
+                            const ang = Number(nextTr.turnAngleRad) || 0;
+                            c.turnBlinkerDir = Math.abs(ang) > 0.28 ? (ang > 0 ? -1 : 1) : 0;
                         } else if (c.dist >= edge.total && nextTr) {
                             c.edgeIdx = nextTr.edgeIdx;
                             c.dist = nextTr.dist;
@@ -2442,11 +2633,16 @@ export function createBakedCityLife({
                         // Dead-end edge: only recycle outside CAR_SPAWN_MIN_M so vehicles never vanish up close
                         const curDistSq = (c.x - playerX) ** 2 + (c.z - playerZ) ** 2;
                         if (curDistSq > CAR_SPAWN_MIN_M * CAR_SPAWN_MIN_M) {
-                            const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                            const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92, {
+                                obbIndex: roadObbIndex,
+                                lengthM: c.lengthM,
+                                widthM: c.widthM,
+                            });
                             if (pick) {
                                 c.edgeIdx = pick.edgeIdx;
                                 c.dist = pick.dist;
                                 c.inTurn = false;
+                                c.plannedNextTr = null;
                                 c.yawInit = false;
                                 edge = roadEdges[c.edgeIdx];
                             }
@@ -2464,11 +2660,16 @@ export function createBakedCityLife({
 
                 const dSq = (sample.x - playerX) ** 2 + (sample.z - playerZ) ** 2;
                 if (dSq > rSq) {
-                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92);
+                    const pick = pickEdge(roadEdges, roadSeedPool, playerX, playerZ, CAR_SPAWN_MIN_M, CAR_ACTIVE_RADIUS_M * 0.92, {
+                        obbIndex: roadObbIndex,
+                        lengthM: c.lengthM,
+                        widthM: c.widthM,
+                    });
                     if (pick) {
                         c.edgeIdx = pick.edgeIdx;
                         c.dist = pick.dist;
                         c.inTurn = false;
+                        c.plannedNextTr = null;
                         c.yawInit = false;
                     }
                     c.active = false;
@@ -2488,14 +2689,65 @@ export function createBakedCityLife({
                     ? Math.atan2(-axDz, axDx)
                     : Math.atan2(-sample.tz, sample.tx);
 
-                if (!c.yawInit) {
-                    c.yaw = desiredYaw;
-                    c.yawInit = true;
-                } else {
+                let nextYaw = desiredYaw;
+                if (c.yawInit) {
                     const diff = wrapAngle(desiredYaw - c.yaw);
                     const maxStep = c.maxYawRate * dt * Math.max(0.35, Math.min(1.2, c.curSpeed / 5.0));
-                    c.yaw = wrapAngle(c.yaw + Math.max(-maxStep, Math.min(maxStep, diff)));
+                    nextYaw = wrapAngle(c.yaw + Math.max(-maxStep, Math.min(maxStep, diff)));
                 }
+
+                const latBypass = Number(c.lateralBypassM) || 0;
+                let candX = sample.x - sample.tz * latBypass;
+                let candZ = sample.z + sample.tx * latBypass;
+                let candFwdX = Math.cos(nextYaw);
+                let candFwdZ = -Math.sin(nextYaw);
+
+                // Hard non-penetration post-step OBB guard: never allow two road vehicles to merge
+                // halfway into each other even on tight curves, merges, or simultaneous same-frame steps.
+                if (wasActive && !c.physicsControlled && Math.abs(signedStepM) > 1e-4) {
+                    const prevPose = {
+                        x: prevX,
+                        y: c.lastGroundY,
+                        z: prevZ,
+                        heading: Math.atan2(c.fwdX, c.fwdZ),
+                        lengthM: c.lengthM,
+                        widthM: c.widthM,
+                        heightM: c.roofH || 1.5,
+                    };
+                    const candPose = {
+                        x: candX,
+                        y: c.lastGroundY,
+                        z: candZ,
+                        heading: Math.atan2(candFwdX, candFwdZ),
+                        lengthM: c.lengthM,
+                        widthM: c.widthM,
+                        heightM: c.roofH || 1.5,
+                    };
+                    const hitId = roadObbIndex.blocker(`car:${c.id}`, candPose, prevPose, null, 0.06);
+                    if (hitId) {
+                        const hitOther = roadObbIndex.positions.get(hitId);
+                        const wasAlreadyBlocked = roadObbIndex.blocked(`car:${c.id}`, prevPose, prevPose, (id) => id !== hitId, 0.06);
+                        const movingCloser = !hitOther
+                            || Math.hypot(candX - hitOther.x, candZ - hitOther.z)
+                                <= Math.hypot(prevX - hitOther.x, prevZ - hitOther.z) + 0.02;
+                        if (!wasAlreadyBlocked || movingCloser) {
+                            c.edgeIdx = prevEdgeIdx;
+                            c.dist = prevDist;
+                            c.inTurn = prevInTurn;
+                            c.turnDist = prevTurnDist;
+                            c.curSpeed = 0;
+                            c.isBraking = true;
+                            candX = prevX;
+                            candZ = prevZ;
+                            nextYaw = prevYaw;
+                            candFwdX = c.fwdX;
+                            candFwdZ = c.fwdZ;
+                        }
+                    }
+                }
+
+                c.yaw = nextYaw;
+                c.yawInit = true;
 
                 // Look ahead slightly to drive front-wheel Ackermann steering angle
                 sampleLocalPolyline(activePath, Math.min(activePath.total, activeDist + halfWb + 2.8), probePt);
@@ -2507,13 +2759,30 @@ export function createBakedCityLife({
                 const wheelR = slot.geos?.wheelMeta?.wheelRadius || 0.34;
                 c.wheelSpin = (c.wheelSpin + (c.curSpeed * dt) / Math.max(0.2, wheelR)) % (Math.PI * 2);
 
-                const latBypass = Number(c.lateralBypassM) || 0;
-                c.x = sample.x - sample.tz * latBypass;
+                c.x = candX;
                 c.y = c.lastGroundY;
-                c.z = sample.z + sample.tx * latBypass;
-                c.fwdX = Math.cos(c.yaw);
-                c.fwdZ = -Math.sin(c.yaw);
+                c.z = candZ;
+                c.fwdX = candFwdX;
+                c.fwdZ = candFwdZ;
                 c.active = true;
+
+                // Refresh spatial OBB immediately so subsequent vehicles in the same frame see our true pose!
+                roadObbIndex.set(`car:${c.id}`, {
+                    x: c.physicsControlled && Number.isFinite(c.physicsX) ? c.physicsX : c.x,
+                    y: c.physicsControlled && Number.isFinite(c.physicsY) ? c.physicsY : c.y,
+                    z: c.physicsControlled && Number.isFinite(c.physicsZ) ? c.physicsZ : c.z,
+                    fwdX: c.fwdX,
+                    fwdZ: c.fwdZ,
+                    lengthM: c.lengthM,
+                    widthM: c.widthM,
+                    heightM: c.roofH || 1.5,
+                    speedMps: c.physicsControlled ? (c.physicsSpeed || 0) : c.curSpeed,
+                    isStatic: false,
+                    stuckForS: c.npcDriver?.stuckForS || 0,
+                    priority: c.npcDriver?.priority ?? 0.5,
+                    isRoundabout: Boolean(roadEdges[c.edgeIdx]?.isRoundabout),
+                    waitingAtRed: Boolean(c.waitingAtRed),
+                });
 
                 const drawX = c.physicsControlled && Number.isFinite(c.physicsX) ? c.physicsX : c.x;
                 const drawY = c.physicsControlled && Number.isFinite(c.physicsY) ? c.physicsY : c.y;
@@ -2546,6 +2815,31 @@ export function createBakedCityLife({
                         // Restore vehicle transform for wheel composition
                         pos.set(drawX, drawY, drawZ);
                         mat4.compose(pos, quat, scaleVec);
+                    }
+
+                    // Active NPC amber blinkers (front + rear corner on signaling side) & bright red brake lamps
+                    if (c.blinkerDir !== 0 && npcBlinkPhase && blinkersDrawn + 2 <= MAX_CARS * 2) {
+                        const halfL = c.lengthM * 0.5 - 0.08;
+                        const latSign = c.blinkerDir < 0 ? -1 : 1; // local -Z is left, +Z is right for +X-forward fleet meshes
+                        const sideZ = latSign * (c.widthM * 0.5 - 0.14);
+                        const lampY = c.isBus ? 0.92 : 0.64;
+                        for (const endX of [halfL, -halfL]) {
+                            localWheelMat.makeTranslation(endX, lampY, sideZ);
+                            wheelMat.multiplyMatrices(mat4, localWheelMat);
+                            npcBlinkerMesh.setMatrixAt(blinkersDrawn, wheelMat);
+                            blinkersDrawn += 1;
+                        }
+                    }
+                    if (c.isBraking && brakeLampsDrawn + 2 <= MAX_CARS * 2) {
+                        const rearX = -(c.lengthM * 0.5 - 0.02);
+                        const sideZ = c.widthM * 0.5 - 0.28;
+                        const lampY = c.isBus ? 1.05 : 0.68;
+                        for (const sz of [-sideZ, sideZ]) {
+                            localWheelMat.makeTranslation(rearX, lampY, sz);
+                            wheelMat.multiplyMatrices(mat4, localWheelMat);
+                            npcBrakeMesh.setMatrixAt(brakeLampsDrawn, wheelMat);
+                            brakeLampsDrawn += 1;
+                        }
                     }
 
                     // Render all 4 independently spinning + front-steering wheels
@@ -2638,6 +2932,10 @@ export function createBakedCityLife({
                 lightbarMesh.instanceMatrix.needsUpdate = true;
                 if (lightbarMesh.instanceColor) lightbarMesh.instanceColor.needsUpdate = true;
             }
+            npcBlinkerMesh.count = blinkersDrawn;
+            if (blinkersDrawn > 0) npcBlinkerMesh.instanceMatrix.needsUpdate = true;
+            npcBrakeMesh.count = brakeLampsDrawn;
+            if (brakeLampsDrawn > 0) npcBrakeMesh.instanceMatrix.needsUpdate = true;
             updateSirens(activeSirens);
 
             for (const slot of roadFleetSlots) {
@@ -4254,8 +4552,26 @@ export function createBakedCityLife({
         return true;
     }
 
+    function notifyPlayerHorn(hx, hz) {
+        if (!Number.isFinite(hx) || !Number.isFinite(hz)) return 0;
+        let nudged = 0;
+        for (let i = 0; i < cars.length; i += 1) {
+            const c = cars[i];
+            if (!c.active || c.hijacked) continue;
+            const dSq = (c.x - hx) ** 2 + (c.z - hz) ** 2;
+            if (dSq > 26 * 26) continue;
+            if (c.npcDriver && c.curSpeed < 0.8 && !c.waitingAtRed) {
+                c.npcDriver.stuckForS = Math.max(c.npcDriver.stuckForS || 0, 3.6);
+                c.npcDriver.nextTryAtS = 0;
+                nudged += 1;
+            }
+        }
+        return nudged;
+    }
+
     return {
         update,
+        notifyPlayerHorn,
         getAudioObstaclesNear,
         soundSurfaceAt,
         getNearbyDog,
@@ -4279,6 +4595,9 @@ export function createBakedCityLife({
         getPromotedTrafficTarget,
         syncPromotedTrafficCar,
         releaseTrafficCarFromPhysics,
+        getActiveSignals() {
+            return cachedSignals;
+        },
         stats() {
             return {
                 trams: drawnTramTotal,
@@ -4327,6 +4646,10 @@ export function createBakedCityLife({
             signalLensMat.dispose();
             lightbarGeo.dispose();
             lightbarMat.dispose();
+            npcBlinkerGeo.dispose();
+            npcBlinkerMat.dispose();
+            npcBrakeGeo.dispose();
+            npcBrakeMat.dispose();
             opaqueMat.dispose();
             pedStyleMat.dispose();
             dogCoatMat.dispose();

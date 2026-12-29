@@ -477,7 +477,20 @@ export function createCarCabInterior() {
     const mirrorShell = makeBox(0.21, 0.056, 0.022, frameMat);
     rearMirrorGroup.add(mirrorShell);
 
-    const mirrorFace = new THREE.Mesh(new THREE.PlaneGeometry(0.196, 0.045), mirrorGlassMat);
+    const makeMirroredPlane = (w, h) => {
+        const geo = new THREE.PlaneGeometry(w, h);
+        const uv = geo.getAttribute('uv');
+        if (uv) {
+            for (let i = 0; i < uv.count; i += 1) {
+                uv.setX(i, 1 - uv.getX(i));
+            }
+            uv.needsUpdate = true;
+        }
+        return geo;
+    };
+
+    const mirrorFace = new THREE.Mesh(makeMirroredPlane(0.196, 0.045), mirrorGlassMat);
+    mirrorFace.name = 'CarCabRearMirrorFace';
     mirrorFace.rotation.y = Math.PI;
     mirrorFace.position.set(0, 0, -0.012);
     mirrorFace.castShadow = false;
@@ -497,11 +510,13 @@ export function createCarCabInterior() {
         const housing = makeBox(0.145, 0.092, 0.046, hoodPaintMat);
         wing.add(housing);
 
-        const face = new THREE.Mesh(new THREE.PlaneGeometry(0.132, 0.078), mirrorGlassMat);
+        const face = new THREE.Mesh(makeMirroredPlane(0.132, 0.078), mirrorGlassMat);
+        face.name = `${name}Face`;
         face.rotation.y = Math.PI;
         face.position.set(0, 0, -0.024);
         face.castShadow = false;
         wing.add(face);
+        wing.userData.mirrorFace = face;
         return wing;
     };
     const leftWingGroup = buildWingMirror('CarCabLeftMirror', 1);
@@ -564,6 +579,10 @@ export function createCarCabInterior() {
         rearMirrorGroup,
         leftWingGroup,
         rightWingGroup,
+        rearMirrorFace: mirrorFace,
+        leftMirrorFace: leftWingGroup.userData.mirrorFace,
+        rightMirrorFace: rightWingGroup.userData.mirrorFace,
+        mirrorGlassMat,
         hoodGroup,
         hoodPanel,
         leftWiper,
@@ -936,10 +955,12 @@ export function drawCarInstrumentCluster(canvas, telemetry = {}) {
 
     // Center panel: Large digital km/h + gear pill + turn/status icons
     const cx = W * 0.5;
+    const leftOn = (turnSignal === 'left' || turnSignal === 'hazard') && blinkOn;
+    const rightOn = (turnSignal === 'right' || turnSignal === 'hazard') && blinkOn;
     ctx.font = '700 24px ui-sans-serif, system-ui, sans-serif';
-    ctx.fillStyle = (turnSignal === 'left' && blinkOn) ? '#22c55e' : '#192a20';
+    ctx.fillStyle = leftOn ? '#22c55e' : '#192a20';
     ctx.fillText('◀', cx - 106, 34);
-    ctx.fillStyle = (turnSignal === 'right' && blinkOn) ? '#22c55e' : '#192a20';
+    ctx.fillStyle = rightOn ? '#22c55e' : '#192a20';
     ctx.fillText('▶', cx + 106, 34);
 
     ctx.fillStyle = '#94a3b8';

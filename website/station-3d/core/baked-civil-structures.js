@@ -500,7 +500,7 @@ export function conformCivilLandmarkModelBytes(inputBytes, {
             }
             let factor = 1.0;
             const soffitRefY = localDeckY - 2.8;
-            if (localDelta > 0 && vy < soffitRefY && soffitRefY > groundFloorY + 0.5) {
+            if (Math.abs(localDelta) > 0 && vy < soffitRefY && soffitRefY > groundFloorY + 0.5) {
                 factor = clamp((vy - groundFloorY) / (soffitRefY - groundFloorY), 0, 1);
             }
             vy += localDelta * factor;

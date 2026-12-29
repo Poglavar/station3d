@@ -221,3 +221,35 @@ test('TramTransitSignalPolicy brakes trams for red coordinated signals and rings
     assert.equal(blockedDecision.shouldRingBell, true, 'tram rings bell when player car blocks tracks');
     assert.ok(blockedDecision.targetSpeedMps < 3.0);
 });
+
+test('Simulacija road policy breaks non-red angled deadlocks via priority creep and bypasses long-stalled NPCs', () => {
+    const policy = getNpcDriverPolicy(DEFAULT_NPC_ROAD_POLICY_ID);
+    const rng = createSeededRng(123);
+    const driver = policy.createDriverState({}, rng, 0);
+    driver.priority = 0.85;
+    driver.stuckForS = 3.5;
+
+    const egoPose = { x: 0, y: 0, z: 0, heading: 0, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.82, heightM: 1.5 };
+    const creepDecision = policy.decideMotion({
+        vehicleId: 'ego',
+        pose: egoPose,
+        cruiseSpeedMps: 10,
+        currentSpeedMps: 0,
+        signalFactor: 1,
+        forwardConflict: {
+            id: 'other',
+            gapM: 1.2,
+            headDot: 0.1,
+            priority: 0.25,
+            stuckForS: 3.5,
+            waitingAtRed: false,
+            isStatic: true,
+            isStalledBypassable: false,
+        },
+        driver,
+        rng,
+        nowS: 5,
+    }, 0.2);
+    assert.equal(creepDecision.maneuverKind, 'deadlock-creep');
+    assert.ok(creepDecision.targetSpeedMps > 1.5, 'higher-priority driver creeps through angled deadlock');
+});

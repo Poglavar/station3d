@@ -189,6 +189,10 @@ export class VehicleSpatialIndex {
             heightM: dims.heightM,
             speedMps: Math.max(0, Number(pose.speedMps ?? pose.speed ?? pose.curSpeed) || 0),
             isStatic: Boolean(pose.isStatic || pose.parked || pose.isWreck),
+            stuckForS: Math.max(0, Number(pose.stuckForS) || 0),
+            priority: Number.isFinite(Number(pose.priority)) ? Number(pose.priority) : 0.5,
+            isRoundabout: Boolean(pose.isRoundabout),
+            waitingAtRed: Boolean(pose.waitingAtRed),
         };
         const key = this.cellKey(entry.x, entry.z);
         let bucket = this.cells.get(key);
@@ -329,23 +333,121 @@ export class VehicleSpatialIndex {
             const gapM = (alongCenter - alongExtent) - egoHalfL;
             if (gapM > lookaheadM) continue;
 
-            // Tie-break symmetric angled crossings so one vehicle clears instead of mutual deadlock.
+            // Roundabout right-of-way & deterministic angled-crossing tie-break
+            // (active even at 0 m/s so crossing/merging vehicles never deadlock symmetrically).
             const headDot = aa.fx * bb.fx + aa.fz * bb.fz;
-            if (!other.isStatic && other.speedMps > 0.4 && headDot < 0.65) {
+            if (!other.isStatic && headDot < 0.70 && gapM > 0.35) {
+                if (ego?.isRoundabout && !other.isRoundabout && gapM > 0.65) {
+                    continue;
+                }
                 const egoAlongOther = (-dx) * bb.fx + (-dz) * bb.fz;
-                if (egoAlongOther > alongCenter + 0.45) continue;
-                if (Math.abs(egoAlongOther - alongCenter) <= 0.45 && egoId && egoId < other.id) continue;
+                if (other.speedMps > 0.4) {
+                    if (egoAlongOther > alongCenter + 0.45) continue;
+                    if (Math.abs(egoAlongOther - alongCenter) <= 0.45 && egoId && egoId < other.id) continue;
+                } else {
+                    const egoStuck = Number(ego?.stuckForS) || 0;
+                    const otherStuck = Number(other.stuckForS) || 0;
+                    const egoPrio = Number.isFinite(Number(ego?.priority)) ? Number(ego.priority) : 0.5;
+                    const otherPrio = Number.isFinite(Number(other.priority)) ? Number(other.priority) : 0.5;
+                    // When both vehicles are stalled/crawling at an angle, higher priority or longer wait proceeds
+                    if (egoStuck >= 2.2 && otherStuck >= 1.5 && gapM > 0.45) {
+                        const egoWins = (ego?.isRoundabout && !other.isRoundabout)
+                            || (egoStuck > otherStuck + 1.5)
+                            || (Math.abs(egoStuck - otherStuck) <= 1.5
+                                && (egoPrio > otherPrio || (egoPrio === otherPrio && egoId && egoId < other.id)));
+                        if (egoWins) continue;
+                    }
+                }
             }
 
             if (!best || gapM < best.gapM) {
+                const isStalledBypassable = !other.waitingAtRed
+                    && (other.isStatic || (other.speedMps <= 0.25 && (other.stuckForS || 0) >= 4.5));
                 best = {
                     id: other.id,
                     gapM,
                     alongCenterM: alongCenter,
                     otherSpeedMps: other.speedMps,
+                    headDot,
+                    priority: other.priority,
+                    stuckForS: other.stuckForS || 0,
+                    waitingAtRed: Boolean(other.waitingAtRed),
                     isStatic: other.isStatic || other.speedMps <= 0.25,
+                    isStalledBypassable,
                 };
             }
+        }
+        return best;
+    }
+
+    // Curved path-swept OBB conflict query: probes ego's true oriented bounding box
+    // at ordered arc-distance samples along curves, roundabouts, and turning arcs so
+    // vehicles never clip corners or merge halfway into leaders on curved lanes.
+    nearestPathConflict(ego, pathSamples, {
+        selfId = null,
+        lateralMarginM = 0.16,
+        ignore = null,
+    } = {}) {
+        if (!ego || !Array.isArray(pathSamples) || pathSamples.length === 0) return null;
+        const egoId = selfId != null ? String(selfId) : (ego?.id != null ? String(ego.id) : '');
+        const dims = vehicleDimensions(ego);
+        const egoHalfL = dims.lengthM * 0.5;
+        const margin = Math.max(0.05, Number(lateralMarginM) || 0.16);
+        const last = pathSamples[pathSamples.length - 1];
+        const maxArc = Number(last?.arcM) || 12;
+        const candidates = this.nearby(ego, maxArc + dims.lengthM);
+        if (candidates.length === 0) return null;
+
+        let best = null;
+        for (let s = 0; s < pathSamples.length; s += 1) {
+            const pt = pathSamples[s];
+            const arcM = Number(pt?.arcM);
+            if (!Number.isFinite(arcM) || arcM <= 0) continue;
+            const samplePose = {
+                x: pt.x,
+                y: Number.isFinite(pt.y) ? pt.y : vehicleSurfaceY(ego),
+                z: pt.z,
+                fwdX: pt.fwdX,
+                fwdZ: pt.fwdZ,
+                heading: pt.heading,
+                lengthM: dims.lengthM,
+                widthM: dims.widthM,
+                heightM: dims.heightM,
+            };
+            const aa = headingAxes(samplePose);
+            for (let i = 0; i < candidates.length; i += 1) {
+                const other = candidates[i];
+                if (other.id === egoId) continue;
+                if (typeof ignore === 'function' && ignore(other.id, other)) continue;
+                if (!vehicleObbOverlaps(samplePose, other, margin)) continue;
+                const bb = headingAxes(other);
+                const headDot = aa.fx * bb.fx + aa.fz * bb.fz;
+                const dx = other.x - ego.x;
+                const dz = other.z - ego.z;
+                const centerDist = Math.hypot(dx, dz);
+                const oHalfL = other.lengthM * 0.5;
+                const gapM = Math.max(0, Math.min(arcM - egoHalfL * 0.35, centerDist - egoHalfL - oHalfL));
+                if (ego?.isRoundabout && !other.isRoundabout && headDot < 0.65 && gapM > 0.75) {
+                    continue;
+                }
+                if (!best || gapM < best.gapM) {
+                    const isStalledBypassable = !other.waitingAtRed
+                        && (other.isStatic || (other.speedMps <= 0.25 && (other.stuckForS || 0) >= 4.5));
+                    best = {
+                        id: other.id,
+                        gapM,
+                        alongCenterM: arcM,
+                        otherSpeedMps: other.speedMps,
+                        headDot,
+                        priority: other.priority,
+                        stuckForS: other.stuckForS || 0,
+                        waitingAtRed: Boolean(other.waitingAtRed),
+                        isStatic: other.isStatic || other.speedMps <= 0.25,
+                        isStalledBypassable,
+                    };
+                }
+            }
+            if (best && best.gapM <= 0.5) break;
         }
         return best;
     }
