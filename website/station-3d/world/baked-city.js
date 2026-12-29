@@ -18,6 +18,7 @@ import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availabilit
 import {
     buildLandmarkCollision,
     DEFAULT_MODEL_TRIANGLE_BUDGET,
+    extractCivilLandmarkCollisionParts,
     MODEL_LEVELS,
     planBakedModels,
 } from '../core/baked-landmark-model.js';
@@ -1405,9 +1406,10 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
     let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
     const roofY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: drivableOnly });
     if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
-    if (!drivableOnly && active?.models?.length) {
+    if (active?.models?.length) {
         for (const m of active.models) {
             if (!m.collision) continue;
+            if (drivableOnly && m.civil?.role !== 'bespoke-civil') continue;
             const r = (m.radiusM || 60) + 12;
             if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
             const lmRoofY = m.collision.roofYAt(x, z, maxY);
@@ -1746,7 +1748,7 @@ export function bakedCityExteriorSpawnAtLocal(x, z) {
     return null;
 }
 
-export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null) {
+export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null, { excludeBespokeCivilWithTrimesh = false } = {}) {
     if (!active) return [];
     const out = [];
     for (const entry of active.resident.values()) {
@@ -1757,6 +1759,10 @@ export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = n
     }
     for (const m of active.models || []) {
         if (!m.collision) continue;
+        // Bespoke civil structures (bridges, interchanges, viaducts) publish true 3D
+        // sloped trimesh barriers via road-surfaces so sloped under-deck girders never
+        // flatten into axis-aligned wall boxes protruding through the carriageway.
+        if (excludeBespokeCivilWithTrimesh && m.civil?.role === 'bespoke-civil' && m.civilColliderParts) continue;
         const reach = (m.radiusM || 60) + radiusM + 10;
         if (Math.abs(x - m.sceneX) > reach || Math.abs(z - m.sceneZ) > reach) continue;
         const res = m.collision.wallsNear(x, z, radiusM, verticalRange, `model:${m.id}`);
@@ -1769,7 +1775,7 @@ export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders =
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM, {
         minY: options.minY ?? -Infinity,
         maxY: options.maxY ?? Infinity,
-    });
+    }, { excludeBespokeCivilWithTrimesh: true });
     const specs = [];
     const halfThick = Math.max(0.05, Number(options.wallThicknessM) || 0.45) * 0.5;
     for (const fp of footprints) {
@@ -1831,8 +1837,10 @@ export function bakedCityStats() {
     };
 }
 
-const BAKED_DRIVABLE_SURFACE_KINDS = new Set(['bridgeDeck', 'asphalt', 'tramBed', 'curb']);
-const BAKED_WALKABLE_EXTRA_SURFACE_KINDS = new Set(['sidewalk', 'cycleway', 'footpath', 'platform']);
+// Exclude vertical curb faces from upward-rewound road support trimeshes; include
+// flat sidewalk slabs so mounting a curb lands on exact triangulated surface heights.
+const BAKED_DRIVABLE_SURFACE_KINDS = new Set(['bridgeDeck', 'asphalt', 'tramBed', 'sidewalk']);
+const BAKED_WALKABLE_EXTRA_SURFACE_KINDS = new Set(['cycleway', 'footpath', 'platform']);
 
 function getEntryRoadColliderParts(entry) {
     if (entry.roadColliderParts) return entry.roadColliderParts;
@@ -1884,20 +1892,62 @@ function getEntryRoadColliderParts(entry) {
     return entry.roadColliderParts;
 }
 
-export function bakedCityRoadSurfaceRevision() {
-    return active ? (active.roadSurfaceRevision || 1) : 0;
+function isEntryWithinRadius(entry, x, z, radiusM) {
+    return !(x + radiusM < entry.offsetX - 24
+        || x - radiusM > entry.offsetX + entry.decoded.spanX + 24
+        || z + radiusM < entry.offsetZ - 24
+        || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 24);
+}
+
+export function bakedCityRoadSurfaceRevision(x, z, radiusM) {
+    if (!active) return 0;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !(radiusM > 0)) {
+        return active.roadSurfaceRevision || 1;
+    }
+    // Scope revision locally so distant tiles streaming 800 m away never abort an
+    // in-progress local Rapier ground collider preparation.
+    let hash = 2166136261;
+    const mix = (n) => {
+        hash ^= (n | 0);
+        hash = Math.imul(hash, 16777619);
+    };
+    for (const entry of active.resident.values()) {
+        if (!isEntryWithinRadius(entry, x, z, radiusM)) continue;
+        mix(entry.loadSeq || 1);
+    }
+    for (const m of active.models || []) {
+        if (m.civil?.role !== 'bespoke-civil' || !m.civilColliderParts) continue;
+        const reach = (m.radiusM || 60) + radiusM + 24;
+        if (Math.abs(x - m.sceneX) > reach || Math.abs(z - m.sceneZ) > reach) continue;
+        mix(m.civilColliderSeq || 1);
+    }
+    return (hash >>> 0) || 1;
 }
 
 export function bakedCityRoadSurfacePartsNear(x, z, radiusM, { drivableOnly = false } = {}) {
     if (!active || !Number.isFinite(x) || !Number.isFinite(z) || !(radiusM > 0)) return [];
     const out = [];
     for (const entry of active.resident.values()) {
-        if (x + radiusM < entry.offsetX - 24 || x - radiusM > entry.offsetX + entry.decoded.spanX + 24) continue;
-        if (z + radiusM < entry.offsetZ - 24 || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 24) continue;
+        if (!isEntryWithinRadius(entry, x, z, radiusM)) continue;
         const cached = getEntryRoadColliderParts(entry);
         const list = drivableOnly ? cached.drivable : cached.all;
         for (let i = 0; i < list.length; i += 1) {
             const p = list[i];
+            const b = p.bounds;
+            if (x + radiusM < b.minX || x - radiusM > b.maxX || z + radiusM < b.minZ || z - radiusM > b.maxZ) {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    // Export bespoke-civil landmark 3D support slabs (raised bridge sidewalks,
+    // shoulders, medians, ramp aprons) and exact 3D sloped barriers (railings,
+    // parapets, piers, under-deck girders) directly into the local Rapier bubble.
+    for (const m of active.models || []) {
+        if (m.civil?.role !== 'bespoke-civil' || !m.civilColliderParts) continue;
+        const { support, barriers } = m.civilColliderParts;
+        for (const p of [support, barriers]) {
+            if (!p) continue;
             const b = p.bounds;
             if (x + radiusM < b.minX || x - radiusM > b.maxX || z + radiusM < b.minZ || z - radiusM > b.maxZ) {
                 continue;
@@ -1920,7 +1970,7 @@ function createTerrainReferenceAdapter() {
         // inside open portal cutouts so terrain never walls off an underpass) and
         // avoids lifting coarse 8 m height-grid vertices above recessed road asphalt.
         const entries = active ? Array.from(active.resident.values()) : [];
-        const rev = active ? (active.roadSurfaceRevision || entries.length) : 0;
+        const rev = active ? (active.nearTerrainRevision || entries.length) : 0;
         const evidenceSceneYAtLocal = (x, z) => {
             for (let i = 0; i < entries.length; i += 1) {
                 const entry = entries[i];
@@ -1956,7 +2006,7 @@ function createTerrainReferenceAdapter() {
         });
     };
     return Object.freeze({
-        get revision() { return active ? (active.roadSurfaceRevision || active.resident.size) : 0; },
+        get revision() { return active ? (active.nearTerrainRevision || active.resident.size) : 0; },
         sceneYAtLocal: sample,
         evidenceSceneYAtLocal: sample,
         heightAtLocal: sample,
@@ -2226,6 +2276,11 @@ function publishDecodedTile(state, key, decoded) {
     state.resident.set(key, entry);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
     state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+    entry.loadSeq = state.roadSurfaceRevision;
+    if (!Number.isFinite(state.lastPlayerX) || !Number.isFinite(state.lastPlayerZ)
+        || isEntryWithinRadius(entry, state.lastPlayerX, state.lastPlayerZ, 380)) {
+        state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
+    }
     state.seaHorizonDirty = true;
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
@@ -2320,6 +2375,11 @@ function publishDecodedModel(state, record, level, decoded) {
     if (level === 'coarse' || !record.collision) {
         record.collision = buildLandmarkCollision(decoded);
         record.collisionLevel = level;
+    }
+    if (record.civil?.role === 'bespoke-civil' && (level === 'coarse' || !record.civilColliderParts)) {
+        record.civilColliderParts = extractCivilLandmarkCollisionParts(decoded, record.id);
+        state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+        record.civilColliderSeq = state.roadSurfaceRevision;
     }
     const wantedIdx = record.wanted ? MODEL_LEVELS.indexOf(record.wanted) : -1;
     const drawnIdx = record.drawn ? MODEL_LEVELS.indexOf(record.drawn) : -1;
@@ -2498,6 +2558,10 @@ function pumpStreaming(state, lon, lat) {
             state.resident.delete(key);
             state.minimapRevision = (state.minimapRevision || 0) + 1;
             state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+            if (!Number.isFinite(state.lastPlayerX) || !Number.isFinite(state.lastPlayerZ)
+                || isEntryWithinRadius(entry, state.lastPlayerX, state.lastPlayerZ, 380)) {
+                state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
+            }
             state.seaHorizonDirty = true;
         }
     }
@@ -2986,11 +3050,14 @@ export const bakedCityLayer = {
                 radiusM: Number(m.radiusM) || 30,
                 triangles: Number(m.triangles) || 1000,
                 levelTriangles: m.levelTriangles || {},
+                civil: m.civil || null,
                 levels: { far: null, coarse: null, fine: null },
                 drawn: null,
                 wanted: null,
                 collision: null,
                 collisionLevel: null,
+                civilColliderParts: null,
+                civilColliderSeq: 0,
                 used: 0,
             };
         });

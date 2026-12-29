@@ -3253,17 +3253,15 @@ export function compileBakedCityTile({
     const seenCenterlineIds = new Set();
 
     if (compiledTopology) {
-        const allStructureCuts = structureEnds
-            .filter(e => e.category !== 'rail')
-            .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
         for (const [wayId, polys] of compiledTopology.polygonsByWayId.entries()) {
             if (!topologyCoveredWays.has(wayId)) continue;
             // Elevated bridges and underground bores are emitted by their own 3D planners;
             // never paint phantom ground asphalt across rivers or lower streets beneath decks!
             if (nonAtGradeWayIds.has(String(wayId))) continue;
-            const wayCuts = (endsByWay.get(wayId) || [])
+            // Only trim ways that themselves terminate at a bridge/portal threshold; never
+            // apply unrelated structure end-boxes across adjacent or crossing roads.
+            const cuts = (endsByWay.get(String(wayId)) || [])
                 .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
-            const cuts = wayCuts.length > 0 ? wayCuts : allStructureCuts;
             for (const poly of polys) {
                 const outer = poly.outer.map((pt) => {
                     const geo = compiledTopology.unprojectPlanarToGeo(pt);
@@ -3279,6 +3277,16 @@ export function compileBakedCityTile({
                 if (cuts.length) rawGroundLayers.asphalt.push(...subtractPolygons({ outer, holes }, cuts));
                 else rawGroundLayers.asphalt.push({ outer, holes });
             }
+        }
+        // Topology road polygons can terminate 1–3.5 m short of an OSM bridge
+        // abutment node (junction setback), exposing a +12 cm un-recessed terrain
+        // lip across the carriageway. Union a 4 m approach apron up to END_LAP_M
+        // at each non-rail bridge abutment so asphalt meets bridgeDeck flush.
+        for (const e of formations.bridgeEnds) {
+            if (e.category === 'rail' || e.category === 'ped') continue;
+            const wayId = e.key.split(':')[0];
+            if (!topologyCoveredWays.has(wayId)) continue;
+            rawGroundLayers.asphalt.push(endBox(e, -4.0, END_LAP_M, e.halfW));
         }
     }
 
@@ -3430,7 +3438,11 @@ export function compileBakedCityTile({
         : null;
 
     // The three surfaces that do not lie on the common ground: carriageways, trackbeds, water.
-    const openEdgeAt = (x, z, nx, nz, y) => tunnelPlan.onThreshold(x, z, y) || Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.3 }));
+    // Probe up to 2.5 m across the edge so at-grade topology polygons meeting a bridge
+    // abutment never emit a perpendicular curb or guardrail across the carriageway.
+    const openEdgeAt = (x, z, nx, nz, y) => tunnelPlan.onThreshold(x, z, y)
+        || Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.9 }))
+        || Boolean(bridgePlan.deckNear(x + nx * 2.0, z + nz * 2.0, y, { extraM: 1.2 }));
     const wallsAround = (polygons, innerHeightAt, extra) => emitCivilFormationBoundaryWalls({
         curbCollector: collectors.curb,
         wallCollector: collectors.bridgeStructure,

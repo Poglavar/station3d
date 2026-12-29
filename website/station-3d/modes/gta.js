@@ -927,8 +927,13 @@ export function createGtaSession({
             throw error;
         }
         const ordinarySurfaces = [];
+        const obstacleSurfaces = [];
         const structuralSurfaces = new Map();
         for (const surface of data.surfaces) {
+            if (surface.collisionRole === 'obstacle') {
+                obstacleSurfaces.push(surface);
+                continue;
+            }
             const alignment = verticalAlignments?.getAlignmentForOsmId?.(surface.osmId);
             if (!alignment) {
                 ordinarySurfaces.push(surface);
@@ -956,17 +961,31 @@ export function createGtaSession({
         });
         const ordinaryMeshes = yield* partition(ordinarySurfaces);
         for (const [index, mesh] of ordinaryMeshes.entries()) colliderMeshes.push({
-            mesh, spec: { id: `road-surfaces:ground:${index}`, kind: 'road-surface',
-                stackKind: 'ground', osmIds: [] },
+            mesh,
+            collisionGroups: GTA_COLLISION_GROUPS.support,
+            friction: 1.3,
+            spec: { id: `road-surfaces:ground:${index}`, kind: 'road-surface',
+                collisionRole: 'support', stackKind: 'ground', osmIds: [] },
         });
         for (const group of structuralSurfaces.values()) {
             const meshes = yield* partition(group.surfaces);
             for (const [index, mesh] of meshes.entries()) colliderMeshes.push({
-                mesh, spec: { id: `road-surfaces:${group.alignmentId}:${index}`, kind: 'road-surface',
-                    stackKind: group.kind, alignmentId: group.alignmentId, osmIds: [...group.osmIds],
-                    minY: mesh.minY, maxY: mesh.maxY },
+                mesh,
+                collisionGroups: GTA_COLLISION_GROUPS.support,
+                friction: 1.3,
+                spec: { id: `road-surfaces:${group.alignmentId}:${index}`, kind: 'road-surface',
+                    collisionRole: 'support', stackKind: group.kind, alignmentId: group.alignmentId,
+                    osmIds: [...group.osmIds], minY: mesh.minY, maxY: mesh.maxY },
             });
         }
+        const obstacleMeshes = obstacleSurfaces.length ? (yield* partition(obstacleSurfaces)) : [];
+        for (const [index, mesh] of obstacleMeshes.entries()) colliderMeshes.push({
+            mesh,
+            collisionGroups: GTA_COLLISION_GROUPS.obstacle,
+            friction: 0.45,
+            spec: { id: `road-surfaces:civil-obstacle:${index}`, kind: 'civil',
+                collisionRole: 'obstacle', stackKind: 'civil-barrier', osmIds: [] },
+        });
         if (colliderMeshes.length > GTA_PHYSICS.maxRoadSurfaceProfiles) {
             const error = new Error('Road collider exceeds its complete coverage mesh budget');
             error.code = 'surface-collider-coverage-capacity';
@@ -983,9 +1002,9 @@ export function createGtaSession({
                 && (candidate ? candidate.isCurrent()
                     : (Number(renderedRoadSurfaceRevision?.(centerX, centerZ,
                         GTA_PHYSICS.roadSurfaceColliderRadiusM)) || 0) === nextRenderedRevision),
-            meshes: colliderMeshes.map(({ mesh, spec }) => ({
-                vertices: mesh.vertices, indices: mesh.indices, spec, friction: 1.3,
-                collisionGroups: GTA_COLLISION_GROUPS.support,
+            meshes: colliderMeshes.map(({ mesh, spec, collisionGroups, friction }) => ({
+                vertices: mesh.vertices, indices: mesh.indices, spec, friction,
+                collisionGroups,
             })),
             onPublished: () => onPublished({
                 profileCount: data.profileCount,
@@ -1995,7 +2014,8 @@ export function createGtaSession({
 
     function supportSurfaceColliders() {
         return [
-            ...entryColliders(fixedBodies.get('road-surfaces')),
+            ...entryColliders(fixedBodies.get('road-surfaces'))
+                .filter(c => colliderMetadata.get(c.handle)?.collisionRole !== 'obstacle'),
             ...entryColliders(fixedBodies.get('formation-dressings')),
             ...entryColliders(fixedBodies.get('rail-trackbed')),
             ...entryColliders(fixedBodies.get('rail-formation-dressings')),
@@ -3802,10 +3822,15 @@ export function createGtaSession({
             // Surface tiles arrive in bursts. Rebuilding the Rapier road set
             // for every individual feature was itself a frame-time bug;
             // coalesce stationary publication changes into the existing two
-            // second content refresh. Movement and formation changes still
-            // rebuild immediately and consume the latest exact triangles.
+            // second content refresh. While moving, newly arrived tiles inside
+            // the local bubble must enter Rapier quickly before the car crosses
+            // a tile seam into them.
+            const movingSurfaceRefreshDue = Math.abs(beforeStep.speedMps || 0) >= 1.0
+                && colliderContentRefreshElapsed >= 0.15
+                && fixedBuildQueue.length === 0
+                && fixedRetireQueue.length === 0;
             const renderedRoadSurfaceRefreshDue = renderedRoadSurfaceChanged
-                && contentDue;
+                && (contentDue || movingSurfaceRefreshDue);
             const coverageReady = groundCoverageAllowsStep(beforeStep);
             if (!pendingBubbleBuild && (moved || !coverageReady || terrainChanged || roadFormationChanged
                 || roadVerticalAlignmentChanged || renderedRoadSurfaceRefreshDue

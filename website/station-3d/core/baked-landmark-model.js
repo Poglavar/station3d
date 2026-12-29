@@ -188,32 +188,10 @@ export function buildLandmarkCollisionData(decoded) {
     const positions = decoded.positions;
     const indices = decoded.indices;
     const edgeMap = new Map();
-    for (let i = 0; i < indices.length; i += 3) {
-        const ia = indices[i] * 3;
-        const ib = indices[i + 1] * 3;
-        const ic = indices[i + 2] * 3;
-        const ax = positions[ia]; const ay = positions[ia + 1]; const az = positions[ia + 2];
-        const bx = positions[ib]; const by = positions[ib + 1]; const bz = positions[ib + 2];
-        const cx = positions[ic]; const cy = positions[ic + 1]; const cz = positions[ic + 2];
-        const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
-        const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
-        const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        const len = Math.hypot(nx, ny, nz);
-        if (!(len > 1e-6) || Math.abs(ny) / len >= 0.35) continue;
-        const baseY = Math.min(ay, by, cy);
-        const topY = Math.max(ay, by, cy);
-        if (topY - baseY < 1.0) continue;
-        const pts = [[ax, az], [bx, bz], [cx, cz]];
-        let best = null;
-        let bestLenSq = 0;
-        for (const [p, q] of [[pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]]) {
-            const lsq = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
-            if (lsq > bestLenSq) { bestLenSq = lsq; best = [p, q]; }
-        }
-        if (!best || bestLenSq < 0.25) continue;
-        const [p, q] = best;
-        const qx0 = Math.round(p[0] * 2); const qz0 = Math.round(p[1] * 2);
-        const qx1 = Math.round(q[0] * 2); const qz1 = Math.round(q[1] * 2);
+    const pushWallSegment = (px, pz, qx, qz, baseY, topY) => {
+        if (topY - baseY < 0.8) return;
+        const qx0 = Math.round(px * 2); const qz0 = Math.round(pz * 2);
+        const qx1 = Math.round(qx * 2); const qz1 = Math.round(qz * 2);
         const key = (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
             ? `${qx0},${qz0}|${qx1},${qz1}`
             : `${qx1},${qz1}|${qx0},${qz0}`;
@@ -231,7 +209,7 @@ export function buildLandmarkCollisionData(decoded) {
             }
             if (!merged) {
                 existingList.push({
-                    ax: p[0], az: p[1], bx: q[0], bz: q[1],
+                    ax: px, az: pz, bx: qx, bz: qz,
                     baseY, topY, nx: Number.NaN, nz: Number.NaN,
                 });
             }
@@ -240,10 +218,78 @@ export function buildLandmarkCollisionData(decoded) {
             // Keep disjoint vertical intervals separate so an under-deck bridge pier and an
             // overhead portal tie beam never fuse into a wall across the carriageway.
             edgeMap.set(key, [{
-                ax: p[0], az: p[1], bx: q[0], bz: q[1],
+                ax: px, az: pz, bx: qx, bz: qz,
                 baseY, topY, nx: Number.NaN, nz: Number.NaN,
             }]);
         }
+    };
+    for (let i = 0; i < indices.length; i += 3) {
+        const ia = indices[i] * 3;
+        const ib = indices[i + 1] * 3;
+        const ic = indices[i + 2] * 3;
+        const ax = positions[ia]; const ay = positions[ia + 1]; const az = positions[ia + 2];
+        const bx = positions[ib]; const by = positions[ib + 1]; const bz = positions[ib + 2];
+        const cx = positions[ic]; const cy = positions[ic + 1]; const cz = positions[ic + 2];
+        const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+        const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+        const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        const len = Math.hypot(nx, ny, nz);
+        if (!(len > 1e-6) || Math.abs(ny) / len >= 0.35) continue;
+        const baseY = Math.min(ay, by, cy);
+        const topY = Math.max(ay, by, cy);
+        if (topY - baseY < 1.0) continue;
+        const verts = [
+            [ax, ay, az],
+            [bx, by, bz],
+            [cx, cy, cz],
+        ];
+        let best = null;
+        let bestLenSq = 0;
+        let bestSlopeDy = Infinity;
+        for (const [pi, qi, ri] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) {
+            const p = verts[pi];
+            const q = verts[qi];
+            const lsq = (q[0] - p[0]) ** 2 + (q[2] - p[2]) ** 2;
+            const dy = Math.abs(q[1] - p[1]);
+            if (lsq > bestLenSq + 1e-3 || (Math.abs(lsq - bestLenSq) <= 1e-3 && dy < bestSlopeDy)) {
+                bestLenSq = lsq;
+                bestSlopeDy = dy;
+                best = [p, q, verts[ri]];
+            }
+        }
+        if (!best || bestLenSq < 0.25) continue;
+        const [p, q, r] = best;
+        const segLen = Math.sqrt(bestLenSq);
+        const edgeSlopeDy = Math.abs(q[1] - p[1]);
+        if (segLen > 2.5 && edgeSlopeDy > 0.15) {
+            // Sloped wall/girder triangle: compute true wall height relative to the
+            // sloped edge (p->q) so both triangles of a sloped quad share the exact
+            // same vertical interval on each slice and never protrude above a sloped deck.
+            const ux = (q[0] - p[0]) / segLen;
+            const uz = (q[2] - p[2]) / segLen;
+            const tR = Math.max(0, Math.min(1, ((r[0] - p[0]) * ux + (r[2] - p[2]) * uz) / segLen));
+            const edgeYAtR = p[1] + (q[1] - p[1]) * tR;
+            const wallDy = r[1] - edgeYAtR;
+            const slices = Math.max(2, Math.ceil(segLen / 2.0));
+            for (let k = 0; k < slices; k += 1) {
+                const t0 = k / slices;
+                const t1 = (k + 1) / slices;
+                const y0 = p[1] + (q[1] - p[1]) * t0;
+                const y1 = p[1] + (q[1] - p[1]) * t1;
+                const lo = Math.min(y0, y1, y0 + wallDy, y1 + wallDy);
+                const hi = Math.max(y0, y1, y0 + wallDy, y1 + wallDy);
+                pushWallSegment(
+                    p[0] + (q[0] - p[0]) * t0,
+                    p[2] + (q[2] - p[2]) * t0,
+                    p[0] + (q[0] - p[0]) * t1,
+                    p[2] + (q[2] - p[2]) * t1,
+                    lo,
+                    hi,
+                );
+            }
+            continue;
+        }
+        pushWallSegment(p[0], p[2], q[0], q[2], baseY, topY);
     }
     let totalSegments = 0;
     for (const list of edgeMap.values()) totalSegments += list.length;
@@ -277,6 +323,83 @@ export function buildLandmarkCollision(decoded) {
         decoded.offsetZ,
         { cellSizeM: 24 },
     );
+}
+
+// Extracts true 3D Rapier trimesh collision buckets from a bespoke-civil landmark
+// (bridges, interchanges, viaducts):
+// - support: upward/flat deck, sidewalk, shoulder and ramp surfaces (|ny| >= 0.45)
+//   so vehicles driving onto bridge sidewalks or aprons have solid floor support
+// - barriers: steep railings, concrete parapets, piers and under-deck girders
+//   (|ny| < 0.45, height >= 0.12 m) preserved as exact 3D sloped triangles instead
+//   of axis-aligned flat-topped boxes that would protrude through sloped decks.
+export function extractCivilLandmarkCollisionParts(decoded, id) {
+    const srcPos = decoded?.positions;
+    const srcIdx = decoded?.indices;
+    if (!srcPos?.length || !srcIdx?.length) return { support: null, barriers: null };
+    const ox = Number(decoded.offsetX) || 0;
+    const oz = Number(decoded.offsetZ) || 0;
+
+    const buildBucket = (kind, collisionRole, predicate) => {
+        const remap = new Int32Array(srcPos.length / 3);
+        remap.fill(-1);
+        const verts = [];
+        const idxs = [];
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        const emitVert = (vi) => {
+            let mapped = remap[vi];
+            if (mapped === -1) {
+                const off = vi * 3;
+                const wx = srcPos[off] + ox;
+                const wy = srcPos[off + 1];
+                const wz = srcPos[off + 2] + oz;
+                mapped = verts.length / 3;
+                remap[vi] = mapped;
+                verts.push(wx, wy, wz);
+                if (wx < minX) minX = wx;
+                if (wx > maxX) maxX = wx;
+                if (wz < minZ) minZ = wz;
+                if (wz > maxZ) maxZ = wz;
+            }
+            return mapped;
+        };
+        for (let i = 0; i + 2 < srcIdx.length; i += 3) {
+            const vi0 = srcIdx[i];
+            const vi1 = srcIdx[i + 1];
+            const vi2 = srcIdx[i + 2];
+            const ia = vi0 * 3;
+            const ib = vi1 * 3;
+            const ic = vi2 * 3;
+            const ax = srcPos[ia]; const ay = srcPos[ia + 1]; const az = srcPos[ia + 2];
+            const bx = srcPos[ib]; const by = srcPos[ib + 1]; const bz = srcPos[ib + 2];
+            const cx = srcPos[ic]; const cy = srcPos[ic + 1]; const cz = srcPos[ic + 2];
+            const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 1e-6)) continue;
+            const absNy = Math.abs(ny) / len;
+            const dy = Math.max(ay, by, cy) - Math.min(ay, by, cy);
+            if (!predicate(absNy, dy)) continue;
+            idxs.push(emitVert(vi0), emitVert(vi1), emitVert(vi2));
+        }
+        if (idxs.length === 0 || !Number.isFinite(minX)) return null;
+        return Object.freeze({
+            id: `baked-civil:${id}:${kind}`,
+            osmId: `model:${id}:${kind}`,
+            kind,
+            collisionRole,
+            bounds: Object.freeze({ minX, minZ, maxX, maxZ }),
+            positions: new Float32Array(verts),
+            indices: new Uint32Array(idxs),
+        });
+    };
+
+    const support = buildBucket('civilDeck', 'support', (absNy) => absNy >= 0.45);
+    const barriers = buildBucket('civilBarrier', 'obstacle', (absNy, dy) => absNy < 0.45 && dy >= 0.12);
+    return { support, barriers };
 }
 
 function estimateLevelTriangles(model, level, fallbackRatio) {

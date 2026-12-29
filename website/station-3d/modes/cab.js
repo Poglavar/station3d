@@ -6166,6 +6166,15 @@ function cabStep() {
             const shareHref = currentPositionShareUrl(cabState, pose);
             if (shareHref) {
                 const parsed = new URL(shareHref);
+                // When buildPositionShareUrl encodes @lat,lon in pathname while the
+                // host page keeps a fixed pathname (e.g. /voznja/auto/), retain lat
+                // and lon in the query string so copying the address bar preserves
+                // the actual position instead of losing coordinates.
+                if (!window.location.pathname.includes('/@')
+                    && Number.isFinite(pose?.lat) && Number.isFinite(pose?.lon)) {
+                    parsed.searchParams.set('lat', Number(pose.lat).toFixed(6));
+                    parsed.searchParams.set('lon', Number(pose.lon).toFixed(6));
+                }
                 const nextUrl = `${window.location.pathname}${parsed.search}${window.location.hash || ''}`;
                 const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
                 if (nextUrl !== cabState.lastSyncedUrl && nextUrl !== curUrl) {
@@ -7200,7 +7209,10 @@ function openFreeRoam(lat, lon, options, presetId) {
         navigationTarget: options?.navigationTarget || null,
         onCampaignInteract: (options && options.onCampaignInteract) || null,
         onCampaignSessionReady: (options && options.onCampaignSessionReady) || null,
-        shareRideUrlProvider: () => currentPositionShareUrl(state.cabState, poseFn()),
+        shareRideUrlProvider: () => currentPositionShareUrl(
+            state.cabState,
+            state.cabState?.lastRenderedPose || state.cabState?.lastAutoPose || poseFn(),
+        ),
     });
     // ?radio=1: the world's station plays from the start (worldProfile.radio),
     // once openCab has closed any session before this one.

@@ -5,7 +5,9 @@ import {
     LMD1_MAGIC,
     buildLandmarkCollisionData,
     decodeBakedLandmarkModel,
+    extractCivilLandmarkCollisionParts,
 } from '../core/baked-landmark-model.js';
+import { buildRenderedRoadSurfaceTrimeshData } from '../core/gta-road-surface.js';
 import {
     collectBespokeStructureWayIds,
     collectCivilElevationPins,
@@ -331,4 +333,73 @@ test('conformCivilLandmarkModelBytes strips paint, recesses asphalt, warps heigh
     const seg0Top = colData.walls[5];
     const seg1Base = colData.walls[8 + 4];
     assert.ok(seg1Base - seg0Top > 5.0, 'car clearance gap between pier top and portal beam must stay open');
+});
+
+test('sloped under-deck girders subdivide along slope and extractCivilLandmarkCollisionParts separates support from 3D barriers', () => {
+    // Model an 18 m sloped bridge bay rising 1.0 m (z=0..18, deck y = 117.0 -> 118.0):
+    // - under-deck girder top 0.25 m below deck (y = 115.5..116.75 at z=0 -> 116.5..117.75 at z=18)
+    // - raised concrete sidewalk slab at x=-6..-3, y = 117.2 -> 118.2 (horizontal/sloped support)
+    // - outer parapet railing wall at x=-6, y = 117.2..118.3 at z=0 -> 118.2..119.3 at z=18
+    const positions = new Float32Array([
+        // Girder quad (0..3) at x = 0
+        0, 115.50, 0,
+        0, 116.50, 18,
+        0, 117.75, 18,
+        0, 116.75, 0,
+        // Sidewalk quad (4..7) at x = -6..-3
+        -6, 117.20, 0,
+        -3, 117.20, 0,
+        -3, 118.20, 18,
+        -6, 118.20, 18,
+        // Outer parapet quad (8..11) at x = -6
+        -6, 117.20, 0,
+        -6, 118.20, 18,
+        -6, 119.30, 18,
+        -6, 118.30, 0,
+    ]);
+    const indices = new Uint32Array([
+        0, 1, 2, 0, 2, 3,
+        4, 5, 6, 4, 6, 7,
+        8, 9, 10, 8, 10, 11,
+    ]);
+    const decoded = { positions, indices, offsetX: 10, offsetZ: -20 };
+
+    // 1. Walk-mode wall extractor must subdivide the 18 m sloped girder so its downhill end
+    //    never protrudes above the 117.0 m deck!
+    const colData = buildLandmarkCollisionData(decoded);
+    let girderSegs = 0;
+    for (let i = 0; i < colData.walls.length; i += 8) {
+        const ax = colData.walls[i];
+        const az = colData.walls[i + 1];
+        const bz = colData.walls[i + 3];
+        const topY = colData.walls[i + 5];
+        if (Math.abs(ax) < 0.2) {
+            girderSegs += 1;
+            const maxZ = Math.max(az, bz);
+            const deckYAtEnd = 117.0 + (maxZ / 18) * 1.0;
+            assert.ok(
+                topY < deckYAtEnd - 0.1,
+                `sloped girder slice z=[${az.toFixed(1)},${bz.toFixed(1)}] topY=${topY.toFixed(2)} protruded into deck ${deckYAtEnd.toFixed(2)}`,
+            );
+        }
+    }
+    assert.ok(girderSegs >= 6, `expected subdivided sloped girder slices, got ${girderSegs}`);
+
+    // 2. True 3D civil collision parts split sidewalk support from sloped girder/parapet barriers
+    const parts = extractCivilLandmarkCollisionParts(decoded, 'test-bridge');
+    assert.ok(parts.support && parts.support.collisionRole === 'support');
+    assert.equal(parts.support.indices.length / 3, 2, 'sidewalk slab produces 2 support triangles');
+    assert.ok(parts.barriers && parts.barriers.collisionRole === 'obstacle');
+    assert.equal(parts.barriers.indices.length / 3, 4, 'girder + parapet produce 4 barrier triangles');
+
+    // 3. Rendered road surface trimesh compiler preserves obstacle collisionRole and separates it from support
+    const trimesh = buildRenderedRoadSurfaceTrimeshData({
+        parts: [parts.support, parts.barriers],
+        centerX: 7,
+        centerZ: -11,
+        radiusM: 50,
+    });
+    assert.equal(trimesh.surfaces.length, 2);
+    assert.equal(trimesh.surfaces.find(s => s.id.includes('civilDeck'))?.collisionRole, 'support');
+    assert.equal(trimesh.surfaces.find(s => s.id.includes('civilBarrier'))?.collisionRole, 'obstacle');
 });

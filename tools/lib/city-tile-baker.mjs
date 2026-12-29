@@ -966,6 +966,7 @@ export function createCityTileBaker({
             triangles: Number(m.triangles) || 1000,
             levelTriangles: m.levelTriangles || {},
             levelBytes: m.levelBytes || {},
+            ...(m.civil?.role ? { civil: { role: m.civil.role } } : {}),
         }));
     }
 
