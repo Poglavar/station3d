@@ -1718,6 +1718,44 @@ function addTopologyMarkingPath(collector, pathItem, heightAt, frame) {
         const local = geoToTileLocal(lon, lat, frame);
         return [local.x, local.z];
     });
+    if (pathItem.filled === true) {
+        if (pts.length < 3) return;
+        let cx = 0;
+        let cz = 0;
+        for (let i = 0; i < pts.length; i += 1) {
+            cx += pts[i][0];
+            cz += pts[i][1];
+        }
+        cx /= pts.length;
+        cz /= pts.length;
+        if (!insideTile(cx, cz, frame, 2.5)) return;
+        const flat = new Float64Array(pts.length * 2);
+        const vIdx = new Int32Array(pts.length);
+        for (let i = 0; i < pts.length; i += 1) {
+            const x = pts[i][0];
+            const z = pts[i][1];
+            flat[i * 2] = x;
+            flat[i * 2 + 1] = z;
+            vIdx[i] = collector.pushVertex(x, heightAt(x, z) + SURFACE_LIFT_M.roadMarking, z, 0, 1, 0);
+        }
+        const tris = earcut(flat);
+        for (let t = 0; t + 2 < tris.length; t += 3) {
+            const ia = tris[t];
+            const ib = tris[t + 1];
+            const ic = tris[t + 2];
+            const ax = pts[ia][0]; const az = pts[ia][1];
+            const bx = pts[ib][0]; const bz = pts[ib][1];
+            const cxp = pts[ic][0]; const czp = pts[ic][1];
+            // Ensure upward-facing winding (+Y normal in right-handed XZ plane)
+            const crossY = (bz - az) * (cxp - ax) - (bx - ax) * (czp - az);
+            if (crossY >= 0) {
+                collector.pushTri(vIdx[ia], vIdx[ib], vIdx[ic]);
+            } else {
+                collector.pushTri(vIdx[ia], vIdx[ic], vIdx[ib]);
+            }
+        }
+        return;
+    }
     const halfW = Math.max(0.055, (Number(pathItem.widthM) || 0.14) * 0.5);
     if (pathItem.dashed !== false) {
         const dashLen = 3.0;

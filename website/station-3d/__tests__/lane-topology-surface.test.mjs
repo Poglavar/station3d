@@ -156,10 +156,11 @@ test('asymmetric 2->3 lane expansion builds diagonal quintic taper without oval 
     assert.ok(minSouthMid < -3.8 && minSouthMid > -5.2, `diagonal mid-taper south curb: ${minSouthMid}`);
     assert.ok(Math.abs(minSouthEast - (-6.015)) < 0.06, `east south curb at -6m: ${minSouthEast}`);
 
-    // Markings include dashed lane dividers, 3 stop lines, and painted turn arrows.
+    // Markings include dashed lane dividers, 3 stop lines, and filled solid-head turn arrows.
     assert.ok(compiled.markingPaths.some(m => m.kind === 'divider' && m.dashed === true));
     assert.equal(compiled.markingPaths.filter(m => m.kind === 'stop-line').length, 3);
-    assert.ok(compiled.markingPaths.filter(m => m.kind === 'turn-arrow').length >= 9);
+    const turnArrows = compiled.markingPaths.filter(m => m.kind === 'turn-arrow');
+    assert.ok(turnArrows.length >= 6 && turnArrows.every(m => m.filled === true));
 
     // Road-surface replacement swaps covered at-grade round-buffered polygons while preserving uncovered features.
     const fallbackCab = [

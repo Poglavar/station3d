@@ -90,6 +90,7 @@ export function createDrivingRulesTracker({
 
     let prevPos = null;
     let prevImpactCount = null;
+    let prevHealth = null;
     let speedingDurationS = 0;
     let wrongWayDurationS = 0;
     let wrongWayDistM = 0;
@@ -124,6 +125,7 @@ export function createDrivingRulesTracker({
         speedMps = 0,
         speedKmh = null,
         gear = 'D',
+        health = null,
         impactCount = 0,
         lastImpactForce = 0,
         topology = null,
@@ -145,17 +147,31 @@ export function createDrivingRulesTracker({
         const fwdX = Math.sin(headingRad);
         const fwdZ = -Math.cos(headingRad);
 
-        // 1. Crash detection via physics impact history delta
+        // 1. Crash detection via physics impact history delta OR vehicle health drop
         const impCount = Math.max(0, Number(impactCount) || 0);
+        const curHealth = Number.isFinite(Number(health)) ? Number(health) : null;
+        let crashed = false;
+        let crashDetail = {};
         if (prevImpactCount === null) {
             prevImpactCount = impCount;
         } else if (impCount > prevImpactCount) {
             prevImpactCount = impCount;
             const force = Number(lastImpactForce) || 0;
-            if ((force === 0 || force >= crashForceThreshold) && t >= cooldownUntil.crash) {
-                cooldownUntil.crash = t + 2.0;
-                record('crash', t, { forceN: Math.round(force) });
+            if (force === 0 || force >= crashForceThreshold || (curHealth !== null && prevHealth !== null && curHealth < prevHealth - 1)) {
+                crashed = true;
+                crashDetail = { forceN: Math.round(force) };
             }
+        }
+        if (curHealth !== null) {
+            if (prevHealth !== null && (prevHealth - curHealth) >= 3) {
+                crashed = true;
+                crashDetail = { ...crashDetail, damage: Math.round(prevHealth - curHealth) };
+            }
+            prevHealth = curHealth;
+        }
+        if (crashed && t >= cooldownUntil.crash) {
+            cooldownUntil.crash = t + 2.0;
+            record('crash', t, crashDetail);
         }
 
         // 2. Lane matching (speed limit + wrong-way driving)
@@ -315,6 +331,7 @@ export function createDrivingRulesTracker({
         prevSignalAlong.clear();
         prevPos = null;
         prevImpactCount = null;
+        prevHealth = null;
         speedingDurationS = 0;
         wrongWayDurationS = 0;
         wrongWayDistM = 0;
@@ -382,16 +399,28 @@ export function createDrivingExamSession({
         }
 
         const radius = Number(target.radiusM) || targetRadiusM;
+        let reachedIndex = -1;
         if (distM <= radius) {
+            reachedIndex = stepIndex;
+        } else if (stepIndex + 1 < waypoints.length) {
+            // If driver took an outer lane or bypass slightly wide of stepIndex and already
+            // entered the next waypoint's zone, advance cleanly instead of stalling forever.
+            const nextWp = waypoints[stepIndex + 1];
+            const nextRadius = Number(nextWp.radiusM) || targetRadiusM;
+            if (geoDistanceM(lat, lon, nextWp.lat, nextWp.lon) <= nextRadius) {
+                reachedIndex = stepIndex + 1;
+            }
+        }
+        if (reachedIndex >= 0) {
             if (mode === 'instructor'
                 && (target.maneuver === 'left' || target.maneuver === 'right')
                 && !blinkerConfirmedForStep) {
                 missedBlinkers += 1;
                 pushNotice('missed-blinker', { maneuver: target.maneuver, label: target.label || '' });
-            } else if (stepIndex < waypoints.length - 1) {
-                pushNotice('step-complete', { stepIndex, label: target.label || '' });
+            } else if (reachedIndex < waypoints.length - 1) {
+                pushNotice('step-complete', { stepIndex: reachedIndex, label: waypoints[reachedIndex].label || '' });
             }
-            stepIndex += 1;
+            stepIndex = reachedIndex + 1;
             blinkerConfirmedForStep = false;
 
             if (stepIndex >= waypoints.length) {

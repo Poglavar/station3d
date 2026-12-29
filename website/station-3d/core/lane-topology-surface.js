@@ -15,19 +15,42 @@ const MOTORWAY_EDGE_LINE_TYPES = new Set(['motorway', 'motorway_link', 'trunk', 
 const ARROW_MIN_JUNCTION_DEGREE = 3;
 const ARROW_SETBACK_M = 9;
 const ARROW_MIN_LANE_LENGTH_M = 14;
-const ARROW_STEM_M = 3.2;
-const ARROW_HEAD_M = 1.1;
-const ARROW_HEAD_ANGLE_RAD = Math.PI * 0.22;
+const ARROW_SHAFT_HALF_W = 0.135;
 
-const TURN_REACH = Object.freeze({
-    left: { x: -1.15, y: 3.9, elbow: 2.3 },
-    right: { x: 1.15, y: 3.9, elbow: 2.3 },
-    slight_left: { x: -0.75, y: 4.2, elbow: 2.7 },
-    slight_right: { x: 0.75, y: 4.2, elbow: 2.7 },
-    sharp_left: { x: -1.4, y: 3.2, elbow: 1.9 },
-    sharp_right: { x: 1.4, y: 3.2, elbow: 1.9 },
-    reverse: { x: -1.3, y: 2.0, elbow: 3.1 },
-});
+// Croatian / Zagreb standard (Pravilnik H20-H25) solid filled-head road arrows:
+// sturdy shaft joined cleanly to a solid filled triangular/delta arrowhead.
+function buildSolidArrowHeadPoly(tip, dir, headLenM, halfBaseW) {
+    const len = Math.hypot(dir[0], dir[1]) || 1;
+    const ux = dir[0] / len;
+    const uy = dir[1] / len;
+    const rx = uy;
+    const ry = -ux;
+    const bx = tip[0] - ux * headLenM;
+    const by = tip[1] - uy * headLenM;
+    return [
+        [tip[0], tip[1]],
+        [bx + rx * halfBaseW, by + ry * halfBaseW],
+        [bx - rx * halfBaseW, by - ry * halfBaseW],
+    ];
+}
+
+function buildRibbonStripPoly(spine, halfW) {
+    if (!Array.isArray(spine) || spine.length < 2) return null;
+    const left = [];
+    const right = [];
+    for (let i = 0; i < spine.length; i += 1) {
+        const prev = spine[Math.max(0, i - 1)];
+        const next = spine[Math.min(spine.length - 1, i + 1)];
+        const dx = next[0] - prev[0];
+        const dy = next[1] - prev[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const rx = dy / len;
+        const ry = -dx / len;
+        left.push([spine[i][0] - rx * halfW, spine[i][1] - ry * halfW]);
+        right.push([spine[i][0] + rx * halfW, spine[i][1] + ry * halfW]);
+    }
+    return [...left, ...right.reverse()];
+}
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const dot2 = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -871,27 +894,69 @@ function arrowMovementsOf(turn) {
         .filter(token => token && token !== 'none');
 }
 
-function arrowHeadAt(tip, direction) {
-    const angle = Math.atan2(direction[1], direction[0]);
-    return [ARROW_HEAD_ANGLE_RAD, -ARROW_HEAD_ANGLE_RAD].map((offset) => {
-        const back = angle + Math.PI + offset;
-        return [tip, [tip[0] + Math.cos(back) * ARROW_HEAD_M, tip[1] + Math.sin(back) * ARROW_HEAD_M]];
-    });
-}
-
-function arrowGlyphFor(movement) {
+function arrowPolygonsFor(movement) {
+    // All shapes in local lane coordinates: +x = right across lane, +y = forward along lane.
     if (movement === 'through') {
-        const tip = [0, ARROW_STEM_M + 1.1];
-        return [[[0, 0], tip], ...arrowHeadAt(tip, [0, 1])];
+        const shaft = buildRibbonStripPoly([[0, 0], [0, 3.35]], ARROW_SHAFT_HALF_W);
+        const head = buildSolidArrowHeadPoly([0, 4.85], [0, 1], 1.62, 0.46);
+        return [shaft, head];
     }
-    const reach = TURN_REACH[movement];
-    if (!reach) return null;
-    const elbow = [0, reach.elbow];
-    const tip = [reach.x, reach.y];
-    const dx = tip[0] - elbow[0];
-    const dy = tip[1] - elbow[1];
-    const len = Math.hypot(dx, dy) || 1;
-    return [[[0, 0], elbow, tip], ...arrowHeadAt(tip, [dx / len, dy / len])];
+    if (movement === 'left' || movement === 'right') {
+        const s = movement === 'right' ? 1 : -1;
+        // Smooth Zagreb curved turn shaft curving 90 deg from vertical into lateral head
+        const spine = [
+            [0, 0],
+            [0, 2.05],
+            [s * 0.08, 2.55],
+            [s * 0.28, 2.95],
+            [s * 0.60, 3.20],
+            [s * 0.92, 3.26],
+        ];
+        const shaft = buildRibbonStripPoly(spine, ARROW_SHAFT_HALF_W * 0.96);
+        const head = buildSolidArrowHeadPoly([s * 1.46, 3.26], [s, 0], 0.92, 0.42);
+        return [shaft, head];
+    }
+    if (movement === 'slight_left' || movement === 'slight_right') {
+        const s = movement === 'slight_right' ? 1 : -1;
+        const spine = [
+            [0, 0],
+            [0, 2.0],
+            [s * 0.14, 2.55],
+            [s * 0.44, 3.15],
+            [s * 0.70, 3.60],
+        ];
+        const shaft = buildRibbonStripPoly(spine, ARROW_SHAFT_HALF_W * 0.96);
+        const head = buildSolidArrowHeadPoly([s * 1.06, 4.32], [s * 0.46, 0.89], 1.32, 0.43);
+        return [shaft, head];
+    }
+    if (movement === 'sharp_left' || movement === 'sharp_right') {
+        const s = movement === 'sharp_right' ? 1 : -1;
+        const spine = [
+            [0, 0],
+            [0, 2.25],
+            [s * 0.16, 2.75],
+            [s * 0.52, 2.98],
+            [s * 0.92, 2.86],
+        ];
+        const shaft = buildRibbonStripPoly(spine, ARROW_SHAFT_HALF_W * 0.95);
+        const head = buildSolidArrowHeadPoly([s * 1.42, 2.55], [s * 0.85, -0.52], 0.92, 0.40);
+        return [shaft, head];
+    }
+    if (movement === 'reverse') {
+        const spine = [
+            [0.24, 0],
+            [0.24, 2.75],
+            [0.14, 3.22],
+            [-0.18, 3.45],
+            [-0.56, 3.38],
+            [-0.82, 3.05],
+            [-0.88, 2.45],
+        ];
+        const shaft = buildRibbonStripPoly(spine, ARROW_SHAFT_HALF_W * 0.92);
+        const head = buildSolidArrowHeadPoly([-0.88, 1.52], [0, -1], 1.05, 0.39);
+        return [shaft, head];
+    }
+    return null;
 }
 
 function buildPlanarMarkings(network, surface, nodes) {
@@ -1109,13 +1174,15 @@ function buildPlanarMarkings(network, surface, nodes) {
                     pose.y + right[1] * lx + forward[1] * ly,
                 ];
                 for (const movement of movements) {
-                    const glyph = arrowGlyphFor(movement);
-                    if (!glyph) continue;
-                    for (const stroke of glyph) {
+                    const polys = arrowPolygonsFor(movement);
+                    if (!polys) continue;
+                    for (const poly of polys) {
+                        if (!poly || poly.length < 3) continue;
                         markings.push({
-                            points: stroke.map(toPlanar),
+                            points: poly.map(toPlanar),
                             dashed: false,
-                            widthM: 0.16,
+                            filled: true,
+                            widthM: 0,
                             kind: 'turn-arrow',
                             sourceWayId: lane.sourceWayId != null ? String(lane.sourceWayId) : null,
                         });
@@ -1323,6 +1390,7 @@ export function compileLaneTopologyGeometry(
         points: item.points.map(planarToSceneLocal),
         geoPoints: item.points.map(unprojectPlanarToGeo),
         dashed: item.dashed,
+        filled: Boolean(item.filled),
         widthM: item.widthM,
         kind: item.kind,
         sourceWayId: item.sourceWayId ?? null,

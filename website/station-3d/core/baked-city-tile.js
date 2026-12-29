@@ -1165,7 +1165,7 @@ const FAR_GROUND_SURFACE_COLORS = Object.freeze([
     ['footpath', 200, 189, 169],
     ['cycleway', 155, 84, 76],
     ['rail', 124, 120, 114],
-    ['asphalt', 65, 68, 74],
+    ['asphalt', 76, 74, 70],
     ['water', 104, 152, 188],
     ['platform', 190, 185, 176],
 ]);

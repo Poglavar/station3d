@@ -296,7 +296,7 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     let sawAsphalt = false;
     let sawGreenery = false;
     for (let i = 0; i < farGround.colorMap.length; i += 4) {
-        if (farGround.colorMap[i] === 65 && farGround.colorMap[i + 1] === 68 && farGround.colorMap[i + 2] === 74) sawAsphalt = true;
+        if (farGround.colorMap[i] === 76 && farGround.colorMap[i + 1] === 74 && farGround.colorMap[i + 2] === 70) sawAsphalt = true;
         if (farGround.colorMap[i] === 76 && farGround.colorMap[i + 1] === 107 && farGround.colorMap[i + 2] === 42) sawGreenery = true;
     }
     assert.ok(sawAsphalt, 'expected asphalt road rasterized in far ground albedo');
