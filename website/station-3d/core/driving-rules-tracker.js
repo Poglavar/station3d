@@ -64,6 +64,36 @@ export function geoBearingDeg(latA, lonA, latB, lonB) {
     return ((Math.atan2(dx, dy) * 180 / Math.PI) + 360) % 360;
 }
 
+const SIGNAL_LATERAL_M = 9.5;
+const STANDING_AFTER_S = 0.5;
+
+// How squarely a signal faces a driver: 1 = head on, 0 = sideways, below 0 = from
+// behind. Signals without a known face are judged by the line of their road alone.
+function signalFacing(sig, fwdX, fwdZ) {
+    if (Number.isFinite(sig.oncomingFaceX) && Number.isFinite(sig.oncomingFaceZ)) {
+        const facing = -(fwdX * sig.oncomingFaceX + fwdZ * sig.oncomingFaceZ);
+        return sig.bidirectional ? Math.abs(facing) : facing;
+    }
+    const dirX = Number.isFinite(sig.roadX) ? sig.roadX : Math.cos(sig.yaw || 0);
+    const dirZ = Number.isFinite(sig.roadZ) ? sig.roadZ : -Math.sin(sig.yaw || 0);
+    return Math.abs(fwdX * dirX + fwdZ * dirZ);
+}
+
+// Where roads merge at a shallow angle the neighbour's signal nearly faces the
+// driver too. The one facing them best is theirs.
+function facingByController(signals, { x, z, fwdX, fwdZ }) {
+    const best = new Map();
+    for (const sig of signals) {
+        if (!sig?.controllerId) continue;
+        const dx = sig.x - x;
+        const dz = sig.z - z;
+        const along = dx * fwdX + dz * fwdZ;
+        if (!(along > -10 && along < 36) || Math.abs(dz * fwdX - dx * fwdZ) > SIGNAL_LATERAL_M) continue;
+        best.set(sig.controllerId, Math.max(best.get(sig.controllerId) ?? 0, signalFacing(sig, fwdX, fwdZ)));
+    }
+    return best;
+}
+
 export function createDrivingRulesTracker({
     speedToleranceKph = 5,
     speedHoldSeconds = 2.0,
@@ -92,6 +122,8 @@ export function createDrivingRulesTracker({
 
     let prevPos = null;
     let prevImpactCount = null;
+    let stoodForS = 0;
+    let pushedUntilS = -Infinity;
     let prevHealth = null;
     let speedingDurationS = 0;
     let wrongWayDurationS = 0;
@@ -172,10 +204,16 @@ export function createDrivingRulesTracker({
             }
             prevHealth = curHealth;
         }
-        if (crashed && t >= cooldownUntil.crash) {
+        // Being hit while standing is the other driver's fault, and so is whatever
+        // the car is pushed into right after.
+        if (crashed && stoodForS >= STANDING_AFTER_S) {
+            pushedUntilS = t + 2.0;
+        } else if (crashed && t >= cooldownUntil.crash) {
             cooldownUntil.crash = t + 2.0;
             record('crash', t, crashDetail);
         }
+        if (absSpeedMps <= 0.5) stoodForS += stepDt;
+        else if (t >= pushedUntilS) stoodForS = 0;
 
         // 2. Lane matching (speed limit + wrong-way driving)
         const lanes = Array.isArray(topology?.lanes) ? topology.lanes : [];
@@ -283,6 +321,7 @@ export function createDrivingRulesTracker({
 
         // 6. Red light violation detection
         if (Array.isArray(signals) && signals.length > 0 && absSpeedMps >= 1.2) {
+            const ownFacing = facingByController(signals, { x, z, fwdX, fwdZ });
             for (let i = 0; i < signals.length; i += 1) {
                 const sig = signals[i];
                 if (!sig || !Number.isFinite(sig.x) || !Number.isFinite(sig.z)) continue;
@@ -296,15 +335,14 @@ export function createDrivingRulesTracker({
                 // Distance ahead along vehicle forward direction (positive = approaching signal, negative = passed)
                 const along = dx * fwdX + dz * fwdZ;
                 const lateral = Math.abs(-dx * fwdZ + dz * fwdX);
-                const sigDirX = Number.isFinite(sig.roadX) ? sig.roadX : Math.cos(sig.yaw || 0);
-                const sigDirZ = Number.isFinite(sig.roadZ) ? sig.roadZ : -Math.sin(sig.yaw || 0);
-                const facingDot = Math.abs(fwdX * sigDirX + fwdZ * sigDirZ);
+                const facing = signalFacing(sig, fwdX, fwdZ);
                 const prevAlong = prevSignalAlong.get(sigId);
                 prevSignalAlong.set(sigId, along);
 
                 if (sig.state === 0
-                    && lateral <= 9.5
-                    && facingDot >= 0.45
+                    && lateral <= SIGNAL_LATERAL_M
+                    && facing >= 0.45
+                    && facing > (ownFacing.get(sig.controllerId) ?? 0) - 0.1
                     && Number.isFinite(prevAlong)
                     && prevAlong > 0.5
                     && prevAlong <= 14.0
@@ -335,6 +373,8 @@ export function createDrivingRulesTracker({
         prevSignalAlong.clear();
         prevPos = null;
         prevImpactCount = null;
+        stoodForS = 0;
+        pushedUntilS = -Infinity;
         prevHealth = null;
         speedingDurationS = 0;
         wrongWayDurationS = 0;

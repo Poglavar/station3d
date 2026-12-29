@@ -1,10 +1,14 @@
 // Solid lines as the driving rules see them. Mapped lanes and permitted turns can
 // lead across a solid marking; whoever follows them breaks no rule, so the line
-// does not count where such a path crosses it.
+// does not count where such a path crosses it. Nor does a lone stub of paint
+// between two junctions.
 
 const LANE_HALF_WIDTH_M = 1.75;
 const SAMPLE_M = 0.5;
 const CELL_M = 32;
+// A shorter piece reads as a line only where it joins another one.
+const MIN_LINE_M = 4.5;
+const JOIN_M = 0.6;
 
 function segmentsCross(a, b, c, d) {
     const side = (u, v, p) => (v[0] - u[0]) * (p.z - u[1]) - (v[1] - u[1]) * (p.x - u[0]);
@@ -49,6 +53,10 @@ function resample(line) {
     return points;
 }
 
+function lengthOf(points) {
+    return points.reduce((sum, p, i) => (i ? sum + Math.hypot(p.x - points[i - 1].x, p.z - points[i - 1].z) : 0), 0);
+}
+
 function cellsOf(points, xOf, zOf) {
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const point of points) {
@@ -64,6 +72,29 @@ function cellsOf(points, xOf, zOf) {
     return cells;
 }
 
+function withoutStubs(lines) {
+    const ends = lines.flatMap(line => [line.points[0], line.points.at(-1)].map(point => ({ line, point })));
+    const cellOf = v => Math.floor(v / JOIN_M);
+    const endsByCell = new Map();
+    for (const end of ends) {
+        const key = `${cellOf(end.point.x)}:${cellOf(end.point.z)}`;
+        if (!endsByCell.has(key)) endsByCell.set(key, []);
+        endsByCell.get(key).push(end);
+    }
+    const joinsAnother = (line, point) => {
+        for (let dx = -1; dx <= 1; dx += 1) {
+            for (let dz = -1; dz <= 1; dz += 1) {
+                const near = endsByCell.get(`${cellOf(point.x) + dx}:${cellOf(point.z) + dz}`) || [];
+                if (near.some(end => end.line !== line
+                    && Math.hypot(end.point.x - point.x, end.point.z - point.z) < JOIN_M)) return true;
+            }
+        }
+        return false;
+    };
+    return lines.filter(line => lengthOf(line.points) >= MIN_LINE_M
+        || joinsAnother(line, line.points[0]) || joinsAnother(line, line.points.at(-1)));
+}
+
 // solidLines: [{ points: [{ x, z }, …], … }], paths: [[[x, z], …], …].
 export function openSolidLines(solidLines, paths) {
     const pathsByCell = new Map();
@@ -73,7 +104,7 @@ export function openSolidLines(solidLines, paths) {
             pathsByCell.get(cell).push(path);
         }
     }
-    return solidLines.flatMap(line => {
+    return withoutStubs(solidLines.flatMap(line => {
         const nearby = new Set(cellsOf(line.points, p => p.x, p => p.z).flatMap(cell => pathsByCell.get(cell) || []));
         const crossing = [...nearby].filter(path => pathCrossesLine(path, line.points));
         if (!crossing.length) return [line];
@@ -89,5 +120,5 @@ export function openSolidLines(solidLines, paths) {
         }
         if (run.length > 1) kept.push({ ...line, points: run });
         return kept;
-    });
+    }));
 }

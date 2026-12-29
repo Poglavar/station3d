@@ -29,3 +29,14 @@ test('a lane beside a solid line leaves it untouched', () => {
     const lane = [[1.6, -20], [1.6, 20]];
     assert.deepEqual(openSolidLines([line], [lane]), [line]);
 });
+
+test('a stub between two openings is no line', () => {
+    const opened = openSolidLines([line], [turn, turn.map(([x, z]) => [x, z + 5])]);
+    assert.deepEqual(opened.map(part => [part.points[0].z, part.points.at(-1).z]), [[-20, -2], [7, 20]]);
+});
+
+test('a lone stub of paint is no line, one that continues a line is', () => {
+    const stub = { points: [{ x: 5, z: 0 }, { x: 5, z: 1 }] };
+    const next = { points: [{ x: 0, z: 20 }, { x: 0, z: 21 }] };
+    assert.deepEqual(openSolidLines([line, stub, next], []), [line, next]);
+});
