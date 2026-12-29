@@ -180,3 +180,12 @@ test('missing water clips do not disable synthesized footsteps or jetpack audio'
     assert.equal(globalThis.__station3dAudioTest.buffers, 2, 'footstep and jetpack noise buffers remain procedural');
     audio.stopWalkAudio();
 });
+
+test('missing honk clips synthesize a dual-tone horn when allowSynth is requested', async () => {
+    const audio = await loadAudioModule('honk-sfx', { assetsPresent: false, withContext: true });
+    installFetchStub();
+    const played = audio.playHonk({ gain: 0.85, playbackRate: 1.0, allowSynth: true });
+    assert.equal(played, true);
+    assert.equal(globalThis.__station3dAudioTest.fetches.length, 0);
+    assert.equal(globalThis.__station3dAudioTest.oscillators, 2, 'dual-tone horn uses two oscillators');
+});

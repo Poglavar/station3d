@@ -86,7 +86,7 @@ import {
     updateRoadStructureDebug,
 } from './ui/road-structure-debug.js';
 import { state } from './state.js';
-import { bindGlobalAudioUnlock } from './core/audio-unlock.js';
+import { bindGlobalAudioUnlock, isAudioMuted, setAudioMuted } from './core/audio-unlock.js';
 import { sampleCinematic } from './core/campaign-cinematics.js';
 import { flightCameraFromPose, normalizeFlightTrack, normalizeFollowProfile } from './core/flight.js';
 import { isCampaignFeatureEnabled } from './core/campaign-feature.js';
@@ -757,6 +757,12 @@ publicApi.driving = {
     },
     getLiveMirrors() {
         return getCarCabMirrorsEnabled();
+    },
+    setAudioMuted(muted) {
+        return setAudioMuted(Boolean(muted));
+    },
+    isAudioMuted() {
+        return isAudioMuted();
     },
     getTopology() {
         return bakedCityTopologySnapshot();

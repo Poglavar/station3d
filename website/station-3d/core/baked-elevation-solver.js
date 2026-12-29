@@ -41,7 +41,7 @@ export const SOLVER_LIMITS = Object.freeze({
     pedMaxGrade: 0.12,
     stepsMaxGrade: 0.60,
     // Free height above the lower way.
-    headroomM: Object.freeze({ rail: 6.0, tram: 5.1, road: 4.7, ped: 2.6 }),
+    headroomM: Object.freeze({ rail: 6.0, tram: 5.1, road: 4.7, ped: 3.1 }),
     // Deck and girder below the upper way's surface.
     structureM: Object.freeze({ rail: 0.85, tram: 0.68, road: 0.75, ped: 0.42 }),
     // Inside height of a bore, and the least cover between its crown and the surface.
@@ -197,13 +197,86 @@ function collectWays(features, frame) {
             else ways.push(way);
         });
     }
-    // Paths at grade follow the ground on their own. Only those leading onto a
-    // footbridge (or a path already taken in) need a profile that reaches its deck.
+    for (const w of ways) w.map = w.coords.map(c => frame.toLocal(c[0], c[1]));
+    for (const w of pedAtGrade) w.map = w.coords.map(c => frame.toLocal(c[0], c[1]));
+
+    // Paths at grade follow the ground on their own, EXCEPT those leading onto a
+    // footbridge or passing beneath a bridge/overpass (which need a headroom-cleared
+    // underpass profile so DTM/LiDAR bridge-deck artifacts cannot dam the opening).
     const ends = new Set();
     for (const w of ways) {
         if (w.category !== 'ped') continue;
         ends.add(vertexKey(w.coords[0]));
         ends.add(vertexKey(w.coords[w.coords.length - 1]));
+    }
+    const bridges = ways.filter(w => w.regime === 'bridge' && w.map.length >= 2).map((w) => {
+        let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+        for (const [x, z] of w.map) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+        }
+        const pad = w.halfW + 2.0;
+        return { w, minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad };
+    });
+    const segsCrossOrNear = (ax, az, bx, bz, cx, cz, dx, dz, maxDist) => {
+        const abx = bx - ax; const abz = bz - az;
+        const cdx = dx - cx; const cdz = dz - cz;
+        const den = abx * cdz - abz * cdx;
+        if (Math.abs(den) > 1e-8) {
+            const t = ((cx - ax) * cdz - (cz - az) * cdx) / den;
+            const u = ((cx - ax) * abz - (cz - az) * abx) / den;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return true;
+        }
+        const maxD2 = maxDist * maxDist;
+        const ptSegD2 = (px, pz, sx, sz, vx, vz) => {
+            const l2 = vx * vx + vz * vz;
+            const f = l2 > 1e-9 ? clamp(((px - sx) * vx + (pz - sz) * vz) / l2, 0, 1) : 0;
+            const ex = px - sx - vx * f;
+            const ez = pz - sz - vz * f;
+            return ex * ex + ez * ez;
+        };
+        return ptSegD2(ax, az, cx, cz, cdx, cdz) <= maxD2
+            || ptSegD2(bx, bz, cx, cz, cdx, cdz) <= maxD2
+            || ptSegD2(cx, cz, ax, az, abx, abz) <= maxD2
+            || ptSegD2(dx, dz, ax, az, abx, abz) <= maxD2;
+    };
+    if (bridges.length > 0) {
+        for (const w of pedAtGrade) {
+            if (w.taken || w.map.length < 2) continue;
+            let pMinX = Infinity; let pMaxX = -Infinity; let pMinZ = Infinity; let pMaxZ = -Infinity;
+            for (const [x, z] of w.map) {
+                if (x < pMinX) pMinX = x;
+                if (x > pMaxX) pMaxX = x;
+                if (z < pMinZ) pMinZ = z;
+                if (z > pMaxZ) pMaxZ = z;
+            }
+            let underBridge = false;
+            for (let bi = 0; bi < bridges.length && !underBridge; bi += 1) {
+                const b = bridges[bi];
+                if (pMaxX < b.minX - w.halfW || pMinX > b.maxX + w.halfW
+                    || pMaxZ < b.minZ - w.halfW || pMinZ > b.maxZ + w.halfW) continue;
+                const reach = b.w.halfW + w.halfW + 1.5;
+                for (let i = 1; i < w.map.length && !underBridge; i += 1) {
+                    const [ax, az] = w.map[i - 1];
+                    const [bx, bz] = w.map[i];
+                    for (let j = 1; j < b.w.map.length; j += 1) {
+                        const [cx, cz] = b.w.map[j - 1];
+                        const [dx, dz] = b.w.map[j];
+                        if (segsCrossOrNear(ax, az, bx, bz, cx, cz, dx, dz, reach)) {
+                            underBridge = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (underBridge) {
+                w.taken = true;
+                ways.push(w);
+                for (const c of w.coords) ends.add(vertexKey(c));
+            }
+        }
     }
     for (let hop = 0; hop < 2; hop += 1) {
         const next = [];
@@ -217,7 +290,6 @@ function collectWays(features, frame) {
     }
     // Identical order in every block, whatever order the features came in.
     ways.sort((a, b) => (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0)));
-    for (const w of ways) w.map = w.coords.map(c => frame.toLocal(c[0], c[1]));
     return ways;
 }
 
@@ -739,11 +811,19 @@ export function solveRegionalElevations({
     // 5. Headroom where ways cross at different levels. Two bores on the same layer
     //    are ordered by where a first solve puts them.
     const undecided = [];
+    const underpassSeeds = new Set();
     const separateLevels = (up, sUp, low, sLow, sin) => {
         const need = headroomOver(low, up);
+        const markUnderpass = (row) => {
+            if (up.regime === 'bridge' && low.regime === 'at-grade' && low.category === 'ped') {
+                underpassSeeds.add(row[0]);
+                underpassSeeds.add(row[2]);
+            }
+        };
         const apart = (atUp, atLow) => {
             const a = heightRowAt(up, atUp);
             const b = heightRowAt(low, atLow);
+            markUnderpass(b);
             interval([...a, b[0], -b[1], b[2], -b[3]], need, Infinity, low.category === 'rail' ? 3000 : 1500);
         };
         const s = Math.max(0.35, sin);
@@ -827,6 +907,13 @@ export function solveRegionalElevations({
         }
     }
 
+    // Pedestrian/cycle underpasses beneath bridges often sit under fake LiDAR/DTM
+    // bridge-deck elevation spikes; soften downward cutting resistance on ped nodes
+    // near crossings so the bridge stays at road grade while the underpass stays open.
+    const toUnderpass = underpassSeeds.size
+        ? networkDistance(nodes, underpassSeeds, 45, w => w.regime === 'at-grade' && w.category === 'ped')
+        : null;
+
     // Ground closeness: linear beyond the slack, so one bad cell cannot pull a road.
     const groundWeight = (i, y) => {
         const nd = nodes[i];
@@ -839,6 +926,7 @@ export function solveRegionalElevations({
         if (Math.abs(r) > slack) w *= slack / Math.abs(r);
         if (r > 0 && toAbutment[i] < 140) w *= 0.12 + 0.88 * (toAbutment[i] / 140) ** 2;
         if (r < 0 && toPortal[i] < 100) w *= 0.03 + 0.97 * (toPortal[i] / 100) ** 2;
+        if (r < 0 && nd.ped && toUnderpass && toUnderpass[i] < 45) w *= 0.04 + 0.96 * (toUnderpass[i] / 45) ** 2;
         return w;
     };
 

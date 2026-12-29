@@ -519,3 +519,66 @@ test('conformCivilLandmarkModelBytes auto-pins unpinned approach ramps onto solv
         `expected north approach edge warped down to ~${expectedNorthAsphaltY.toFixed(3)} m (flush below ${solvedAtZ0.toFixed(3)} m road), got ${northAsphaltY.toFixed(3)} m`,
     );
 });
+
+test('solveRegionalElevations carves headroom for at-grade pedestrian/cycle underpasses beneath road bridges', () => {
+    const originLat = 45.7772;
+    const originLon = 15.9528;
+    const cosLat = Math.cos(originLat * Math.PI / 180);
+    const bounds = {
+        west: originLon - 0.004,
+        east: originLon + 0.004,
+        south: originLat - 0.003,
+        north: originLat + 0.003,
+    };
+    const width = 41;
+    const height = 41;
+    const heights = new Float32Array(width * height);
+    // Simulate a depressed bowl (114.8 m) with a fake LiDAR/DTM bridge-deck ridge (119.5 m)
+    // right across the middle where the road overpass crosses the pedestrian/cycleway.
+    for (let r = 0; r < height; r += 1) {
+        const lat = bounds.north - (r / (height - 1)) * (bounds.north - bounds.south);
+        const dzM = (originLat - lat) * 111320;
+        const ridge = Math.abs(dzM) < 12 ? 4.7 * Math.cos((dzM / 12) * Math.PI * 0.5) : 0;
+        for (let c = 0; c < width; c += 1) {
+            heights[r * width + c] = 114.8 + ridge;
+        }
+    }
+    const dLon = (m) => originLon + m / (111320 * cosLat);
+    const dLat = (m) => originLat + m / 111320;
+    const roads = [
+        // East-west road overpass bridge across the middle (z = 0)
+        {
+            type: 'Feature',
+            properties: { osm_id: 9501, highway_type: 'secondary', bridge: true, layer: 1, lanes: 3 },
+            geometry: { type: 'LineString', coordinates: [[dLon(-40), dLat(0)], [dLon(40), dLat(0)]] },
+        },
+        // At-grade cycleway passing north-south underneath the road bridge
+        {
+            type: 'Feature',
+            properties: { osm_id: 9502, highway_type: 'cycleway', layer: 0 },
+            geometry: { type: 'LineString', coordinates: [[dLon(0), dLat(-45)], [dLon(0), dLat(45)]] },
+        },
+    ];
+    const solved = solveRegionalElevations({
+        bounds,
+        elevationGrid: { width, height, bounds, heights },
+        roads,
+        elevationPins: [
+            { osmId: 9501, lon: dLon(0), lat: dLat(0), y: 120.15, sigmaM: 0.08, layer: 1, regime: 'bridge' },
+        ],
+    });
+    const pedWay = solved.ways.find(w => w.key.startsWith('9502:'));
+    assert.ok(pedWay, 'at-grade cycleway passing beneath a bridge must be included in solved ways');
+    // Sample solved cycleway elevation right at the bridge crossing (middle vertex)
+    const midIdx = Math.floor(pedWay.ys.length / 2);
+    const underpassY = pedWay.ys[midIdx];
+    const clearanceM = 120.15 - underpassY;
+    assert.ok(
+        clearanceM >= 3.6,
+        `expected pedestrian/cycle underpass floor well below 120.15 m bridge deck (got y=${underpassY.toFixed(2)} m, clearance=${clearanceM.toFixed(2)} m)`,
+    );
+    assert.ok(
+        underpassY < 116.6,
+        `expected fake 119.5 m DTM ridge to be carved down below 116.6 m, got ${underpassY.toFixed(2)} m`,
+    );
+});

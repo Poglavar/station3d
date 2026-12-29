@@ -2524,6 +2524,7 @@ export function createBakedCityLife({
                             playHonk({
                                 gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 34)),
                                 playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                                allowSynth: true,
                             });
                         }
                     }
@@ -2554,6 +2555,7 @@ export function createBakedCityLife({
                             playHonk({
                                 gain: Math.max(0.18, Math.min(0.85, 1.0 - distM / 30)),
                                 playbackRate: c.isBus ? 0.78 : (0.92 + rng() * 0.16),
+                                allowSynth: true,
                             });
                         }
                     }

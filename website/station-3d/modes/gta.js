@@ -461,7 +461,8 @@ export function createGtaSession({
         const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (nowMs - lastHornAtMs < 320) return false;
         lastHornAtMs = nowMs;
-        playHonk({ gain: 0.78, playbackRate: 1.0 });
+        const ctx = ensureGtaAudioContext();
+        playHonk({ gain: 0.85, playbackRate: 1.0, allowSynth: true, audioContext: ctx });
         const pose = lastPose || currentVehiclePose();
         if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)) {
             bakedCityNotifyPlayerHorn(pose.x, pose.z);

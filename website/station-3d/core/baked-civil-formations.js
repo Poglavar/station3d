@@ -14,7 +14,7 @@ const REACH_M = 18.0;
 const BLEND_M = 2.0;
 const RAIL_BLEND_M = 1.6;
 // Level strip beside a formation before the slope starts.
-const VERGE_M = { rail: 0.9, tram: 0.6, road: 2.2, ped: 0.4 };
+const VERGE_M = { rail: 0.9, tram: 0.6, road: 2.2, ped: 1.0 };
 const CUT_SLOPE = 1.0;
 const FILL_SLOPE = 0.62;
 

@@ -3177,10 +3177,8 @@ function bindKeyboard() {
             return;
         }
 
-        // H = humans: ambient people stay opt-in for ordinary walking, while
-        // GTA starts with them visible and uses the same key as an optional
-        // visibility/performance toggle. They remain visual-only in GTA.
-        if (k === 'h' && cabState.walkMode) {
+        // H = humans when on foot (while driving a road vehicle, H triggers the horn).
+        if (k === 'h' && isPlayerOnFoot(cabState)) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) {
