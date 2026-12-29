@@ -205,6 +205,13 @@ export function recordTrackDemolition(objectId, lat, lon) {
     }
 }
 
+export function resetTrackDemolitions() {
+    trackDemolishedIds.clear();
+    trackDemolishedGeo.clear();
+    passedDemolishedIds.clear();
+    updateDemolishedCounter(0);
+}
+
 // Called each ride frame with the tram/walker geo position. Marks any
 // not-yet-passed demolished building within DEMOLITION_PASS_RADIUS_M as passed
 // and ticks the 🏚️ counter. Geo-space proximity (haversine) so it needs no

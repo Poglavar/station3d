@@ -37,13 +37,27 @@ import {
     getPitchedRoofStyle,
 } from '../core/building-architectural-style.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
-import { stitchRailRoutes } from '../core/baked-traffic-network.js';
+import {
+    stitchRailRoutes,
+    subtractReplacedRailRoutes,
+} from '../core/baked-traffic-network.js';
+import {
+    compileReplacementDecisions,
+    extractProjectRailClearanceSamples,
+    matchPointTangentToDecisions,
+    resolveBakedTileReplacements,
+} from '../core/baked-world-replacement.js';
+import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
+import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
 import { createBakedCityLife } from './baked-city-life.js';
+import { recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
+import { hideGhostVisibilityToggle, updateGhostVisibilityToggle } from '../ui/hud.js';
+import { hideCoBoredReplacementNotice, showCoBoredReplacementNotice } from '../ui/replacement-notice.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
 const DEFAULT_KEEP_RADIUS = 3;
@@ -911,6 +925,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     detailNearGroup.updateMatrix();
     group.add(groundNearGroup, detailNearGroup);
 
+    const surfaceMeshes = new Map();
     for (const surface of decoded.surfaces || []) {
         const mat = materials.surfaces[surface.kind] || materials.surfaces.terrain;
         const geo = new THREE.BufferGeometry();
@@ -919,7 +934,8 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         if (surface.uvs?.length) {
             geo.setAttribute('uv', new THREE.BufferAttribute(surface.uvs, 2));
         }
-        geo.setIndex(new THREE.BufferAttribute(surface.indices, 1));
+        const baseIndexAttr = new THREE.BufferAttribute(surface.indices, 1);
+        geo.setIndex(baseIndexAttr);
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
 
@@ -929,6 +945,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         mesh.castShadow = false;
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
+        surfaceMeshes.set(surface.kind, { mesh, baseIndexAttr, surface });
         if (GROUND_LOD_SURFACE_KINDS.has(surface.kind)) {
             groundNearGroup.add(mesh);
         } else if (DETAIL_LOD_SURFACE_KINDS.has(surface.kind)) {
@@ -985,6 +1002,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     }
 
     let buildingMesh = null;
+    let buildingBaseIndexAttr = null;
     if (decoded.buildings) {
         const b = decoded.buildings;
         const geo = new THREE.BufferGeometry();
@@ -996,7 +1014,8 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             ? b.color
             : new Uint8Array((b.positions.length / 3) * 4);
         geo.setAttribute('aBakedColor', new THREE.BufferAttribute(colorArr, 4, true));
-        geo.setIndex(new THREE.BufferAttribute(b.indices, 1));
+        buildingBaseIndexAttr = new THREE.BufferAttribute(b.indices, 1);
+        geo.setIndex(buildingBaseIndexAttr);
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
 
@@ -1298,23 +1317,23 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     }
 
     // Classic bidirectional tunnel exit-distance wall markings (batched 1-draw canvas atlas per tile)
+    const tunnelMarkerMeshes = [];
     if (Array.isArray(decoded.tunnelMarkers) && decoded.tunnelMarkers.length > 0) {
         const markerMeshes = buildTunnelMarkerPlates(decoded.tunnelMarkers);
         for (const m of markerMeshes) {
             m.matrixAutoUpdate = false;
             m.updateMatrix();
             group.add(m);
-            if (m.geometry) ownedGeometries.push(m.geometry);
-            if (m.material) {
-                ownedMaterials.push(m.material);
-                if (m.material.map) ownedTextures.push(m.material.map);
-            }
+            tunnelMarkerMeshes.push(m);
         }
     }
 
     return {
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -1327,11 +1346,362 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     };
 }
 
+function disposeMarkerMeshes(meshes) {
+    for (const m of meshes || []) {
+        m.parent?.remove(m);
+        m.geometry?.dispose?.();
+        if (m.material) {
+            m.material.map?.dispose?.();
+            m.material.dispose?.();
+        }
+    }
+}
+
+function disposeTileReplacementGraphics(entry) {
+    if (entry.ghostGroup) {
+        entry.ghostGroup.parent?.remove(entry.ghostGroup);
+        entry.ghostGroup = null;
+    }
+    for (const geo of entry.ghostGeometries || []) geo.dispose();
+    entry.ghostGeometries = [];
+}
+
 function disposeTileEntry(entry) {
+    disposeTileReplacementGraphics(entry);
+    if (entry.portalCapMeshes) {
+        for (const capMesh of entry.portalCapMeshes.values()) {
+            capMesh.parent?.remove(capMesh);
+            capMesh.geometry?.dispose?.();
+        }
+        entry.portalCapMeshes.clear();
+    }
+    disposeMarkerMeshes(entry.tunnelMarkerMeshes);
+    entry.tunnelMarkerMeshes = [];
     entry.group.parent?.remove(entry.group);
     for (const geo of entry.ownedGeometries) geo.dispose();
     for (const mat of entry.ownedMaterials || []) mat.dispose();
     for (const tex of entry.ownedTextures || []) tex.dispose();
+}
+
+function buildFilteredIndexArray(baseIndices, maskA, maskB) {
+    let kept = 0;
+    const triCount = Math.floor(baseIndices.length / 3);
+    for (let t = 0; t < triCount; t += 1) {
+        if (maskA?.[t] || maskB?.[t]) continue;
+        kept += 3;
+    }
+    if (kept === baseIndices.length) return null;
+    const OutArray = baseIndices instanceof Uint16Array ? Uint16Array : Uint32Array;
+    const out = new OutArray(kept);
+    let cursor = 0;
+    for (let t = 0; t < triCount; t += 1) {
+        if (maskA?.[t] || maskB?.[t]) continue;
+        const base = t * 3;
+        out[cursor++] = baseIndices[base];
+        out[cursor++] = baseIndices[base + 1];
+        out[cursor++] = baseIndices[base + 2];
+    }
+    return out;
+}
+
+function appendMaskedTrianglePositions(positions, indices, mask, outList) {
+    if (!positions?.length || !indices?.length || !mask) return 0;
+    let added = 0;
+    const triCount = Math.min(mask.length, Math.floor(indices.length / 3));
+    for (let t = 0; t < triCount; t += 1) {
+        if (!mask[t]) continue;
+        const base = t * 3;
+        const ia = indices[base] * 3;
+        const ib = indices[base + 1] * 3;
+        const ic = indices[base + 2] * 3;
+        outList.push(
+            positions[ia], positions[ia + 1], positions[ia + 2],
+            positions[ib], positions[ib + 1], positions[ib + 2],
+            positions[ic], positions[ic + 1], positions[ic + 2],
+        );
+        added += 1;
+    }
+    return added;
+}
+
+function applyReplacementsToTile(state, entry) {
+    if (!state || !entry) return null;
+    const res = resolveBakedTileReplacements({
+        decoded: entry.decoded,
+        offsetX: entry.offsetX,
+        offsetZ: entry.offsetZ,
+        anchorLon: state.anchorLon,
+        anchorLat: state.anchorLat,
+        compiledDecisions: state.replacementDecisions,
+        proposalImpactIndex: state.proposalImpactIndex,
+        clearanceRuns: state.clearanceRuns,
+        displaceCoBoredSiding: state.displaceCoBoredSiding,
+        isInsideCutout: isPointInsideBakedProjectCutout,
+    });
+    entry.replacementResult = res;
+    entry.collision.setCollisionMask(res.collisionMask);
+
+    // 1. Update solid surface mesh index buffers (never mutating `decoded.*.indices`)
+    for (const [kind, slot] of entry.surfaceMeshes.entries()) {
+        const retiredMask = res.surfaceRetiredTris?.get(kind) || null;
+        const ghostMask = res.surfaceGhostTris?.get(kind) || null;
+        if (!retiredMask && !ghostMask) {
+            if (slot.mesh.geometry.getIndex() !== slot.baseIndexAttr) {
+                slot.mesh.geometry.setIndex(slot.baseIndexAttr);
+            }
+            continue;
+        }
+        const filtered = buildFilteredIndexArray(slot.surface.indices, retiredMask, ghostMask);
+        if (!filtered) {
+            if (slot.mesh.geometry.getIndex() !== slot.baseIndexAttr) {
+                slot.mesh.geometry.setIndex(slot.baseIndexAttr);
+            }
+        } else {
+            slot.mesh.geometry.setIndex(new THREE.BufferAttribute(filtered, 1));
+        }
+    }
+
+    // 2. Update solid buildings index buffer
+    if (entry.buildingMesh && entry.buildingBaseIndexAttr) {
+        if (!res.disabledBuildingTris) {
+            if (entry.buildingMesh.geometry.getIndex() !== entry.buildingBaseIndexAttr) {
+                entry.buildingMesh.geometry.setIndex(entry.buildingBaseIndexAttr);
+            }
+        } else {
+            const filtered = buildFilteredIndexArray(entry.decoded.buildings.indices, res.disabledBuildingTris, null);
+            if (!filtered) {
+                if (entry.buildingMesh.geometry.getIndex() !== entry.buildingBaseIndexAttr) {
+                    entry.buildingMesh.geometry.setIndex(entry.buildingBaseIndexAttr);
+                }
+            } else {
+                entry.buildingMesh.geometry.setIndex(new THREE.BufferAttribute(filtered, 1));
+            }
+        }
+    }
+
+    // 3. Build ONE merged orange ghost mesh + building-only edge outlines when needed
+    disposeTileReplacementGraphics(entry);
+    const ghostFillPositions = [];
+    const ghostBuildingPositions = [];
+    if (res.disabledBuildingTris && entry.decoded.buildings) {
+        appendMaskedTrianglePositions(
+            entry.decoded.buildings.positions,
+            entry.decoded.buildings.indices,
+            res.disabledBuildingTris,
+            ghostBuildingPositions,
+        );
+        for (let i = 0; i < ghostBuildingPositions.length; i += 1) {
+            ghostFillPositions.push(ghostBuildingPositions[i]);
+        }
+    }
+    if (res.surfaceGhostTris) {
+        for (const [kind, mask] of res.surfaceGhostTris.entries()) {
+            const slot = entry.surfaceMeshes.get(kind);
+            if (!slot) continue;
+            appendMaskedTrianglePositions(
+                slot.surface.positions,
+                slot.surface.indices,
+                mask,
+                ghostFillPositions,
+            );
+        }
+    }
+    if (ghostFillPositions.length > 0 && state.ghostFillMaterial) {
+        const ghostGroup = new THREE.Group();
+        ghostGroup.name = 'BakedReplacementGhosts';
+        ghostGroup.visible = state.ghostVisibility === 'orange';
+        ghostGroup.matrixAutoUpdate = false;
+        ghostGroup.updateMatrix();
+
+        const fillGeo = new THREE.BufferGeometry();
+        fillGeo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(ghostFillPositions), 3));
+        fillGeo.computeBoundingSphere();
+        const fillMesh = new THREE.Mesh(fillGeo, state.ghostFillMaterial);
+        fillMesh.name = 'BakedReplacementGhostFillMesh';
+        fillMesh.renderOrder = 4;
+        fillMesh.castShadow = false;
+        fillMesh.receiveShadow = false;
+        fillMesh.userData.proposalTrackDemolitionGhost = true;
+        fillMesh.matrixAutoUpdate = false;
+        fillMesh.updateMatrix();
+        ghostGroup.add(fillMesh);
+        entry.ghostGeometries.push(fillGeo);
+
+        if (ghostBuildingPositions.length > 0 && state.ghostEdgeMaterial) {
+            const bldgTmpGeo = new THREE.BufferGeometry();
+            bldgTmpGeo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(ghostBuildingPositions), 3));
+            const edgesGeo = new THREE.EdgesGeometry(bldgTmpGeo, 25);
+            bldgTmpGeo.dispose();
+            const edgeLines = new THREE.LineSegments(edgesGeo, state.ghostEdgeMaterial);
+            edgeLines.name = 'BakedReplacementGhostEdgesMesh';
+            edgeLines.renderOrder = 5;
+            edgeLines.userData.proposalTrackDemolitionGhost = true;
+            edgeLines.matrixAutoUpdate = false;
+            edgeLines.updateMatrix();
+            ghostGroup.add(edgeLines);
+            entry.ghostGeometries.push(edgesGeo);
+        }
+
+        entry.group.add(ghostGroup);
+        entry.ghostGroup = ghostGroup;
+    }
+
+    // 4. Activate or hide watertight portal mouth terrain/riser caps
+    const portalCaps = entry.decoded.provenance?.portalCaps || [];
+    entry.portalCapMeshes ||= new Map();
+    for (let pIdx = 0; pIdx < portalCaps.length; pIdx += 1) {
+        const wantVisible = Boolean(res.enabledPortalCaps?.[pIdx]);
+        let capMesh = entry.portalCapMeshes.get(pIdx);
+        if (wantVisible && !capMesh) {
+            const cap = portalCaps[pIdx];
+            if (cap?.positions?.length && cap?.indices?.length) {
+                const capGeo = new THREE.BufferGeometry();
+                capGeo.setAttribute('position', new THREE.BufferAttribute(cap.positions, 3));
+                capGeo.setAttribute('normal', new THREE.BufferAttribute(cap.normals, 3));
+                capGeo.setIndex(new THREE.BufferAttribute(cap.indices, 1));
+                capGeo.computeBoundingSphere();
+                capMesh = new THREE.Mesh(capGeo, state.materials.surfaces.terrain);
+                capMesh.name = `BakedPortalCap:${pIdx}`;
+                capMesh.receiveShadow = true;
+                capMesh.castShadow = false;
+                capMesh.matrixAutoUpdate = false;
+                capMesh.updateMatrix();
+                entry.group.add(capMesh);
+                entry.portalCapMeshes.set(pIdx, capMesh);
+            }
+        }
+        if (capMesh) capMesh.visible = wantVisible;
+    }
+
+    // 5. Filter tunnel distance wall markers when bore rings retire
+    const rawMarkers = entry.decoded.tunnelMarkers || [];
+    const retiredCount = res.retiredMarkerIndices?.size || 0;
+    const prevRetiredCount = entry.lastRetiredMarkerCount || 0;
+    if (rawMarkers.length > 0 && (retiredCount > 0 || prevRetiredCount > 0)) {
+        disposeMarkerMeshes(entry.tunnelMarkerMeshes);
+        entry.tunnelMarkerMeshes = [];
+        const survivingMarkers = retiredCount > 0
+            ? rawMarkers.filter((_, idx) => !res.retiredMarkerIndices.has(idx))
+            : rawMarkers;
+        if (survivingMarkers.length > 0) {
+            const rebuilt = buildTunnelMarkerPlates(survivingMarkers);
+            for (const m of rebuilt) {
+                m.matrixAutoUpdate = false;
+                m.updateMatrix();
+                entry.group.add(m);
+                entry.tunnelMarkerMeshes.push(m);
+            }
+        }
+        entry.lastRetiredMarkerCount = retiredCount;
+    }
+
+    return res;
+}
+
+function syncReplacementUiAndDemolitions(state, { resetDemolitions = false } = {}) {
+    if (!state) return;
+    if (resetDemolitions) resetTrackDemolitions();
+    let anyGhosts = false;
+    const coBoredIds = new Set();
+    let ghostedBuildingCount = 0;
+    let activeCapCount = 0;
+
+    for (const entry of state.resident.values()) {
+        if (entry.ghostGroup) anyGhosts = true;
+        const res = entry.replacementResult;
+        if (!res) continue;
+        for (const b of res.ghostedBuildings || []) {
+            ghostedBuildingCount += 1;
+            recordTrackDemolition(b.id, b.lat, b.lon);
+        }
+        for (const c of res.coBoredDisplacements || []) {
+            for (const id of c.displacedOsmIds || []) coBoredIds.add(id);
+        }
+        if (res.enabledPortalCaps) {
+            for (let i = 0; i < res.enabledPortalCaps.length; i += 1) {
+                if (res.enabledPortalCaps[i]) activeCapCount += 1;
+            }
+        }
+    }
+
+    state.coBoredDisplacedOsmIds = coBoredIds;
+    state.ghostedBuildingCount = ghostedBuildingCount;
+    state.activePortalCapCount = activeCapCount;
+
+    updateGhostVisibilityToggle({
+        visible: anyGhosts,
+        mode: state.ghostVisibility,
+        onToggle: () => toggleBakedCityGhostVisibility(),
+    });
+    if (coBoredIds.size > 0) {
+        showCoBoredReplacementNotice({
+            count: coBoredIds.size,
+            signature: [...coBoredIds].sort().join(','),
+            displaced: state.displaceCoBoredSiding,
+            onToggle: () => setBakedCityCoBoredDisplacement(!state.displaceCoBoredSiding),
+        });
+    } else {
+        hideCoBoredReplacementNotice();
+    }
+}
+
+function recomputeAllTileReplacements(state) {
+    if (!state) return;
+    state.clearanceRuns = extractProjectRailClearanceSamples(state.railFormation);
+    for (const entry of state.resident.values()) {
+        applyReplacementsToTile(state, entry);
+    }
+    syncReplacementUiAndDemolitions(state, { resetDemolitions: true });
+}
+
+function filterAmbientNetworkForReplacements(state, network) {
+    if (!state || !network?.trains?.length) return network;
+    const hasReplace = state.replacementDecisions?.some(d => d.action === 'replace');
+    const displacedIds = state.displaceCoBoredSiding ? state.coBoredDisplacedOsmIds : null;
+    if (!hasReplace && (!displacedIds || displacedIds.size === 0)) return network;
+    const filteredTrains = subtractReplacedRailRoutes(network.trains, {
+        isSegmentReplaced: (a, b, meta) => {
+            if (displacedIds && meta.osmId && displacedIds.has(meta.osmId)) return true;
+            if (!hasReplace) return false;
+            const la = geoToLocal(a[0], a[1], state.anchorLon, state.anchorLat);
+            const lb = geoToLocal(b[0], b[1], state.anchorLon, state.anchorLat);
+            const mx = (la.x + lb.x) * 0.5;
+            const mz = (la.z + lb.z) * 0.5;
+            const tx = lb.x - la.x;
+            const tz = lb.z - la.z;
+            return Boolean(matchPointTangentToDecisions(
+                mx, mz, tx, tz, meta.ref, state.replacementDecisions, { mode: 'rail' },
+            ));
+        },
+    });
+    return { ...network, trains: filteredTrains };
+}
+
+export function setBakedCityGhostVisibility(mode) {
+    if (!active) return 'orange';
+    const next = mode === 'hidden' ? 'hidden' : 'orange';
+    if (active.ghostVisibility === next) return next;
+    active.ghostVisibility = next;
+    const show = next === 'orange';
+    for (const entry of active.resident.values()) {
+        if (entry.ghostGroup) entry.ghostGroup.visible = show;
+    }
+    syncReplacementUiAndDemolitions(active);
+    return next;
+}
+
+export function toggleBakedCityGhostVisibility() {
+    if (!active) return 'orange';
+    return setBakedCityGhostVisibility(active.ghostVisibility === 'orange' ? 'hidden' : 'orange');
+}
+
+export function setBakedCityCoBoredDisplacement(displace) {
+    if (!active) return true;
+    const next = Boolean(displace);
+    if (active.displaceCoBoredSiding === next) return next;
+    active.displaceCoBoredSiding = next;
+    recomputeAllTileReplacements(active);
+    return next;
 }
 
 function resolveTileUrl(state, z, x, y) {
@@ -1811,6 +2181,11 @@ export function bakedCityStats() {
         modelsInFlight: active.modelInFlight?.size || 0,
         totalBytesDownloaded: active.totalBytesDownloaded,
         initialRevealMs: active.initialRevealMs,
+        ghostVisibility: active.ghostVisibility,
+        displaceCoBoredSiding: active.displaceCoBoredSiding,
+        ghostedBuildings: active.ghostedBuildingCount || 0,
+        activePortalCaps: active.activePortalCapCount || 0,
+        coBoredDisplacedOsmIds: active.coBoredDisplacedOsmIds ? [...active.coBoredDisplacedOsmIds] : [],
         life: active.cityLife?.stats() || null,
     };
 }
@@ -1878,6 +2253,7 @@ function createTerrainReferenceAdapter(state, ctx) {
             state.railFormation = model || null;
             ctx?.onRailFormationPublished?.(model || null);
             updateBakedProjectCutoutsFromRailFormation(model || null);
+            recomputeAllTileReplacements(state);
         },
         captureReadSnapshot,
     });
@@ -2102,7 +2478,10 @@ function publishDecodedTile(state, key, decoded) {
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
     const {
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -2124,7 +2503,15 @@ function publishDecodedTile(state, key, decoded) {
         offsetZ: offset.z,
         decoded,
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
+        ghostGroup: null,
+        ghostGeometries: [],
+        portalCapMeshes: new Map(),
+        replacementResult: null,
+        lastRetiredMarkerCount: 0,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -2141,6 +2528,8 @@ function publishDecodedTile(state, key, decoded) {
         collision,
     };
     state.resident.set(key, entry);
+    applyReplacementsToTile(state, entry);
+    syncReplacementUiAndDemolitions(state);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
     state.seaHorizonDirty = true;
     if (state.terrainListeners?.size) {
@@ -2897,6 +3286,21 @@ export const bakedCityLayer = {
             : null;
 
         const materials = createBakedCityMaterials({ facadeTheme });
+        const ghostFillMaterial = new THREE.MeshBasicMaterial({
+            color: 0xff7a45,
+            transparent: true,
+            opacity: 0.16,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+        });
+        ghostFillMaterial.name = 'BakedReplacementGhostFill';
+        const ghostEdgeMaterial = new THREE.LineBasicMaterial({
+            color: 0xff9a72,
+            transparent: true,
+            opacity: 0.62,
+            depthWrite: false,
+        });
+        ghostEdgeMaterial.name = 'BakedReplacementGhostEdges';
         const propGeos = createSharedPropGeometries();
         const root = new THREE.Group();
         root.name = 'BakedCityWorld';
@@ -2932,6 +3336,13 @@ export const bakedCityLayer = {
             };
         });
 
+        const projectTracks = Array.isArray(ctx.customTrackCorridors) ? ctx.customTrackCorridors : [];
+        const replacementDecisions = compileReplacementDecisions({
+            decisions: ctx.replacementDecisions,
+            projectTracks,
+            anchorLon: ctx.anchorLon,
+            anchorLat: ctx.anchorLat,
+        });
         const onDemandTiles = Boolean(cfg.onDemandTiles || manifest.onDemandTiles);
         const state = {
             anchorLat: ctx.anchorLat,
@@ -2947,7 +3358,17 @@ export const bakedCityLayer = {
             root,
             modelGroup,
             materials,
+            ghostFillMaterial,
+            ghostEdgeMaterial,
             propGeos,
+            replacementDecisions,
+            proposalImpactIndex: null,
+            clearanceRuns: [],
+            ghostVisibility: 'orange',
+            displaceCoBoredSiding: true,
+            coBoredDisplacedOsmIds: new Set(),
+            ghostedBuildingCount: 0,
+            activePortalCapCount: 0,
             streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
             cityLife: null,
             lifeAbort: new AbortController(),
@@ -2990,7 +3411,22 @@ export const bakedCityLayer = {
             railFormation: null,
         };
         active = state;
+        if (projectTracks.length > 0) {
+            state.proposalImpactIndex = new ProposalTrackImpactIndex({
+                anchorLat: ctx.anchorLat,
+                anchorLon: ctx.anchorLon,
+                features: projectTracks,
+                halfWidthForFeature: (feature) => getTrackbedHalfWidthMeters(
+                    feature?.properties || {},
+                ) + 0.75,
+                railFormation: () => state.railFormation || ctx.railFormation || null,
+                absoluteToSceneY: (absY) => absY,
+            });
+        }
         clearBakedProjectCutouts();
+        resetTrackDemolitions();
+        hideGhostVisibilityToggle();
+        hideCoBoredReplacementNotice({ resetDismissed: true });
         ctx.terrain = createTerrainReferenceAdapter(state, ctx);
         ctx.terrainSource = ctx.terrain;
         ctx.captureSurfaceBuildGround = function* captureBakedSurfaceBuildGround() {
@@ -3028,7 +3464,14 @@ export const bakedCityLayer = {
                 }
             }
         };
-        if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
+        if (typeof window !== 'undefined') {
+            window.__bakedCityStats = bakedCityStats;
+            window.__bakedCityReplacementControls = {
+                setGhostVisibility: setBakedCityGhostVisibility,
+                toggleGhostVisibility: toggleBakedCityGhostVisibility,
+                setCoBoredDisplacement: setBakedCityCoBoredDisplacement,
+            };
+        }
 
         // Report all asynchronous baked tiles, landmark LODs, and city-life loading to the
         // shared background-activity registry so the HUD status dot stays amber until ready.
@@ -3260,7 +3703,13 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             if (railType === 'rail') {
                 // Keep open-air, bridge, and tunnel rail segments tagged separately so trains
                 // follow tunnel slabs & rail bridges without ever snapping up onto road overpasses!
-                railSegs.push({ pts, tunnel: isTunnel, bridge: isBridge });
+                railSegs.push({
+                    pts,
+                    tunnel: isTunnel,
+                    bridge: isBridge,
+                    osmId: props.osm_id != null ? String(props.osm_id) : '',
+                    ref: String(props.ref ?? props.tags?.ref ?? ''),
+                });
             } else if (!isTunnel && DRIVABLE.has(hwType)) {
                 rawRoads.push({ pts, hw: hwType, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
@@ -3340,8 +3789,9 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         ).catch(() => null);
                     }
                     if (!network || active !== state) return;
+                    const activeNetwork = filterAmbientNetworkForReplacements(state, network);
                     state.cityLife = createBakedCityLife({
-                        network,
+                        network: activeNetwork,
                         tramModels,
                         tramGaugeM: manifest.tramGaugeM,
                         anchorLon: state.anchorLon,
@@ -3502,6 +3952,9 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         if (!state) return;
         active = null;
         clearBakedProjectCutouts();
+        resetTrackDemolitions();
+        hideGhostVisibilityToggle();
+        hideCoBoredReplacementNotice({ resetDismissed: true });
         state.terrainListeners?.clear();
         state.railFormation = null;
         for (const unreg of state.unregisterActivityReaders || []) unreg();
@@ -3545,6 +3998,8 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             state.prevCameraFar = null;
         }
         state.root.parent?.remove(state.root);
+        state.ghostFillMaterial?.dispose?.();
+        state.ghostEdgeMaterial?.dispose?.();
         state.materials.dispose();
         state.propGeos.dispose();
     },

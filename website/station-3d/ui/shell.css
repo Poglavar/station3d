@@ -3179,3 +3179,119 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 .s3d-world-menu button { display: block; width: 100%; margin-top: 10px; padding: 10px 14px;
     border: 1px solid #a5bed477; border-radius: 8px; background: #324b65; color: white; cursor: pointer; font: inherit; }
 .s3d-world-menu button:focus-visible { outline: 3px solid #f4cd72; }
+
+/* Replaced-corridor / demolished-building HUD toggle & persistent co-bored siding notice */
+.station-3d-modal button.station-3d-ghost-toggle {
+    position: static;
+    width: auto;
+    margin: 0;
+    padding: 7px 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 154, 114, 0.48);
+    background: rgba(15, 23, 42, 0.86);
+    color: #f8fafc;
+    font: 600 0.82rem/1.1 ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    z-index: 6;
+}
+.station-3d-modal button.station-3d-ghost-toggle::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #ff7a45;
+    box-shadow: 0 0 6px rgba(255, 122, 69, 0.75);
+    flex: 0 0 auto;
+}
+.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"] {
+    border-color: rgba(148, 163, 184, 0.42);
+    color: #cbd5e1;
+}
+.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"]::before {
+    background: #64748b;
+    box-shadow: none;
+}
+.station-3d-modal button.station-3d-ghost-toggle:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.94);
+}
+.station-3d-modal button.station-3d-ghost-toggle:focus-visible {
+    outline: 2px solid #93c5fd;
+    outline-offset: 2px;
+}
+
+.station-3d-replacement-notice {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(620px, calc(100% - 24px));
+    z-index: 38;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 178, 120, 0.52);
+    background: rgba(58, 30, 12, 0.92);
+    color: #fff7ed;
+    font: 600 0.83rem/1.35 ui-sans-serif, system-ui, sans-serif;
+    pointer-events: auto;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+.station-3d-replacement-notice-text {
+    flex: 1 1 220px;
+    text-align: left;
+}
+.station-3d-modal button.station-3d-replacement-notice-action {
+    width: auto;
+    margin: 0;
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 200, 155, 0.55);
+    background: rgba(234, 88, 12, 0.85);
+    color: #ffffff;
+    font: 600 0.78rem/1.2 ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+}
+.station-3d-modal button.station-3d-replacement-notice-action:hover:not(:disabled) {
+    background: rgba(194, 65, 12, 0.96);
+}
+.station-3d-modal button.station-3d-replacement-notice-dismiss {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: transparent;
+    color: #fed7aa;
+    font: 700 1rem/1 ui-sans-serif, system-ui, sans-serif;
+}
+.station-3d-modal button.station-3d-replacement-notice-dismiss:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+}
+@media (max-width: 768px) {
+    .station-3d-modal button.station-3d-ghost-toggle {
+        padding: 6px 10px;
+        font-size: 0.76rem;
+    }
+    .station-3d-replacement-notice {
+        top: 64px;
+        font-size: 0.78rem;
+    }
+}

@@ -6634,6 +6634,9 @@ export function openCab(train, line, poseFn, options) {
     cabState.walkLaunchOptions = {
         otherTracks,
         customTrackCorridors,
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         tracksAlreadySmoothed: true,
         allStops: (options && options.allStops) || [],
         ambientTrainServices: (options && options.ambientTrainServices) || [],
@@ -6795,6 +6798,9 @@ export function openCab(train, line, poseFn, options) {
         terrainRenderCompilers: cabState.terrainRenderCompilers,
         otherTracks,
         customTrackCorridors,
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         allStops: (options && options.allStops) || [],
         ambientTrainServices: (options && options.ambientTrainServices) || [],
         // ASL sessions (planner tracks with authored vertical profiles): the
@@ -7172,6 +7178,9 @@ function openFreeRoam(lat, lon, options, presetId) {
         driverTracks: (options && options.driverTracks) || undefined,
         otherTracks: (options && options.otherTracks) || [],
         customTrackCorridors: (options && options.customTrackCorridors) || [],
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         tracksAlreadySmoothed: !!(options && options.tracksAlreadySmoothed),
         altitudeDatumM: Number.isFinite(options && options.altitudeDatumM) ? options.altitudeDatumM : null,
         photoTrackFrame: (options && options.photoTrackFrame) || null,

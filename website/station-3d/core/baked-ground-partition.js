@@ -979,20 +979,57 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
     fixedNormalAt = null,
     flatUpNormal = false,
     excludePolygon = null,
+    excludePortalIndex = null,
+    portalCapCollectors = null,
+    portalCapVertMaps = null,
 } = {}) {
     if (!polygons?.length) return;
     const workPolygons = slicePolygonsForQuadtree(polygons, terrainField.spanX, terrainField.spanZ, 16);
     const candidates = [];
     // Share vertices across adjacent clipped pieces (cuts vertex + normal buffers ~4x!)
     const vertMap = new Map();
-    const getOrPushVertex = (vx, vy, vz, nx, ny, nz) => {
+    const pushToCollector = (targetCol, targetMap, vx, vy, vz, nx, ny, nz) => {
         // Quantize key to 2 mm horizontal / 2 mm vertical so coincident shared edges weld cleanly
         const key = `${Math.round(vx * 500)},${Math.round(vy * 500)},${Math.round(vz * 500)}`;
-        const existing = vertMap.get(key);
+        const existing = targetMap.get(key);
         if (existing !== undefined) return existing;
-        const idx = collector.pushVertex(vx, vy, vz, nx, ny, nz);
-        vertMap.set(key, idx);
+        const idx = targetCol.pushVertex(vx, vy, vz, nx, ny, nz);
+        targetMap.set(key, idx);
         return idx;
+    };
+    const getOrPushVertex = (vx, vy, vz, nx, ny, nz) => (
+        pushToCollector(collector, vertMap, vx, vy, vz, nx, ny, nz)
+    );
+
+    const emitClippedFan = (targetCol, targetMap, clipped, heights, t) => {
+        const vertIndices = new Array(clipped.length);
+        for (let m = 0; m < clipped.length; m += 1) {
+            const vx = clipped[m][0];
+            const vz = clipped[m][1];
+            const vy = heights[m];
+            if (flatUpNormal) {
+                vertIndices[m] = pushToCollector(targetCol, targetMap, vx, vy, vz, 0, 1, 0);
+            } else if (fixedNormalAt) {
+                const n = fixedNormalAt(vx, vz, t);
+                vertIndices[m] = pushToCollector(targetCol, targetMap, vx, vy, vz, n[0], n[1], n[2]);
+            } else {
+                const n = terrainField.sampleNormal(vx, vz);
+                vertIndices[m] = pushToCollector(targetCol, targetMap, vx, vy, vz, n[0], n[1], n[2]);
+            }
+        }
+        // Fan-triangulate convex clipped polygon with upward +Y normal:
+        for (let m = 1; m < clipped.length - 1; m += 1) {
+            const i0 = vertIndices[0];
+            const i1 = vertIndices[m];
+            const i2 = vertIndices[m + 1];
+            if (i0 === i1 || i1 === i2 || i0 === i2) continue;
+            const a = clipped[0];
+            const b = clipped[m];
+            const c = clipped[m + 1];
+            const ny = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
+            if (ny >= 0) targetCol.pushTri(i0, i1, i2);
+            else targetCol.pushTri(i0, i2, i1);
+        }
     };
 
     // Neighbouring pieces share their corners, so each corner's height is worked out once.
@@ -1037,7 +1074,25 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
                 if (Math.abs(polyArea2) < 1e-6) continue;
 
                 const heights = clipped.map(([vx, vz]) => heightOnce(vx, vz, t));
-                if (excludePolygon) {
+                if (excludePortalIndex) {
+                    let cx = 0;
+                    let cz = 0;
+                    for (const [vx, vz] of clipped) { cx += vx; cz += vz; }
+                    const pIdx = excludePortalIndex(
+                        cx / clipped.length,
+                        Math.min(...heights),
+                        cz / clipped.length,
+                        Math.max(...heights),
+                    );
+                    if (pIdx >= 0) {
+                        const capCol = portalCapCollectors?.[pIdx];
+                        if (capCol) {
+                            const capMap = portalCapVertMaps?.[pIdx] || new Map();
+                            emitClippedFan(capCol, capMap, clipped, heights, t);
+                        }
+                        continue;
+                    }
+                } else if (excludePolygon) {
                     // Pieces never straddle an opening: polygons are split along its outline.
                     let cx = 0;
                     let cz = 0;
@@ -1045,34 +1100,7 @@ export function emitConformingGroundSurface(collector, polygons, terrainField, {
                     if (excludePolygon(cx / clipped.length, Math.min(...heights), cz / clipped.length, Math.max(...heights))) continue;
                 }
 
-                const vertIndices = new Array(clipped.length);
-                for (let m = 0; m < clipped.length; m += 1) {
-                    const vx = clipped[m][0];
-                    const vz = clipped[m][1];
-                    const vy = heights[m];
-                    if (flatUpNormal) {
-                        vertIndices[m] = getOrPushVertex(vx, vy, vz, 0, 1, 0);
-                    } else if (fixedNormalAt) {
-                        const n = fixedNormalAt(vx, vz, t);
-                        vertIndices[m] = getOrPushVertex(vx, vy, vz, n[0], n[1], n[2]);
-                    } else {
-                        const n = terrainField.sampleNormal(vx, vz);
-                        vertIndices[m] = getOrPushVertex(vx, vy, vz, n[0], n[1], n[2]);
-                    }
-                }
-                // Fan-triangulate convex clipped polygon with upward +Y normal:
-                for (let m = 1; m < clipped.length - 1; m += 1) {
-                    const i0 = vertIndices[0];
-                    const i1 = vertIndices[m];
-                    const i2 = vertIndices[m + 1];
-                    if (i0 === i1 || i1 === i2 || i0 === i2) continue;
-                    const a = clipped[0];
-                    const b = clipped[m];
-                    const c = clipped[m + 1];
-                    const ny = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
-                    if (ny >= 0) collector.pushTri(i0, i1, i2);
-                    else collector.pushTri(i0, i2, i1);
-                }
+                emitClippedFan(collector, vertMap, clipped, heights, t);
             }
         }
     }
@@ -1169,6 +1197,11 @@ export function emitCivilFormationBoundaryWalls({
     bevelWidthM = 0.16,
     bevelLiftM = 0.008,
     excludePolygon = null,
+    excludePortalIndex = null,
+    thresholdPortalIndex = null,
+    portalCapCollectors = null,
+    portalCapWalls = null,
+    portalCapEmittedEdges = null,
     tunnelCeilingAt = null,
     emittedEdgeKeys = null,
     openEdgeAt = null,
@@ -1237,9 +1270,18 @@ export function emitCivilFormationBoundaryWalls({
                 const mx = (p0[0] + p1[0]) * 0.5;
                 const mz = (p0[1] + p1[1]) * 0.5;
                 const my = 0.25 * (yIn0 + yIn1 + yOut0 + yOut1);
-                if (excludePolygon && excludePolygon(mx, my, mz)) continue;
+                const midInY = 0.5 * (yIn0 + yIn1);
+                let capPortalIdx = -1;
+                if (excludePortalIndex) {
+                    capPortalIdx = excludePortalIndex(mx, my, mz);
+                } else if (excludePolygon && excludePolygon(mx, my, mz)) {
+                    continue;
+                }
+                if (capPortalIdx < 0 && thresholdPortalIndex) {
+                    capPortalIdx = thresholdPortalIndex(mx, mz, midInY);
+                }
                 // The street carries on as a deck or a bore here.
-                if (openEdgeAt && openEdgeAt(mx, mz, outNx, outNz, 0.5 * (yIn0 + yIn1))) continue;
+                if (capPortalIdx < 0 && openEdgeAt && openEdgeAt(mx, mz, outNx, outNz, midInY)) continue;
 
                 const d0 = yIn0 - yOut0;
                 const d1 = yIn1 - yOut1;
@@ -1247,6 +1289,73 @@ export function emitCivilFormationBoundaryWalls({
                 const maxNeg = Math.max(-d0, -d1); // formation BELOW adjacent (curb or cut)
 
                 if (maxPos <= 0.018 && maxNeg <= 0.018) continue;
+
+                if (capPortalIdx >= 0) {
+                    const capCol = portalCapCollectors?.[capPortalIdx];
+                    if (!capCol) continue;
+                    const capEdges = portalCapEmittedEdges?.[capPortalIdx];
+                    const capEk = edgeKey(p0[0], p0[1], p1[0], p1[1]);
+                    if (capEdges) {
+                        if (capEdges.has(capEk)) continue;
+                        capEdges.add(capEk);
+                    }
+                    const capWallOut = portalCapWalls?.[capPortalIdx] || null;
+                    if (maxPos >= maxNeg) {
+                        const top0 = Math.max(yIn0, yOut0) + 0.04;
+                        const top1 = Math.max(yIn1, yOut1) + 0.04;
+                        const bot0 = Math.min(yOut0, yIn0 - 0.18) - 0.45;
+                        const bot1 = Math.min(yOut1, yIn1 - 0.18) - 0.45;
+                        pushOrientedCivilQuad(
+                            capCol,
+                            [p0[0], bot0, p0[1]],
+                            [p1[0], bot1, p1[1]],
+                            [p1[0], top1, p1[1]],
+                            [p0[0], top0, p0[1]],
+                            outNx, 0, outNz,
+                        );
+                        if (d0 * d1 < 0) {
+                            pushOrientedCivilQuad(
+                                capCol,
+                                [p0[0], bot0, p0[1]],
+                                [p1[0], bot1, p1[1]],
+                                [p1[0], top1, p1[1]],
+                                [p0[0], top0, p0[1]],
+                                -outNx, 0, -outNz,
+                            );
+                        }
+                        if (capWallOut && maxPos >= 1.1) {
+                            capWallOut.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1), outNx, outNz);
+                        }
+                    } else {
+                        const bot0 = Math.min(yIn0, yOut0 - 0.18) - 0.40;
+                        const bot1 = Math.min(yIn1, yOut1 - 0.18) - 0.40;
+                        const top0 = Math.max(yIn0, yOut0) + 0.08;
+                        const top1 = Math.max(yIn1, yOut1) + 0.08;
+                        pushOrientedCivilQuad(
+                            capCol,
+                            [p0[0], bot0, p0[1]],
+                            [p1[0], bot1, p1[1]],
+                            [p1[0], top1, p1[1]],
+                            [p0[0], top0, p0[1]],
+                            -outNx, 0, -outNz,
+                        );
+                        if (d0 * d1 < 0) {
+                            pushOrientedCivilQuad(
+                                capCol,
+                                [p0[0], bot0, p0[1]],
+                                [p1[0], bot1, p1[1]],
+                                [p1[0], top1, p1[1]],
+                                [p0[0], top0, p0[1]],
+                                outNx, 0, outNz,
+                            );
+                        }
+                        if (capWallOut && maxNeg >= 1.1) {
+                            capWallOut.push(p0[0], p0[1], p1[0], p1[1], Math.min(bot0, bot1), Math.max(top0, top1), -outNx, -outNz);
+                        }
+                    }
+                    continue;
+                }
+
                 if (ek) emittedEdgeKeys.add(ek);
 
                 // Case 1: Standard at-grade road curb (sidewalk/ground is 2.5..28 cm above asphalt)

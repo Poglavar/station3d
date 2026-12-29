@@ -2,6 +2,10 @@
 // and height/wall spatial queries. Pure JS with no DOM or Three.js dependencies.
 
 import { classifyBuildingFabric, FACADE_FLAGS } from './baked-building-fabric.js';
+import {
+    decodeBakedTileProvenance,
+    encodeBakedTileProvenance,
+} from './baked-tile-provenance.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, geoToLocal } from './math.js';
 
 export const S3T1_MAGIC = 0x31543353; // 'S3T1' little-endian
@@ -457,6 +461,7 @@ export function encodeBakedCityTile({
     props = null,
     walls = null,
     tunnelMarkers = null,
+    provenance = null,
 }) {
     if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
     const chunks = [];
@@ -555,6 +560,11 @@ export function encodeBakedCityTile({
     const wallCount = walls ? Math.floor(walls.length / 8) : 0;
     const wallsRef = wallCount > 0 ? pushBytes(walls instanceof Float32Array ? walls : Float32Array.from(walls)) : null;
 
+    const provenanceBytes = provenance
+        ? (provenance instanceof Uint8Array ? provenance : encodeBakedTileProvenance(provenance))
+        : null;
+    const provenanceRef = provenanceBytes?.byteLength ? pushBytes(provenanceBytes) : null;
+
     const header = {
         v: S3T1_VERSION,
         tile: { z: tile.z, x: tile.x, y: tile.y },
@@ -572,6 +582,7 @@ export function encodeBakedCityTile({
         props: propCount > 0 ? { count: propCount, ...propsRef } : null,
         walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
         tunnelMarkers: Array.isArray(tunnelMarkers) && tunnelMarkers.length > 0 ? tunnelMarkers : undefined,
+        provenance: provenanceRef || undefined,
     };
     const headerBytes = new TextEncoder().encode(JSON.stringify(header));
     const headerPadded = align4(headerBytes.byteLength);
@@ -593,7 +604,7 @@ export function encodeBakedCityTile({
 }
 
 // Decodes an S3T1 binary tile into GPU-ready typed arrays (safe to run inside a Web Worker).
-export function decodeBakedCityTile(input) {
+export function decodeBakedCityTile(input, { decodeProvenance = true } = {}) {
     const bytes = input instanceof Uint8Array
         ? input
         : input instanceof ArrayBuffer
@@ -669,6 +680,9 @@ export function decodeBakedCityTile(input) {
     const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
     const tunnelMarkers = Array.isArray(header.tunnelMarkers) ? header.tunnelMarkers : [];
+    const provenance = (decodeProvenance && header.provenance)
+        ? decodeBakedTileProvenance(sliceBytes(header.provenance))
+        : null;
 
     return {
         tile: header.tile,
@@ -686,6 +700,7 @@ export function decodeBakedCityTile(input) {
         props,
         walls,
         tunnelMarkers,
+        provenance,
     };
 }
 
@@ -744,6 +759,20 @@ function collectGroundMeshes(decoded) {
     for (const s of decoded?.surfaces || []) {
         if (s?.kind !== 'platform' && GROUND_SURFACE_KINDS.has(s?.kind) && s.positions?.length && s.indices?.length) {
             out.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+        }
+    }
+    const caps = decoded?.provenance?.portalCaps;
+    if (Array.isArray(caps)) {
+        for (let pIdx = 0; pIdx < caps.length; pIdx += 1) {
+            const cap = caps[pIdx];
+            if (cap?.positions?.length && cap?.groundIndices?.length) {
+                out.push({
+                    kind: 'terrain',
+                    pos: cap.positions,
+                    idx: cap.groundIndices,
+                    portalCapIndex: pIdx,
+                });
+            }
         }
     }
     return out;
@@ -939,7 +968,10 @@ export function buildBakedTileSpatialIndex(decoded, {
 // Fast spatial query for building roofs, ground surfaces, and walls inside one decoded baked tile.
 // Consumes prebuilt worker CSR grids in O(1) when present, falling back transparently if called
 // directly on a raw decoded tile in tests or non-worker contexts.
-export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM = 32 } = {}) {
+export function createBakedTileCollision(decoded, offsetX, offsetZ, {
+    cellSizeM = 32,
+    getCollisionMask = null,
+} = {}) {
     const walls = decoded.walls || new Float32Array(0);
     const supportMeshes = collectSupportMeshes(decoded);
     const groundMeshes = collectGroundMeshes(decoded);
@@ -948,6 +980,11 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     const wallGrid = spatial.wallGrid;
     const roofGrid = spatial.roofGrid;
     const groundGrid = spatial.groundGrid;
+    let currentMask = null;
+    const setCollisionMask = (mask) => {
+        currentMask = mask || null;
+    };
+    const readMask = () => (typeof getCollisionMask === 'function' ? getCollisionMask() : currentMask);
 
     function roofYAt(x, z, maxY = Infinity, { bridgeOnly = false } = {}) {
         if (supportMeshes.length === 0 || !roofGrid) return null;
@@ -960,13 +997,19 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const start = roofGrid.offsets[cell] * 2;
         const end = roofGrid.offsets[cell + 1] * 2;
         if (start >= end) return null;
+        const mask = readMask();
         const entries = roofGrid.entries;
         let best = -Infinity;
         for (let k = start; k < end; k += 2) {
             const mesh = supportMeshes[entries[k]];
             if (bridgeOnly && !mesh.isBridge) continue;
-            const { pos: bPos, idx: bIdx } = mesh;
             const tri = entries[k + 1];
+            if (mask) {
+                const triIdx = tri / 3;
+                if (!mesh.isBridge && mask.disabledBuildingTris?.[triIdx]) continue;
+                if (mesh.isBridge && mask.disabledBridgeDeckTris?.[triIdx]) continue;
+            }
+            const { pos: bPos, idx: bIdx } = mesh;
             const ia = bIdx[tri] * 3;
             const ib = bIdx[tri + 1] * 3;
             const ic = bIdx[tri + 2] * 3;
@@ -990,51 +1033,80 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     }
 
     function wallsNear(x, z, radiusM, verticalRange = null, tileTag = '') {
-        if (!wallGrid || wallCount === 0) return [];
-        const lx = x - offsetX;
-        const lz = z - offsetZ;
-        const minCx = Math.max(0, Math.floor((lx - radiusM - wallGrid.originX) / wallGrid.cellSizeM));
-        const maxCx = Math.min(wallGrid.cols - 1, Math.floor((lx + radiusM - wallGrid.originX) / wallGrid.cellSizeM));
-        const minCz = Math.max(0, Math.floor((lz - radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
-        const maxCz = Math.min(wallGrid.rows - 1, Math.floor((lz + radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
-        if (minCx > maxCx || minCz > maxCz) return [];
-        const seen = new Set();
+        const mask = readMask();
+        const extraWalls = mask?.activePortalCapWalls;
+        const hasBaseWalls = Boolean(wallGrid && wallCount > 0);
+        if (!hasBaseWalls && !extraWalls?.length) return [];
         const minY = verticalRange?.minY ?? -Infinity;
         const maxY = verticalRange?.maxY ?? Infinity;
         const segments = [];
-        const offsets = wallGrid.offsets;
-        const entries = wallGrid.entries;
-        for (let cz = minCz; cz <= maxCz; cz += 1) {
-            const rowOff = cz * wallGrid.cols;
-            for (let cx = minCx; cx <= maxCx; cx += 1) {
-                const cell = rowOff + cx;
-                const start = offsets[cell];
-                const end = offsets[cell + 1];
-                for (let k = start; k < end; k += 1) {
-                    const idx = entries[k];
-                    if (seen.has(idx)) continue;
-                    seen.add(idx);
-                    const off = idx * 8;
-                    const baseY = walls[off + 4];
-                    const topY = walls[off + 5];
-                    if (topY <= minY || baseY >= maxY) continue;
-                    const ax = walls[off] + offsetX;
-                    const az = walls[off + 1] + offsetZ;
-                    const bx = walls[off + 2] + offsetX;
-                    const bz = walls[off + 3] + offsetZ;
-                    if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
-                    if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
-                    segments.push({
-                        ax,
-                        az,
-                        bx,
-                        bz,
-                        baseY,
-                        topY,
-                        normalX: walls[off + 6],
-                        normalZ: walls[off + 7],
-                    });
+        if (hasBaseWalls) {
+            const lx = x - offsetX;
+            const lz = z - offsetZ;
+            const minCx = Math.max(0, Math.floor((lx - radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+            const maxCx = Math.min(wallGrid.cols - 1, Math.floor((lx + radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+            const minCz = Math.max(0, Math.floor((lz - radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+            const maxCz = Math.min(wallGrid.rows - 1, Math.floor((lz + radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+            if (minCx <= maxCx && minCz <= maxCz) {
+                const seen = new Set();
+                const offsets = wallGrid.offsets;
+                const entries = wallGrid.entries;
+                const disabledWalls = mask?.disabledWalls;
+                for (let cz = minCz; cz <= maxCz; cz += 1) {
+                    const rowOff = cz * wallGrid.cols;
+                    for (let cx = minCx; cx <= maxCx; cx += 1) {
+                        const cell = rowOff + cx;
+                        const start = offsets[cell];
+                        const end = offsets[cell + 1];
+                        for (let k = start; k < end; k += 1) {
+                            const idx = entries[k];
+                            if (disabledWalls?.[idx]) continue;
+                            if (seen.has(idx)) continue;
+                            seen.add(idx);
+                            const off = idx * 8;
+                            const baseY = walls[off + 4];
+                            const topY = walls[off + 5];
+                            if (topY <= minY || baseY >= maxY) continue;
+                            const ax = walls[off] + offsetX;
+                            const az = walls[off + 1] + offsetZ;
+                            const bx = walls[off + 2] + offsetX;
+                            const bz = walls[off + 3] + offsetZ;
+                            if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
+                            if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
+                            segments.push({
+                                ax,
+                                az,
+                                bx,
+                                bz,
+                                baseY,
+                                topY,
+                                normalX: walls[off + 6],
+                                normalZ: walls[off + 7],
+                            });
+                        }
+                    }
                 }
+            }
+        }
+        if (extraWalls?.length) {
+            for (const w of extraWalls) {
+                if (w.topY <= minY || w.baseY >= maxY) continue;
+                const ax = w.ax + offsetX;
+                const az = w.az + offsetZ;
+                const bx = w.bx + offsetX;
+                const bz = w.bz + offsetZ;
+                if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
+                if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
+                segments.push({
+                    ax,
+                    az,
+                    bx,
+                    bz,
+                    baseY: w.baseY,
+                    topY: w.topY,
+                    normalX: w.normalX,
+                    normalZ: w.normalZ,
+                });
             }
         }
         if (segments.length === 0) return [];
@@ -1057,10 +1129,14 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const start = groundGrid.offsets[cell] * 2;
         const end = groundGrid.offsets[cell + 1] * 2;
         if (start >= end) return null;
+        const mask = readMask();
         const entries = groundGrid.entries;
         let fallback = null;
         for (let k = start; k < end; k += 2) {
             const mesh = groundMeshes[entries[k]];
+            if (mesh.portalCapIndex !== undefined && !mask?.enabledPortalCaps?.[mesh.portalCapIndex]) {
+                continue;
+            }
             const { pos, idx } = mesh;
             const tri = entries[k + 1];
             const ia = idx[tri] * 3;
@@ -1092,7 +1168,7 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         return hit ? hit.y : null;
     }
 
-    return { roofYAt, groundAt, groundYAt, wallsNear, wallCount };
+    return { roofYAt, groundAt, groundYAt, wallsNear, wallCount, setCollisionMask };
 }
 
 // Surface albedo colors (sRGB) matching baked-facade-material.js for seamless far-tile ground LOD.
