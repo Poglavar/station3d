@@ -17,7 +17,7 @@ const ARROW_SETBACK_M = 9;
 const ARROW_MIN_LANE_LENGTH_M = 14;
 const ARROW_SHAFT_HALF_W = 0.135;
 
-// Croatian / Zagreb standard (Pravilnik H20-H25) solid filled-head road arrows:
+// Central European solid filled-head road arrows:
 // sturdy shaft joined cleanly to a solid filled triangular/delta arrowhead.
 function buildSolidArrowHeadPoly(tip, dir, headLenM, halfBaseW) {
     const len = Math.hypot(dir[0], dir[1]) || 1;
@@ -903,7 +903,7 @@ function arrowPolygonsFor(movement) {
     }
     if (movement === 'left' || movement === 'right') {
         const s = movement === 'right' ? 1 : -1;
-        // Smooth Zagreb curved turn shaft curving 90 deg from vertical into lateral head
+        // Smooth curved turn shaft curving 90 deg from vertical into lateral head
         const spine = [
             [0, 0],
             [0, 2.05],
