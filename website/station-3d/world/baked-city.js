@@ -1556,6 +1556,10 @@ export function bakedCityClaimTram(id) {
     return active?.cityLife?.claimTram?.(id) || false;
 }
 
+export function bakedCitySpawnAndClaimTram(x, z, headingDeg = null, maxDistM = 480) {
+    return active?.cityLife?.spawnAndClaimTramNear?.(x, z, headingDeg, maxDistM) || null;
+}
+
 export function bakedCityReleaseTram() {
     return active?.cityLife?.releaseTram?.() || null;
 }
@@ -3470,6 +3474,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const coveredWayIds = new Set((topoTile?.coveredWayIds || []).map(String));
     const features = Array.isArray(fc?.features) ? fc.features : [];
     const railSegs = [];
+    const rawTrams = [];
     const rawRoads = [];
     const rawWalks = [];
     const DRIVABLE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'trunk', 'primary_link', 'secondary_link']);
@@ -3502,6 +3507,8 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 // Keep open-air, bridge, and tunnel rail segments tagged separately so trains
                 // follow tunnel slabs & rail bridges without ever snapping up onto road overpasses!
                 railSegs.push({ pts, tunnel: isTunnel, bridge: isBridge });
+            } else if (railType === 'tram' && !isTunnel) {
+                rawTrams.push({ pts, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && DRIVABLE.has(hwType) && !isTopoCovered) {
                 rawRoads.push({ pts, hw: hwType, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
@@ -3615,10 +3622,51 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         }
         delete e._endK;
     }
+    const tramEdges = [];
+    const outgoingTramByNode = new Map();
+    const pushTramEdge = (coords, isBridge) => {
+        if (!Array.isArray(coords) || coords.length < 2) return;
+        const idx = tramEdges.length;
+        const startK = nodeKey(coords[0]);
+        const endK = nodeKey(coords[coords.length - 1]);
+        tramEdges.push({ coords, isBridge: Boolean(isBridge), next: [], _endK: endK });
+        let list = outgoingTramByNode.get(startK);
+        if (!list) outgoingTramByNode.set(startK, list = []);
+        list.push(idx);
+    };
+    rawTrams.sort((a, b) => a.d2 - b.d2);
+    for (const tr of rawTrams.slice(0, 480)) {
+        pushTramEdge(tr.pts, tr.isBridge);
+        if (!tr.oneway) pushTramEdge(tr.pts.slice().reverse(), tr.isBridge);
+    }
+    for (let i = 0; i < tramEdges.length; i += 1) {
+        const e = tramEdges[i];
+        const cands = outgoingTramByNode.get(e._endK);
+        if (cands) {
+            const a0 = e.coords[e.coords.length - 2];
+            const a1 = e.coords[e.coords.length - 1];
+            const d1x = a1[0] - a0[0];
+            const d1y = a1[1] - a0[1];
+            const l1 = Math.hypot(d1x, d1y);
+            for (const j of cands) {
+                if (j === i) continue;
+                const b0 = tramEdges[j].coords[0];
+                const b1 = tramEdges[j].coords[1];
+                const d2x = b1[0] - b0[0];
+                const d2y = b1[1] - b0[1];
+                const l2 = Math.hypot(d2x, d2y);
+                if (l1 > 1e-7 && l2 > 1e-7 && (d1x * d2x + d1y * d2y) / (l1 * l2) < -0.55) continue;
+                e.next.push(j);
+            }
+        }
+        delete e._endK;
+    }
+
     const trains = stitchRailRoutes(railSegs).slice(0, 12).map(route => ({ ...route, oneway: false }));
-    if (!trains.length && !roadEdges.length && !walks.length) return null;
+    if (!tramEdges.length && !trains.length && !roadEdges.length && !walks.length) return null;
     return {
-        trams: [],
+        tramGraph: { edges: tramEdges },
+        trams: tramEdges,
         trains,
         roadGraph: { edges: roadEdges },
         roads: roadEdges,

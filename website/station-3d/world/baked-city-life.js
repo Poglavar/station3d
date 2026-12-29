@@ -4105,6 +4105,91 @@ export function createBakedCityLife({
         return true;
     }
 
+    function spawnAndClaimTramNear(x, z, headingDeg = null, maxDistM = 480) {
+        if (!trams.length || !tramEdges.length) return null;
+        // If an active tram is already right beside the requested point, board it directly.
+        const closeActive = getNearbyTram(x, z, 28);
+        if (closeActive && !closeActive.isTrain && claimTram(closeActive.id)) {
+            return { id: closeActive.id, isTrain: false };
+        }
+        const pool = tramSeedPool.length ? tramSeedPool : validTramIndices;
+        if (!pool.length) return null;
+        const maxSq = maxDistM * maxDistM;
+        const hasHeading = Number.isFinite(headingDeg);
+        const prefRad = hasHeading ? (headingDeg * Math.PI) / 180 : 0;
+        const prefFx = Math.sin(prefRad);
+        const prefFz = -Math.cos(prefRad);
+        const probe = { x: 0, z: 0, tx: 1, tz: 0 };
+
+        let best = null;
+        let bestScore = Infinity;
+        for (let k = 0; k < pool.length; k += 1) {
+            const idx = pool[k];
+            const e = tramEdges[idx];
+            if (!e || !pathNearPoint(e, x, z, maxDistM)) continue;
+            const c = closestDistOnPath(e, x, z);
+            if (c.distSq > maxSq) continue;
+            const distM = Math.sqrt(c.distSq);
+            let penalty = 0;
+            if (hasHeading && sampleLocalPolyline(e, c.dist, probe)) {
+                const dot = probe.tx * prefFx + probe.tz * prefFz;
+                // Prefer the parallel rail matching requested direction when two tracks are ~3-6 m apart.
+                penalty = (1 - dot) * 4.5;
+            }
+            const score = distM + penalty;
+            if (score < bestScore) {
+                bestScore = score;
+                best = { edgeIdx: idx, dist: c.dist };
+            }
+        }
+        if (!best) return null;
+
+        const edge = tramEdges[best.edgeIdx];
+        const nextEdgeIdx = pickNextTramEdge(best.edgeIdx);
+        const clampDist = Math.max(Math.min(10, edge.total * 0.25), Math.min(edge.total, best.dist));
+        if (!sampleTramChain(tramEdges, -1, best.edgeIdx, nextEdgeIdx, clampDist, probe)) {
+            return null;
+        }
+        const gy = sampleRoadSurfaceY(probe.x, probe.z, edge.isBridge, NaN);
+        if (!Number.isFinite(gy)) return null;
+
+        // Reuse an inactive tram slot (or the farthest uncontrolled slot) without disturbing nearby trams.
+        let slotIdx = trams.findIndex((item, idx) => !item.active && idx !== controlledTramIdx);
+        if (slotIdx < 0) {
+            let farDistSq = -1;
+            for (let i = 0; i < trams.length; i += 1) {
+                if (i === controlledTramIdx) continue;
+                const dSq = (trams[i].headX - x) ** 2 + (trams[i].headZ - z) ** 2;
+                if (dSq > farDistSq) {
+                    farDistSq = dSq;
+                    slotIdx = i;
+                }
+            }
+        }
+        if (slotIdx < 0) slotIdx = 0;
+
+        const t = trams[slotIdx];
+        t.edgeIdx = best.edgeIdx;
+        t.prevEdgeIdx = -1;
+        t.nextEdgeIdx = nextEdgeIdx;
+        t.dist = clampDist;
+        t.lastStoppedDist = clampDist;
+        t.curSpeed = 0;
+        t.dwellLeft = 0;
+        t.lastGroundY = gy;
+        t.headX = probe.x;
+        t.headZ = probe.z;
+        t.tailX = probe.x - probe.tx * (t.totalLength || 20.8);
+        t.tailZ = probe.z - probe.tz * (t.totalLength || 20.8);
+        t.fwdX = probe.tx;
+        t.fwdZ = probe.tz;
+        t.heading = Math.atan2(probe.tx, -probe.tz);
+        t.active = true;
+
+        if (!claimTram(t.id)) return null;
+        return { id: t.id, isTrain: false };
+    }
+
     function releaseTram() {
         if (controlledTrainIdx >= 0) {
             const tr = trains[controlledTrainIdx];
@@ -4583,6 +4668,7 @@ export function createBakedCityLife({
         claimCar,
         getNearbyTram,
         claimTram,
+        spawnAndClaimTramNear,
         releaseTram,
         setTramDriveInput,
         getDrivenTramPose,

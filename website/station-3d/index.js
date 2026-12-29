@@ -124,6 +124,8 @@ import {
 } from './core/driving-rules-tracker.js';
 import {
     bakedCityActiveSignals,
+    bakedCityDrivenTramPose,
+    bakedCitySetTramInput,
     bakedCityTopologySnapshot,
 } from './world/baked-city.js';
 import {
@@ -763,6 +765,55 @@ publicApi.driving = {
     },
     isAudioMuted() {
         return isAudioMuted();
+    },
+    getActiveVehicleMode() {
+        const cab = state.cabState;
+        if (!cab) return 'none';
+        if (cab.bakedTramDrive) return 'tram';
+        if (cab.bakedBoatDrive) return 'boat';
+        const gta = cab.gtaSession;
+        if (gta?.isDriving?.()) {
+            const kind = gta.getControllerKind?.() || 'road';
+            return kind === 'aircraft' ? 'aircraft' : kind === 'boat' ? 'boat' : 'road';
+        }
+        return 'foot';
+    },
+    getAircraftTelemetry() {
+        const cab = state.cabState;
+        const gta = cab?.gtaSession;
+        if (!gta?.isDriving?.() || gta.getControllerKind?.() !== 'aircraft') return null;
+        const pose = cab.lastRenderedPose;
+        const ac = pose?.status?.aircraft || null;
+        return {
+            speedKmh: Number(pose?.status?.speedKmh) || 0,
+            altitudeAglM: Number(ac?.altitudeAglM ?? ac?.aglM) || 0,
+            altitudeM: Number(pose?.y) || 0,
+            headingDeg: Number(pose?.headingDeg) || 0,
+            throttle: Number(ac?.throttle) || 0,
+            airborne: pose?.status?.vehicleAirborne === true,
+            engineFailed: pose?.status?.engineFailed === true,
+        };
+    },
+    getTramTelemetry() {
+        const cab = state.cabState;
+        if (!cab?.bakedTramDrive) return null;
+        const pose = bakedCityDrivenTramPose();
+        return {
+            tramId: cab.bakedTramDrive.tramId,
+            isTrain: Boolean(cab.bakedTramDrive.isTrain),
+            camera: cab.bakedTramDrive.camera || 'front',
+            speedKmh: Math.round(Math.abs(Number(pose?.speedMps ?? cab.bakedTramDrive.speedMps) || 0) * 3.6),
+            doorsOpen: Boolean(pose?.doorsOpen),
+        };
+    },
+    boardNearestTram(maxDistM = 350) {
+        return Boolean(cabMode?.boardNearestBakedTram?.(maxDistM));
+    },
+    triggerTramBell() {
+        return Boolean(bakedCitySetTramInput({ bell: true }));
+    },
+    toggleTramDoors() {
+        return bakedCitySetTramInput({ toggleDoors: true }) || null;
     },
     getTopology() {
         return bakedCityTopologySnapshot();

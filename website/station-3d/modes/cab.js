@@ -82,6 +82,7 @@ import {
     bakedCityClaimCar,
     bakedCityClaimTrafficCarForPhysics,
     bakedCityClaimTram,
+    bakedCitySpawnAndClaimTram,
     bakedCityDrivenBoatPose,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
@@ -863,7 +864,7 @@ export function bakedCityLayerEntries(entries = surfaceLayerEntries, {
     return entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
         || (includePlannedBuildings && entry?.name === 'proposals'))
         && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
-            || (includeGtaCars && entry?.name === 'cars')));
+            || (includeGtaCars && (entry?.name === 'cars' || entry?.name === 'gtaSpecialVehicles'))));
 }
 
 function getSessionLayerEntries(
@@ -6263,6 +6264,23 @@ function cabStep() {
         // Reclaim only after that layer and vehicle physics are both ready, so a
         // campaign transition preserves control without teleporting on foot.
         claimInitialGtaVehicle(cabState, local);
+        if (cabState.pendingAutoBoardTram && isBakedCityActive()) {
+            if (Number.isFinite(cabState.pendingAutoBoardTramDeadlineMs)
+                && performance.now() >= cabState.pendingAutoBoardTramDeadlineMs) {
+                cabState.pendingAutoBoardTram = false;
+            } else if (isPlayerOnFoot(cabState)) {
+                const headingDeg = Number(cabState.lastRenderedPose?.headingDeg ?? cabState.walkMode?.headingDeg);
+                const spawned = bakedCitySpawnAndClaimTram(
+                    local.x,
+                    local.z,
+                    Number.isFinite(headingDeg) ? headingDeg : null,
+                    480,
+                );
+                if (spawned && enterBakedTram(cabState, spawned.id, Boolean(spawned.isTrain))) {
+                    cabState.pendingAutoBoardTram = false;
+                }
+            }
+        }
     }
     {
         syncWeaponForCameraMode(cabState);
@@ -6531,6 +6549,10 @@ export function openCab(train, line, poseFn, options) {
         : null;
     const cabState = createCabState(initialPose, options);
     cabState.photoTrackFrame = photoTrackFrame;
+    cabState.pendingAutoBoardTram = options?.startInTram === true;
+    cabState.pendingAutoBoardTramDeadlineMs = cabState.pendingAutoBoardTram
+        ? (performance.now() + 20000)
+        : null;
     // Ordinary walk mode keeps its established opt-in crowd. GTA starts with
     // ambient people visible; the GTA obstacle policy deliberately gives
     // people neither a collider nor damage/destruction interaction.
@@ -7209,6 +7231,7 @@ function openFreeRoam(lat, lon, options, presetId) {
         boatExitBerth: (options && options.boatExitBerth) || null,
         initialVehicleId: (options && options.initialVehicleId) || '',
         initialCameraMode: (options && options.initialCameraMode) || '',
+        startInTram: options?.startInTram === true,
         startUnlatched: options?.startUnlatched === true,
         isUndergroundSession: options?.isUndergroundSession === true,
         campaignScene: (options && options.campaignScene) || null,
@@ -8828,6 +8851,15 @@ function nearbyWorldInteraction(cab) {
             };
         }
         if (hasEnterableVehicleCapability(cab.sessionCapabilities)) {
+            const aircraft = gtaSpecialVehicleProvider.findNearest(p.x, p.z, { kinds: ['airplane'] });
+            if (aircraft) {
+                return {
+                    id: `baked-aircraft:${aircraft.id}`,
+                    aircraftId: aircraft.id,
+                    kind: 'baked-aircraft',
+                    label: getLang() === 'hr' ? 'Uđi u avion' : 'Board airplane',
+                };
+            }
             const car = bakedCityNearbyCar(p.x, p.z, 5.2);
             if (car) {
                 return {
@@ -8974,6 +9006,46 @@ function liftStoreyLabel(storey) {
     return n < 0 ? t('world.liftToBasement', { storey: -n }) : t('world.liftToStorey', { storey: n });
 }
 
+function enterBakedTram(cab, tramId, isTrain = false) {
+    if (!cab || !bakedCityClaimTram(tramId)) return false;
+    cab.bakedTramDrive = { tramId, isTrain: Boolean(isTrain), camera: 'front', throttleInput: 0, speedMps: 0 };
+    cab.cameraMode = 'front';
+    bakedCitySetTramInput({ cameraMode: 'front' });
+    resetCameraLook();
+    hideWalkControls();
+    setDashboardVisible(true);
+    setDashboardDoorState(false);
+    setDashboardDoorHandler(() => {
+        const res = bakedCitySetTramInput({ toggleDoors: true });
+        setDashboardDoorState(Boolean(res?.doorsOpen));
+        showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1400);
+    });
+    setDashboardBellHandler(() => {
+        bakedCitySetTramInput({ bell: true });
+    });
+    showViewButton();
+    updateDriverControls();
+    preloadWeaponRuntime();
+    syncHeaderActionButtons(cab);
+    showCabToast(t('ride.tramControls'), 4800);
+    return true;
+}
+
+export function boardNearestBakedTram(maxDistM = 480) {
+    const cab = state.cabState;
+    if (!cab || !isBakedCityActive()) return false;
+    if (cab.bakedTramDrive) return true;
+    const pose = cab.lastRenderedPose || cab.walkMode;
+    if (!pose) return false;
+    const p = geoToLocal(pose.lon, pose.lat, cab.anchorLon, cab.anchorLat);
+    const headingDeg = Number(pose.headingDeg);
+    const spawned = bakedCitySpawnAndClaimTram(p.x, p.z, Number.isFinite(headingDeg) ? headingDeg : null, maxDistM);
+    if (spawned) return enterBakedTram(cab, spawned.id, Boolean(spawned.isTrain));
+    const tram = bakedCityNearbyTram(p.x, p.z, maxDistM);
+    if (!tram) return false;
+    return enterBakedTram(cab, tram.id, tram.isTrain);
+}
+
 function interactWithWorld(cab) {
     if (cab?.passengerLiftRide || worldChoicesOpen()) return true;
     const target = nearbyWorldInteraction(cab);
@@ -8991,32 +9063,9 @@ function interactWithWorld(cab) {
         return false;
     }
     if (target.kind === 'baked-tram') {
-        if (bakedCityClaimTram(target.tramId)) {
-            cab.bakedTramDrive = { tramId: target.tramId, isTrain: Boolean(target.isTrain), camera: 'front', throttleInput: 0, speedMps: 0 };
-            cab.cameraMode = 'front';
-            bakedCitySetTramInput({ cameraMode: 'front' });
-            resetCameraLook();
-            hideWalkControls();
-            setDashboardVisible(true);
-            setDashboardDoorState(false);
-            setDashboardDoorHandler(() => {
-                const res = bakedCitySetTramInput({ toggleDoors: true });
-                setDashboardDoorState(Boolean(res?.doorsOpen));
-                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1400);
-            });
-            setDashboardBellHandler(() => {
-                bakedCitySetTramInput({ bell: true });
-            });
-            showViewButton();
-            updateDriverControls();
-            preloadWeaponRuntime();
-            syncHeaderActionButtons(cab);
-            showCabToast(t('ride.tramControls'), 4800);
-            return true;
-        }
-        return false;
+        return enterBakedTram(cab, target.tramId, target.isTrain);
     }
-    if (target.kind === 'baked-car') {
+    if (target.kind === 'baked-car' || target.kind === 'baked-aircraft') {
         return toggleGtaVehicle(cab);
     }
     const title = t(target.nameKey);
