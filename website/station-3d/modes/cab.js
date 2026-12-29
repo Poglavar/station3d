@@ -1,3 +1,4 @@
+import { initialVehicleClaimStep } from '../core/initial-vehicle-claim.js';
 import { resolveActorSupportY } from '../core/actor-support.js';
 import { setSpatialAudioListener } from '../core/spatial-audio.js';
 import { collectVisibleRayHits } from '../core/visible-raycast.js';
@@ -949,7 +950,7 @@ function settleCampaignPackWalkSpawn(cabState, ctx) {
 
 function maybeDropSessionLoadingCurtain(cabState) {
     if (!cabState || state.cabState !== cabState || cabState.worldBuildFailed || cabState.campaignScene) return;
-    if (cabState.initialVehicleClaimPending) {
+    if (cabState.initialVehicleClaimPending && !cabState.initialVehicleClaimOverdue) {
         cabState.loadingCurtainDeferredForInitialVehicle = true;
         cabState.initialVehicleClaimDeadlineMs = Math.min(
             cabState.initialVehicleClaimDeadlineMs ?? Infinity,
@@ -3110,10 +3111,21 @@ function activateClaimedGtaVehicle(cabState, reason) {
 
 function claimInitialGtaVehicle(cabState, local) {
     if (!cabState?.initialVehicleClaimPending || !cabState.initialVehicleId) return false;
-    if (Number.isFinite(cabState.initialVehicleClaimDeadlineMs)
-        && performance.now() >= cabState.initialVehicleClaimDeadlineMs) {
-        cabState.initialVehicleClaimPending = false;
+    if (local && !cabState.initialVehicleClaimStart) {
+        cabState.initialVehicleClaimStart = { x: local.x, z: local.z };
+    }
+    const step = initialVehicleClaimStep({
+        nowMs: performance.now(),
+        deadlineMs: cabState.initialVehicleClaimDeadlineMs,
+        start: cabState.initialVehicleClaimStart,
+        position: local,
+    });
+    if (step !== 'seat') {
+        cabState.initialVehicleClaimOverdue = true;
         releaseDeferredInitialVehicleCurtain(cabState);
+    }
+    if (step === 'abandon') {
+        cabState.initialVehicleClaimPending = false;
         return false;
     }
     const provider = cabState.gtaSession?.vehicleProvider;
