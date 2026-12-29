@@ -1372,20 +1372,52 @@ function queryRoofAcrossResident(state, x, z, maxY, opts) {
     return best > -Infinity ? best : null;
 }
 
+function findExactGroundAtLocal(state, x, z) {
+    if (!state) return null;
+    let fallback = null;
+    for (const entry of state.resident.values()) {
+        const { spanX, spanZ } = entry.decoded;
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx < -0.5 || lx > spanX + 0.5 || lz < -0.5 || lz > spanZ + 0.5) continue;
+        const exact = entry.collision.groundAt(x, z);
+        if (!exact) continue;
+        if (lx >= 0 && lx <= spanX && lz >= 0 && lz <= spanZ) return exact;
+        if (!fallback) fallback = exact;
+    }
+    return fallback;
+}
+
+function findExactGroundYAtLocal(state, x, z, maxY = Infinity) {
+    if (!state) return null;
+    let fallback = null;
+    for (const entry of state.resident.values()) {
+        const { spanX, spanZ } = entry.decoded;
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx < -0.5 || lx > spanX + 0.5 || lz < -0.5 || lz > spanZ + 0.5) continue;
+        const y = entry.collision.groundYAt(x, z, maxY);
+        if (!Number.isFinite(y)) continue;
+        if (lx >= 0 && lx <= spanX && lz >= 0 && lz <= spanZ) return y;
+        if (fallback === null) fallback = y;
+    }
+    return fallback;
+}
+
 export function bakedCityGroundAtLocal(x, z) {
+    const exact = findExactGroundAtLocal(active, x, z);
+    if (exact) return exact;
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
-    const exact = hit.entry.collision.groundAt(x, z);
-    if (exact) return exact;
     const gridY = sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
     return Number.isFinite(gridY) ? { y: gridY, kind: 'terrain' } : null;
 }
 
 export function bakedCityTerrainHeightAtLocal(x, z) {
+    const exactY = findExactGroundYAtLocal(active, x, z);
+    if (Number.isFinite(exactY)) return exactY;
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
-    const exactY = hit.entry.collision.groundYAt(x, z);
-    if (Number.isFinite(exactY)) return exactY;
     return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
 }
 
@@ -1400,7 +1432,7 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
     const hit = findEntryAtLocal(active, x, z);
-    const exactY = hit ? hit.entry.collision.groundYAt(x, z, maxY) : null;
+    const exactY = findExactGroundYAtLocal(active, x, z, maxY);
     // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
@@ -1973,6 +2005,12 @@ function createTerrainReferenceAdapter() {
         const entries = active ? Array.from(active.resident.values()) : [];
         const rev = active ? (active.nearTerrainRevision || entries.length) : 0;
         const evidenceSceneYAtLocal = (x, z) => {
+            // Pass 1: query exact triangulated ground (recessed asphalt, sidewalk, etc.)
+            // across ALL containing/bordering tiles before falling back to coarse heightGrid
+            // so a neighboring tile's un-recessed heightGrid never shadows an adjacent road.
+            let fallbackEntry = null;
+            let fallbackLx = 0;
+            let fallbackLz = 0;
             for (let i = 0; i < entries.length; i += 1) {
                 const entry = entries[i];
                 const lx = x - entry.offsetX;
@@ -1981,19 +2019,26 @@ function createTerrainReferenceAdapter() {
                     && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
                     const exact = entry.collision?.groundYAt?.(x, z, Infinity);
                     if (Number.isFinite(exact)) return exact;
-                    // Inside a tile where `exact` is null, the surface was intentionally
-                    // carved open (a tunnel/underpass mouth) — return null so the terrain
-                    // collider leaves the opening clear for vehicles entering the bore.
-                    if (lx >= 0.5 && lx <= entry.decoded.spanX - 0.5
-                        && lz >= 0.5 && lz <= entry.decoded.spanZ - 0.5
-                        && entry.decoded?.tunnelMarkers?.length) {
-                        return null;
+                    const inside = lx >= 0 && lx <= entry.decoded.spanX
+                        && lz >= 0 && lz <= entry.decoded.spanZ;
+                    if (!fallbackEntry || inside) {
+                        fallbackEntry = entry;
+                        fallbackLx = lx;
+                        fallbackLz = lz;
                     }
-                    const g = sampleTileHeightGrid(entry.decoded, lx, lz);
-                    if (Number.isFinite(g)) return g;
                 }
             }
-            return null;
+            if (!fallbackEntry) return null;
+            // Inside a tile where `exact` is null, the surface was intentionally
+            // carved open (a tunnel/underpass mouth) — return null so the terrain
+            // collider leaves the opening clear for vehicles entering the bore.
+            if (fallbackLx >= 0.5 && fallbackLx <= fallbackEntry.decoded.spanX - 0.5
+                && fallbackLz >= 0.5 && fallbackLz <= fallbackEntry.decoded.spanZ - 0.5
+                && fallbackEntry.decoded?.tunnelMarkers?.length) {
+                return null;
+            }
+            const g = sampleTileHeightGrid(fallbackEntry.decoded, fallbackLx, fallbackLz);
+            return Number.isFinite(g) ? g : null;
         };
         return Object.freeze({
             contract: 'station3d-ground-read-snapshot-v1',
@@ -2312,7 +2357,11 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         const buffer = await res.arrayBuffer();
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
-        const decoded = await state.decoder.decode(buffer, controller.signal);
+        const decoded = await state.decoder.decode(buffer, controller.signal, {
+            type: 'tile',
+            anchorLat: state.anchorLat,
+            anchorLon: state.anchorLon,
+        });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
             publishDecodedTile(state, key, decoded);

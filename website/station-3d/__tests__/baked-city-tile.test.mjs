@@ -48,6 +48,7 @@ import { solveRegionalElevations } from '../core/baked-elevation-solver.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
 import { createLdlSolver } from '../core/sparse-ldl.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
+import { geoToLocal } from '../core/math.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
     const tile = lonLatToTile(15.977, 45.813, 16);
@@ -2032,4 +2033,84 @@ test('road overpasses continue dashed lane markings across bridge decks at exact
         }
     }
     assert.ok(onDeckCount >= 4, `expected dashed lane markings across the 28 m overpass deck, got ${onDeckCount} tris`);
+});
+
+test('decodeBakedCityTile rescales XZ to session anchor projection so east-west tile seams have zero gap', () => {
+    // Two east-west adjacent z=16 tiles ~2 km north of a southern session anchor
+    const westTile = { z: 16, x: 35676, y: 23368 };
+    const eastTile = { z: 16, x: 35677, y: 23368 };
+    const westBounds = tileBoundsGeo(westTile.z, westTile.x, westTile.y);
+    const eastBounds = tileBoundsGeo(eastTile.z, eastTile.x, eastTile.y);
+    const midLat = (westBounds.south + westBounds.north) * 0.5;
+    const anchorLat = midLat - 0.018; // ~2 km south of the tile row
+    const anchorLon = westBounds.east;
+
+    const makeCompiled = (tile, bounds) => {
+        const heights = new Float32Array(16).fill(115.6);
+        const road = {
+            type: 'Feature',
+            properties: {
+                osm_id: 901,
+                highway_type: 'primary',
+                centerline_geometry: {
+                    type: 'LineString',
+                    coordinates: [[bounds.west - 0.001, midLat], [bounds.east + 0.001, midLat]],
+                },
+            },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    [bounds.west - 0.001, midLat - 0.00005],
+                    [bounds.east + 0.001, midLat - 0.00005],
+                    [bounds.east + 0.001, midLat + 0.00005],
+                    [bounds.west - 0.001, midLat + 0.00005],
+                    [bounds.west - 0.001, midLat - 0.00005],
+                ]],
+            },
+        };
+        return compileBakedCityTile({
+            tile,
+            elevationGrid: { width: 4, height: 4, bounds, heights },
+            roads: [road],
+            gridSize: 9,
+        });
+    };
+
+    const westBytes = makeCompiled(westTile, westBounds).bytes;
+    const eastBytes = makeCompiled(eastTile, eastBounds).bytes;
+
+    const westOffset = geoToLocal(westBounds.west, westBounds.north, anchorLon, anchorLat);
+    const eastOffset = geoToLocal(eastBounds.west, eastBounds.north, anchorLon, anchorLat);
+
+    // Without anchor projection, cos(bounds.north) < cos(anchorLat) leaves a > 10 cm crack at the seam
+    const rawWest = decodeBakedCityTile(westBytes);
+    const rawGapM = eastOffset.x - (westOffset.x + rawWest.spanX);
+    assert.ok(rawGapM > 0.10, `expected unrescaled east-west seam gap > 10 cm at 2 km north of anchor, got ${(rawGapM * 100).toFixed(2)} cm`);
+
+    // With anchor projection, tile spans and asphalt vertices meet with sub-millimetre precision
+    const westDec = decodeBakedCityTile(westBytes, { anchorLat, anchorLon });
+    const eastDec = decodeBakedCityTile(eastBytes, { anchorLat, anchorLon });
+    const spanGapM = Math.abs(eastOffset.x - (westOffset.x + westDec.spanX));
+    assert.ok(spanGapM < 1e-4, `expected zero east-west tile span gap, got ${(spanGapM * 100).toFixed(4)} cm`);
+
+    const maxXOf = (dec, offX) => {
+        const asphalt = dec.surfaces.find(s => s.kind === 'asphalt');
+        assert.ok(asphalt, 'expected asphalt surface');
+        let maxX = -Infinity;
+        for (let i = 0; i < asphalt.positions.length; i += 3) {
+            if (asphalt.positions[i] > maxX) maxX = asphalt.positions[i];
+        }
+        return offX + maxX;
+    };
+    const minXOf = (dec, offX) => {
+        const asphalt = dec.surfaces.find(s => s.kind === 'asphalt');
+        assert.ok(asphalt, 'expected asphalt surface');
+        let minX = Infinity;
+        for (let i = 0; i < asphalt.positions.length; i += 3) {
+            if (asphalt.positions[i] < minX) minX = asphalt.positions[i];
+        }
+        return offX + minX;
+    };
+    const asphaltGapM = Math.abs(minXOf(eastDec, eastOffset.x) - maxXOf(westDec, westOffset.x));
+    assert.ok(asphaltGapM < 0.01, `expected asphalt seam gap < 1 cm, got ${(asphaltGapM * 100).toFixed(2)} cm`);
 });

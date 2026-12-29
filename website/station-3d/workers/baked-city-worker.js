@@ -76,7 +76,7 @@ self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, ne
             self.postMessage({ job, decoded }, collectModelTransferables(decoded));
             return;
         }
-        const decoded = decodeBakedCityTile(buffer);
+        const decoded = decodeBakedCityTile(buffer, { anchorLat, anchorLon });
         decoded.farGround = buildFarGroundLod(decoded);
         decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
         decoded.minimap = buildTileMinimapPixels(decoded);
