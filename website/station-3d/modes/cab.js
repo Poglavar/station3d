@@ -6788,14 +6788,18 @@ export function openCab(train, line, poseFn, options) {
     // story writes into the URL bar, so the header drops the link icon.
     const inCampaign = !!(options && (options.campaignScene || options.campaignDefinition));
     const controls = getSessionHost().explorerControls;
-    if (controls && !inCampaign && cabState.sessionPresetId === 'gta') {
-        setExplorerHour(parseTimeOfDayOverride(window.location.search));
+    if (!inCampaign) {
+        if (controls.onChange) setExplorerHour(parseTimeOfDayOverride(window.location.search));
         cabState.explorerHour = (hour, commit) => {
             hideNightNotice();
             setExplorerHour(hour);
-            if (commit) controls.onChange(explorerViewChange(window.location.href, { hour }));
+            if (!commit) return;
+            const change = explorerViewChange(window.location.href, { hour });
+            if (controls.onChange) controls.onChange(change);
+            else window.history.replaceState(window.history.state, '', change.url);
         };
-        cabState.onPlanChange = status => {
+        const plansSwitchable = !!controls.onChange && cabState.sessionPresetId === 'gta';
+        if (plansSwitchable) cabState.onPlanChange = status => {
             if (state.cabState !== cabState) return;
             updateExplorerPlan(status);
             if (status.error) showCabToast(t('more.unavailable'), 2400);
@@ -6807,7 +6811,7 @@ export function openCab(train, line, poseFn, options) {
             }));
         };
         setExplorerControls({
-            available: !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
+            available: plansSwitchable && !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
             plannedBuildingsLabel: controls.plannedBuildingsLabel,
             planned: options?.plannedBuildings === true,
             hour: getCurrentHour,

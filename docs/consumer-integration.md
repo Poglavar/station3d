@@ -98,10 +98,13 @@ deleting engine behavior used by campaign hosts.
 
 ### Free roam controls
 
-Set `explorerControls` in the options passed to `configureHost()` to opt into
-the compact More menu in free roam. Other modes and campaigns keep their own
-controls. The switch appears only when a planned buildings endpoint is configured
-and the world uses building meshes. The label is optional.
+Every session outside a campaign has the compact More menu: radio, control
+list, campaign, language, time of day and About. Without `explorerControls` the
+chosen time is written into the page's own address. Set `explorerControls` in
+the options passed to `configureHost()` to add project links, or to take the
+changes yourself with `onChange`, which also adds the planned buildings switch
+in free roam. The switch appears only when a planned buildings endpoint is
+configured and the world uses building meshes. The label is optional.
 
 ```js
 explorerControls: {
@@ -118,7 +121,6 @@ explorerControls: {
 The optional `projects` array supplies named absolute HTTP(S) links for
 More → About the simulator. The engine includes provider attributions
 and licence links from `configureWorld()` and credits Open-Meteo there.
-Hosts without the More menu retain the live-weather link in the scene.
 
 The header status light opens a live breakdown of downloads, queued work,
 construction and retries. Green gives a short summary of tiles and layers.

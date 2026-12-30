@@ -203,9 +203,10 @@ the lightweight facade available through `window.__station3DReady`.
 ```
 
 Call `configureWorld()` and `configureHost()` before opening the first session.
-To group secondary actions under More and expose the clock and planned building
-comparison, supply [explorerControls](docs/consumer-integration.md#free-roam-controls)
-in the host options. The clock and comparison update the running world.
+Secondary actions and the clock are under More in every session outside a campaign.
+To add the planned building comparison and your own links, supply
+[explorerControls](docs/consumer-integration.md#free-roam-controls) in the host
+options. The clock and comparison update the running world.
 Sharing stays in the header and includes the active time and comparison.
 Select the header status light for pending work or a loaded-area summary.
 More → About the simulator shows provider and live-weather credits alongside

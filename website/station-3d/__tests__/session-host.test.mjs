@@ -4,8 +4,10 @@ import test from 'node:test';
 
 import { configureSessionHost, getSessionHost } from '../core/session-host.js';
 
-test('only an explorer with a routing callback gets view controls', () => {
-    assert.equal(configureSessionHost({ explorerControls: {} }).explorerControls, undefined);
+test('every host has the More menu; one with a routing callback takes the view changes itself', () => {
+    const own = { plannedBuildingsLabel: null, projects: [], onChange: null };
+    assert.deepEqual(configureSessionHost({}).explorerControls, own);
+    assert.deepEqual(configureSessionHost({ explorerControls: {} }).explorerControls, own);
     const calls = [];
     const config = { plannedBuildingsLabel: '  Developments ', onChange: view => calls.push(view) };
     const { explorerControls } = configureSessionHost({ explorerControls: config });
@@ -58,6 +60,7 @@ test('host configuration is immutable and preserves only supported callbacks', (
             foreground: '#f8fafc',
             accent: '#38bdf8',
         },
+        explorerControls: { plannedBuildingsLabel: null, projects: [], onChange: null },
         language: null,
         devOverlays: false,
         campaigns: false,
