@@ -7269,8 +7269,10 @@ export function openCab(train, line, poseFn, options) {
             isUndergroundSession,
             campaignWorldPack: (options && options.campaignWorldPack) || null,
         }),
-        // Designs named by the link (?proposals=, ?plan=), which a baked world waits for.
-        hasDesigns: !!options?.proposalIds?.length || !!parseEnsPlanParam(),
+        // Designs named by the link (?proposals=, ?plan=) or planned buildings (?future=1), which a
+        // baked world waits for.
+        hasDesigns: !!options?.proposalIds?.length || !!parseEnsPlanParam()
+            || (options?.plannedBuildings === true && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint),
         onRailFormationPublished: (model) => {
             if (state.cabState === cabState) cabState.railFormation = model || null;
         },

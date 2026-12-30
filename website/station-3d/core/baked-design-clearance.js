@@ -10,6 +10,9 @@ const PROP_STRIDE = 6;
 const WALL_STRIDE = 8;
 // A wall stands on its building's outline: this much around the outline still belongs to it.
 const OUTLINE_MARGIN_M = 0.35;
+// A building goes whole once this share of its plan is taken, and else stays whole: a neighbour a new
+// building only leans on shares a few hundredths (measured in Zagreb: up to 0.07, the next from 0.18).
+const TAKEN_SHARE = 0.1;
 
 function pointInRing(x, z, ring) {
     let inside = false;
@@ -69,6 +72,44 @@ function keepRecords(values, stride, xAt, zAt, cleared) {
     return kept.length === values.length ? values : Float32Array.from(kept);
 }
 
+// Which of the tile's buildings are taken, as a test of its triangles and one of its walls. A tile
+// without records of its buildings answers for each triangle and wall by itself.
+function takenBuildings(decoded, inside) {
+    const { positions, indices } = decoded.buildings;
+    const walls = decoded.walls;
+    const corners = first => [indices[first] * 3, indices[first + 1] * 3, indices[first + 2] * 3];
+    const triangleInside = (first) => {
+        const [a, b, c] = corners(first);
+        return inside((positions[a] + positions[b] + positions[c]) / 3, (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3);
+    };
+    const features = decoded.provenance?.buildingFeatures;
+    if (!features?.length) {
+        return {
+            triangle: triangleInside,
+            wall: i => inside((walls[i] + walls[i + 2]) / 2, (walls[i + 1] + walls[i + 3]) / 2),
+        };
+    }
+    const triangles = new Set();
+    const wallStarts = new Set();
+    for (const feature of features) {
+        let plan = 0;
+        let covered = 0;
+        for (let i = feature.firstIndex; i < feature.firstIndex + feature.indexCount; i += 3) {
+            const [a, b, c] = corners(i);
+            const area = Math.abs((positions[b] - positions[a]) * (positions[c + 2] - positions[a + 2])
+                - (positions[c] - positions[a]) * (positions[b + 2] - positions[a + 2]));
+            plan += area;
+            if (area > 0 && triangleInside(i)) covered += area;
+        }
+        if (!covered || covered < plan * TAKEN_SHARE) continue;
+        for (const [first, count] of [[feature.firstIndex, feature.indexCount], [feature.skirtFirstIndex, feature.skirtIndexCount]]) {
+            for (let i = first; i < first + count; i += 3) triangles.add(i);
+        }
+        for (let w = feature.wallStart; w < feature.wallStart + feature.wallCount; w += 1) wallStarts.add(w * WALL_STRIDE);
+    }
+    return { triangle: first => triangles.has(first), wall: i => wallStarts.has(i) };
+}
+
 // Changes `decoded` in place. Triangles and walls keep their numbers, which the tile's spatial index
 // refers to: a cleared triangle collapses to a point and a cleared wall to no height.
 export function clearDesignLand(decoded, clearance, offsetX, offsetZ) {
@@ -76,22 +117,19 @@ export function clearDesignLand(decoded, clearance, offsetX, offsetZ) {
         && bounds.maxZ >= offsetZ - 40 && bounds.minZ <= offsetZ + decoded.spanZ + 40);
     const buildings = near(clearance.buildings);
     const ground = near(clearance.ground);
-    const taken = (x, z) => insideRegions(buildings, x + offsetX, z + offsetZ, OUTLINE_MARGIN_M);
     let triangles = 0;
     if (buildings.length && decoded.buildings?.indices) {
-        const { positions, indices } = decoded.buildings;
+        const { indices } = decoded.buildings;
+        const taken = takenBuildings(decoded, (x, z) => insideRegions(buildings, x + offsetX, z + offsetZ, OUTLINE_MARGIN_M));
         for (let i = 0; i + 2 < indices.length; i += 3) {
-            const a = indices[i] * 3;
-            const b = indices[i + 1] * 3;
-            const c = indices[i + 2] * 3;
-            if (!taken((positions[a] + positions[b] + positions[c]) / 3, (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3)) continue;
+            if (!taken.triangle(i)) continue;
             indices[i + 1] = indices[i];
             indices[i + 2] = indices[i];
             triangles += 1;
         }
         const walls = decoded.walls;
         for (let i = 0; walls && i + WALL_STRIDE <= walls.length; i += WALL_STRIDE) {
-            if (taken((walls[i] + walls[i + 2]) / 2, (walls[i + 1] + walls[i + 3]) / 2)) {
+            if (taken.wall(i)) {
                 walls[i + 4] = Infinity;
                 walls[i + 5] = -Infinity;
             }

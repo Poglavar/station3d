@@ -47,6 +47,23 @@ test('a taken building loses its roof and walls, its neighbour keeps both', () =
     assert.ok(wallsAt(decoded, 60, 25) > 0);
 });
 
+test('a building goes whole once a tenth of it is taken, and stays whole when a new one only leans on it', () => {
+    const tile = () => {
+        const { buildings, walls, buildingFeatures } = compile([house('cut', 20, 20, 20), house('neighbour', 60, 20, 20)]);
+        return { spanX: frame.spanX, spanZ: frame.spanZ, baseY: 100, surfaces: [], buildings, walls: Float32Array.from(walls), provenance: { buildingFeatures } };
+    };
+    // Half of the first building, and a sliver along the edge of the second.
+    const plan = compileDesignClearance({ buildings: [{ outer: square(5, 15, 25.5) }, { outer: square(79.5, 20, 20) }] }, ...anchor);
+    const decoded = tile();
+    clearDesignLand(decoded, plan, 0, 0);
+    decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
+    const collision = createBakedTileCollision(decoded, 0, 0);
+    assert.equal(collision.roofYAt(22, 22), null);
+    assert.equal(collision.roofYAt(38, 38), null, 'no half of it is left standing');
+    assert.equal(wallsAt(decoded, 40, 30), 0);
+    assert.ok(collision.roofYAt(78, 30) > 108 && wallsAt(decoded, 80, 30) > 0);
+});
+
 test('trees, lamps and furniture go only where a design lays ground, and a hole in it keeps them', () => {
     const decoded = tileWith([house('any', 200, 200)]);
     clearDesignLand(decoded, compileDesignClearance({ ground: [{ outer: square(10, 10, 30) }] }, ...anchor), 0, 0);

@@ -68,6 +68,14 @@ test('a model reference is carried as an absolute mesh URL; outlines keep maskin
     assert.equal(plannedModelUrl('  ', 'https://world.example/api'), null);
 });
 
+test('a ready-made model is carried only with both its id and its version', () => {
+    const outline = properties => ({ type: 'Feature', geometry: { type: 'Polygon', coordinates: square }, properties: { height_m: 23.4, ...properties } });
+    const proposal = plannedBuildingsProposal({ features: [
+        outline({ model_id: 'x', model_version: 'abc-1' }), outline({ model_id: 'x' }), outline({ model_id: 7, model_version: 'abc-1' }),
+    ] });
+    assert.deepEqual(proposal.geometry.buildings.map(feature => feature.properties.model), [{ id: 'x', version: 'abc-1' }, undefined, undefined]);
+});
+
 test('a modelled mesh answer becomes namespaced proposal-building features with their stated material', () => {
     const triangle = [[[[16, 45.8, 120], [16.0001, 45.8, 120], [16, 45.8001, 125], [16, 45.8, 120]]]];
     const features = plannedMeshFeatures({
