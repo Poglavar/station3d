@@ -3749,11 +3749,17 @@ export function createBakedCityLife({
         }
     };
 
-    function getNearbyBoat(x, z, maxDistM = 11.5) {
+    // Whether something stands on another level than whoever asks: under the roof or the bridge they are on.
+    function outOfReach(itsY, y, reachM = 2.5) {
+        return Number.isFinite(y) && Number.isFinite(itsY) && Math.abs(itsY - y) > reachM;
+    }
+
+    function getNearbyBoat(x, z, maxDistM = 11.5, y = null) {
         let best = null;
         let bestD2 = maxDistM * maxDistM;
         for (let i = 0; i < waterBoats.length; i += 1) {
             const b = waterBoats[i];
+            if (outOfReach(b.y, y, 6)) continue;
             const d2 = (b.x - x) ** 2 + (b.z - z) ** 2;
             if (d2 < bestD2) {
                 bestD2 = d2;
@@ -3945,7 +3951,7 @@ export function createBakedCityLife({
         return false;
     }
 
-    function getNearbyCar(x, z, maxDistM = 5.4) {
+    function getNearbyCar(x, z, maxDistM = 5.4, y = null) {
         const gtaTypeMap = {
             sedan: 'sedan', hatchback: 'compact', suv: 'suv', van: 'van',
             taxi: 'sedan', boxtruck: 'truck', citybus: 'bus',
@@ -3955,7 +3961,7 @@ export function createBakedCityLife({
         let bestDist = maxDistM;
         for (let i = 0; i < cars.length; i += 1) {
             const c = cars[i];
-            if (!c.active || c.hijacked) continue;
+            if (!c.active || c.hijacked || outOfReach(c.y, y)) continue;
             const d = Math.hypot(c.x - x, c.z - z) - Math.min(2.0, c.lengthM * 0.25);
             if (d < bestDist) {
                 bestDist = d;
@@ -3975,7 +3981,7 @@ export function createBakedCityLife({
         }
         for (let i = 0; i < parkedCurbCars.length; i += 1) {
             const pc = parkedCurbCars[i];
-            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY) || outOfReach(pc.lastGroundY, y)) continue;
             const d = Math.hypot(pc.x - x, pc.z - z) - 1.0;
             if (d < bestDist) {
                 bestDist = d;
@@ -4011,12 +4017,12 @@ export function createBakedCityLife({
         return false;
     }
 
-    function getNearbyTram(x, z, maxDistM = 6.2) {
+    function getNearbyTram(x, z, maxDistM = 6.2, y = null) {
         let best = null;
         let bestDistSq = maxDistM * maxDistM;
         for (let i = 0; i < trams.length; i += 1) {
             const t = trams[i];
-            if (!t.active) continue;
+            if (!t.active || outOfReach(t.lastGroundY, y)) continue;
             const dSq = pointToSegmentDistSqXZ(x, z, t.tailX, t.tailZ, t.headX, t.headZ);
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;
@@ -4034,7 +4040,7 @@ export function createBakedCityLife({
         const trainMaxSq = Math.max(bestDistSq, (maxDistM + 2.2) ** 2);
         for (let i = 0; i < trains.length; i += 1) {
             const tr = trains[i];
-            if (!tr.active) continue;
+            if (!tr.active || outOfReach(tr.y, y)) continue;
             const dSq = pointToSegmentDistSqXZ(x, z, tr.tailX, tr.tailZ, tr.headX, tr.headZ);
             if (dSq < trainMaxSq && (!best || dSq < bestDistSq)) {
                 bestDistSq = dSq;

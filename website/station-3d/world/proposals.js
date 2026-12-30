@@ -1287,7 +1287,7 @@ function enqueuePlannedMeshes(anchorLat, anchorLon, live) {
 }
 
 // The planned building a walker at (localX, localZ) can enter (core/planned-buildings.js):
-// { buildingId, exterior, distanceM } or null. Only while planned buildings are drawn solid;
+// { buildingId, exterior, distanceM, heightM } or null. Only while planned buildings are drawn solid;
 // exterior ({ tileKey } or { objectIds }) is what to hide while inside, null before it is drawn.
 export function plannedBuildingNear(localX, localZ, reachM) {
     if (!activeBuildings.length || !buildingsEmitAnchor) return null;
@@ -1309,7 +1309,7 @@ export function plannedBuildingNear(localX, localZ, reachM) {
     const exterior = building.meshUrl
         ? plannedExteriors.get(building.meshUrl) ?? null
         : { objectIds: [`${PROPOSAL_BUILDING_ID_PREFIX}${building.index}`] };
-    return { buildingId: building.buildingId, exterior, distanceM: near.distanceM };
+    return { buildingId: building.buildingId, exterior, distanceM: near.distanceM, heightM: activeBuildings[building.index]?.heightM ?? null };
 }
 
 // ─── Shared materials ──────────────────────────────────────────────────────

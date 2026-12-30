@@ -87,6 +87,7 @@ import {
     bakedCityDrivenBoatPose,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
+    bakedCityTerrainHeightAtLocal,
     bakedCityExteriorSpawnAtLocal,
     bakedCityGetPromotedTrafficTarget,
     bakedCityHoldDog,
@@ -2993,7 +2994,7 @@ function getUnifiedGtaInteraction(cabState, local) {
         isTrainSession: cabState?.isTrainSession,
         walkMode: cabState?.walkMode,
         controllerId: cabState?.controllerRouter?.activeId,
-    })) return null;
+    }) || walkerInFlight(cabState)) return null;
     if (cabState?.ambientTramClaim) {
         const speedMps = Math.abs(Number(cabState.driver?.speed) || 0);
         const kind = cabState.ambientTramClaim.kind;
@@ -9031,13 +9032,18 @@ function exitBakedTramDrive(cab) {
     return true;
 }
 
+// Whoever flies past is offered nothing to enter, board or drive.
+function walkerInFlight(cab) {
+    return (cab?.controllerRouter?.activeId || 'foot') === 'foot' && cab?.walkMode?.airborne === true;
+}
+
 function nearbyWorldInteraction(cab) {
     if (!cab?.walkMode || cab.passengerLiftRide || cab.bakedTramDrive || cab.bakedBoatDrive || worldChoicesOpen()
-        || (cab.controllerRouter?.activeId || 'foot') !== 'foot') return null;
+        || (cab.controllerRouter?.activeId || 'foot') !== 'foot' || walkerInFlight(cab)) return null;
     const w = cab.walkMode;
     const p = geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
     if (isBakedCityActive()) {
-        const boat = bakedCityNearbyBoat(p.x, p.z, 11.5);
+        const boat = bakedCityNearbyBoat(p.x, p.z, 11.5, w.y);
         if (boat) {
             return {
                 id: `baked-boat:${boat.id}`,
@@ -9046,7 +9052,7 @@ function nearbyWorldInteraction(cab) {
                 label: getLang() === 'hr' ? 'Vozi brod' : 'Drive boat',
             };
         }
-        const tram = bakedCityNearbyTram(p.x, p.z, 5.6);
+        const tram = bakedCityNearbyTram(p.x, p.z, 5.6, w.y);
         if (tram) {
             return {
                 id: `baked-tram:${tram.id}`,
@@ -9068,7 +9074,7 @@ function nearbyWorldInteraction(cab) {
                     label: getLang() === 'hr' ? 'Uđi u avion' : 'Board airplane',
                 };
             }
-            const car = bakedCityNearbyCar(p.x, p.z, 5.2);
+            const car = bakedCityNearbyCar(p.x, p.z, 5.2, w.y);
             if (car) {
                 return {
                     id: `baked-car:${car.id}`,
@@ -9086,32 +9092,38 @@ function nearbyWorldInteraction(cab) {
     if (lift) return { ...lift, kind: 'lift' };
     const shop = getNearbyJetpackShop(p.x, p.z, w.y);
     if (shop) return { ...shop, kind: 'shop' };
+    // A building is entered at its wall, not from the roof.
     if (cab.buildingInterior) return null;
-    const door = nearestBuildingDoor(p.x, p.z, w.y);
+    const door = nearestBuildingDoor(p.x, p.z, w.y, w.yaw);
     if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, bakedSource: door.bakedSource || null, kind: 'enter', nameKey: 'world.enterBuilding' };
     // A planned building is entered wherever the walker stands at it: its
     // street door, or a balcony reached with the jetpack.
-    const planned = plannedBuildingNear(p.x, p.z, PLANNED_BUILDING_REACH_M);
-    return planned
+    const planned = plannedBuildingNear(p.x, p.z, BUILDING_REACH_M);
+    const groundY = isBakedCityActive() ? bakedCityTerrainHeightAtLocal(p.x, p.z) : null;
+    const onRoof = Number.isFinite(groundY) && Number.isFinite(planned?.heightM) && w.y > groundY + planned.heightM - 1.5;
+    return planned && !onRoof
         ? { id: `planned:${planned.buildingId}`, planned, kind: 'enter', nameKey: 'world.enterBuilding' }
         : null;
 }
 
-// How close to a planned building's outline the walker stands to enter it:
-// a balcony's depth from the facade, with room to spare.
-const PLANNED_BUILDING_REACH_M = 2.5;
+// How close to a building's wall or door the walker stands to enter it.
+const BUILDING_REACH_M = 1.5;
 
-// A building's street door within reach (one indexed lookup; the interior
-// itself is loaded only when the player presses E there).
-const BUILDING_DOOR_REACH_M = 2.5;
-function nearestBuildingDoor(x, z, walkerY = null) {
+// A building's street door within reach and in view (one indexed lookup; the
+// interior itself is loaded only when the player presses E there). The baked
+// city has no surveyed doors: there every wall can be entered, so whoever only
+// walks along one is not asked.
+function nearestBuildingDoor(x, z, walkerY = null, yaw = null) {
     const candidates = isBakedCityActive()
-        ? bakedCityEntrancesNear(x, z, BUILDING_DOOR_REACH_M, walkerY)
-        : getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M);
+        ? bakedCityEntrancesNear(x, z, BUILDING_REACH_M, walkerY)
+        : getBuildingEntrancesNear(x, z, BUILDING_REACH_M);
     let nearest = null;
     let best = Infinity;
     for (const entrance of candidates) {
         const distance = Math.hypot(entrance.x - x, entrance.z - z);
+        const facing = Number.isFinite(yaw)
+            ? (entrance.x - x) * Math.sin(yaw) - (entrance.z - z) * Math.cos(yaw) : distance;
+        if (facing < distance * 0.6) continue;
         if (distance < best) { best = distance; nearest = entrance; }
     }
     return nearest;

@@ -1512,8 +1512,8 @@ export function bakedCityHoldDog(id, held) {
     active?.cityLife?.holdDogInteraction?.(id, held);
 }
 
-export function bakedCityNearbyCar(x, z, maxDistM = 5.4) {
-    return active?.cityLife?.getNearbyCar?.(x, z, maxDistM) || null;
+export function bakedCityNearbyCar(x, z, maxDistM = 5.4, y = null) {
+    return active?.cityLife?.getNearbyCar?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimCar(id) {
@@ -1540,8 +1540,8 @@ export function bakedCityReleaseTrafficCarFromPhysics(id, pose) {
     return active?.cityLife?.releaseTrafficCarFromPhysics?.(id, pose) || false;
 }
 
-export function bakedCityNearbyTram(x, z, maxDistM = 5.6) {
-    return active?.cityLife?.getNearbyTram?.(x, z, maxDistM) || null;
+export function bakedCityNearbyTram(x, z, maxDistM = 5.6, y = null) {
+    return active?.cityLife?.getNearbyTram?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimTram(id) {
@@ -1564,8 +1564,8 @@ export function bakedCityDrivenTramPose() {
     return active?.cityLife?.getDrivenTramPose?.() || null;
 }
 
-export function bakedCityNearbyBoat(x, z, maxDistM = 11.5) {
-    return active?.cityLife?.getNearbyBoat?.(x, z, maxDistM) || null;
+export function bakedCityNearbyBoat(x, z, maxDistM = 11.5, y = null) {
+    return active?.cityLife?.getNearbyBoat?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimBoat(id) {
@@ -1707,8 +1707,8 @@ export function bakedCitySoundSurfaceAt(x, z) {
 export function bakedCityEntrancesNear(x, z, radiusM = 2.6, walkerY = null) {
     if (!active) return [];
     const gy = bakedCityTerrainHeightAtLocal(x, z);
-    // When underground inside a tunnel bore, surface buildings overhead must never offer a street door.
-    if (Number.isFinite(walkerY) && Number.isFinite(gy) && walkerY < gy - 2.2) return [];
+    // Neither from a tunnel under the building nor from its roof or a neighbour's.
+    if (Number.isFinite(walkerY) && Number.isFinite(gy) && Math.abs(walkerY - gy) > 2.2) return [];
     const baseHint = Number.isFinite(gy) ? gy : 0;
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM + 2.5, {
         minY: baseHint - 1.5,
