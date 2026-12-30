@@ -1123,17 +1123,55 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
 
     let shells = null;
     if (shellCollector.indices.length > 0 && shellRanges.length > 0) {
-        const sPos = Float32Array.from(shellCollector.positions);
-        const sNorm = Float32Array.from(shellCollector.normals);
-        const sIdx = Uint32Array.from(shellCollector.indices);
-        const { colors: sColor } = assignMeasuredBuildingColors(sPos, sIdx, shellRanges, colorPolys);
-        shells = {
-            positions: sPos,
-            normals: sNorm,
-            indices: sIdx,
-            color: sColor,
-            ranges: shellRanges,
-        };
+        // Never emit procedural stand-in shells for tall structures (> 30 m) or any
+        // sibling feature belonging to the same tall model (e.g. spires, towers, cathedrals):
+        // tall landmarks must always render as their real LMD1 mesh, never a generic facade box.
+        const MAX_STANDIN_SHELL_HEIGHT_M = 30;
+        const tallModels = new Set();
+        for (const r of shellRanges) {
+            if (r.heightM > MAX_STANDIN_SHELL_HEIGHT_M) {
+                for (const id of r.modelIds) tallModels.add(id);
+            }
+        }
+        const keptRanges = [];
+        const compactCollector = createMeshCollector();
+        for (const r of shellRanges) {
+            if (r.heightM > MAX_STANDIN_SHELL_HEIGHT_M) continue;
+            if (r.modelIds.some(id => tallModels.has(id))) continue;
+            const firstIndex = compactCollector.indices.length;
+            const remap = new Map();
+            const end = r.firstIndex + r.indexCount;
+            for (let i = r.firstIndex; i < end; i += 1) {
+                const srcIdx = shellCollector.indices[i];
+                let dstIdx = remap.get(srcIdx);
+                if (dstIdx === undefined) {
+                    const t = srcIdx * 3;
+                    dstIdx = compactCollector.pushVertex(
+                        shellCollector.positions[t], shellCollector.positions[t + 1], shellCollector.positions[t + 2],
+                        shellCollector.normals[t], shellCollector.normals[t + 1], shellCollector.normals[t + 2],
+                    );
+                    remap.set(srcIdx, dstIdx);
+                }
+                compactCollector.indices.push(dstIdx);
+            }
+            const count = compactCollector.indices.length - firstIndex;
+            if (count >= 3) {
+                keptRanges.push({ ...r, firstIndex, indexCount: count });
+            }
+        }
+        if (compactCollector.indices.length > 0 && keptRanges.length > 0) {
+            const sPos = Float32Array.from(compactCollector.positions);
+            const sNorm = Float32Array.from(compactCollector.normals);
+            const sIdx = Uint32Array.from(compactCollector.indices);
+            const { colors: sColor } = assignMeasuredBuildingColors(sPos, sIdx, keptRanges, colorPolys);
+            shells = {
+                positions: sPos,
+                normals: sNorm,
+                indices: sIdx,
+                color: sColor,
+                ranges: keptRanges,
+            };
+        }
     }
 
     if (collector.indices.length === 0) {

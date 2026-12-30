@@ -2493,6 +2493,9 @@ test('S3T1 stand-in shells round-trip from MST1, exclude never_drawn boxes, stay
         { featureId: 202, lon0: midLon, lat0: midLat, lon1: midLon + dLon, lat1: midLat + dLat, z0: 120, z1: 142.5, statusCode: 1 },
         // 303: hidden never_drawn bridge box (in hiddenFeatureIds but NOT in shellOwnersByFeatureId -> discarded completely)
         { featureId: 303, lon0: midLon + dLon * 2, lat0: midLat, lon1: midLon + dLon * 3, lat1: midLat + dLat, z0: 120, z1: 128, statusCode: 1 },
+        // 404 + 405: tall landmark (103 m spire + 16 m nave) -> NEITHER may ever become a stand-in shell
+        { featureId: 404, lon0: midLon - dLon, lat0: midLat + dLat * 2, lon1: midLon, lat1: midLat + dLat * 3, z0: 120, z1: 223, statusCode: 0 },
+        { featureId: 405, lon0: midLon, lat0: midLat + dLat * 2, lon1: midLon + dLon, lat1: midLat + dLat * 3, z0: 120, z1: 136, statusCode: 0 },
     ]);
 
     const heights = new Float32Array(16).fill(120);
@@ -2500,12 +2503,16 @@ test('S3T1 stand-in shells round-trip from MST1, exclude never_drawn boxes, stay
         tile,
         elevationGrid: { width: 4, height: 4, bounds, heights },
         mst1Buildings: [mst1],
-        hiddenFeatureIds: new Set(['202', '303']),
-        shellOwnersByFeatureId: new Map([['202', ['model-a', 'model-b']]]),
+        hiddenFeatureIds: new Set(['202', '303', '404', '405']),
+        shellOwnersByFeatureId: new Map([
+            ['202', ['model-a', 'model-b']],
+            ['404', ['tall-monument']],
+            ['405', ['tall-monument']],
+        ]),
         gridSize: 9,
     });
 
-    assert.equal(compiled.stats.shellCount, 1);
+    assert.equal(compiled.stats.shellCount, 1, 'only ordinary <=30 m hidden building becomes a stand-in shell (never tall monument or its sibling nave)');
     assert.ok(compiled.stats.shellTriangles >= 10);
 
     const decoded = decodeBakedCityTile(compiled.bytes);

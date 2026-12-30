@@ -254,11 +254,32 @@ export function createCityTileBaker({
     const modelInFlight = new Map();
     let initPromise = null;
 
+    const SHELL_MAX_MODEL_TRIANGLES = 45_000;
+    const SHELL_MAX_MODEL_RADIUS_M = 55;
+
+    function isShellEligibleModel(m) {
+        if (!m || isBespokeCivilModel(m)) return false;
+        if ((Number(m.triangles) || 0) >= SHELL_MAX_MODEL_TRIANGLES) return false;
+        if ((Number(m.radius_m) || 0) >= SHELL_MAX_MODEL_RADIUS_M) return false;
+        return true;
+    }
+
     function rebuildExclusionIndexes() {
         hiddenFeatureIds.clear();
         shellOwnersByFeatureId.clear();
         for (const id of kioskExcludedFeatureIds) hiddenFeatureIds.add(id);
         for (const id of neverDrawnFeatureIds) hiddenFeatureIds.add(id);
+
+        // Any feature claimed by a bespoke-civil structure, a never_drawn bridge box, or
+        // an iconic/high-detail landmark (cathedrals, churches, towers, civic complexes)
+        // must never be emitted as a generic procedural apartment-block stand-in shell,
+        // even if another smaller model shares the same survey feature ID.
+        const shellBlockedFeatureIds = new Set(neverDrawnFeatureIds);
+        for (const m of catalogModels) {
+            if (!isShellEligibleModel(m)) {
+                for (const rawId of m.hides || []) shellBlockedFeatureIds.add(String(rawId));
+            }
+        }
 
         const tileTuples = new Map();
         for (const m of catalogModels) {
@@ -268,7 +289,7 @@ export function createCityTileBaker({
             for (const rawId of hides) {
                 const fid = String(rawId);
                 hiddenFeatureIds.add(fid);
-                if (!isCivil && !neverDrawnFeatureIds.has(fid)) {
+                if (!shellBlockedFeatureIds.has(fid)) {
                     let owners = shellOwnersByFeatureId.get(fid);
                     if (!owners) {
                         owners = [];
@@ -295,7 +316,9 @@ export function createCityTileBaker({
                         }
                         for (const rawId of hides) {
                             const fid = String(rawId);
-                            const tag = isCivil ? 'civil' : (neverDrawnFeatureIds.has(fid) ? 'never' : m.id);
+                            const tag = isCivil
+                                ? 'civil'
+                                : (shellBlockedFeatureIds.has(fid) ? 'noshell' : m.id);
                             set.add(`${fid}:${tag}`);
                         }
                     }

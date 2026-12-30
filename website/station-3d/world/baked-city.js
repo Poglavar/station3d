@@ -2973,8 +2973,12 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
                 }
             } else {
                 const farKey = `${record.id}:far`;
+                const isProminentSkyline = (record.triangles || 0) >= 45_000 || (record.radiusM || 0) >= 40;
                 if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
-                    fetchBuckets[1].push({ record, level: 'far', needCollision: false });
+                    // Prominent iconic landmarks (cathedrals, towers, civic monuments) get fast-lane
+                    // 'far' silhouette priority alongside foreground buildings so they never sit
+                    // waiting behind dozens of nearby ordinary houses.
+                    fetchBuckets[isProminentSkyline ? 0 : 1].push({ record, level: 'far', needCollision: false });
                 } else if (!state.modelInFlight.has(targetKey)) {
                     fetchBuckets[2].push({ record, level: entry.level, needCollision: !record.collision });
                 }
