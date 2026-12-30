@@ -1,11 +1,17 @@
 // Keeps ambient trams out of a crossing they cannot clear. A tram claims the whole
-// stretch of track shared with crossing lines before its nose enters it, and only
-// when there is room for its full length beyond. Three trams that each enter a
+// stretch of track shared with lines that cross or join it before its nose enters it, and
+// only when there is room for its full length beyond, and keeps it until its tail is out. Three trams that each enter a
 // junction as far as they can would otherwise block each other for good.
+
+import { tramAsVehicles } from './tram-yield.js';
 
 const STEP_M = 2;
 const FOUL_M = 3.4;            // closer than this, bodies on two tracks touch
 const PARALLEL_DOT = 0.9;      // same or opposite direction: no crossing
+const OPPOSITE_DOT = -0.978;   // of two tracks: a tram that turns off sweeps over the other one early
+const MEET_M = 1.5;            // centre lines this close belong to tracks that meet, at whatever angle
+const JOIN_FOUL_M = 2.9;       // the same for tracks side by side that are about to join
+const JOIN_WITHIN_M = 60;
 const STOP_BEFORE_M = 2;
 const EXIT_GAP_M = 3;
 const BRAKE_MPS2 = 1.3;
@@ -28,13 +34,13 @@ function boundsOf(points) {
 const boundsMeet = (a, b) => a.minX - FOUL_M < b.maxX && b.minX - FOUL_M < a.maxX
     && a.minZ - FOUL_M < b.maxZ && b.minZ - FOUL_M < a.maxZ;
 
+// Along the middle of the tram, from its tail to its nose.
 function bodyPoints(tram) {
-    const dx = tram.headX - tram.tailX;
-    const dz = tram.headZ - tram.tailZ;
-    const lengthM = Math.hypot(dx, dz) || 1;
     const points = [];
-    for (let s = 0; s <= lengthM; s += STEP_M) {
-        points.push({ x: tram.tailX + dx * s / lengthM, z: tram.tailZ + dz * s / lengthM, tx: dx / lengthM, tz: dz / lengthM });
+    for (const { x, z, fwdX, fwdZ, lengthM } of tramAsVehicles(tram).reverse()) {
+        for (let s = -lengthM / 2; s <= lengthM / 2; s += STEP_M) {
+            points.push({ x: x + fwdX * s, z: z + fwdZ * s, tx: fwdX, tz: fwdZ });
+        }
     }
     return points;
 }
@@ -45,15 +51,16 @@ export function tramStopSpeedLimitMps(distanceM) {
 }
 
 export class TramCrossings {
-    // edges: [{ total }] or null; sampleAt(edge, distanceM) returns { x, z, tx, tz }.
+    // edges: [{ total, next }] or null, next the edges that follow; sampleAt(edge, distanceM) returns { x, z, tx, tz }.
     constructor(edges, sampleAt) {
         this.edges = edges;
         this.claims = new Map();
         this.waiting = new Map();
-        this.points = edges.map(edge => {
+        this.comesTo = edges.map((edge, index) => (edge ? this.edgesWithin(index, JOIN_WITHIN_M) : null));
+        this.points = edges.map((edge, index) => {
             if (!edge) return null;
             const points = [];
-            for (let s = 0; s <= edge.total; s += STEP_M) points.push(sampleAt(edge, s));
+            for (let s = 0; s <= edge.total; s += STEP_M) points.push({ ...sampleAt(edge, s), edge: index });
             return points;
         });
         const cells = new Map();
@@ -64,24 +71,67 @@ export class TramCrossings {
             if (!cells.has(key)) cells.set(key, []);
             cells.get(key).push({ point, edge });
         }));
-        this.crossing = this.points.map((points, edge) => points?.map(point => {
+        const nearbyPoints = (point, edge) => {
+            const found = [];
             for (let x = -1; x <= 1; x += 1) {
                 for (let z = -1; z <= 1; z += 1) {
-                    const cell = cells.get(cellKey(cellOf(point.x) + x, cellOf(point.z) + z)) || [];
-                    if (cell.some(other => other.edge !== edge && near(point, other.point, FOUL_M)
-                        && crosses(point, other.point))) return true;
+                    for (const other of cells.get(cellKey(cellOf(point.x) + x, cellOf(point.z) + z)) || []) {
+                        if (other.edge !== edge) found.push(other.point);
+                    }
                 }
             }
-            return false;
-        }) ?? null);
+            return found;
+        };
+        this.meeting = this.points.map((points, edge) => new Set((points || []).flatMap(point => (
+            nearbyPoints(point, edge).filter(other => near(point, other, MEET_M)).map(other => other.edge)))));
+        this.crossing = this.points.map((points, edge) => points?.map(point => (
+            nearbyPoints(point, edge).some(other => this.fouls(point, other)))) ?? null);
     }
 
-    // True when a tram of this length with its nose at distanceM would stand on a crossing.
-    standsOnCrossing(edge, distanceM, lengthM) {
-        const flags = this.crossing[edge];
-        if (!flags) return false;
-        const from = Math.max(0, Math.floor((distanceM - lengthM) / STEP_M));
-        return flags.slice(from, Math.ceil(distanceM / STEP_M) + 1).some(Boolean);
+    edgesWithin(index, reachM) {
+        const found = new Set();
+        const open = [[index, 0]];
+        while (open.length) {
+            const [at, fromM] = open.pop();
+            for (const next of this.edges[at].next || []) {
+                if (!this.edges[next] || next === index || found.has(next)) continue;
+                found.add(next);
+                if (fromM + this.edges[next].total < reachM) open.push([next, fromM + this.edges[next].total]);
+            }
+        }
+        return found;
+    }
+
+    // Trams at these two track points would touch, coming over tracks that cross or join.
+    // One behind the other on the same way is no matter of taking turns.
+    fouls(a, b) {
+        if (!near(a, b, FOUL_M)) return false;
+        if (crosses(a, b)) return true;
+        if (a.edge === undefined || b.edge === undefined || a.edge === b.edge) return false;
+        const dot = a.tx * b.tx + a.tz * b.tz;
+        if (dot < 0) return dot > OPPOSITE_DOT || (this.meeting[a.edge].has(b.edge) && near(a, b, JOIN_FOUL_M));
+        if (!near(a, b, JOIN_FOUL_M)) return false;
+        const [fromA, fromB] = [this.comesTo[a.edge], this.comesTo[b.edge]];
+        if (fromA.has(b.edge) || fromB.has(a.edge)) return false;
+        for (const edge of fromA) if (fromB.has(edge)) return true;
+        return false;
+    }
+
+    // True when a tram of this length would stand on a crossing, with its nose distanceM along
+    // the first edge of its trail (the edges under it, nose first).
+    standsOnCrossing(trail, distanceM, lengthM) {
+        let noseM = distanceM;
+        let leftM = lengthM;
+        for (const edge of trail) {
+            const flags = this.crossing[edge];
+            if (!flags) return false;
+            const from = Math.max(0, Math.floor((noseM - leftM) / STEP_M));
+            if (flags.slice(from, Math.ceil(noseM / STEP_M) + 1).some(Boolean)) return true;
+            leftM -= noseM;
+            if (leftM <= 0) return false;
+            noseM = this.edges[trail[trail.indexOf(edge) + 1]]?.total ?? 0;
+        }
+        return false;
     }
 
     release(id) {
@@ -156,10 +206,10 @@ export class TramCrossings {
     // keeps a place in line: a tram that cannot leave anyway holds up nobody.
     obstacleTo(tram, points, beyond, trams) {
         const bounds = boundsOf(points);
-        const meets = others => points.some(p => others.some(o => near(p, o, FOUL_M) && crosses(p, o)));
+        const meets = others => points.some(p => others.some(o => this.fouls(p, o)));
         const way = points.concat(beyond);
         for (const other of trams) {
-            if (other.id === tram.id || !other.active) continue;
+            if (other.id === tram.id || !other.placed) continue;
             for (const held of this.claims.get(other.id)?.stretches || []) {
                 if (boundsMeet(bounds, held.bounds) && meets(held.points)) return 'crossing';
             }

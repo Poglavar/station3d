@@ -18,7 +18,7 @@ function place(tram, edges) {
     Object.assign(tram, { headX: head.x, headZ: head.z, tailX: tail.x, tailZ: tail.z });
 }
 const makeTram = (id, edge, dist, edges, curSpeed = 8) => {
-    const tram = { id, edge, dist, travelledM: 0, curSpeed, totalLength: LENGTH_M, active: true };
+    const tram = { id, edge, dist, travelledM: 0, curSpeed, totalLength: LENGTH_M, placed: true };
     place(tram, edges);
     return tram;
 };
@@ -59,10 +59,10 @@ test('a tram waits when its full length would not fit beyond the crossing', () =
 
 test('parallel tracks are no crossing and a claim ends once the tail is clear', () => {
     const parallel = [line(0, 0, 0), line(0, 3.1, 180)];
-    assert.equal(new TramCrossings(parallel, at).standsOnCrossing(0, 100, LENGTH_M), false);
+    assert.equal(new TramCrossings(parallel, at).standsOnCrossing([0], 100, LENGTH_M), false);
     const edges = [line(0, 0, 0), line(0, 0, 90)];
     const crossings = new TramCrossings(edges, at);
-    assert.equal(crossings.standsOnCrossing(0, 110, LENGTH_M), true);
+    assert.equal(crossings.standsOnCrossing([0], 110, LENGTH_M), true);
     const first = makeTram(0, 0, 92, edges), second = makeTram(1, 1, 92, edges);
     const both = [first, second];
     assert.equal(crossings.distanceToHold(first, [0], both, 0), Infinity);
@@ -97,4 +97,32 @@ test('a tram that has been given a crossing has it while it stands, and not befo
     assert.ok(aheadM > 5 && aheadM < 20, `${aheadM} m`);
     tram.travelledM += aheadM + 1;
     assert.equal(crossings.claimedAheadM(tram), 0, 'the nose is past it');
+});
+
+test('trams on tracks that join take turns, and the length of the first decides when the next may go', () => {
+    // Two tracks side by side that run into the same one.
+    const edges = [
+        { ...line(0, 0, 0), next: [2] },
+        { ...line(0, 24, -14), next: [2] },
+        { ...line(200, 0, 0), next: [] },
+    ];
+    const goAheadAtM = lengthM => {
+        const crossings = new TramCrossings(edges, at);
+        const first = { ...makeTram(0, 0, 170, edges), totalLength: lengthM };
+        const second = makeTram(1, 1, 180, edges, 4);
+        const both = [first, second];
+        for (let movedM = 0; movedM < 80; movedM += 1) {
+            first.travelledM = movedM;
+            const route = first.dist + movedM < 200 ? [0, 2] : [2];
+            const tram = { ...first, dist: route[0] ? first.dist + movedM - 200 : first.dist + movedM };
+            tram.headX = 70 + movedM; tram.tailX = tram.headX - lengthM; tram.headZ = tram.tailZ = 0;
+            crossings.distanceToHold(tram, route, [tram, second], 0);
+            if (crossings.distanceToHold(second, [1, 2], [tram, second], 0) === Infinity) return movedM;
+        }
+        return Infinity;
+    };
+    const short = goAheadAtM(20), long = goAheadAtM(33);
+    assert.ok(short > 10, `the second one waits: ${short}`);
+    assert.ok(long >= short + 12, `a longer one holds it longer: ${short} and ${long}`);
+    assert.ok(long < 80);
 });

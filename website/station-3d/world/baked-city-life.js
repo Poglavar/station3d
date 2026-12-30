@@ -32,7 +32,7 @@ import {
 } from '../core/junction-flow.js';
 import { TramCrossings, tramStopSpeedLimitMps } from '../core/tram-crossings.js';
 import { placeOnBogies, vehicleSweptByTram } from '../core/tram-placement.js';
-import { tramAsVehicles, tramGround, tramInFrontOfCar, pointToSegmentDistSqXZ, tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
+import { tramAsVehicles, tramGround, tramInFrontOfCar, pointToSegmentDistSqXZ, tramLookAheadM, tramOnRoute, tramSpotTaken } from '../core/tram-yield.js';
 import { promotedTrafficRouteStepM } from '../core/gta-traffic-promotion.js';
 import { kerbParkingSpot } from '../core/kerb-parking.js';
 import { bendApproachSpeedMps, pathOfPoints, sampleRouteAhead } from '../core/route-lookahead.js';
@@ -97,6 +97,8 @@ import {
 const MAX_TRAMS = 26;
 const TRAM_ACTIVE_RADIUS_M = 480;
 const TRAM_SPAWN_MIN_M = 210;
+const TRAM_SPOT_STEP_M = 10;
+const TRAM_LOOK_M = 16.5; // for road vehicles; other trams are looked for as far as it takes to stop
 const TRAM_LEAVES_MIN_M = 40;
 const OVER_STOP_LINE_M = 5;
 const TRAM_WIDTH_M = 2.42;
@@ -1072,6 +1074,7 @@ export function createBakedCityLife({
             sections: model.sections,
             couplingGapM: model.couplingGapM,
             totalLength: model.totalLength,
+            longestM: Math.max(...model.sections.map(sec => sec.lengthM)),
             meshes: sectionMeshes,
             drawn: 0,
             silhouettes: sectionMeshes.map(m => createSilhouetteTwin(m, MAX_TRAMS)),
@@ -1493,7 +1496,7 @@ export function createBakedCityLife({
         const trackAt = tramTrackSampler(t, route);
         const routeM = route.reduce((sum, edgeIdx) => sum + tramEdges[edgeIdx].total, 0) - t.dist;
         const samples = [];
-        for (let arcM = 1.2; arcM <= Math.min(aheadM, routeM); arcM += 1.2) {
+        for (let arcM = 0; arcM <= Math.min(aheadM, routeM); arcM += 1.2) {
             const at = placeOnBogies(sectionLengthM, t.dist + arcM - sectionLengthM * 0.5, trackAt);
             samples.push({ arcM, ...at, heading: Math.atan2(at.fwdX, at.fwdZ) });
         }
@@ -1790,35 +1793,75 @@ export function createBakedCityLife({
         };
     }
 
-    // Moves a tram to a free stretch of track outside close view.
-    function respawnTram(t, playerX, playerZ) {
-        const others = trams.filter(o => o !== t && (o.active || o.placed) && !o.needsSpawn);
-        for (let attempt = 0; attempt < 6; attempt += 1) {
-            const pick = pickEdge(
-                tramEdges, tramSeedPool, playerX, playerZ, TRAM_SPAWN_MIN_M, TRAM_ACTIVE_RADIUS_M * 0.9,
-            );
-            if (!pick || !sampleLocalPolyline(tramEdges[pick.edgeIdx], pick.dist, sample)) continue;
-            const spot = { x: sample.x, z: sample.z, fwdX: sample.tx, fwdZ: sample.tz, lengthM: t.totalLength };
-            if (tramSpotTaken(spot, others)) continue;
-            if (tramCrossings.standsOnCrossing(pick.edgeIdx, pick.dist, t.totalLength)) continue;
+    // Every stretch where a tram of this model fits without standing on a crossing.
+    const tramSpots = [];
+    function tramSpotsFor(modelIdx) {
+        if (tramSpots[modelIdx]) return tramSpots[modelIdx];
+        const { totalLength } = articTramPools[modelIdx];
+        const spots = tramSpots[modelIdx] = [];
+        for (const edgeIdx of tramSeedPool) {
+            for (let dist = 2; dist < tramEdges[edgeIdx].total; dist += TRAM_SPOT_STEP_M) {
+                const trail = followTramTrail(null, {
+                    edges: tramEdges, incoming: tramEdgesInto, edgeIdx, distM: dist, lengthM: totalLength,
+                });
+                if (tramCrossings.standsOnCrossing(trail, dist, totalLength)) continue;
+                const nose = {};
+                if (sampleLocalPolyline(tramEdges[edgeIdx], dist, nose)) spots.push({ edgeIdx, dist, trail, nose });
+            }
+        }
+        return spots;
+    }
+
+    // Moves a tram to a stretch of track that is free for its whole length, by default
+    // outside close view.
+    function respawnTram(t, playerX, playerZ, minM = TRAM_SPAWN_MIN_M) {
+        const others = trams.filter(o => o !== t && o.placed);
+        if (riddenTram) others.push(riddenTram);
+        const maxM = TRAM_ACTIVE_RADIUS_M * 0.9;
+        const pool = tramSpotsFor(t.modelIdx).filter(({ nose }) => {
+            const distSq = (nose.x - playerX) ** 2 + (nose.z - playerZ) ** 2;
+            return distSq >= minM * minM && distSq <= maxM * maxM;
+        });
+        for (let attempt = 0; pool.length && attempt < 8; attempt += 1) {
+            const { edgeIdx, dist, trail, nose } = pool[Math.floor(rng() * pool.length)];
+            const trackAt = (distM, out) => sampleTramTrail(tramEdges, trail, distM, out);
+            const { sections, couplingGapM } = articTramPools[t.modelIdx];
+            let noseM = dist;
+            const bodies = sections.map((sec) => {
+                const at = placeOnBogies(sec.lengthM, noseM - sec.lengthM * 0.5, trackAt);
+                noseM -= sec.lengthM + couplingGapM;
+                return { ...at, lengthM: sec.lengthM };
+            });
+            if (tramSpotTaken(bodies, others)) continue;
+            t.trail = trail;
+            t.roofSections = bodies.map(body => ({
+                cx: body.x, cz: body.z, fx: body.fwdX, fz: body.fwdZ, halfLen: body.lengthM * 0.5, halfW: TRAM_WIDTH_M * 0.5,
+            }));
             tramCrossings.release(t.id);
             t.plannedEdges = null;
             t.travelledM = 0;
-            t.edgeIdx = pick.edgeIdx;
+            t.edgeIdx = edgeIdx;
             t.prevEdgeIdx = -1;
-            t.nextEdgeIdx = pickNextTramEdge(pick.edgeIdx);
-            t.dist = pick.dist;
-            t.lastStoppedDist = -999;
-            t.headX = spot.x;
-            t.headZ = spot.z;
-            t.fwdX = spot.fwdX;
-            t.fwdZ = spot.fwdZ;
-            t.tailX = spot.x - spot.fwdX * spot.lengthM;
-            t.tailZ = spot.z - spot.fwdZ * spot.lengthM;
+            t.nextEdgeIdx = pickNextTramEdge(edgeIdx);
+            t.dist = dist;
+            t.lastStoppedDist = dist;
+            t.curSpeed = t.speed * 0.7;
+            t.headX = nose.x;
+            t.headZ = nose.z;
+            t.fwdX = nose.tx;
+            t.fwdZ = nose.tz;
+            t.tailX = nose.x - nose.tx * t.totalLength;
+            t.tailZ = nose.z - nose.tz * t.totalLength;
+            // One that starts just before a crossing starts slowly enough to wait for it.
+            t.curSpeed = Math.min(t.curSpeed, tramStopSpeedLimitMps(
+                tramCrossings.distanceToHold(t, tramRouteAhead(t, 260), others, simTimeAccumSec),
+            ));
             t.placed = true;
             t.needsSpawn = false;
             return true;
         }
+        tramCrossings.release(t.id);
+        t.placed = false;
         t.needsSpawn = true;
         return false;
     }
@@ -2150,6 +2193,7 @@ export function createBakedCityLife({
 
     let simTimeAccumSec = 0;
     let playerStoppedS = 0;
+    let riddenTram = null; // the same body, as a tram to the other trams
     // `riddenRail` is the body of the tram or train the player rides, when they do:
     // traffic yields to it like to any other vehicle.
     function update(playerX, playerZ, simDt = null, playerY = null, riddenRail = null) {
@@ -2158,6 +2202,21 @@ export function createBakedCityLife({
         lastTimeMs = now;
         const dt = Number.isFinite(simDt) ? Math.max(0, Math.min(0.05, simDt)) : wallDt;
         simTimeAccumSec += dt;
+        riddenTram = riddenRail && {
+            id: 'ridden',
+            placed: true,
+            headX: riddenRail.x + riddenRail.fwdX * riddenRail.lengthM * 0.5,
+            headZ: riddenRail.z + riddenRail.fwdZ * riddenRail.lengthM * 0.5,
+            fwdX: riddenRail.fwdX,
+            fwdZ: riddenRail.fwdZ,
+            totalLength: riddenRail.lengthM,
+            curSpeed: riddenRail.speedMps || 0,
+            roofSections: [{
+                cx: riddenRail.x, cz: riddenRail.z, fx: riddenRail.fwdX, fz: riddenRail.fwdZ,
+                halfLen: riddenRail.lengthM * 0.5,
+            }],
+        };
+        const tramsAndRidden = riddenTram ? [...trams, riddenTram] : trams;
 
         // Stagger heavy vehicle-model builds to at most 1 per frame (zero microtask bursts).
         if (trainMeshesPending) {
@@ -2169,29 +2228,7 @@ export function createBakedCityLife({
         if (!initializedAroundPlayer) {
             initializedAroundPlayer = true;
             // Seed initial agents cleanly spaced around the player's starting neighborhood.
-            const usedTramSpots = riddenRail ? [{ x: riddenRail.x, z: riddenRail.z }] : [];
-            for (const t of trams) {
-                let picked = null;
-                for (let tries = 0; tries < 8; tries += 1) {
-                    const cand = pickEdge(tramEdges, tramSeedPool, playerX, playerZ, 0, TRAM_ACTIVE_RADIUS_M * 0.88);
-                    if (!cand) break;
-                    if (!sampleLocalPolyline(tramEdges[cand.edgeIdx], cand.dist, sample)) continue;
-                    const tooClose = usedTramSpots.some(s => (s.x - sample.x) ** 2 + (s.z - sample.z) ** 2 < 48 * 48);
-                    if (!tooClose) {
-                        picked = cand;
-                        usedTramSpots.push({ x: sample.x, z: sample.z });
-                        break;
-                    }
-                }
-                if (picked) {
-                    t.edgeIdx = picked.edgeIdx;
-                    t.prevEdgeIdx = -1;
-                    t.nextEdgeIdx = pickNextTramEdge(picked.edgeIdx);
-                    t.dist = picked.dist;
-                    t.lastStoppedDist = picked.dist;
-                }
-                t.needsSpawn = !picked;
-            }
+            for (const t of trams) respawnTram(t, playerX, playerZ, 0);
             const usedCarSpots = [];
             for (const c of cars) {
                 let picked = null;
@@ -2397,34 +2434,26 @@ export function createBakedCityLife({
                 t.takesNoTurns = isDriven;
                 if (!isDriven && (t.needsSpawn || !pathNearPoint(edge, playerX, playerZ, TRAM_ACTIVE_RADIUS_M))) {
                     if (!respawnTram(t, playerX, playerZ)) { t.active = false; continue; }
-                    t.lastStoppedDist = t.dist;
-                    t.curSpeed = t.speed * 0.7;
                     edge = tramEdges[t.edgeIdx];
                 }
 
-                // Global 3D spatial tram-to-tram collision & crossing conflict avoidance
                 let targetSpeed = isDriven
                     ? (tramInput.doorsOpen ? 0 : (tramInput.throttle ? 16.5 : tramInput.brake ? -3.0 : 0))
                     : t.speed;
-                const probeDists = [4, 11, 19, 28];
-                let blockedByTram = false;
                 t.waitsForVehicleId = null;
-                if (!isDriven || t.curSpeed > 0.1 || tramInput.throttle) {
-                    for (let pIdx = 0; pIdx < probeDists.length && !blockedByTram; pIdx += 1) {
-                        const pd = probeDists[pIdx];
-                        if (!sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, t.dist + pd, probePt)) continue;
-                        for (let j = 0; j < trams.length; j += 1) {
-                            if (i === j || !trams[j].active) continue;
-                            const o = trams[j];
-                            if (!tramMustStopFor(t, o, probePt)) continue;
-                            if (pd <= 11) {
-                                targetSpeed = Math.min(targetSpeed, 0);
-                                blockedByTram = true;
-                                t.waitsForVehicleId = tramNode(o.id);
-                            } else {
-                                targetSpeed = Math.min(targetSpeed, Math.max(t.speed, 10) * ((pd - 10) / 22));
-                            }
-                        }
+                // The player drives through other trams on purpose (core/rail-pass-through.js).
+                const { longestM } = articTramPools[t.modelIdx];
+                let routeSamples = null;
+                if (!isDriven && t.placed) {
+                    const lookM = tramLookAheadM(t.curSpeed);
+                    const nearby = tramsAndRidden.filter(o => o !== t && o.placed && (
+                        (o.headX - t.headX) ** 2 + (o.headZ - t.headZ) ** 2 < (lookM + longestM + o.totalLength) ** 2
+                    ));
+                    if (nearby.length) routeSamples = sampleTramRoute(t, Math.max(lookM, TRAM_LOOK_M), longestM);
+                    const ahead = nearby.length ? tramOnRoute(t, routeSamples, longestM, nearby) : null;
+                    if (ahead) {
+                        targetSpeed = Math.min(targetSpeed, ahead.limitMps);
+                        if (targetSpeed < 0.3) t.waitsForVehicleId = tramNode(ahead.id);
                     }
                 }
 
@@ -2432,7 +2461,7 @@ export function createBakedCityLife({
                 else if (t.placed) {
                     t.travelledM ||= 0;
                     targetSpeed = Math.min(targetSpeed, tramStopSpeedLimitMps(
-                        tramCrossings.distanceToHold(t, tramRouteAhead(t, 260), trams, simSec),
+                        tramCrossings.distanceToHold(t, tramRouteAhead(t, 260), tramsAndRidden, simSec),
                     ));
                 }
 
@@ -2468,7 +2497,6 @@ export function createBakedCityLife({
                 if (!isDriven && t.active && targetSpeed > 0) {
                     const tramPolicy = getNpcDriverPolicy(null, { domain: 'tram' });
                     if (typeof tramPolicy?.decideTramMotion === 'function') {
-                        const sectionLengthM = Math.max(...articTramPools[t.modelIdx].sections.map(sec => sec.lengthM));
                         const tramDecision = tramPolicy.decideTramMotion({
                             tramX: t.headX,
                             tramY: Number.isFinite(t.lastGroundY) ? t.lastGroundY + TRAM_RAIL_TOP_LIFT_M : null,
@@ -2480,15 +2508,16 @@ export function createBakedCityLife({
                             signals: cachedSignals,
                             elapsedSeconds: simSec,
                             obbIndex: roadObbIndex,
-                            pathSamples: sampleTramRoute(t, 16.5, sectionLengthM),
-                            sectionLengthM,
+                            pathSamples: (routeSamples || sampleTramRoute(t, TRAM_LOOK_M, longestM))
+                                .filter(at => at.arcM <= TRAM_LOOK_M),
+                            sectionLengthM: longestM,
                             headSection: tramAsVehicles(t)[0],
                             selfId: `tram:${t.id}`,
                             tramWidthM: TRAM_WIDTH_M,
                             bellCooldownS: t.bellCooldown,
                         });
                         targetSpeed = Math.min(targetSpeed, tramDecision.targetSpeedMps);
-                        t.waitsForVehicleId = tramDecision.obstacleId;
+                        t.waitsForVehicleId = tramDecision.obstacleId ?? t.waitsForVehicleId;
                         if (tramDecision.shouldRingBell) {
                             const sp = computeSpatialSound({
                                 x: t.headX,
@@ -2553,7 +2582,7 @@ export function createBakedCityLife({
                 if (isDriven) {
                     if (tramInput.doorsOpen) {
                         t.curSpeed = Math.max(0, t.curSpeed - 4.5 * dt);
-                    } else if (tramInput.throttle && !blockedByTram) {
+                    } else if (tramInput.throttle) {
                         t.curSpeed = Math.min(targetSpeed, t.curSpeed + 3.4 * dt);
                     } else if (tramInput.brake) {
                         if (t.curSpeed > 0.05) t.curSpeed = Math.max(0, t.curSpeed - 5.2 * dt);
@@ -2564,7 +2593,6 @@ export function createBakedCityLife({
                         if (Math.abs(t.curSpeed) <= drag) t.curSpeed = 0;
                         else t.curSpeed -= Math.sign(t.curSpeed) * drag;
                     }
-                    if (blockedByTram && t.curSpeed > 0) t.curSpeed = Math.max(0, t.curSpeed - 6.0 * dt);
                 } else {
                     const accel = targetSpeed < t.curSpeed ? TRAM_BRAKE_MPS2 : 1.4;
                     if (t.curSpeed < targetSpeed) t.curSpeed = Math.min(targetSpeed, t.curSpeed + accel * dt);

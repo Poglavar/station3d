@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { crossingMeetsApproach } from '../core/junction-flow.js';
-import { tramAsVehicles, tramGround, tramInFrontOfCar, tramMustStopFor, tramSpotTaken } from '../core/tram-yield.js';
+import {
+    tramAsVehicles, tramFollowSpeedMps, tramGround, tramInFrontOfCar, tramLookAheadM, tramOnRoute, tramSpotTaken,
+} from '../core/tram-yield.js';
 
 const tram = (id, headX, headZ, fwdX, fwdZ, extra = {}) => ({
     id, headX, headZ, fwdX, fwdZ,
@@ -10,33 +12,53 @@ const tram = (id, headX, headZ, fwdX, fwdZ, extra = {}) => ({
     ...extra,
 });
 
+// The places of a 10 m section whose nose moves along +x from the nose of the tram.
+const straightOn = Array.from({ length: 40 }, (_, i) => ({ arcM: i * 1.2, x: i * 1.2 - 5, z: 0, fwdX: 1, fwdZ: 0 }));
+const aheadOf = (ego, ...others) => tramOnRoute(ego, straightOn, 10, others);
+
 test('a tram stops for one ahead but not for one behind or on the opposite track', () => {
     const ego = tram(1, 0, 0, 1, 0);
-    const probe = { x: 11, z: 0, tx: 1, tz: 0 };
-    assert.equal(tramMustStopFor(ego, tram(2, 40, 0, 1, 0), probe), true);
-    assert.equal(tramMustStopFor(ego, tram(2, -34, 0, 1, 0), { x: -36, z: 0, tx: 1, tz: 0 }), false);
-    assert.equal(tramMustStopFor(ego, tram(2, 5, 3, -1, 0), probe), false);
+    const ahead = aheadOf(ego, tram(2, 50, 0, 1, 0));
+    assert.equal(ahead.id, 2);
+    assert.ok(Math.abs(ahead.gapM - 18) < 1.3, `the gap runs to its tail: ${ahead.gapM}`);
+    assert.equal(aheadOf(ego, tram(2, -34, 0, 1, 0)), null);
+    assert.equal(aheadOf(ego, tram(2, 5, 3, -1, 0)), null);
 });
 
-test('beside a crossing only a tram that takes no turns is waited for', () => {
+test('a longer tram ahead leaves less room', () => {
     const ego = tram(1, 0, 0, 1, 0);
-    const probe = { x: 11, z: 0, tx: 1, tz: 0 };
-    assert.equal(tramMustStopFor(ego, tram(2, 11, -2, 0, 1), probe), false);
-    assert.equal(tramMustStopFor(ego, tram(2, 11, -2, 0, 1, { takesNoTurns: true }), probe), true);
+    const long = aheadOf(ego, tram(2, 60, 0, 1, 0)), short = aheadOf(ego, tram(2, 60, 0, 1, 0, { tailX: 40 }));
+    assert.ok(Math.abs(short.gapM - long.gapM - 12) < 1.3);
+    assert.ok(short.limitMps > long.limitMps);
 });
 
-test('direction is compared where the tracks meet, not where the tram is now', () => {
-    const ego = tram(1, 0, 0, 0, 1);
-    const oncoming = tram(2, 11, 10, -1, 0);
-    assert.equal(tramMustStopFor(ego, oncoming, { x: 14, z: 10, tx: 1, tz: 0 }), false);
+test('a standing tram counts although a moving one is nearer', () => {
+    const ego = tram(1, 0, 0, 1, 0);
+    const moving = tram(2, 40, 0, 1, 0, { curSpeed: 9 });
+    const standing = tram(3, 45, 1.5, 1, 0, { tailX: 15, curSpeed: 0 });
+    assert.equal(aheadOf(ego, moving, standing).id, 3);
+});
+
+test('of two trams that touch only the one behind waits', () => {
+    const front = tram(1, 0, 0, 1, 0), rear = tram(2, -4, 0, 1, 0);
+    assert.equal(aheadOf(front, rear), null);
+    assert.equal(tramOnRoute(rear, straightOn.map(at => ({ ...at, x: at.x - 4 })), 10, [front]).limitMps, 0);
+});
+
+test('a tram keeps more room the faster it goes', () => {
+    assert.equal(tramFollowSpeedMps(1, 0), 0);
+    const slow = tramFollowSpeedMps(10, 0), fast = tramFollowSpeedMps(30, 0);
+    assert.ok(slow > 2 && fast > slow);
+    assert.ok(tramFollowSpeedMps(3, 8) < 8, 'too close behind a moving one it drops back');
+    assert.ok(tramLookAheadM(fast) >= 30, 'and it sees that far');
 });
 
 test('a tram never spawns on top of another one', () => {
     const placed = [tram(1, 0, 0, 1, 0)];
-    const spot = { x: 0, z: 0, fwdX: 1, fwdZ: 0, lengthM: 32 };
-    assert.equal(tramSpotTaken({ ...spot, x: 20 }, placed), true);
-    assert.equal(tramSpotTaken({ ...spot, x: 80 }, placed), false);
-    assert.equal(tramSpotTaken({ ...spot, x: 0, z: 3.5, fwdX: -1 }, placed), false);
+    const spot = (headX, z = 0, fwdX = 1) => [{ x: headX - fwdX * 16, z, fwdX, fwdZ: 0, lengthM: 32 }];
+    assert.equal(tramSpotTaken(spot(20), placed), true);
+    assert.equal(tramSpotTaken(spot(80), placed), false);
+    assert.equal(tramSpotTaken(spot(0, 3.5, -1), placed), false);
 });
 
 test('a car stays at its stop line while a tram is on its route or about to be', () => {

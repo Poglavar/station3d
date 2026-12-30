@@ -136,6 +136,7 @@
     "__tests__/car-cab-interior.test.mjs",
     "__tests__/tram-cab-interior.test.mjs",
     "__tests__/city-tile-baker-package.test.mjs",
+    "__tests__/city-trams-wait.test.mjs",
     "__tests__/civil-ground-composition.test.mjs",
     "__tests__/civil-ground-snapshot.test.mjs",
     "__tests__/coast-dressing-build-task.test.mjs",

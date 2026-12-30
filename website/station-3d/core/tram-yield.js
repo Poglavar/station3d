@@ -1,7 +1,9 @@
-// Decides which other tram a tram must stop for on its own track. Trams on the
-// opposite track pass each other and a tram behind is no obstacle. Crossing trams
-// take turns through tram-crossings.js; only a tram that ignores those turns,
-// the one the player drives, must be watched for on a crossing.
+// Decides which other tram a tram must stop for on its own route. Trams on the opposite
+// track pass each other and a tram behind is no obstacle. Trams differ in length and bend
+// in curves, so it goes by where every section stands. Who goes first where tracks cross
+// or join is settled in tram-crossings.js.
+
+import { vehicleObbOverlaps } from './vehicle-obb-collision.js';
 
 export function pointToSegmentDistSqXZ(px, pz, ax, az, bx, bz) {
     const dx = bx - ax;
@@ -12,40 +14,67 @@ export function pointToSegmentDistSqXZ(px, pz, ax, az, bx, bz) {
     return (px - (ax + dx * u)) ** 2 + (pz - (az + dz * u)) ** 2;
 }
 
-const BODY_CLEARANCE_M = 3.2;
+// Trams on neighbouring tracks run closer to each other than any other traffic.
+const CLEARANCE_M = 0.12;
+const OPPOSITE_DOT = -0.9;
+const TRAM_WIDTH_M = 2.42;
+const STAND_BEHIND_M = 2.2;
+const BRAKE_MPS2 = 1.3;
+const HEADWAY_S = 1.2;
 
-// Trams are { id, headX, headZ, tailX, tailZ, fwdX, fwdZ, takesNoTurns }.
-// probe is a point { x, z, tx, tz } on this tram's own route ahead.
-export function tramMustStopFor(tram, other, probe) {
-    const distSq = pointToSegmentDistSqXZ(
-        probe.x, probe.z, other.tailX, other.tailZ, other.headX, other.headZ,
-    );
-    if (distSq >= BODY_CLEARANCE_M * BODY_CLEARANCE_M) return false;
-    const dot = probe.tx * other.fwdX + probe.tz * other.fwdZ;
-    if (dot < -0.7) return false;
-    if (dot > 0.7) {
-        const aheadM = (other.headX - tram.headX) * tram.fwdX + (other.headZ - tram.headZ) * tram.fwdZ;
-        if (Math.abs(aheadM) > 0.5) return aheadM > 0;
-        return tram.id > other.id;
-    }
-    return Boolean(other.takesNoTurns);
-}
+const dotOf = (a, b) => a.fwdX * b.fwdX + a.fwdZ * b.fwdZ;
 
-// True when a tram body of the given length, standing with its head at (x, z),
-// would touch one of the trams already on the network.
-export function tramSpotTaken({ x, z, fwdX, fwdZ, lengthM }, trams, gapM = 12) {
-    const reachSq = BODY_CLEARANCE_M * BODY_CLEARANCE_M;
+// The tram on this one's route that it must go slowest for, whichever of its sections is in
+// the way, or null: { id, gapM, limitMps }. That need not be the nearest one: a tram ahead
+// may turn off and leave one that stands behind it. Trams are { id, headX, headZ, fwdX, fwdZ,
+// roofSections }, trams those near by without this one. samples are the places of this tram's longest section with its
+// nose arcM further along the route, starting at 0: [{ arcM, x, z, fwdX, fwdZ }].
+export function tramOnRoute(tram, samples, sectionLengthM, trams) {
+    if (!samples.length) return null;
+    const poses = samples.map(at => ({ ...at, lengthM: sectionLengthM, widthM: TRAM_WIDTH_M }));
+    let strictest = null;
     for (const other of trams) {
-        const parallelOpposite = fwdX * other.fwdX + fwdZ * other.fwdZ < -0.7;
-        if (parallelOpposite) continue;
-        for (let along = gapM; along >= -(lengthM + gapM); along -= 4) {
-            if (pointToSegmentDistSqXZ(
-                x + fwdX * along, z + fwdZ * along,
-                other.tailX, other.tailZ, other.headX, other.headZ,
-            ) < reachSq) return true;
+        const bodies = tramAsVehicles(other);
+        const meets = pose => bodies.find(body => (
+            (pose.x - body.x) ** 2 + (pose.z - body.z) ** 2 < ((sectionLengthM + body.lengthM) * 0.5 + TRAM_WIDTH_M) ** 2
+            && dotOf(pose, body) > OPPOSITE_DOT && vehicleObbOverlaps(pose, body, CLEARANCE_M)));
+        if (poses[0].arcM === 0 && meets(poses[0])) {
+            // They touch already: the one in front goes on, the other waits for it.
+            const aheadM = (other.headX - tram.headX) * tram.fwdX + (other.headZ - tram.headZ) * tram.fwdZ;
+            if (Math.abs(aheadM) > 0.5 ? aheadM < 0 : tram.id < other.id) continue;
+            return { id: other.id, gapM: 0, limitMps: 0 };
+        }
+        for (const pose of poses) {
+            const body = meets(pose);
+            if (!body) continue;
+            const speedMps = Math.max(0, other.curSpeed || 0) * Math.max(0, dotOf(pose, body));
+            const limitMps = tramFollowSpeedMps(pose.arcM, speedMps);
+            if (!strictest || limitMps < strictest.limitMps) strictest = { id: other.id, gapM: pose.arcM, limitMps };
+            break;
         }
     }
-    return false;
+    return strictest;
+}
+
+// Highest speed at which a tram still stops behind the one ahead if that one brakes too.
+export function tramFollowSpeedMps(gapM, aheadSpeedMps) {
+    const roomM = gapM - STAND_BEHIND_M;
+    if (roomM <= 0) return aheadSpeedMps * 0.7;
+    const lagMps = BRAKE_MPS2 * HEADWAY_S;
+    return Math.sqrt(lagMps * lagMps + 2 * BRAKE_MPS2 * roomM + aheadSpeedMps * aheadSpeedMps) - lagMps;
+}
+
+// How far ahead a tram at this speed must look to stop in time.
+export function tramLookAheadM(speedMps) {
+    return speedMps * speedMps / (2 * BRAKE_MPS2) + speedMps * HEADWAY_S + STAND_BEHIND_M + 6;
+}
+
+// True when a tram with these section bodies would stand within gapM of one of the trams
+// already on the network.
+export function tramSpotTaken(bodies, trams, gapM = 12) {
+    const room = bodies.map(body => ({ ...body, lengthM: body.lengthM + 2 * gapM, widthM: TRAM_WIDTH_M }));
+    return trams.some(other => tramAsVehicles(other).some(body => room.some(pose => (
+        dotOf(pose, body) > -0.7 && vehicleObbOverlaps(pose, body, CLEARANCE_M)))));
 }
 
 // The tram as the straight bodies it consists of, head first, for checks against car
@@ -57,6 +86,7 @@ export function tramAsVehicles(tram) {
         fwdX: sec.fx,
         fwdZ: sec.fz,
         lengthM: sec.halfLen * 2,
+        widthM: TRAM_WIDTH_M,
         speedMps: index ? 0 : tram.curSpeed,
     }));
     if (sections.length) return sections;
@@ -69,6 +99,7 @@ export function tramAsVehicles(tram) {
         fwdX: lengthM > 0 ? dx / lengthM : tram.fwdX,
         fwdZ: lengthM > 0 ? dz / lengthM : tram.fwdZ,
         lengthM,
+        widthM: TRAM_WIDTH_M,
         speedMps: tram.curSpeed,
     }];
 }
