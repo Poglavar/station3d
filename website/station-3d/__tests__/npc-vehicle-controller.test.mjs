@@ -253,3 +253,18 @@ test('Simulacija road policy breaks non-red angled deadlocks via priority creep 
     assert.equal(creepDecision.maneuverKind, 'deadlock-creep');
     assert.ok(creepDecision.targetSpeedMps > 1.5, 'higher-priority driver creeps through angled deadlock');
 });
+
+test('a city tram holds behind the tram the player rides, and passes it on the other track', () => {
+    const ridden = { y: 0, fwdX: 0, fwdZ: 1, lengthM: 21, widthM: 2.4, heightM: 3.3, speedMps: 0 };
+    const targetSpeed = (x, z) => {
+        const obbIndex = new VehicleSpatialIndex();
+        obbIndex.set('ridden-rail', { ...ridden, x, z });
+        return TramTransitSignalPolicy.decideTramMotion({
+            tramX: 0, tramY: 0, tramZ: 0, fwdX: 0, fwdZ: 1, cruiseSpeedMps: 10,
+            currentSpeedMps: 8, signals: [], obbIndex, selfId: 'tram:1',
+        }).targetSpeedMps;
+    };
+    assert.equal(targetSpeed(0, 12), 0, 'nose 1.5 m behind the ridden tram');
+    assert.ok(targetSpeed(0, 20) < 6, 'slows as it closes in');
+    assert.equal(targetSpeed(3.4, 12), 10, 'the other track of the pair is clear');
+});

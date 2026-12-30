@@ -1794,7 +1794,9 @@ export function createBakedCityLife({
     }
 
     let simTimeAccumSec = 0;
-    function update(playerX, playerZ, simDt = null, playerY = null) {
+    // `riddenRail` is the body of the tram or train the player rides, when they do:
+    // traffic yields to it like to any other vehicle.
+    function update(playerX, playerZ, simDt = null, playerY = null, riddenRail = null) {
         const now = performance.now();
         const wallDt = Math.min(0.05, Math.max(0.001, (now - lastTimeMs) * 0.001));
         lastTimeMs = now;
@@ -1811,7 +1813,7 @@ export function createBakedCityLife({
         if (!initializedAroundPlayer) {
             initializedAroundPlayer = true;
             // Seed initial agents cleanly spaced around the player's starting neighborhood.
-            const usedTramSpots = [];
+            const usedTramSpots = riddenRail ? [{ x: riddenRail.x, z: riddenRail.z }] : [];
             for (const t of trams) {
                 let picked = null;
                 for (let tries = 0; tries < 8; tries += 1) {
@@ -1942,6 +1944,7 @@ export function createBakedCityLife({
             const ext = externalVehicles[j];
             roadObbIndex.set(`ext:${ext.id}`, ext);
         }
+        if (riddenRail) roadObbIndex.set('ridden-rail', riddenRail);
 
         // Update active glowing traffic-light lenses (1 shared InstancedMesh)
         if (cachedSignals.length > 0) {

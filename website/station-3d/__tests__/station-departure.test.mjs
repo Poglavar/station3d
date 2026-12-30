@@ -8,6 +8,7 @@ import {
     normalizeDwellRemainingSeconds,
     shouldAutomaticDoorsRemainOpen,
     stationDeparturePresentation,
+    throttleDoorResponse,
 } from '../core/station-departure.js';
 
 test('normalizes only finite non-negative dwell values', () => {
@@ -67,4 +68,16 @@ test('automatic doors close during the final dwell lead time', () => {
         paused: false,
         dwellRemainingS: 10,
     }), false);
+});
+
+test('a driver taking over at a stop departs with the throttle alone', () => {
+    assert.equal(throttleDoorResponse({ open: true, ratio: 1, automatic: true }), 'close');
+    assert.equal(throttleDoorResponse({ open: false, ratio: 0.6, automatic: false }), 'proceed');
+    assert.equal(throttleDoorResponse({ open: false, ratio: 0 }), 'proceed');
+    assert.equal(throttleDoorResponse(null), 'proceed');
+});
+
+test('doors the driver opened still have to be closed by the driver', () => {
+    assert.equal(throttleDoorResponse({ open: true, ratio: 1, automatic: false }), 'refuse');
+    assert.equal(throttleDoorResponse({ open: true, ratio: 1 }), 'refuse');
 });

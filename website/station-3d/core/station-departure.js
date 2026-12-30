@@ -22,6 +22,15 @@ export function shouldAutomaticDoorsRemainOpen(
     return remainingSeconds > Math.max(0, Number(closeLeadSeconds) || 0);
 }
 
+// What a press on the throttle does to the doors. Doors the ride opened by itself
+// for its dwell close on the driver's first throttle: whoever takes over at a stop
+// never opened them and is not looking for the button that shuts them. Doors the
+// driver opened are the driver's to close.
+export function throttleDoorResponse(doors) {
+    if (!doors?.open) return 'proceed';
+    return doors.automatic === true ? 'close' : 'refuse';
+}
+
 // Converts simulator state into a small UI state. Manual stops deliberately do
 // not invent a countdown; an expired automatic clock reports the real blocker.
 export function stationDeparturePresentation(status) {

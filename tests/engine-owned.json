@@ -193,6 +193,7 @@
     "__tests__/dispose-group.test.mjs",
     "__tests__/dog-mesh.test.mjs",
     "__tests__/driver-chord-heading.test.mjs",
+    "__tests__/driver-riding-offset.test.mjs",
     "__tests__/driver.test.mjs",
     "__tests__/driving-rules-tracker.test.mjs",
     "__tests__/electrification-cells.test.mjs",

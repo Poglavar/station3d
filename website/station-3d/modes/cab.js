@@ -314,6 +314,7 @@ import { campaignBakeStatus } from '../core/campaign-bake-status.js';
 import {
     AUTOMATIC_DOOR_CLOSE_LEAD_SECONDS,
     shouldAutomaticDoorsRemainOpen,
+    throttleDoorResponse,
 } from '../core/station-departure.js';
 import {
     buildingsLayer,
@@ -367,10 +368,12 @@ import {
     getRailsGroupForWalkColliders,
     getEnclosedRailTunnelSpans,
     getActiveRailTrafficSource,
+    getStationTrackSpacingFlares,
     isRailSurfacePreloadSettled,
     tramTrackbedSupportYAtLocal,
     railsLayer,
 } from '../world/rails.js';
+import { ridingTrackCenterOffsetM } from '../core/planner-station-flare.js';
 import { electrificationLayer } from '../world/electrification.js';
 import { levelCrossingsLayer } from '../world/level-crossings.js';
 import { streetNamesLayer, setStreetNamesPresentationHidden } from '../world/street-names.js';
@@ -1862,14 +1865,17 @@ function randomInclusiveInt(min, max) {
 // throttle is interlocked while they are anywhere but closed. Manual
 // driving toggles them with E / the 🚪 console button; the driver-graph
 // autopilot opens them for its dwell; schedule rides mirror status.paused.
+// Doors opened by either automatic ride are marked `automatic`, so a driver
+// who takes over at a stop departs with the throttle alone.
 const DOOR_ANIM_RATE = 1.6;               // full open/close ≈ 0.6 s
 const DOOR_OPEN_MAX_SPEED_MPS = 0.4;      // may only open when practically stopped
 const DOOR_INTERLOCK_RATIO = 0.05;        // "closed enough to depart"
 
-function setPlayerDoorsTarget(cabState, open) {
+function setPlayerDoorsTarget(cabState, open, { automatic = false } = {}) {
     const doors = cabState && cabState.doors;
     if (!doors || doors.open === open) return;
     doors.open = open;
+    doors.automatic = open && automatic;
     if (open) playDoorOpen(); else playDoorClose();
     setDashboardDoorState(open);
 }
@@ -1919,12 +1925,25 @@ function togglePlayerParkingBrake() {
     setParkingBrake(cabState, !cabState.parkingBrake);
 }
 
-// True (and toasts why) when forward throttle must be refused.
+// True (and toasts why) when forward throttle must be refused. Doors that are
+// closing do not refuse it: the tram departs once they are shut.
 function throttleBlockedByDoors(cabState) {
-    const doors = cabState && cabState.doors;
-    if (!doors || doors.ratio <= DOOR_INTERLOCK_RATIO) return false;
+    const response = throttleDoorResponse(cabState && cabState.doors);
+    if (response === 'close') setPlayerDoorsTarget(cabState, false);
+    if (response !== 'refuse') return false;
     showCabToast(t('doors.closeFirst'), 1600);
     return true;
+}
+
+// Steps the driven tram with forward traction cut while the doors are not shut.
+// The driver's throttle stays set, so a held key departs as soon as they are.
+function stepDriverBehindDoors(cabState, dt) {
+    const { driver, doors } = cabState;
+    const throttleTarget = driver.throttleTarget;
+    const held = throttleTarget > 0 && doors?.ratio > DOOR_INTERLOCK_RATIO;
+    if (held) driver.throttleTarget = 0;
+    driverStep(driver, cabState.driverGraph, cabState.switchRules, dt);
+    if (held) driver.throttleTarget = throttleTarget;
 }
 
 // Per-frame: resolve the door target for non-manual rides and animate the
@@ -1935,7 +1954,7 @@ function updatePlayerDoors(cabState, pose, dt) {
     if (!cabState.driver || !cabState.driver.enabled) {
         // Schedule-autopilot ride: the source dwell clock owns departure.
         // Close shortly before it expires so movement and door interlock agree.
-        setPlayerDoorsTarget(cabState, shouldAutomaticDoorsRemainOpen(pose.status));
+        setPlayerDoorsTarget(cabState, shouldAutomaticDoorsRemainOpen(pose.status), { automatic: true });
     } else if (doors.open && Math.abs(cabState.driver.speed || 0) > 1.5) {
         // Safety: should the tram ever move with doors open, close them.
         setPlayerDoorsTarget(cabState, false);
@@ -2109,7 +2128,24 @@ function computeControlledRailPose(cabState) {
         chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph
             ? (cabState.isTrainSession ? PLANNER_TRAIN_HEADING_CHORD_M : PLANNER_HEADING_CHORD_M)
             : 0,
+        ridingOffsetM: plannerRidingOffset(cabState),
     });
+}
+
+// The host's scripted ride already stands on its running track (see
+// withPlannerChordHeading). The driven one walks the planner line itself, the
+// axis between the tracks, so it takes the offset the rails were built with and
+// ambient project trains ride: station spreads included, zero on a single track.
+// Graphs claimed from streamed OSM rail are the tracks themselves.
+function plannerRidingOffset(cabState) {
+    const tracks = cabState.plannerDriverTracks;
+    if (!tracks || cabState.driverGraph !== cabState.plannerDriverGraph) return null;
+    return (edge, lat, lon) => {
+        const properties = tracks[edge.lineIdx]?.properties;
+        if (!properties) return 0;
+        const local = geoToLocal(lon, lat, cabState.anchorLon, cabState.anchorLat);
+        return ridingTrackCenterOffsetM(properties, local.x, local.z, getStationTrackSpacingFlares());
+    };
 }
 
 // The heading a planner ride looks along: the track across this chord, centred
@@ -4659,7 +4695,7 @@ function stepRailController(cabState, dt) {
             applyAutopilotControls(cabState, current);
             finishPhase?.('autopilot-controls');
         }
-        driverStep(cabState.driver, cabState.driverGraph, cabState.switchRules, dt);
+        stepDriverBehindDoors(cabState, dt);
         finishPhase?.('driver-step');
         const pose = computeControlledRailPose(cabState);
         finishPhase?.('pose');
@@ -6013,6 +6049,19 @@ function cabStep() {
         ),
         viewHeadingDeg: pose.viewHeadingDeg,
     });
+    // The body city traffic must yield to while a tram or train is being ridden.
+    const riddenMesh = activeControllerId === 'rail' ? cabState.playerTramMesh : null;
+    pose.riddenRailVehicle = riddenMesh ? {
+        x: railVisualX,
+        y: trackBaseY + railVisualPoseY,
+        z: railVisualZ,
+        fwdX: tramFx,
+        fwdZ: tramFz,
+        lengthM: 2 * (riddenMesh.userData.collisionHalfLengthM ?? riddenMesh.userData.tramFrontExtentM),
+        widthM: 2 * TRAM_HALF_WIDTH_M,
+        heightM: 3.3,
+        speedMps: Math.abs(Number(status.speedKmh) || 0) / 3.6,
+    } : null;
     const activeLayers = cabState.activeLayers || [];
     cabState.bakedWorldShadow?.updatePose(pose);
     const outsideSuspended = updateTunnelSurfaceSuspension(cabState, pose, local);
@@ -6567,6 +6616,7 @@ function applyAutopilotControls(cabState, pose) {
                 setPlayerDoorsTarget(
                     cabState,
                     remainMs > AUTOMATIC_DOOR_CLOSE_LEAD_SECONDS * 1000,
+                    { automatic: true },
                 );
                 // The dwell runs on wall-clock but the door animation on
                 // clamped frame dt, so on very slow devices the dwell could
@@ -6898,6 +6948,7 @@ export function openCab(train, line, poseFn, options) {
     if (driverTracks.length > 0) {
         cabState.driverGraph = buildDriverGraph(driverTracks);
         cabState.plannerDriverGraph = cabState.driverGraph;
+        cabState.plannerDriverTracks = driverTracks;
         cabState.plannerRidePoseFn = cabState.poseFn;
     }
     // An explicitly supplied driving graph must cover the initial cab pose.

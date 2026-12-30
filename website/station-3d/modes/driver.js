@@ -5,6 +5,7 @@
 // the caller.
 
 import { bearingDeg, haversineMeters, signedAngleDiffDeg } from '../core/math.js';
+import { offsetGeo } from '../core/flight.js';
 // The rail driver owns this prerequisite in every host, including Sloboda's
 // campaign scenes, which do not load the planner's classic script tags.
 import '../../tram-switch-utils.js';
@@ -535,14 +536,20 @@ export function sampleDriverStateAtOffset(ds, graph, offsetM, switchRules = null
 // centred on the vehicle instead of from the edge it is on. An edge's bearing
 // steps at every vertex; on a densely noded curve the cab's view twitched at each
 // one (yaw rate swinging 3–30 °/s about a steady 11 °/s on project 77).
+//
+// `ridingOffsetM(edge, lat, lon)`, when given, says how far right of travel the
+// running track lies from this graph's line. A planner line is the AXIS of its
+// tracks, so a cab driven along it stands between them. The offset is set along
+// the chord heading, so it does not zigzag at the vertices either.
 export function computeDriverPose(ds, graph, {
     articulatedCarOffsetsM = null,
     switchRules = null,
     chordHeadingM = 0,
+    ridingOffsetM = null,
 } = {}) {
     const e = graph.edges[ds.edgeId];
-    const lat = e.lat1 + (e.lat2 - e.lat1) * ds.t;
-    const lng = e.lng1 + (e.lng2 - e.lng1) * ds.t;
+    let lat = e.lat1 + (e.lat2 - e.lat1) * ds.t;
+    let lng = e.lng1 + (e.lng2 - e.lng1) * ds.t;
     let headingDeg = ds.direction === 1 ? e.bearing : (e.bearing + 180) % 360;
     if (Number(chordHeadingM) > 0) {
         const at = (state) => {
@@ -556,6 +563,8 @@ export function computeDriverPose(ds, graph, {
             headingDeg = bearingDeg(behind.lat, behind.lng, ahead.lat, ahead.lng);
         }
     }
+    const offsetM = ridingOffsetM ? Number(ridingOffsetM(e, lat, lng)) : 0;
+    if (offsetM) ({ lat, lon: lng } = offsetGeo(lat, lng, headingDeg + 90, offsetM));
     const upcoming = findUpcomingSwitch(ds, graph, 80);
     const authoredY1 = Number(e.authoredY1);
     const authoredY2 = Number(e.authoredY2);
@@ -598,7 +607,7 @@ export function computeDriverPose(ds, graph, {
         pose.articulatedCars = articulatedCarOffsetsM.map((offsetM) => {
             const carState = sampleDriverStateAtOffset(ds, graph, offsetM, switchRules);
             if (!carState) return null;
-            const carPose = computeDriverPose(carState, graph, { chordHeadingM, switchRules });
+            const carPose = computeDriverPose(carState, graph, { chordHeadingM, switchRules, ridingOffsetM });
             return {
                 lat: carPose.lat,
                 lon: carPose.lon,
