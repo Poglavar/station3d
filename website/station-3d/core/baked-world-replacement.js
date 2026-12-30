@@ -11,7 +11,7 @@
 //   3. Whole-building track-impact collision via ProposalTrackImpactIndex
 //      (reusing exact open-cut, cover >= 8 m, viaduct, and soffit rules).
 
-import { geoToLocal, localToGeo } from './math.js';
+import { finiteOrNull, geoToLocal, localToGeo } from './math.js';
 
 export const DEFAULT_RAIL_CORRIDOR_LATERAL_TOL_M = 3.6;
 export const DEFAULT_TRAM_CORRIDOR_LATERAL_TOL_M = 2.6;
@@ -97,8 +97,9 @@ export function compileReplacementDecisions({
         const proj = projectGeoPolylineToLocal(d.polyline, anchorLon, anchorLat);
         if (!proj) continue;
         const mode = d.mode === 'tram' ? 'tram' : 'rail';
-        const lateralTolM = Number.isFinite(Number(d.lateralTolM)) && Number(d.lateralTolM) > 0.5
-            ? Number(d.lateralTolM)
+        const statedTolM = finiteOrNull(d.lateralTolM);
+        const lateralTolM = statedTolM > 0.5
+            ? statedTolM
             : (mode === 'tram' ? DEFAULT_TRAM_CORRIDOR_LATERAL_TOL_M : DEFAULT_RAIL_CORRIDOR_LATERAL_TOL_M);
         const entry = {
             target,
