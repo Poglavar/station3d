@@ -1,7 +1,6 @@
 // Puts the city's trams on the rails that are drawn. Their tracks come from OpenStreetMap.
 // Where a project lays its own rails along the same street, those are the ones to be seen,
-// at the project's own spacing, so the trams take them over. Two tracks that the map draws
-// closer together than two trams are wide are moved apart just enough to pass.
+// at the project's own spacing, so the trams take them over.
 //
 // Paths are those of projectNetworkPaths: { pts: [x, z, …], cum, total, stops, … }, driven
 // from their first point to their last, x east and z south.
@@ -19,11 +18,6 @@ const END_FADE_M = 25;
 const ALONG_DOT = Math.cos(12 * Math.PI / 180);
 const ACROSS_DOT = Math.cos(28 * Math.PI / 180);
 const SURFACE_M = 3;
-
-const PASSING_M = 2.52;       // between the centres of two trams that just clear each other
-const APART_FROM_M = 1.7;     // closer than this, the tracks are about to join
-const APART_FULL_M = 2;
-const OPPOSITE_DOT = -0.97;
 
 const ramp = (value, zeroAt, oneAt) => Math.max(0, Math.min(1, (value - zeroAt) / (oneAt - zeroAt)));
 
@@ -190,8 +184,9 @@ function moved(paths, isNear, shiftAt) {
     });
 }
 
-function onProjectRails(paths, features, options) {
-    const segments = streetTrackSegments(features, options);
+// features are the project's tracks, gaugeM the city's, stationFlares those the rails were built with.
+export function alignTramPaths(paths, features, { anchorLon, anchorLat, gaugeM = 1, stationFlares = [] }) {
+    const segments = streetTrackSegments(features, { anchorLon, anchorLat, gaugeM });
     if (!segments.length) return paths;
     const grid = new SegmentGrid(segments);
     const isNear = ({ minX, maxX, minZ, maxZ }) => segments.some(segment => (
@@ -210,7 +205,7 @@ function onProjectRails(paths, features, options) {
         const { segment, at } = best;
         const dot = point.tx * segment.tx + point.tz * segment.tz;
         const way = Math.sign(dot);
-        const offsetM = ridingTrackCenterOffsetM(segment.properties, at.x, at.z, options.stationFlares);
+        const offsetM = ridingTrackCenterOffsetM(segment.properties, at.x, at.z, stationFlares);
         // Trams keep right: seen along +t, right is (-tz, tx).
         const x = at.x - segment.tz * way * offsetM - point.x;
         const z = at.z + segment.tx * way * offsetM - point.z;
@@ -219,31 +214,4 @@ function onProjectRails(paths, features, options) {
             * ramp(Math.min(segment.fromEndM + at.alongM, segment.toEndM + segment.lengthM - at.alongM), 0, END_FADE_M);
         return weight > 0 ? { x: x * weight, z: z * weight } : null;
     });
-}
-
-function farEnoughApart(paths) {
-    const segments = paths.flatMap((path) => {
-        if (!path) return [];
-        const points = Array.from(path.cum, (_, i) => ({ x: path.pts[i * 2], z: path.pts[i * 2 + 1] }));
-        return segmentsOf(points, () => ({}));
-    });
-    const grid = new SegmentGrid(segments);
-    return moved(paths, () => true, (point) => {
-        let nearestM = Infinity;
-        for (const segment of grid.near(point.x, point.z)) {
-            if (point.tx * segment.tx + point.tz * segment.tz > OPPOSITE_DOT) continue;
-            const at = nearestOn(segment, point.x, point.z);
-            // Only a track to the left: there is nothing to pass on one's own.
-            const leftM = (at.x - point.x) * point.tz - (at.z - point.z) * point.tx;
-            if (leftM > 0.5 && at.distanceM < nearestM) nearestM = at.distanceM;
-        }
-        if (nearestM >= PASSING_M) return null;
-        const byM = (PASSING_M - nearestM) / 2 * ramp(nearestM, APART_FROM_M, APART_FULL_M);
-        return { x: -point.tz * byM, z: point.tx * byM };
-    });
-}
-
-// features are the project's tracks, gaugeM the city's, stationFlares those the rails were built with.
-export function alignTramPaths(paths, features, { anchorLon, anchorLat, gaugeM = 1, stationFlares = [] }) {
-    return farEnoughApart(onProjectRails(paths, features, { anchorLon, anchorLat, gaugeM, stationFlares }));
 }

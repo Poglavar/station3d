@@ -84,14 +84,3 @@ test('paths that meet still meet, and stops and flags keep their place', () => {
     assert.equal(paths[0].tunnelFlags.length, paths[0].cum.length);
     assert.deepEqual([paths[0].tunnelFlags[0], paths[0].tunnelFlags.at(-1)], [0, 1]);
 });
-
-test('two tracks drawn closer than two trams are wide are moved apart just enough', () => {
-    const [north, south] = align(network([
-        { at: [[1.12, 200], [1.12, -200]] },
-        { at: [[-1.12, -200], [-1.12, 200]] },
-    ]), []);
-    close(xAt(north, 0) - xAt(south, 0), 2.52);
-    close(xAt(north, 0), 1.26);
-    const untouched = network([{ at: [[1.5, 200], [1.5, -200]] }, { at: [[-1.5, -200], [-1.5, 200]] }]);
-    assert.equal(align(untouched, [])[0], untouched[0]);
-});
