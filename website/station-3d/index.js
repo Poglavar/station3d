@@ -730,8 +730,7 @@ publicApi.driving = {
         const cabTel = gta.getCabTelemetry?.();
         const resume = gta.getVehicleResumeState?.();
         if (!cabTel && !resume) return null;
-        const impactHist = gta.debugState?.()?.impactHistory || [];
-        const lastImpact = impactHist.length ? impactHist[impactHist.length - 1] : null;
+        const collisions = gta.getPlayerCollisionState?.() || null;
         return {
             ...(cabTel || {}),
             lat: resume?.lat ?? null,
@@ -739,8 +738,8 @@ publicApi.driving = {
             x: resume?.x ?? null,
             y: resume?.y ?? null,
             z: resume?.z ?? null,
-            impactCount: impactHist.length,
-            lastImpactForce: Number(lastImpact?.force) || 0,
+            impactCount: collisions?.count || 0,
+            lastImpactForce: collisions?.lastForceN || 0,
             cameraMode: gta.getCameraMode?.() || 'cab',
         };
     },

@@ -139,6 +139,14 @@ export function followingSpeedLimitMps(driver, currentSpeedMps, clearanceM, dt) 
     return Math.max(0, capped >= cap / h ? capped : (clearanceM + current) / (dt + h));
 }
 
+// Fastest speed from which a car can still slow to its leader's speed within the
+// gap. followingSpeedLimitMps alone keeps the headway but assumes instant brakes.
+export function brakingSpeedLimitMps(gapM, leaderSpeedMps = 0, brakingMps2 = 5) {
+    if (!(gapM > 0)) return 0;
+    const leader = Math.max(0, Number(leaderSpeedMps) || 0);
+    return Math.sqrt(leader * leader + 2 * brakingMps2 * gapM);
+}
+
 export function updateDriverDelayState(driver, {
     dt = 0.016,
     movedDistanceM = 0,
@@ -271,6 +279,50 @@ export class RoadbedSpace {
     }
 }
 
+// True while something stands in the lane a car would slide back into after going
+// round an obstacle. offsetM is how far right of its lane the car is now.
+export function laneReturnBlocked({ egoId, egoPose, offsetM, speedMps, obbIndex }) {
+    if (!egoPose || !obbIndex) return false;
+    const heading = Number(egoPose.heading) || 0;
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const forwardM = Math.min(6, Math.max(0, speedMps) * Math.abs(offsetM) / 1.95);
+    return obbIndex.blocked(egoId, {
+        ...egoPose,
+        x: egoPose.x + fx * forwardM + fz * offsetM,
+        z: egoPose.z + fz * forwardM - fx * offsetM,
+    }, egoPose);
+}
+
+const PASSING_S = 5;
+const RETURN_GAP_M = 2;
+
+// Whether a car can go round an obstacle and be back in its lane before anyone comes
+// the other way: the lane it borrows must stay free of oncoming traffic for as long
+// as the pass takes, and its own lane must have room for it beyond the obstacle.
+export function passingRoomFor({ egoId, egoPose, obstacle, offsetM, obbIndex }) {
+    const heading = Number(egoPose.heading) || 0;
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const ego = vehicleDimensions(egoPose);
+    const alongM = other => (other.x - egoPose.x) * fx + (other.z - egoPose.z) * fz;
+    const rightM = other => (other.z - egoPose.z) * fx - (other.x - egoPose.x) * fz;
+    const backInLaneM = alongM(obstacle) + (obstacle.lengthM + ego.lengthM) * 0.5 + RETURN_GAP_M;
+    for (const other of obbIndex.nearby(egoPose, backInLaneM + 60)) {
+        if (other.id === egoId || other.id === obstacle.id) continue;
+        const aheadM = alongM(other);
+        if (aheadM < 0) continue;
+        const besideM = (ego.widthM + other.widthM) * 0.5;
+        const facing = (other.fwdX ?? Math.sin(other.heading)) * fx + (other.fwdZ ?? Math.cos(other.heading)) * fz;
+        const speedMps = Math.max(0, Number(other.speedMps) || 0);
+        if (facing < 0 && Math.abs(rightM(other) - offsetM) < besideM
+            && aheadM - other.lengthM * 0.5 < backInLaneM + ego.lengthM * 0.5 + speedMps * PASSING_S) return false;
+        if (facing > 0 && speedMps < 0.5 && Math.abs(rightM(other)) < besideM
+            && Math.abs(aheadM - backInLaneM) < (ego.lengthM + other.lengthM) * 0.5) return false;
+    }
+    return true;
+}
+
 // Evaluates a smooth lateral bypass offset (left > 0 or right < 0 in Station3D's
 // right-hand-side lateral convention where right = (-fz, +fx)) around a stopped
 // obstacle ahead, checking the full swept OBB corridor against `obbIndex`.
@@ -280,12 +332,14 @@ export function planLateralBypassOffset({
     obbIndex,
     roadbedSpace = null,
     obstacleGapM = null,
+    obstacleId = null,
     candidateOffsetsM = [-2.85, 2.85, -3.55, 3.55],
     lookaheadM = 11.5,
     maxVergeM = ESCAPE_VERGE_ALLOWANCE_M,
 } = {}) {
     if (!egoPose || !obbIndex) return null;
     const dims = vehicleDimensions(egoPose);
+    const obstacle = obbIndex.positions?.get(obstacleId);
     const h = Number(egoPose.heading) || 0;
     const fx = Math.sin(h);
     const fz = Math.cos(h);
@@ -342,7 +396,7 @@ export function planLateralBypassOffset({
             }
             prev = samplePose;
         }
-        if (clear) {
+        if (clear && (!obstacle || passingRoomFor({ egoId, egoPose, obstacle, offsetM, obbIndex }))) {
             return { offsetM, kind: 'bypass' };
         }
     }
@@ -535,7 +589,7 @@ export function planReverseSetback({
 } = {}) {
     if (!egoPose || !obbIndex) return null;
     const dims = vehicleDimensions(egoPose);
-    for (const distanceM of [1.8, 2.8]) {
+    for (const distanceM of [1.8, 2.8, 0.9]) {
         for (const steerUnit of [0, 0.7, -0.7]) {
             const poses = buildBicyclePrimitive(egoPose, -1, steerUnit, vehicleSpec, distanceM);
             let clear = true;

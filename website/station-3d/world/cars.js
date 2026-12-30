@@ -1034,9 +1034,11 @@ export function syncControlledParkedCar(id, {
     turnSignal = 'off',
     blinkOn = false,
     braking = false,
+    speedMps = 0,
 } = {}) {
     const car = parkedCars.get(id);
     if (!car || !car.controlled) return false;
+    car.controlledSpeedMps = Number(speedMps) || 0;
     const nextX = Number(x);
     const nextY = Number(y);
     const nextZ = Number(z);
@@ -1137,8 +1139,12 @@ export function getExternalControlledOrParkedVehiclesNear(localX, localZ, radius
             y: Number(car.mesh.position.y) || 0,
             z,
             heading: Number(car.heading) || 0,
-            speedMps: 0,
-            isStatic: true,
+            fwdX: Math.sin(Number(car.heading) || 0),
+            fwdZ: Math.cos(Number(car.heading) || 0),
+            // The player's own car is traffic, not a parked obstacle.
+            controlled: Boolean(car.controlled),
+            speedMps: car.controlled ? Math.max(0, car.controlledSpeedMps || 0) : 0,
+            isStatic: !car.controlled,
             ...dims,
         });
     }

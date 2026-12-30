@@ -4,6 +4,12 @@ export const GTA_PHYSICS = Object.freeze({
     colliderEnterRadiusM: 105,
     colliderRetireRadiusM: 155,
     colliderRefreshMoveM: 30,
+    colliderLeadS: 4,
+    colliderMaxLeadM: 45,
+    // With less than this left before the vehicle reaches the edge of its bubble,
+    // the replacement may take a larger share of each frame.
+    colliderHurryS: 4,
+    colliderHurryBudgetMs: 8,
     trafficEnterRadiusM: 80,
     trafficRetireRadiusM: 120,
     maxFixedColliders: 1200,
@@ -106,6 +112,13 @@ export const GTA_VEHICLE_TUNING = Object.freeze({
 
 export const GTA_TRAFFIC_TUNING = Object.freeze({
     bodyDensityKgM3: 95,
+    // Ambient cars are plain boxes without wheels. Resting on the asphalt they
+    // lose more speed to friction per step than guidance may add, and every kerb
+    // on their route is a wall. The box starts this far above the wheels and
+    // rides at the height of its route.
+    groundClearanceM: 0.32,
+    rideHeightGain: 6,
+    maxRideHeightMps: 3,
     linearDamping: 0.35,
     angularDamping: 1.4,
     maxRecoveryAccelerationMps2: 5.5,
@@ -120,6 +133,15 @@ export const GTA_TRAFFIC_TUNING = Object.freeze({
     routeTargetBaseLeadM: 1.5,
     routeTargetLeadTimeS: 0.35,
     routeTargetMaxLeadM: 5,
+    // A shadow whose body has not followed for this long comes back to it.
+    routeTargetRecallAfterS: 3,
+    routeTargetRecallMps: 2,
+    // A car knocked this far off its route that has stood there this long, say
+    // against a tram that waits for it, is put back on the route. If something
+    // keeps its place there taken, it leaves and drives on elsewhere.
+    strandedDistanceM: 6,
+    strandedAfterS: 6,
+    strandedLeavesAfterS: 20,
     collisionReleaseSteps: 15,
     contactPrioritySteps: 30,
 });
@@ -130,6 +152,9 @@ export const GTA_IMPACT = Object.freeze({
     severeForceN: 7000,
     soundCooldownMs: 260,
     perObstacleCooldownMs: 700,
+    // Contact with the same obstacle after a gap longer than this is a new
+    // collision; anything shorter is still the same car leaning on it.
+    collisionSeparationMs: 1500,
     // Damage has its own, higher threshold than the feedback bands. A scrape
     // that deserves a sound and a spark does not deserve a dent: sharing one
     // threshold meant kerbs, bollards and the car in front chewed through a

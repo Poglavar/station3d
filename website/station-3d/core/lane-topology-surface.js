@@ -5,6 +5,8 @@
 
 import { Clipper64, ClipType, FillRule, PolyTree64 } from 'clipper2-ts';
 import { classifyWayRegime } from './baked-way-regime.js';
+import { inferLaneConnections } from './lane-connection-inference.js';
+import { openSolidLines } from './solid-line-openings.js';
 import { finiteOrNull, geoToLocal, localToGeo } from './math.js';
 
 const CLIP_SCALE = 1000; // 1 mm precision in local planar metres
@@ -1701,12 +1703,17 @@ export function compileLaneTopologyGeometry(
         });
     }
 
-    const solidLines = markingPaths
-        .filter(item => !item.dashed && (item.kind === 'line' || item.kind === 'divider') && item.points?.length >= 2)
-        .map(item => ({
-            points: item.points,
-            sourceWayId: item.sourceWayId,
-        }));
+    connections.push(...inferLaneConnections({ lanes, connections, nodes: merged.nodes }));
+
+    const solidLines = openSolidLines(
+        markingPaths
+            .filter(item => !item.dashed && (item.kind === 'line' || item.kind === 'divider') && item.points?.length >= 2)
+            .map(item => ({
+                points: item.points,
+                sourceWayId: item.sourceWayId,
+            })),
+        [...lanes, ...connections].map(path => path.points).filter(points => points?.length >= 2),
+    );
 
     return {
         centerLon: refLon,

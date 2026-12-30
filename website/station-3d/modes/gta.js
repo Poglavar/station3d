@@ -48,7 +48,7 @@ import {
     vehicleDamageForImpact,
     repairedVehicleHealth,
 } from '../core/gta-config.js';
-import { GTA_COLLISION_GROUPS } from '../core/gta-collision-groups.js';
+import { GTA_COLLISION_GROUPS, isSupportCollisionGroups, movingTrafficGroups } from '../core/gta-collision-groups.js';
 import { prepareFixedSurfacePublicationSteps } from '../core/fixed-surface-publication.js';
 import { partitionRoadSurfaceMeshesSteps } from '../core/gta-road-surface-chunks.js';
 import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM } from '../core/frame-chunk-queue.js';
@@ -101,8 +101,10 @@ import {
 } from '../core/gta-road-surface.js';
 import {
     buildingWallColliderSpecs,
+    colliderBubbleCenter,
     colliderBubbleNeedsRefresh,
     colliderCoverageContains,
+    colliderCoverageRunwayS,
     colliderBubbleTouchesChanges,
     fixedSurfaceRetryReady,
     colliderSpecOverlapsVehicle,
@@ -117,7 +119,11 @@ import {
 } from '../core/gta-collider-bubble.js';
 import {
     planTrafficPhysicsBubble,
+    railBodyStep,
+    strandedSeconds,
     trafficGuidanceCommand,
+    trafficRideVelocityY,
+    trafficSpawnHasClearance,
 } from '../core/gta-traffic-promotion.js';
 import { scene } from '../scene/setup.js';
 import * as cabVoice from '../ui/cab-voice.js';
@@ -388,6 +394,9 @@ export function createGtaSession({
     let secondsSinceVehicleDamage = Infinity;
     let lastPlayerImpact = null;
     let playerImpactHistory = [];
+    let playerCollisionCount = 0;
+    let lastPlayerCollisionForceN = 0;
+    const lastPlayerContactById = new Map();
     let impactShake = 0;
     let lastImpactSoundAt = -Infinity;
     let contactEventCount = 0;
@@ -678,10 +687,10 @@ export function createGtaSession({
         };
     }
 
-    function removeTrafficEntry(entry, { release = true } = {}) {
+    function removeTrafficEntry(entry, { release = true, leavesScene = false } = {}) {
         if (!entry) return;
         if (release && entry.mode === 'dynamic' && entry.claimed) {
-            releaseAnyTrafficCarFromPhysics(entry.obstacle.id, trafficBodyPose(entry) || {});
+            releaseAnyTrafficCarFromPhysics(entry.obstacle.id, { ...trafficBodyPose(entry), leavesScene });
             entry.claimed = false;
         }
         if (entry.collider) colliderMetadata.delete(entry.collider.handle);
@@ -1564,6 +1573,30 @@ export function createGtaSession({
         return true;
     }
 
+    // Work on the next bubble beyond the shared frame budget when the vehicle is
+    // about to reach the edge of the present one. A few longer frames are better
+    // than a car that stops dead on an open road.
+    function hurryBubbleBuild(pose) {
+        const request = pendingBubbleBuild;
+        if (!request) return;
+        const speedMps = Math.abs(pose.speedMps || 0);
+        const runwayS = Math.min(...[...GROUND_COLLIDER_KEYS].map(key => (
+            colliderCoverageRunwayS(fixedBodies.get(key)?.spec?.coverage, pose, speedMps)
+        )));
+        if (runwayS >= GTA_PHYSICS.colliderHurryS) return;
+        const startedAt = monotonicNowMs();
+        try {
+            while (pendingBubbleBuild === request
+                && monotonicNowMs() - startedAt < GTA_PHYSICS.colliderHurryBudgetMs) {
+                const step = request.advance();
+                if (!step || step.deferFrame) break;
+            }
+        } catch (error) {
+            // The queue owns failure handling; let its next step report this one.
+            request.advance = () => { throw error; };
+        }
+    }
+
     function obstacleSpec(obstacle) {
         const policy = GTA_OBSTACLE_POLICY[obstacle.kind] || GTA_OBSTACLE_POLICY.concrete_barrier;
         const height = Math.max(0.5, Number(obstacle.heightM) || 1);
@@ -1596,6 +1629,18 @@ export function createGtaSession({
         const request = { inputs, phase: 'prepare', steps: null, job: null, result: false };
         const current = () => !disposed && generation === bubbleGeneration && pendingBubbleBuild === request;
         request.steps = buildFixedBubbleSteps(x, z, referenceY, options, current);
+        // Returns the yielded step, or null once the build has ended.
+        request.advance = () => {
+            if (request.ended) return null;
+            const next = request.steps.next();
+            if (next.done) {
+                request.ended = true;
+                request.result = next.value;
+                return null;
+            }
+            request.phase = next.value?.phase || 'prepare';
+            return next.value || {};
+        };
         pendingBubbleBuild = request;
         const finish = error => {
             request.steps.return();
@@ -1624,10 +1669,9 @@ export function createGtaSession({
         };
         request.job = bubbleQueue.enqueue([request], () => {
             if (!current()) return;
-            const next = request.steps.next();
-            if (next.done) { request.result = next.value; return; }
-            request.phase = next.value?.phase || 'prepare';
-            return next.value?.deferFrame ? FRAME_CHUNK_DEFER_ITEM : FRAME_CHUNK_REPEAT_ITEM;
+            const step = request.advance();
+            if (!step) return;
+            return step.deferFrame ? FRAME_CHUNK_DEFER_ITEM : FRAME_CHUNK_REPEAT_ITEM;
         }, { maxItemsPerFrame: 16, maxItemsPerSettledFrame: 32,
             onComplete: () => finish(), onError: finish,
             onCancel: () => { request.steps.return(); if (pendingBubbleBuild === request) pendingBubbleBuild = null; },
@@ -1981,6 +2025,8 @@ export function createGtaSession({
                 // but do not let a traffic pile-up balance every car on its
                 // doors and cascade down the street.
                 .enabledRotations(false, true, false)
+                // Height comes from the route, see trafficRideVelocityY.
+                .setGravityScale(0)
                 .setLinvel(
                     Math.sin(source.heading) * source.speedMps,
                     0,
@@ -1988,9 +2034,12 @@ export function createGtaSession({
                 );
         }
         const body = world.createRigidBody(bodyDesc);
+        const clearanceM = mode === 'dynamic'
+            ? Math.min(GTA_TRAFFIC_TUNING.groundClearanceM, halfY * 0.5)
+            : 0;
         let colliderDesc = RAPIER.ColliderDesc.cuboid(
             source.widthM * 0.5,
-            halfY,
+            halfY - clearanceM * 0.5,
             source.lengthM * 0.5,
         )
                 .setFriction(0.9)
@@ -1999,7 +2048,9 @@ export function createGtaSession({
                     ? GTA_COLLISION_GROUPS.trafficMoving
                     : GTA_COLLISION_GROUPS.trafficStatic);
         if (mode === 'dynamic') {
-            colliderDesc = colliderDesc.setDensity(GTA_TRAFFIC_TUNING.bodyDensityKgM3);
+            colliderDesc = colliderDesc
+                .setTranslation(0, clearanceM * 0.5, 0)
+                .setDensity(GTA_TRAFFIC_TUNING.bodyDensityKgM3);
         }
         if (RAPIER.ActiveEvents) {
             colliderDesc = colliderDesc
@@ -2071,12 +2122,12 @@ export function createGtaSession({
             }
             if (entry.mode === 'kinematic') {
                 const point = toPhysics(obstacle.x, obstacle.z);
-                entry.body.setNextKinematicTranslation({
+                entry.railTarget = {
                     x: point.x,
                     y: obstacle.y + entry.halfY,
                     z: point.z,
-                });
-                entry.body.setNextKinematicRotation(yawQuaternion(obstacle.heading));
+                    heading: obstacle.heading,
+                };
             }
             entry.obstacle = obstacle;
             Object.assign(entry.spec, {
@@ -2087,18 +2138,81 @@ export function createGtaSession({
         }
     }
 
+    function advanceRailBodies(dt) {
+        for (const entry of trafficBodies.values()) {
+            if (!entry.railTarget) continue;
+            const next = railBodyStep({
+                from: { ...entry.body.translation(), heading: yawFromQuaternion(entry.body.rotation()) },
+                to: entry.railTarget,
+                speedMps: entry.obstacle.speedMps,
+                dt,
+            });
+            const position = { x: next.x, y: next.y, z: next.z };
+            const rotation = yawQuaternion(next.heading);
+            if (next.teleport) {
+                entry.body.setTranslation(position, true);
+                entry.body.setRotation(rotation, true);
+            } else {
+                entry.body.setNextKinematicTranslation(position);
+                entry.body.setNextKinematicRotation(rotation);
+            }
+        }
+    }
+
+    function returnStrandedTraffic(entry, target, targetPoint, dt) {
+        const translation = entry.body.translation();
+        const velocity = entry.body.linvel();
+        entry.strandedS = strandedSeconds({
+            strandedS: entry.strandedS,
+            distanceM: Math.hypot(targetPoint.x - translation.x, targetPoint.z - translation.z),
+            speedMps: Math.hypot(velocity.x, velocity.z),
+            dt,
+            tuning: GTA_TRAFFIC_TUNING,
+        });
+        if (entry.strandedS < GTA_TRAFFIC_TUNING.strandedAfterS) return false;
+        const { widthM, lengthM } = entry.obstacle;
+        const others = [...trafficBodies.values()].filter(other => other !== entry)
+            .map(other => ({ ...other.obstacle, ...trafficBodyPose(other) }));
+        const player = currentVehiclePose();
+        if (player) others.push({ ...player, widthM: (controlled?.halfWidthM || 0.95) * 2, lengthM: (controlled?.halfLengthM || 2.35) * 2 });
+        if (!trafficSpawnHasClearance({ ...target, widthM, lengthM }, others, 0.3)) {
+            if (entry.strandedS < GTA_TRAFFIC_TUNING.strandedLeavesAfterS) return false;
+            removeTrafficEntry(entry, { leavesScene: true });
+            trafficBodies.delete(entry.obstacle.id);
+            return true;
+        }
+        entry.strandedS = 0;
+        entry.body.setTranslation({ x: targetPoint.x, y: target.y + entry.halfY, z: targetPoint.z }, true);
+        entry.body.setRotation(yawQuaternion(target.heading), true);
+        entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        entry.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        return true;
+    }
+
     function applyDynamicTrafficGuidance(dt) {
         for (const entry of trafficBodies.values()) {
             if (entry.mode !== 'dynamic') continue;
             const target = getAnyPromotedTrafficTarget(entry.obstacle.id);
             if (!target) continue;
+            const translation = entry.body.translation();
+            const velocity = { ...entry.body.linvel() };
+            velocity.y = trafficRideVelocityY({
+                wheelY: translation.y - entry.halfY,
+                routeY: target.y,
+                tuning: GTA_TRAFFIC_TUNING,
+            });
+            entry.body.setLinvel(velocity, true);
+            const stepsSinceContact = physicsStepCount - entry.lastContactStep;
+            const groups = movingTrafficGroups(stepsSinceContact, GTA_TRAFFIC_TUNING.collisionReleaseSteps);
+            if (entry.collisionGroups !== groups) {
+                entry.collisionGroups = groups;
+                entry.collider.setCollisionGroups(groups);
+            }
             // Let an impact play out before the route follower starts pulling
             // the ambient car back toward its lane.
-            if (physicsStepCount - entry.lastContactStep
-                <= GTA_TRAFFIC_TUNING.collisionReleaseSteps) continue;
-            const translation = entry.body.translation();
-            const velocity = entry.body.linvel();
+            if (stepsSinceContact <= GTA_TRAFFIC_TUNING.collisionReleaseSteps) continue;
             const targetPoint = toPhysics(target.x, target.z);
+            if (returnStrandedTraffic(entry, target, targetPoint, dt)) continue;
             const currentYaw = yawFromQuaternion(entry.body.rotation());
             const angularVelocity = entry.body.angvel();
             const command = trafficGuidanceCommand({
@@ -2897,7 +3011,7 @@ export function createGtaSession({
         }
     }
 
-    function registerImpact(spec, force, { sound = true } = {}) {
+    function registerImpact(spec, force, { sound = true, support = false } = {}) {
         const band = impactBandForForce(force);
         if (band === 'none') return;
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2910,6 +3024,18 @@ export function createGtaSession({
             y: finiteOrNull(spec.y),
             z: finiteOrNull(spec.z),
         };
+        if (!support) {
+            const previousContact = lastPlayerContactById.get(spec.id) ?? -Infinity;
+            if (now - previousContact > GTA_IMPACT.collisionSeparationMs) {
+                playerCollisionCount += 1;
+                lastPlayerCollisionForceN = force;
+            }
+            lastPlayerContactById.delete(spec.id);
+            lastPlayerContactById.set(spec.id, now);
+            while (lastPlayerContactById.size > 256) {
+                lastPlayerContactById.delete(lastPlayerContactById.keys().next().value);
+            }
+        }
         const lastForObstacle = lastImpactById.get(spec.id) ?? -Infinity;
         if (now - lastForObstacle < GTA_IMPACT.perObstacleCooldownMs) return;
         playerImpactHistory.push({ ...lastPlayerImpact });
@@ -2994,18 +3120,21 @@ export function createGtaSession({
                 chassisCollider?.handle,
             );
             if (playerInvolved) playerContact = true;
+            const groundContact = [firstHandle, secondHandle].some(handle => (
+                isSupportCollisionGroups(world.getCollider(handle)?.collisionGroups?.())
+            ));
             const handled = new Set();
             for (const spec of [first, second]) {
                 if (!spec || handled.has(spec.id)) continue;
                 handled.add(spec.id);
                 const trafficEntry = trafficBodies.get(spec.id);
-                if (trafficEntry) trafficEntry.lastContactStep = physicsStepCount;
+                if (trafficEntry && !groundContact) trafficEntry.lastContactStep = physicsStepCount;
                 impactEventCount += 1;
                 if (spec.destructive && force >= spec.forceThresholdN) {
                     if (playerInvolved) registerImpact(spec, force, { sound: false });
                     destroyBreakable(spec);
                 } else if (playerInvolved) {
-                    registerImpact(spec, force);
+                    registerImpact(spec, force, { support: groundContact });
                 }
             }
         });
@@ -3017,6 +3146,7 @@ export function createGtaSession({
         const stepStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const controlState = applyVehicleControls(dt);
         applyDynamicTrafficGuidance(dt);
+        advanceRailBodies(dt);
         const validTranslation = { ...chassisBody.translation() };
         const validRotation = { ...chassisBody.rotation() };
         world.timestep = dt;
@@ -3791,6 +3921,11 @@ export function createGtaSession({
         getCameraMode: () => GTA_CAMERA_MODES[cameraModeIndex] || 'chase',
         setCameraMode,
         getCabTelemetry,
+        // Distinct collisions with vehicles and obstacles, never ground contact.
+        getPlayerCollisionState: () => ({
+            count: playerCollisionCount,
+            lastForceN: lastPlayerCollisionForceN,
+        }),
         getInteractionState(local) {
             if (isGtaControlling()) {
                 const pose = currentVehiclePose();
@@ -3964,9 +4099,13 @@ export function createGtaSession({
             const authoredSurfaceRevision = authoredSurfaceNow.revision;
             const authoredSurfaceChanged = authoredSurfaceNow !== lastAuthoredSurfaceRevisionReference
                 || authoredSurfaceRevision !== lastAuthoredSurfaceRevision;
+            const nextColliderCenter = colliderBubbleCenter(beforeStep, {
+                leadS: GTA_PHYSICS.colliderLeadS,
+                maxLeadM: GTA_PHYSICS.colliderMaxLeadM,
+            });
             const moved = colliderBubbleNeedsRefresh(
                 colliderCenter,
-                beforeStep,
+                nextColliderCenter,
                 GTA_PHYSICS.colliderRefreshMoveM,
             );
             // Recentring takes precedence before the vehicle can leave its
@@ -4013,8 +4152,8 @@ export function createGtaSession({
                 const retryAllowed = fixedSurfaceRetryReady(failedSurfaceRequest, inputs, atMs, retryDelayMs)
                     || (!coverageReady && (!failedSurfaceRequest || atMs - failedSurfaceRequest.atMs >= 400));
                 if (retryAllowed) scheduleFixedBubble(
-                    beforeStep.x,
-                    beforeStep.z,
+                    nextColliderCenter.x,
+                    nextColliderCenter.z,
                     beforeStep.y,
                     {
                         rebuildTerrain: moved || !coverageReady || terrainChanged || roadFormationChanged
@@ -4030,6 +4169,7 @@ export function createGtaSession({
                     inputs,
                 );
             }
+            hurryBubbleBuild(beforeStep);
             if (!coverageReady) {
                 // Keep draining queued collider work while held at the bubble edge
                 // so the replacement bubble can publish and resume driving.
@@ -4229,6 +4369,7 @@ export function createGtaSession({
                 vehicleHealth,
                 pose: currentVehiclePose(),
                 lastPlayerImpact: lastPlayerImpact ? { ...lastPlayerImpact } : null,
+                playerCollisionCount,
                 playerImpactHistory: playerImpactHistory.map(impact => ({ ...impact })),
                 controls: [...controls],
                 stopRequested,

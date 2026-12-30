@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import RAPIER from '@dimforge/rapier3d-compat';
 
-import { GTA_COLLISION_GROUPS } from '../core/gta-collision-groups.js';
+import { GTA_COLLISION_GROUPS, isSupportCollisionGroups, movingTrafficGroups } from '../core/gta-collision-groups.js';
 
 await RAPIER.init();
 
@@ -112,4 +112,39 @@ test('moving traffic still collides with parked cars, wrecks and trams', () => {
         /mode === 'dynamic'[\s\S]{0,100}trafficMoving[\s\S]{0,100}trafficStatic/,
         'the Rapier integration must assign the group from traffic ownership mode',
     );
+});
+
+test('standing on the ground is not a crash and collisions reach driving telemetry', async () => {
+    assert.equal(isSupportCollisionGroups(GTA_COLLISION_GROUPS.support), true);
+    assert.equal(isSupportCollisionGroups(GTA_COLLISION_GROUPS.chassis), false);
+    assert.match(gtaSource, /registerImpact\(spec, force, \{ support: groundContact \}\)/);
+    const facade = await readFile(new URL('../index.js', import.meta.url), 'utf8');
+    assert.match(facade, /gta\.getPlayerCollisionState\?\.\(\)/);
+    assert.match(facade, /impactCount: collisions\?\.count \|\| 0/);
+    assert.match(facade, /lastImpactForce: collisions\?\.lastForceN \|\| 0/);
+});
+
+test('a railing beside the lane stops a traffic car only after an impact', () => {
+    const drive = (stepsSinceContact) => {
+        const world = new RAPIER.World({ x: 0, y: 0, z: 0 });
+        world.createCollider(RAPIER.ColliderDesc.cuboid(0.1, 1, 0.1)
+            .setTranslation(0.9, 0, 5)
+            .setCollisionGroups(GTA_COLLISION_GROUPS.support));
+        const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().lockRotations());
+        world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.5, 2.2)
+            .setCollisionGroups(movingTrafficGroups(stepsSinceContact, 15)), body);
+        for (let step = 0; step < 120; step += 1) {
+            body.setLinvel({ x: 0, y: 0, z: 6 }, true);
+            world.step();
+        }
+        const { z } = body.translation();
+        world.free();
+        return z;
+    };
+    assert.ok(drive(Infinity) > 10);
+    assert.ok(drive(3) < 4);
+    for (const steps of [3, Infinity]) {
+        assert.equal(groupsInteract(movingTrafficGroups(steps, 15), GTA_COLLISION_GROUPS.chassis), true);
+        assert.equal(groupsInteract(movingTrafficGroups(steps, 15), GTA_COLLISION_GROUPS.trafficStatic), true);
+    }
 });

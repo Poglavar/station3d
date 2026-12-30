@@ -107,3 +107,45 @@ test('DrivingExamSession grades A->B clean trial and instructor blinker complian
     assert.equal(failState.status, 'failed');
     assert.equal(failState.missedBlinkers, 1);
 });
+
+test('at a merge only the signal facing the driver counts', () => {
+    // Two ramps 26 degrees apart meet, one controller, opposite phases.
+    const penalties = (ownState, otherState) => {
+        const signals = [
+            { x: 5.6, z: -20, oncomingFaceX: 0, oncomingFaceZ: 1, state: ownState, controllerId: 'j' },
+            { x: -8.4, z: -18, oncomingFaceX: 0.44, oncomingFaceZ: 0.9, state: otherState, controllerId: 'j' },
+        ];
+        const tracker = createDrivingRulesTracker();
+        for (let z = 0; z > -40; z -= 0.4) {
+            tracker.update({ dt: 0.05, x: 0, z, headingDeg: 0, speedMps: 8, signals });
+        }
+        return tracker.getSnapshot().counts.redLight;
+    };
+    assert.equal(penalties(2, 0), 0, 'own light is green');
+    assert.equal(penalties(0, 2), 1, 'own light is red');
+});
+
+test('the back of a red signal for oncoming traffic is no red light', () => {
+    const tracker = createDrivingRulesTracker();
+    const signals = [{ x: -6, z: -20, oncomingFaceX: 0, oncomingFaceZ: -1, state: 0, controllerId: 'j' }];
+    for (let z = 0; z > -40; z -= 0.4) {
+        tracker.update({ dt: 0.05, x: 0, z, headingDeg: 0, speedMps: 8, signals });
+    }
+    assert.equal(tracker.getSnapshot().counts.redLight, 0);
+});
+
+test('being hit while standing is not the driver\'s offence, hitting something is', () => {
+    const crashes = speedBeforeMps => {
+        const tracker = createDrivingRulesTracker();
+        const step = (speedMps, impactCount, health) => tracker.update({
+            dt: 0.05, x: 0, z: 0, speedMps, impactCount, lastImpactForce: 30000, health,
+        });
+        for (let i = 0; i < 40; i += 1) step(speedBeforeMps, 0, 100);
+        step(3, 1, 88); // The impact itself throws the car forward …
+        step(2, 2, 80); // … into the one ahead.
+        for (let i = 0; i < 100; i += 1) step(0, 2, 80);
+        return tracker.getSnapshot().counts.crash;
+    };
+    assert.equal(crashes(0), 0);
+    assert.equal(crashes(8), 1);
+});

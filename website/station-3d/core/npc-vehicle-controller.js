@@ -5,14 +5,20 @@
 // and activated globally or per vehicle via `setNpcDriverPolicy(id)`.
 
 import {
+    brakingSpeedLimitMps,
     createSeededRng,
     createSimulacijaDriverProfile,
     followingSpeedLimitMps,
+    laneReturnBlocked,
     planLateralBypassOffset,
     planReverseSetback,
     updateDriverDelayState,
 } from './npc-obstacle-avoidance.js';
 import { coordinatedSignalBrakeFactor } from './traffic-signal-controller.js';
+import { vehicleObbOverlaps } from './vehicle-obb-collision.js';
+
+// Time after which a car boxed in from both ends pulls out without room to steer.
+const SQUEEZE_OUT_AFTER_S = 6;
 
 export const DEFAULT_NPC_ROAD_POLICY_ID = 'simulacija-intersection-turn';
 export const WAYPOINT_NPC_ROAD_POLICY_ID = 'waypoint-destination';
@@ -21,6 +27,29 @@ export const DEFAULT_NPC_TRAM_POLICY_ID = 'tram-transit-signal';
 // Iterative two-pass Kosaraju strongly-connected components ported from
 // companion lane-traffic simulator (`circulationRegions`).
 // Ensures ambient traffic circulates indefinitely without draining into dead-end stubs.
+// Edges from which a vehicle can drive on without end. The rest only lead to a dead
+// end, where a car would stand for good and block the street behind it.
+export function computeEndlessEdges(edgeIds, getOutgoingEdgeIds) {
+    const endless = new Set(edgeIds);
+    const previous = new Map([...endless].map(id => [id, []]));
+    const waysOn = new Map();
+    for (const id of endless) {
+        const outs = new Set((getOutgoingEdgeIds(id) || []).filter(to => previous.has(to)));
+        waysOn.set(id, outs.size);
+        for (const to of outs) previous.get(to).push(id);
+    }
+    const queue = [...endless].filter(id => waysOn.get(id) === 0);
+    while (queue.length) {
+        const id = queue.pop();
+        endless.delete(id);
+        for (const from of previous.get(id)) {
+            waysOn.set(from, waysOn.get(from) - 1);
+            if (waysOn.get(from) === 0) queue.push(from);
+        }
+    }
+    return endless;
+}
+
 export function computeCirculationRegions(edgeIds, getOutgoingEdgeIds) {
     const ids = [...edgeIds];
     const next = new Map();
@@ -92,6 +121,8 @@ function computeSimulacijaRoadMotion(ctx, dt) {
     const {
         vehicleId = 'npc',
         pose,
+        // Where the car's body is when it trails the pose that follows the route.
+        bodyPose = null,
         cruiseSpeedMps = 10,
         currentSpeedMps = 0,
         signalFactor = 1,
@@ -139,7 +170,11 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             targetSpeedMps = 0;
         } else {
             const conflictCap = followingSpeedLimitMps(driver, currentSpeedMps, netGapM, Math.max(0.01, dt));
-            targetSpeedMps = Math.min(targetSpeedMps, conflictCap);
+            const leaderSpeedMps = (Number(forwardConflict.otherSpeedMps) || 0)
+                * Math.max(0, Number(forwardConflict.headDot) || 0);
+            targetSpeedMps = Math.min(
+                targetSpeedMps, conflictCap, brakingSpeedLimitMps(netGapM, leaderSpeedMps),
+            );
         }
         const bypassable = forwardConflict.isStalledBypassable !== undefined
             ? forwardConflict.isStalledBypassable
@@ -199,25 +234,24 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             obbIndex,
             roadbedSpace,
             obstacleGapM: forwardConflict?.gapM,
+            obstacleId: forwardConflict?.id,
         });
-        if (bypass) {
+        // A real body has to steer out, so it needs room ahead of it to do so. It backs
+        // up to get that room, and squeezes out only when a queue behind leaves none.
+        const gapM = forwardConflict.gapM;
+        const roomToSteerM = bodyPose ? 2 : 0;
+        const setback = !(bypass && gapM >= roomToSteerM) && gapM < Math.max(1.15, roomToSteerM)
+            && driver.stuckForS >= driver.reactionS + 1.2
+            ? planReverseSetback({ egoId: vehicleId, egoPose: pose, obbIndex, roadbedSpace })
+            : null;
+        if (setback) {
+            driver.reverseDistanceLeftM = setback.distanceM;
+            driver.reverseSteerUnit = setback.steerUnit;
+            driver.nextTryAtS = nowS + 2.0;
+        } else if (bypass && (gapM >= roomToSteerM || driver.stuckForS >= driver.reactionS + SQUEEZE_OUT_AFTER_S)) {
             driver.bypassTargetM = bypass.offsetM;
             driver.bypassHoldUntilS = nowS + 4.2;
             driver.nextTryAtS = nowS + 2.5;
-        } else if (forwardConflict && forwardConflict.gapM < 1.15 && driver.stuckForS >= driver.reactionS + 1.2) {
-            const setback = planReverseSetback({
-                egoId: vehicleId,
-                egoPose: pose,
-                obbIndex,
-                roadbedSpace,
-            });
-            if (setback) {
-                driver.reverseDistanceLeftM = setback.distanceM;
-                driver.reverseSteerUnit = setback.steerUnit;
-                driver.nextTryAtS = nowS + 2.0;
-            } else {
-                driver.nextTryAtS = nowS + 2.2;
-            }
         } else {
             driver.nextTryAtS = nowS + 1.6;
         }
@@ -225,20 +259,24 @@ function computeSimulacijaRoadMotion(ctx, dt) {
 
     // Release lateral bypass smoothly once past the obstacle and hold window expires
     if (Math.abs(driver.bypassTargetM) > 0.05 && !stationaryObstacleAhead && nowS >= driver.bypassHoldUntilS) {
-        // Verify returning to lane center (offset 0) doesn't clip the obstacle we just passed
         driver.bypassTargetM = 0;
     }
 
-    const maxLateralStep = 1.95 * Math.max(0.001, dt);
+    // A car returns to its lane while it rolls, and only once the lane beside it is free.
+    const returning = Math.abs(driver.bypassTargetM) < 0.05 && Math.abs(driver.bypassOffsetM) > 0.05;
+    const mayShift = !returning || (currentSpeedMps > 0.5 && [pose, bodyPose].every(egoPose => !laneReturnBlocked({
+        egoId: vehicleId, egoPose, offsetM: driver.bypassOffsetM, speedMps: currentSpeedMps, obbIndex,
+    })));
+    const maxLateralStep = mayShift ? 1.95 * Math.max(0.001, dt) : 0;
     const latDelta = driver.bypassTargetM - driver.bypassOffsetM;
     driver.bypassOffsetM = Math.abs(latDelta) <= maxLateralStep
         ? driver.bypassTargetM
         : driver.bypassOffsetM + Math.sign(latDelta) * maxLateralStep;
 
     // Once laterally displaced past half a lane width, allow cautious bypass creep speed
-    // around the stationary obstacle unless a fresh OBB conflict blocks the shifted pose!
+    // around the stationary obstacle, but never up to one that stands on the shifted path.
     if (stationaryObstacleAhead && Math.abs(driver.bypassOffsetM) >= 2.1 && !waitingAtRedSignal) {
-        const creepSpeedMps = Math.min(cruiseSpeedMps * 0.55, 4.8);
+        const creepSpeedMps = Math.min(cruiseSpeedMps * 0.55, 4.8, brakingSpeedLimitMps(forwardConflict.gapM - 0.8));
         targetSpeedMps = Math.max(targetSpeedMps, creepSpeedMps);
     }
 
@@ -377,6 +415,9 @@ export const TramTransitSignalPolicy = Object.freeze({
         signalFactorOverride = null,
         elapsedSeconds = 0,
         obbIndex = null,
+        pathSamples = null,
+        sectionLengthM = 0, // of the section the path samples describe, nose at tramX/Z
+        headSection = null, // where the first section stands: { x, z, fwdX, fwdZ, lengthM }
         selfId = 'tram',
         tramWidthM = 2.4,
         tramFrontOffsetM = 0,
@@ -401,29 +442,32 @@ export const TramTransitSignalPolicy = Object.freeze({
 
         let targetSpeedMps = cruiseSpeedMps * Math.max(0, Math.min(1, sigFactor));
         let blockedByObstacle = false;
+        let obstacleId = null;
         let shouldRingBell = false;
 
         if (obbIndex) {
-            const conflict = obbIndex.nearestForwardConflict(
-                {
-                    x: noseX,
-                    y: tramY,
-                    z: noseZ,
-                    fwdX,
-                    fwdZ,
-                    // Probe from front bogie/bumper forward along the rail corridor
-                    lengthM: 2.0,
-                    widthM: tramWidthM,
-                    heightM: 3.3,
-                },
-                {
-                    selfId,
-                    lookaheadM: 16.5,
-                    lateralMarginM: 0.32,
-                },
-            );
+            const nose = {
+                x: noseX - Number(fwdX) * sectionLengthM * 0.5,
+                y: tramY,
+                z: noseZ - Number(fwdZ) * sectionLengthM * 0.5,
+                fwdX,
+                fwdZ,
+                // Probe from front bogie/bumper forward along the rail corridor
+                lengthM: sectionLengthM || 2.0,
+                widthM: tramWidthM,
+                heightM: 3.3,
+            };
+            // Waiting would not undo contact with a vehicle that is against its side.
+            const besideHead = (id, other) => Boolean(headSection)
+                && (Number(other.x) - noseX) * fwdX + (Number(other.z) - noseZ) * fwdZ < -1
+                && vehicleObbOverlaps({ ...headSection, y: tramY, widthM: tramWidthM, heightM: 3.3 }, other, 0);
+            // The rails say where the tram goes; its heading only does on a straight.
+            const conflict = pathSamples?.length
+                ? obbIndex.nearestPathConflict(nose, pathSamples, { selfId, lateralMarginM: 0.32, ignore: besideHead })
+                : obbIndex.nearestForwardConflict(nose, { selfId, lookaheadM: 16.5, lateralMarginM: 0.32 });
             if (conflict) {
                 blockedByObstacle = true;
+                obstacleId = conflict.id;
                 const stopMarginM = 2.4;
                 if (conflict.gapM <= stopMarginM) {
                     targetSpeedMps = 0;
@@ -442,6 +486,7 @@ export const TramTransitSignalPolicy = Object.freeze({
             signalFactor: sigFactor,
             blockedBySignal: sigFactor < 0.25,
             blockedByObstacle,
+            obstacleId,
             shouldRingBell,
         };
     },

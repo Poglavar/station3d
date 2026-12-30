@@ -195,6 +195,7 @@ export class VehicleSpatialIndex {
             priority: finiteOrNull(pose.priority) ?? 0.5,
             isRoundabout: Boolean(pose.isRoundabout),
             waitingAtRed: Boolean(pose.waitingAtRed),
+            queueHops: Number(pose.queueHops) || 0,
         };
         const key = this.cellKey(entry.x, entry.z);
         let bucket = this.cells.get(key);
@@ -374,6 +375,7 @@ export class VehicleSpatialIndex {
                     priority: other.priority,
                     stuckForS: other.stuckForS || 0,
                     waitingAtRed: Boolean(other.waitingAtRed),
+                    queueHops: other.queueHops,
                     isStatic: other.isStatic || other.speedMps <= 0.25,
                     isStalledBypassable,
                 };
@@ -394,6 +396,7 @@ export class VehicleSpatialIndex {
         const egoId = selfId != null ? String(selfId) : (ego?.id != null ? String(ego.id) : '');
         const dims = vehicleDimensions(ego);
         const egoHalfL = dims.lengthM * 0.5;
+        const egoAxes = headingAxes(ego);
         const margin = Math.max(0.05, Number(lateralMarginM) || 0.16);
         const last = pathSamples[pathSamples.length - 1];
         const maxArc = Number(last?.arcM) || 12;
@@ -426,6 +429,8 @@ export class VehicleSpatialIndex {
                 const headDot = aa.fx * bb.fx + aa.fz * bb.fz;
                 const dx = other.x - ego.x;
                 const dz = other.z - ego.z;
+                // A car behind this one is not in its way, even bumper to bumper.
+                if (dx * egoAxes.fx + dz * egoAxes.fz < -egoHalfL * 0.25) continue;
                 const centerDist = Math.hypot(dx, dz);
                 const oHalfL = other.lengthM * 0.5;
                 const gapM = Math.max(0, Math.min(arcM - egoHalfL * 0.35, centerDist - egoHalfL - oHalfL));
@@ -444,6 +449,7 @@ export class VehicleSpatialIndex {
                         priority: other.priority,
                         stuckForS: other.stuckForS || 0,
                         waitingAtRed: Boolean(other.waitingAtRed),
+                        queueHops: other.queueHops,
                         isStatic: other.isStatic || other.speedMps <= 0.25,
                         isStalledBypassable,
                     };
