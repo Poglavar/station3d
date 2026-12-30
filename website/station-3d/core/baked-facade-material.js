@@ -16,6 +16,9 @@ import {
     WATER_TILE_M,
 } from '../world/water-material.js';
 import { applyBakedProjectSurfaceCutout } from './baked-project-cutout.js';
+import { PAVEMENT_ASPHALT, squarePavingShader, WORN_ASPHALT, YARD_ASPHALT } from './baked-ground-paving.js';
+import { CLAY, MODEL_ROOF, ROOF_COVER } from './baked-roof-cover.js';
+import { bindRenderOriginShader } from './render-origin.js';
 
 const DEFAULT_PALETTE = Object.freeze({
     roofTile: 0xa64e36,
@@ -198,7 +201,8 @@ export function createTreeMaterials() {
     };
 }
 
-export function createBakedCityMaterials({ facadeTheme = null } = {}) {
+// pavedSquare: { layout (locations.js), at: { x, z } in the scene } of the one square whose stone was surveyed, or null.
+export function createBakedCityMaterials({ facadeTheme = null, pavedSquare = null } = {}) {
     const palette = facadeTheme?.stoneFacade ? FACADE_PALETTES.stone : FACADE_PALETTES.continental;
     const colors = list => ({ value: list.map(hex => new THREE.Color(hex)) });
     const facadeUniforms = {
@@ -228,74 +232,59 @@ export function createBakedCityMaterials({ facadeTheme = null } = {}) {
             .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedCityFacade();')
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gBakedWindowGlow * 1.15;');
     };
-    building.customProgramCacheKey = () => 'baked-city-facade-v3';
+    building.customProgramCacheKey = () => 'baked-city-facade-v4';
 
-    const terrainMat = (() => {
-        const material = new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            side: THREE.FrontSide,
-        });
-        material.name = 'terrain';
+    const asphaltTex = createProceduralAsphaltTexture();
+    // What people walk on. A town built of stone is paved with it; elsewhere it is asphalt, except on a surveyed square.
+    const stonePaved = facadeTheme?.stoneFacade === true;
+    const makeWalkedMaterial = (name, { stone, asphalt, declare = '', vertex = '', around = 'colour' }) => {
+        const material = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.FrontSide });
+        material.name = name;
         material.onBeforeCompile = (shader) => {
+            bindRenderOriginShader(shader);
+            if (!stonePaved) shader.uniforms.uAsphaltMap = { value: asphaltTex };
+            if (!stonePaved && pavedSquare) {
+                shader.uniforms.uSquareAt = { value: new THREE.Vector2(pavedSquare.at.x, pavedSquare.at.z) };
+                shader.uniforms.uSquareColours = { value: pavedSquare.layout.colours.map(hex => new THREE.Color(hex)) };
+            }
             shader.vertexShader = shader.vertexShader
-                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;\nvarying float vTerrainUp;')
-                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;\nvTerrainUp = normal.y;');
+                .replace('#include <common>', `#include <common>\nvarying vec2 vWalkedXZ;\n${declare}`)
+                .replace('#include <begin_vertex>', `#include <begin_vertex>\nvWalkedXZ = (modelMatrix * vec4(position, 1.0)).xz;\n${vertex}`);
             shader.fragmentShader = shader.fragmentShader
-                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying float vTerrainUp;`)
+                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}\nvarying vec2 vWalkedXZ;\n${declare}
+${stonePaved ? '' : WORN_ASPHALT}${!stonePaved && pavedSquare ? squarePavingShader(pavedSquare.layout) : ''}`)
                 .replace('#include <color_fragment>', `#include <color_fragment>
-float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
-float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
-float surfG = (surfNoise(vSurfXZ * 0.45) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 2.1) - 0.5) * 0.4;
-// Subtle fwidth-filtered stone paving joint grid on flat urban ground
-vec2 slabUv = vSurfXZ / 0.85;
+vec2 walkedAt = vWalkedXZ + uRenderOriginXZ;
+float walkedPx = max(length(fwidth(walkedAt)), 0.004);
+${stonePaved ? `float surfFade = 1.0 - smoothstep(0.4, 2.5, walkedPx);
+float surfG = (surfNoise(walkedAt * 0.9) - 0.5) * 0.6 + (surfNoise(walkedAt * 4.2) - 0.5) * 0.4;
+vec2 slabUv = walkedAt / 0.8;
 vec2 slabEdge = abs(fract(slabUv) - 0.5);
-float slabPx = max(length(fwidth(slabUv)), 0.01);
-float slabFade = 1.0 - smoothstep(0.10, 0.35, slabPx);
+float slabFade = 1.0 - smoothstep(0.10, 0.35, walkedPx / 0.8);
 float slabJoint = max(smoothstep(0.455, 0.495, slabEdge.x), smoothstep(0.455, 0.495, slabEdge.y)) * slabFade;
-float slabTint = (surfHash(floor(slabUv)) - 0.5) * 0.045 * slabFade;
-// Flat unmarked urban gaps read as warm stone paving; steep natural slopes shade as vegetated hillsides
-float slopeMask = 1.0 - smoothstep(0.86, 0.96, vTerrainUp);
-vec3 urbanStone = vec3(0.56, 0.53, 0.48) * (1.0 + slabTint - 0.09 * slabJoint);
-vec3 hillGrass = vec3(0.15, 0.25, 0.09);
-vec3 cliffRock = vec3(0.28, 0.26, 0.23);
-float cliffMask = 1.0 - smoothstep(0.55, 0.78, vTerrainUp);
-vec3 baseTone = mix(urbanStone, mix(hillGrass, cliffRock, cliffMask), slopeMask);
-diffuseColor.rgb = baseTone * (1.0 + surfG * 0.14 * surfFade);`);
+float slabTint = (surfHash(floor(slabUv)) - 0.5) * 0.05 * slabFade;
+vec3 colour = ${stone} * (1.0 + surfG * 0.12 * surfFade + slabTint - 0.10 * slabJoint);`
+        : `vec3 colour = wornAsphalt(walkedAt, walkedPx) * ${asphalt.toFixed(2)};`}
+${!stonePaved && pavedSquare ? `vec2 squareP = squarePlace(walkedAt);
+vec2 squarePx = fwidth(squareP);
+if (squareReach(squareP) > 0.0) colour = squarePaving(colour, squareP, squarePx);` : ''}
+diffuseColor.rgb = ${around};`);
         };
-        material.customProgramCacheKey = () => 'baked-city-terrain-v3';
+        material.customProgramCacheKey = () => `baked-city-${name}-v4-${stonePaved ? 'stone' : pavedSquare ? 'square' : 'asphalt'}`;
         return material;
-    })();
-
-    const sidewalkMat = (() => {
-        const material = new THREE.MeshLambertMaterial({
-            color: 0xcbc4b8,
-            side: THREE.FrontSide,
-        });
-        material.name = 'sidewalk';
-        material.onBeforeCompile = (shader) => {
-            shader.vertexShader = shader.vertexShader
-                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
-                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
-            shader.fragmentShader = shader.fragmentShader
-                .replace('#include <common>', `#include <common>\n${SURFACE_NOISE_SHADER}`)
-                .replace('#include <color_fragment>', `#include <color_fragment>
-float surfPx = max(length(fwidth(vSurfXZ)), 0.02);
-float surfFade = 1.0 - smoothstep(0.4, 2.5, surfPx);
-float surfG = (surfNoise(vSurfXZ * 1.1) - 0.5) * 0.6 + (surfNoise(vSurfXZ * 4.5) - 0.5) * 0.4;
-vec2 slabUv = vSurfXZ / 0.78;
-vec2 slabEdge = abs(fract(slabUv) - 0.5);
-float slabPx = max(length(fwidth(slabUv)), 0.01);
-float slabFade = 1.0 - smoothstep(0.10, 0.35, slabPx);
-float slabJoint = max(smoothstep(0.455, 0.495, slabEdge.x), smoothstep(0.455, 0.495, slabEdge.y)) * slabFade;
-float slabTint = (surfHash(floor(slabUv)) - 0.5) * 0.055 * slabFade;
-diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint);`);
-        };
-        material.customProgramCacheKey = () => 'baked-city-sidewalk-v2';
-        return material;
-    })();
+    };
+    // Ground nobody mapped is a yard where it is flat, and a wooded hillside or a cliff where it is steep.
+    const terrainMat = makeWalkedMaterial('terrain', {
+        stone: 'vec3(0.56, 0.53, 0.48)',
+        asphalt: YARD_ASPHALT,
+        declare: 'varying float vTerrainUp;',
+        vertex: 'vTerrainUp = normal.y;',
+        around: `mix(colour, mix(vec3(0.15, 0.25, 0.09), vec3(0.28, 0.26, 0.23), 1.0 - smoothstep(0.55, 0.78, vTerrainUp))
+    * (0.93 + 0.14 * surfNoise(walkedAt * 0.45)), 1.0 - smoothstep(0.86, 0.96, vTerrainUp))`,
+    });
+    const sidewalkMat = makeWalkedMaterial('sidewalk', { stone: 'vec3(0.597, 0.552, 0.479)', asphalt: PAVEMENT_ASPHALT });
 
     const grassTurfTex = createProceduralGrassTexture();
-    const asphaltTex = createProceduralAsphaltTexture();
     const ballastTex = createProceduralBallastTexture();
     const railSleeperTex = createProceduralRailSleeperTexture();
     const classicWaterMaps = createClassicSeaTextures();
@@ -644,6 +633,17 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
         side: THREE.DoubleSide,
     });
     landmarkOpaque.name = 'BakedLandmarkOpaque';
+    // The hand-made models carry colours, not materials: their slopes of a clay colour are tiled.
+    const tileModelRoofs = (shader) => {
+        shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec4 vModelRoof;')
+            .replace('#include <begin_vertex>', `#include <begin_vertex>\nvModelRoof = vec4(position, ${CLAY});`);
+        shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', `#include <common>\nvarying vec4 vModelRoof;\n${ROOF_COVER}\n${MODEL_ROOF}`)
+            .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedModelRoof(diffuseColor.rgb, vModelRoof);');
+    };
+    landmarkOpaque.onBeforeCompile = tileModelRoofs;
+    landmarkOpaque.customProgramCacheKey = () => 'baked-landmark-v2';
 
     const landmarkGlazed = new THREE.MeshLambertMaterial({
         vertexColors: true,
@@ -652,6 +652,7 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
     });
     landmarkGlazed.name = 'BakedLandmarkGlazed';
     landmarkGlazed.onBeforeCompile = (shader) => {
+        tileModelRoofs(shader);
         shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
         shader.uniforms.uBakedPhase = facadeUniforms.uBakedPhase;
         shader.vertexShader = shader.vertexShader
@@ -661,7 +662,7 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             .replace('#include <common>', `#include <common>\n${LANDMARK_GLASS_FRAGMENT}`)
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * landmarkPaneGlow(normal) * 1.15;');
     };
-    landmarkGlazed.customProgramCacheKey = () => 'baked-landmark-glass-v1';
+    landmarkGlazed.customProgramCacheKey = () => 'baked-landmark-glass-v2';
 
     return {
         building,
@@ -678,6 +679,7 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             building.dispose();
             tramBedTex?.dispose();
             grassTurfTex?.dispose();
+            asphaltTex?.dispose();
             ballastTex?.dispose();
             railSleeperTex?.dispose();
             classicWaterMaps?.colorTex?.dispose();

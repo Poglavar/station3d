@@ -85,7 +85,7 @@ function collectModelTransferables(decoded) {
     return [...buffers];
 }
 
-self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false } }) => {
+self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false, stonePaved = false } }) => {
     try {
         if (type === 'model') {
             const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });
@@ -96,7 +96,7 @@ self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, ne
             return;
         }
         const decoded = decodeBakedCityTile(buffer, { anchorLat, anchorLon });
-        decoded.farGround = buildFarGroundLod(decoded);
+        decoded.farGround = buildFarGroundLod(decoded, { stonePaved });
         decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
         decoded.minimap = buildTileMinimapPixels(decoded);
         self.postMessage({ job, decoded }, collectTileTransferables(decoded));

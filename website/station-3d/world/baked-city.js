@@ -40,7 +40,7 @@ import {
     isPointInsideBakedProjectCutout,
     updateBakedProjectCutoutsFromRailFormation,
 } from '../core/baked-project-cutout.js';
-import { getLocation, resolveRegionalLocation } from '../core/locations.js';
+import { getLocation, LOCATIONS, resolveRegionalLocation } from '../core/locations.js';
 import { pedestrianConversationCity } from '../core/pedestrian-conversations.js';
 import {
     getLowRiseFacadeStyle,
@@ -111,6 +111,7 @@ const GROUND_LOD_FAR_M = 340;
 const GROUND_LOD_LOOK_NEAR_M = 680;
 const GROUND_LOD_LOOK_FAR_M = 760;
 const LOOK_LOD_MIN_DOT = 0.35;
+const PAVED_SQUARE_REACH_DEG = 0.15;
 const SEA_HORIZON_EXTENT_M = 2800;
 const SEA_HORIZON_Y_M = -0.02;
 const SEA_HORIZON_OVERLAP_M = 0.5;
@@ -438,7 +439,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos, treeKit)
     }
 
     let groundFarMesh = null;
-    const farGround = decoded.farGround || buildFarGroundLod(decoded);
+    const farGround = decoded.farGround || buildFarGroundLod(decoded, { stonePaved: active?.stonePaved });
     if (farGround && groundNearGroup.children.length > 0) {
         const fgGeo = new THREE.BufferGeometry();
         fgGeo.setAttribute('position', new THREE.BufferAttribute(farGround.positions, 3));
@@ -2548,6 +2549,7 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
         const decoded = await state.decoder.decode(buffer, controller.signal, {
+            stonePaved: state.stonePaved,
             type: 'tile',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
@@ -3278,7 +3280,11 @@ export const bakedCityLayer = {
             }
             : null;
 
-        const materials = createBakedCityMaterials({ facadeTheme });
+        const { pavedSquare: squareLayout } = Object.values(LOCATIONS).find(({ pavedSquare: s }) => s
+            && Math.hypot(s.lon - ctx.anchorLon, s.lat - ctx.anchorLat) < PAVED_SQUARE_REACH_DEG) || {};
+        const pavedSquare = squareLayout
+            ? { layout: squareLayout, at: geoToLocal(squareLayout.lon, squareLayout.lat, ctx.anchorLon, ctx.anchorLat) } : null;
+        const materials = createBakedCityMaterials({ facadeTheme, pavedSquare });
         const ghostFillMaterial = new THREE.MeshBasicMaterial({
             color: 0xff7a45,
             transparent: true,
@@ -3375,6 +3381,7 @@ export const bakedCityLayer = {
             lifeAbort: new AbortController(),
             halosVisible: null,
             decoder: createWorkerDecoder(),
+            stonePaved: useStoneFacade,
             resident: new Map(),
             inFlight: new Map(),
             missing: new Set(),

@@ -35,6 +35,24 @@ export const LOCATIONS = {
 
         roadIndexUrl: 'json/zagreb_roads.json',           // facade-window street index
         water: false,                                // decor already renders the baked ponds/rivers
+        // The one square whose stone was surveyed, Trg bana Josipa Jelacica: measured on the state's aerial photograph
+        // of 2024 (to about 20 cm), the stones on photographs. Metres along it (east by south) and across it (south by
+        // west) from the crossing of the middle dark band with the northern one of the two that run the whole length.
+        pavedSquare: {
+            lon: 15.9774522, lat: 45.8131665,
+            along: [0.9778, 0.2097], across: [-0.2181, 0.9759],
+            halfLengthM: 63.35, north: -8.35, south: 23.93, cornerM: 7.5,
+            bandHalfM: 0.556,                        // two slabs, side by side
+            crossEveryM: 12.447, crosses: 4,         // bands across the square, to each side of the middle one
+            lengthwise: [0, 15.58],                  // bands along it, apart from the edge's
+            westM: 78.65,                            // the frame of a band that reaches out to Ilica
+            statue: { at: [-12.447, -0.3], half: [4.9, 6.2], cutM: 2.5 },
+            terrace: { from: -13.5, gapHalfM: 0.7 }, // fields of slabs in front of the northern houses
+            slab: [0.7557, 0.5564],
+            paver: [0.22, 0.11],
+            reach: { middle: [0, 6], half: [115, 49], fadeM: 14 },
+            colours: [0x9f9b96, 0x64676a, 0x8a8178], // slab, band, paver
+        },
         // No static grid: the DGU terrain is fetched live as a bounded moving
         // lattice of cacheable /terrain/grid cells around the camera.
         // Grass base + sidewalk-near-buildings-and-roads blend, matching the flat

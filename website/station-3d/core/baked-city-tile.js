@@ -1254,9 +1254,14 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, {
 }
 
 // Surface albedo colors (sRGB) matching baked-facade-material.js for seamless far-tile ground LOD.
+// What people walk on, and yards, are slabs in a town built of stone and asphalt elsewhere.
+const FAR_WALKED_COLORS = Object.freeze({
+    stone: Object.freeze({ sidewalk: [203, 196, 184], yard: [196, 191, 183] }),
+    asphalt: Object.freeze({ sidewalk: [98, 96, 91], yard: [92, 89, 85] }),
+});
 const FAR_GROUND_SURFACE_COLORS = Object.freeze([
     ['greenery', 76, 107, 42],
-    ['sidewalk', 203, 196, 184],
+    ['sidewalk'],
     ['footpath', 200, 189, 169],
     ['cycleway', 155, 84, 76],
     ['rail', 124, 120, 114],
@@ -1277,7 +1282,9 @@ export function buildFarGroundLod(decoded, {
     targetDivisions = 32,
     mapSize = 256,
     skirtDepthM = 1.4,
+    stonePaved = false,
 } = {}) {
+    const walked = FAR_WALKED_COLORS[stonePaved ? 'stone' : 'asphalt'];
     const gridSize = decoded?.heightGridSize || 0;
     const grid = decoded?.heightGrid;
     const spanX = decoded?.spanX || 0;
@@ -1373,9 +1380,9 @@ export function buildFarGroundLod(decoded, {
             const natG = 136 + (139 - 136) * cliffMask;
             const natB = 85 + (132 - 85) * cliffMask;
             const out = (py * mapSize + px) * 4;
-            colorMap[out] = Math.round(196 + (natR - 196) * slopeMask);
-            colorMap[out + 1] = Math.round(191 + (natG - 191) * slopeMask);
-            colorMap[out + 2] = Math.round(183 + (natB - 183) * slopeMask);
+            colorMap[out] = Math.round(walked.yard[0] + (natR - walked.yard[0]) * slopeMask);
+            colorMap[out + 1] = Math.round(walked.yard[1] + (natG - walked.yard[1]) * slopeMask);
+            colorMap[out + 2] = Math.round(walked.yard[2] + (natB - walked.yard[2]) * slopeMask);
             colorMap[out + 3] = 255;
         }
     }
@@ -1394,7 +1401,8 @@ export function buildFarGroundLod(decoded, {
     const sz = mapSize / spanZ;
     const maxPix = mapSize - 1;
 
-    for (const [kind, cr, cg, cb] of FAR_GROUND_SURFACE_COLORS) {
+    for (const [kind, ...own] of FAR_GROUND_SURFACE_COLORS) {
+        const [cr, cg, cb] = walked[kind] || own;
         const surf = surfaceByKind.get(kind);
         if (!surf) continue;
         const isWater = kind === 'water';
