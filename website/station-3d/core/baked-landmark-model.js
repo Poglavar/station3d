@@ -8,6 +8,78 @@ import { buildBakedTileSpatialIndex, createBakedTileCollision, seedOfId } from '
 export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
+export const DEFAULT_SHELL_SUBSTITUTE_MAX_HEIGHT_M = 30;
+
+// Synchronizes per-landmark stand-in shell index ranges in-place so any range
+// whose owner model(s) are currently drawn as a full LMD1 mesh collapses to
+// degenerate triangles [v0, v0, v0] on the same frame, and restores cleanly
+// when the LMD1 model steps out of budget/range.
+export function foldShellIndexRanges(originalIndices, targetIndices, ranges, isModelDrawn) {
+    if (!originalIndices?.length || !targetIndices?.length || !Array.isArray(ranges) || ranges.length === 0) {
+        return { changed: false, visibleTriangles: 0, hiddenRanges: 0 };
+    }
+    let changed = false;
+    let visibleTriangles = 0;
+    let hiddenRanges = 0;
+    for (let r = 0; r < ranges.length; r += 1) {
+        const range = ranges[r];
+        if (!range) continue;
+        const start = Math.max(0, Number(range.firstIndex) || 0);
+        const end = Math.min(originalIndices.length, start + (Number(range.indexCount) || 0));
+        if (end - start < 3) continue;
+        const modelIds = Array.isArray(range.modelIds) ? range.modelIds : [];
+        let hide = false;
+        for (let m = 0; m < modelIds.length; m += 1) {
+            if (isModelDrawn(modelIds[m])) {
+                hide = true;
+                break;
+            }
+        }
+        if (hide) {
+            hiddenRanges += 1;
+            for (let i = start; i + 2 < end; i += 3) {
+                const v0 = originalIndices[i];
+                if (targetIndices[i] !== v0) { targetIndices[i] = v0; changed = true; }
+                if (targetIndices[i + 1] !== v0) { targetIndices[i + 1] = v0; changed = true; }
+                if (targetIndices[i + 2] !== v0) { targetIndices[i + 2] = v0; changed = true; }
+            }
+        } else {
+            visibleTriangles += Math.floor((end - start) / 3);
+            for (let i = start; i < end; i += 1) {
+                const orig = originalIndices[i];
+                if (targetIndices[i] !== orig) {
+                    targetIndices[i] = orig;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return { changed, visibleTriangles, hiddenRanges };
+}
+
+// Decides how a tile's stand-in shell affects LMD1 streaming for one model:
+// - 'wait'          : beyond coarseRangeM while the model's tile is still loading
+// - 'skip'          : beyond coarseRangeM with a resident shell <= maxShellHeightM
+// - 'direct-coarse' : within coarseRangeM with a resident shell (skip intermediate 'far')
+// - null            : stream LMD1 normally (tall monuments > 30 m, bespoke civil, shell-less)
+export function resolveModelShellPolicy({
+    model,
+    edgeDist,
+    coarseRangeM = 380,
+    shellState = null,
+    maxShellHeightM = DEFAULT_SHELL_SUBSTITUTE_MAX_HEIGHT_M,
+}) {
+    if (!shellState || model?.civil?.role) return null;
+    if (edgeDist > coarseRangeM) {
+        if (shellState.status === 'loading') return 'wait';
+        if (shellState.status === 'resident' && Number(shellState.maxHeightM) <= maxShellHeightM) {
+            return 'skip';
+        }
+        return null;
+    }
+    if (shellState.status === 'resident') return 'direct-coarse';
+    return null;
+}
 
 // Resolves the download URL for a custom 3D model LOD. Ordinary models with a
 // version stamp use directModelUrlTemplate when advertised (serving pre-encoded
@@ -527,6 +599,7 @@ export function planBakedModels({
     fineRangeM = 135,
     coarseRangeM = 380,
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
+    shellPolicyForModel = null,
 }) {
     const hasView = Number.isFinite(camFwdX) && Number.isFinite(camFwdZ);
     const hasPlayerY = Number.isFinite(playerY);
@@ -544,6 +617,8 @@ export function planBakedModels({
         const edgeDist = Math.max(0, centerDist - radiusM);
         const effectiveMaxRange = dy > 100 ? Math.max(maxRangeM, 1400) : maxRangeM;
         if (edgeDist > effectiveMaxRange) continue;
+        const shellPolicy = shellPolicyForModel ? shellPolicyForModel(m, edgeDist) : null;
+        if (shellPolicy === 'skip' || (shellPolicy === 'wait' && !m.drawn)) continue;
         // Gently prioritize models in the camera's forward cone, keep major wide
         // or high-detail monuments (cathedrals, towers, complexes) admitted, and
         // apply retention hysteresis so orbiting an area does not blink models out.
@@ -564,7 +639,7 @@ export function planBakedModels({
         } else if (m.levels && (m.levels.far || m.levels.coarse || m.levels.fine)) {
             sortDist = Math.max(0, sortDist - 20);
         }
-        candidates.push({ model: m, edgeDist, centerDist, sortDist });
+        candidates.push({ model: m, edgeDist, centerDist, sortDist, shellPolicy });
     }
     candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
@@ -581,7 +656,7 @@ export function planBakedModels({
         const mustAdmit = planned.length === 0 || c.edgeDist <= fineRangeM;
         if (mustAdmit ? (usedTris + farTris <= budgetTriangles || planned.length === 0) : (usedTris + farTris <= farBaseCap)) {
             usedTris += farTris;
-            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris });
+            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris, shellPolicy: c.shellPolicy });
         } else {
             deferred.push(c);
         }
@@ -609,7 +684,7 @@ export function planBakedModels({
         const farTris = estimateLevelTriangles(c.model, 'far', 0.14);
         if (usedTris + farTris > budgetTriangles) continue;
         usedTris += farTris;
-        planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris });
+        planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris, shellPolicy: c.shellPolicy });
     }
 
     return planned;

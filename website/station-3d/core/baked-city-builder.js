@@ -1016,9 +1016,11 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
     };
 }
 
-function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { colorPolys = null, passages = null, sampleLocal = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null } = {}) {
+function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { colorPolys = null, passages = null, sampleLocal = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, shellOwnersByFeatureId = null } = {}) {
     const collector = createMeshCollector();
+    const shellCollector = createMeshCollector();
     const features = [];
+    const shellRanges = [];
     const seenIds = new Set();
     for (const item of mst1Buffers) {
         const buf = item?.bytes || item;
@@ -1044,8 +1046,13 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
             localNorm[t + 2] = -ny / len;
         }
         for (const f of mst.features) {
-            if (seenIds.has(f.featureId)) continue;
-            if (hiddenFeatureIds?.has(f.featureId)) continue;
+            const fidStr = String(f.featureId);
+            if (seenIds.has(fidStr)) continue;
+            const isHidden = Boolean(hiddenFeatureIds?.has(f.featureId) || hiddenFeatureIds?.has(fidStr));
+            const shellOwners = isHidden
+                ? (shellOwnersByFeatureId?.get(fidStr) || shellOwnersByFeatureId?.get(f.featureId) || null)
+                : null;
+            if (isHidden && (!shellOwners || shellOwners.length === 0)) continue;
             const end = f.firstIndex + f.indexCount;
             if (filterToTile) {
                 let bMinX = Infinity, bMaxX = -Infinity, bMinZ = Infinity, bMaxZ = -Infinity;
@@ -1062,36 +1069,76 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
                 const cz = (bMinZ + bMaxZ) * 0.5;
                 if (cx < 0 || cx >= frame.spanX || cz < 0 || cz >= frame.spanZ) continue;
             }
-            seenIds.add(f.featureId);
-            const firstIndex = collector.indices.length;
+            seenIds.add(fidStr);
+            const targetCollector = isHidden ? shellCollector : collector;
+            const firstIndex = targetCollector.indices.length;
             const remap = new Map();
+            let minY = Infinity;
+            let maxY = -Infinity;
             for (let i = f.firstIndex; i < end; i += 1) {
                 const srcIdx = mst.indices[i];
                 let dstIdx = remap.get(srcIdx);
                 if (dstIdx === undefined) {
                     const t = srcIdx * 3;
-                    dstIdx = collector.pushVertex(
-                        localPos[t], localPos[t + 1], localPos[t + 2],
+                    const y = localPos[t + 1];
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                    dstIdx = targetCollector.pushVertex(
+                        localPos[t], y, localPos[t + 2],
                         localNorm[t], localNorm[t + 1], localNorm[t + 2],
                     );
                     remap.set(srcIdx, dstIdx);
                 }
-                collector.indices.push(dstIdx);
+                targetCollector.indices.push(dstIdx);
             }
-            const count = collector.indices.length - firstIndex;
+            const count = targetCollector.indices.length - firstIndex;
             if (count >= 3) {
-                features.push({
-                    featureId: f.featureId,
-                    firstIndex,
-                    indexCount: count,
-                    statusCode: f.statusCode,
-                    surveyed: f.statusCode === 1,
-                    measuredRoof: f.statusCode === 1 || f.statusCode === 2 || f.statusCode === 5,
-                });
+                if (isHidden) {
+                    const heightM = (Number.isFinite(minY) && Number.isFinite(maxY) && maxY > minY)
+                        ? Math.round((maxY - minY) * 10) / 10
+                        : 0;
+                    shellRanges.push({
+                        featureId: fidStr,
+                        modelIds: [...shellOwners],
+                        firstIndex,
+                        indexCount: count,
+                        heightM,
+                        statusCode: f.statusCode,
+                        surveyed: f.statusCode === 1,
+                        measuredRoof: f.statusCode === 1 || f.statusCode === 2 || f.statusCode === 5,
+                    });
+                } else {
+                    features.push({
+                        featureId: f.featureId,
+                        firstIndex,
+                        indexCount: count,
+                        statusCode: f.statusCode,
+                        surveyed: f.statusCode === 1,
+                        measuredRoof: f.statusCode === 1 || f.statusCode === 2 || f.statusCode === 5,
+                    });
+                }
             }
         }
     }
-    if (collector.indices.length === 0) return { buildings: null, walls: [], buildingFeatures: [], coloredBuildings: 0 };
+
+    let shells = null;
+    if (shellCollector.indices.length > 0 && shellRanges.length > 0) {
+        const sPos = Float32Array.from(shellCollector.positions);
+        const sNorm = Float32Array.from(shellCollector.normals);
+        const sIdx = Uint32Array.from(shellCollector.indices);
+        const { colors: sColor } = assignMeasuredBuildingColors(sPos, sIdx, shellRanges, colorPolys);
+        shells = {
+            positions: sPos,
+            normals: sNorm,
+            indices: sIdx,
+            color: sColor,
+            ranges: shellRanges,
+        };
+    }
+
+    if (collector.indices.length === 0) {
+        return { buildings: null, shells, walls: [], buildingFeatures: [], coloredBuildings: 0 };
+    }
     let positions = Float32Array.from(collector.positions);
     let normals = Float32Array.from(collector.normals);
     let indices = Uint32Array.from(collector.indices);
@@ -1116,7 +1163,7 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
     );
     const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, null, tunnelCeilingAt);
     const { walls, buildingFeatures } = buildBuildingProvenanceAndWalls(grounded, finalFeatures, 'mst1:');
-    return { buildings: grounded, walls, buildingFeatures, coloredBuildings };
+    return { buildings: grounded, shells, walls, buildingFeatures, coloredBuildings };
 }
 
 function estimateBuildingHeightM(props, areaM2) {
@@ -3226,6 +3273,7 @@ export function compileBakedCityTile({
     mst1Buildings = [],
     geojsonBuildings = [],
     hiddenFeatureIds = null,
+    shellOwnersByFeatureId = null,
     regionalElevationSolve = null,
     laneTopology = null,
     trees = [],
@@ -4038,7 +4086,7 @@ export function compileBakedCityTile({
 
     const osmKiosks = [];
     const builtBuildings = mst1Buildings.length > 0
-        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal: exactPartitionSurfaceYAt, tunnelClearanceBoxes, tunnelCeilingAt })
+        ? buildBuildingsFromMst1(mst1Buildings, frame, hiddenFeatureIds, { colorPolys, passages, sampleLocal: exactPartitionSurfaceYAt, tunnelClearanceBoxes, tunnelCeilingAt, shellOwnersByFeatureId })
         : buildBuildingsFromGeoJson(geojsonBuildings, frame, exactPartitionSurfaceYAt, { colorPolys, passages, tunnelClearanceBoxes, tunnelCeilingAt, outKiosks: osmKiosks });
 
     // Place standalone street kiosks (from Zagreb's curated /buildings/kiosks catalog or
@@ -4139,6 +4187,7 @@ export function compileBakedCityTile({
         heightGrid,
         surfaces,
         buildings: builtBuildings.buildings,
+        shells: builtBuildings.shells || null,
         trees: packedTrees,
         lamps: packedLamps,
         props: packedPropsArr,
@@ -4147,6 +4196,7 @@ export function compileBakedCityTile({
         provenance,
     });
 
+    const shellTriangles = builtBuildings.shells ? Math.round(builtBuildings.shells.indices.length / 3) : 0;
     const triangleCount = surfaces.reduce((sum, s) => sum + s.indices.length / 3, 0)
         + (builtBuildings.buildings ? builtBuildings.buildings.indices.length / 3 : 0);
 
@@ -4157,6 +4207,8 @@ export function compileBakedCityTile({
             triangles: Math.round(triangleCount),
             surfaces: surfaces.length,
             buildingTriangles: builtBuildings.buildings ? Math.round(builtBuildings.buildings.indices.length / 3) : 0,
+            shellTriangles,
+            shellCount: builtBuildings.shells?.ranges?.length || 0,
             coloredBuildings: builtBuildings.coloredBuildings || 0,
             passages: carvedPassages,
             bridges: bridgePlan.bridgeCount,

@@ -243,12 +243,81 @@ export function createCityTileBaker({
     let allStops = [];
     let allKiosks = [];
     let catalogModels = [];
+    const kioskExcludedFeatureIds = new Set();
+    const neverDrawnFeatureIds = new Set();
     const hiddenFeatureIds = new Set();
+    const shellOwnersByFeatureId = new Map();
+    let tileHashesMap = {};
     const oversizedMst1Cache = new Map();
     const tunnelHopCache = new Map();
     const tileInFlight = new Map();
     const modelInFlight = new Map();
     let initPromise = null;
+
+    function rebuildExclusionIndexes() {
+        hiddenFeatureIds.clear();
+        shellOwnersByFeatureId.clear();
+        for (const id of kioskExcludedFeatureIds) hiddenFeatureIds.add(id);
+        for (const id of neverDrawnFeatureIds) hiddenFeatureIds.add(id);
+
+        const tileTuples = new Map();
+        for (const m of catalogModels) {
+            const isCivil = isBespokeCivilModel(m);
+            const hides = Array.isArray(m.hides) ? m.hides : [];
+            if (hides.length === 0) continue;
+            for (const rawId of hides) {
+                const fid = String(rawId);
+                hiddenFeatureIds.add(fid);
+                if (!isCivil && !neverDrawnFeatureIds.has(fid)) {
+                    let owners = shellOwnersByFeatureId.get(fid);
+                    if (!owners) {
+                        owners = [];
+                        shellOwnersByFeatureId.set(fid, owners);
+                    }
+                    if (!owners.includes(m.id)) owners.push(m.id);
+                }
+            }
+            if (Number.isFinite(m.lon) && Number.isFinite(m.lat)) {
+                const reachDeg = Math.max(0.0005, ((Number(m.radius_m) || 25) + 40) / 75000);
+                const nw = lonLatToTile(m.lon - reachDeg, m.lat + reachDeg, 16);
+                const se = lonLatToTile(m.lon + reachDeg, m.lat - reachDeg, 16);
+                const minX = Math.min(nw.x, se.x);
+                const maxX = Math.max(nw.x, se.x);
+                const minY = Math.min(nw.y, se.y);
+                const maxY = Math.max(nw.y, se.y);
+                for (let ty = minY; ty <= maxY; ty += 1) {
+                    for (let tx = minX; tx <= maxX; tx += 1) {
+                        const tKey = `16/${tx}/${ty}`;
+                        let set = tileTuples.get(tKey);
+                        if (!set) {
+                            set = new Set();
+                            tileTuples.set(tKey, set);
+                        }
+                        for (const rawId of hides) {
+                            const fid = String(rawId);
+                            const tag = isCivil ? 'civil' : (neverDrawnFeatureIds.has(fid) ? 'never' : m.id);
+                            set.add(`${fid}:${tag}`);
+                        }
+                    }
+                }
+            }
+        }
+        for (const owners of shellOwnersByFeatureId.values()) owners.sort();
+        const nextHashes = {};
+        for (const [tKey, set] of tileTuples.entries()) {
+            const sorted = [...set].sort().join('\n');
+            nextHashes[tKey] = createHash('sha256').update(sorted).digest('hex').slice(0, 8);
+        }
+        tileHashesMap = nextHashes;
+    }
+
+    function getTileHidesHash(z, x, y) {
+        return tileHashesMap[`${z}/${x}/${y}`] || '';
+    }
+
+    function getTileHashes() {
+        return { ...tileHashesMap };
+    }
 
     // Traces multi-segment underground tunnels across tile boundaries and samples true
     // open-air approach elevations at distant portals (cached in RAM), so every tile along
@@ -500,25 +569,8 @@ export function createCityTileBaker({
             }
         }
 
-        const [fcRes, allModelsCatalog, releaseModelsCatalog, towersRes, kiosksRes] = await Promise.all([
+        const [fcRes, kiosksRes, catalogLoaded] = await Promise.all([
             fetchJson(`${cleanApiBase}/buildings/facade-colors`, { optional: true, timeoutMs: 10000, retries: 1 }),
-            !skipModels
-                ? fetchJson(
-                    `${cleanApiBase}/buildings/landmark-models?${massingRelease ? `release=${encodeURIComponent(massingRelease)}&` : ''}scope=all`,
-                    { optional: true, timeoutMs: 25000, retries: 1 },
-                ).then(res => (res?.models?.length
-                    ? res
-                    : fetchJson(`${cleanApiBase}/buildings/landmark-models?scope=all`, { optional: true, timeoutMs: 25000, retries: 1 })))
-                : Promise.resolve(null),
-            (!skipModels && massingRelease && cleanMassingBase !== cleanApiBase)
-                ? fetchJson(
-                    `${cleanMassingBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
-                    { optional: true, timeoutMs: 25000, retries: 1 },
-                )
-                : Promise.resolve(null),
-            !skipModels
-                ? fetchJson(`${cleanApiBase}/buildings/towers`, { optional: true, timeoutMs: 15000, retries: 1 })
-                : Promise.resolve(null),
             massingRelease
                 ? fetchJson(
                     `${cleanMassingBase}/buildings/kiosks?release=${encodeURIComponent(massingRelease)}`,
@@ -527,10 +579,12 @@ export function createCityTileBaker({
                     ? fetchJson(`${cleanApiBase}/buildings/kiosks?release=${encodeURIComponent(massingRelease)}`, { optional: true, timeoutMs: 15000, retries: 1 })
                     : null))
                 : Promise.resolve(null),
+            loadLandmarkCatalog(),
         ]);
 
         if (Array.isArray(kiosksRes?.excluded_features) && kiosksRes.excluded_features.length > 0) {
-            for (const id of kiosksRes.excluded_features) hiddenFeatureIds.add(String(id));
+            kioskExcludedFeatureIds.clear();
+            for (const id of kiosksRes.excluded_features) kioskExcludedFeatureIds.add(String(id));
             logger(`[baker] loaded ${kiosksRes.excluded_features.length} excluded GDI canopies/shelters/kiosks`);
         }
         if (Array.isArray(kiosksRes?.kiosks) && kiosksRes.kiosks.length > 0) {
@@ -543,42 +597,7 @@ export function createCityTileBaker({
             logger(`[baker] loaded ${Object.keys(facadeColorsMap).length} measured facade colours`);
         }
 
-        const towersMap = (towersRes?.towers && typeof towersRes.towers === 'object') ? towersRes.towers : null;
-        const mergedById = new Map();
-        for (const list of [releaseModelsCatalog?.models, allModelsCatalog?.models]) {
-            if (!Array.isArray(list)) continue;
-            for (const m of list) {
-                if (!Number.isFinite(m?.lon) || !Number.isFinite(m?.lat)) continue;
-                const towerCivil = towersMap?.[m.id]?._meta?.civil || null;
-                const civil = m.civil || towerCivil || null;
-                const prev = mergedById.get(m.id);
-                if (!prev) {
-                    mergedById.set(m.id, {
-                        ...m,
-                        ...(civil ? { civil } : {}),
-                        hides: Array.isArray(m.hides) ? [...m.hides] : [],
-                    });
-                } else {
-                    const hides = new Set([...(prev.hides || []), ...(m.hides || [])]);
-                    mergedById.set(m.id, {
-                        ...prev,
-                        ...m,
-                        ...((civil || prev.civil) ? { civil: civil || prev.civil } : {}),
-                        hides: [...hides],
-                    });
-                }
-            }
-        }
-        if (mergedById.size > 0) {
-            const allMerged = [...mergedById.values()];
-            catalogModels = filterStation3DCatalogModels(allMerged);
-            const standinSkipped = allMerged.length - catalogModels.length;
-            const bespokeCount = catalogModels.filter(isBespokeCivilModel).length;
-            for (const m of catalogModels) {
-                for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
-            }
-            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs)`);
-        } else {
+        if (!catalogLoaded) {
             const existingManifestPath = join(cacheDir, 'manifest.json');
             if (existsSync(existingManifestPath)) {
                 try {
@@ -598,6 +617,7 @@ export function createCityTileBaker({
                 } catch {}
             }
         }
+        rebuildExclusionIndexes();
 
         if (routesUrl) {
             const routesRes = await fetchJson(routesUrl, { optional: true, timeoutMs: 10000, retries: 1 });
@@ -641,19 +661,23 @@ export function createCityTileBaker({
     }
 
     async function bakeTile({ z, x, y, force = false }) {
+        await ensureInitialized();
         const key = `${z}/${x}/${y}`;
         const relPath = `tiles/${z}/${x}/${y}.s3t1`;
         const filePath = join(cacheDir, relPath);
         const brPath = `${filePath}.br`;
         const metaPath = `${filePath}.json`;
+        const expectedHidesHash = getTileHidesHash(z, x, y);
 
-        // A stored tile counts only when this very code made it: neighbours baked by different
-        // versions do not meet at their common border.
+        // A stored tile counts only when this very code and current per-tile landmark exclusions made it:
+        // neighbours baked by different versions do not meet at their common border.
         const stored = () => {
             if (force || !existsSync(brPath) || (keepRaw && !existsSync(filePath)) || !existsSync(metaPath)) return null;
             try {
                 const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-                return meta.bakerVersion === BAKER_VERSION ? { filePath, brPath, meta, cached: true, elapsedMs: 0 } : null;
+                if (meta.bakerVersion !== BAKER_VERSION) return null;
+                if ((meta.hidesHash || '') !== expectedHidesHash) return null;
+                return { filePath, brPath, meta, cached: true, elapsedMs: 0 };
             } catch { return null; }
         };
         const ready = stored();
@@ -823,6 +847,7 @@ export function createCityTileBaker({
                 mst1Buildings,
                 geojsonBuildings,
                 hiddenFeatureIds,
+                shellOwnersByFeatureId,
                 regionalElevationSolve: macroCtx.regionalSolve,
                 laneTopology: laneTopologyRes,
                 trees: parseTreeTile(treesRes),
@@ -841,11 +866,14 @@ export function createCityTileBaker({
                 y,
                 path: relPath,
                 bakerVersion: BAKER_VERSION,
+                hidesHash: getTileHidesHash(z, x, y),
                 sha256: sha256(compiled.bytes),
                 rawBytes: compiled.bytes.byteLength,
                 brBytes: brBytes.byteLength,
                 triangles: compiled.stats.triangles,
                 buildingTriangles: compiled.stats.buildingTriangles,
+                shellTriangles: compiled.stats.shellTriangles || 0,
+                shellCount: compiled.stats.shellCount || 0,
                 trees: compiled.stats.trees,
                 lamps: compiled.stats.lamps,
                 props: compiled.stats.props,
@@ -957,7 +985,7 @@ export function createCityTileBaker({
     }
 
     async function loadLandmarkCatalog() {
-        const [allModelsCatalog, releaseModelsCatalog, towersRes] = await Promise.all([
+        const [allModelsCatalog, releaseModelsCatalog, towersRes, landmarkTilesRes] = await Promise.all([
             !skipModels
                 ? fetchJson(
                     `${cleanApiBase}/buildings/landmark-models?${massingRelease ? `release=${encodeURIComponent(massingRelease)}&` : ''}scope=all`,
@@ -975,7 +1003,19 @@ export function createCityTileBaker({
             !skipModels
                 ? fetchJson(`${cleanApiBase}/buildings/towers`, { optional: true, timeoutMs: 15000, retries: 1 })
                 : Promise.resolve(null),
+            (!skipModels && massingRelease)
+                ? fetchJson(
+                    `${cleanMassingBase}/buildings/landmark-tiles?release=${encodeURIComponent(massingRelease)}`,
+                    { optional: true, timeoutMs: 15000, retries: 1 },
+                ).then(res => res || (cleanMassingBase !== cleanApiBase
+                    ? fetchJson(`${cleanApiBase}/buildings/landmark-tiles?release=${encodeURIComponent(massingRelease)}`, { optional: true, timeoutMs: 15000, retries: 1 })
+                    : null))
+                : Promise.resolve(null),
         ]);
+        if (Array.isArray(landmarkTilesRes?.never_drawn)) {
+            neverDrawnFeatureIds.clear();
+            for (const id of landmarkTilesRes.never_drawn) neverDrawnFeatureIds.add(String(id));
+        }
         const towersMap = (towersRes?.towers && typeof towersRes.towers === 'object') ? towersRes.towers : null;
         const mergedById = new Map();
         for (const list of [releaseModelsCatalog?.models, allModelsCatalog?.models]) {
@@ -1007,11 +1047,8 @@ export function createCityTileBaker({
             catalogModels = filterStation3DCatalogModels(allMerged);
             const standinSkipped = allMerged.length - catalogModels.length;
             const bespokeCount = catalogModels.filter(isBespokeCivilModel).length;
-            hiddenFeatureIds.clear();
-            for (const m of catalogModels) {
-                for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
-            }
-            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+            rebuildExclusionIndexes();
+            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs, ${shellOwnersByFeatureId.size} stand-in shells, ${neverDrawnFeatureIds.size} never_drawn, ${Object.keys(tileHashesMap).length} hashed tiles)`);
             return true;
         }
         return false;
@@ -1045,5 +1082,7 @@ export function createCityTileBaker({
         bakeTile,
         bakeModelLevel,
         getManifestModels,
+        getTileHashes,
+        getTileHidesHash,
     };
 }

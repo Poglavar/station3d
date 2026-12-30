@@ -26,9 +26,11 @@ import { classifyBuildingStructure, compileBakedCityTile } from '../core/baked-c
 import {
     buildLandmarkCollision,
     decodeBakedLandmarkModel,
+    foldShellIndexRanges,
     LMD1_MAGIC,
     planBakedModels,
     resolveBakedModelUrl,
+    resolveModelShellPolicy,
     selectBestLoadedModelLevel,
     selectModelLevelsToEvict,
     shouldAdoptArrivedModelLevel,
@@ -2390,4 +2392,215 @@ test('the slope a flight of stairs stands on stays under the stairs: the ground 
     assert.ok(Math.abs(groundAt([stairs], -9) - 125) < 0.05, `the foot: ${groundAt([stairs], -9)}`);
     assert.ok(Math.abs(groundAt([stairs], 9) - 131) < 0.05, `the top: ${groundAt([stairs], 9)}`);
     assert.ok(Math.abs(groundAt([stairs], -60) - 125) < 0.05 && Math.abs(groundAt([stairs], 60) - 131) < 0.05, 'the survey elsewhere');
+});
+
+function buildSyntheticMst1Buffer(bounds, boxes) {
+    // Each box: { featureId: BigInt, lon0, lat0, lon1, lat1, z0, z1, statusCode }
+    const earthHalf = Math.PI * 6378137;
+    const toMercX = lon => (lon / 180) * earthHalf;
+    const toMercY = lat => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI / 180) / 2)) * 6378137;
+    const minX = toMercX(bounds.west);
+    const maxX = toMercX(bounds.east);
+    const minY = toMercY(bounds.south);
+    const maxY = toMercY(bounds.north);
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const zBase = 100;
+
+    const verts = [];
+    const norms = [];
+    const idxs = [];
+    const feats = [];
+    const addQuad = (pts, n) => {
+        const base = verts.length / 3;
+        for (const p of pts) {
+            verts.push(p[0], p[1], p[2]);
+            norms.push(n[0], n[1], n[2]);
+        }
+        idxs.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    for (const b of boxes) {
+        const x0 = toMercX(b.lon0); const x1 = toMercX(b.lon1);
+        const y0 = toMercY(b.lat0); const y1 = toMercY(b.lat1);
+        const firstIndex = idxs.length;
+        // 4 vertical walls + roof
+        addQuad([[x0, y0, b.z0], [x1, y0, b.z0], [x1, y0, b.z1], [x0, y0, b.z1]], [0, -1, 0]);
+        addQuad([[x1, y0, b.z0], [x1, y1, b.z0], [x1, y1, b.z1], [x1, y0, b.z1]], [1, 0, 0]);
+        addQuad([[x1, y1, b.z0], [x0, y1, b.z0], [x0, y1, b.z1], [x1, y1, b.z1]], [0, 1, 0]);
+        addQuad([[x0, y1, b.z0], [x0, y0, b.z0], [x0, y0, b.z1], [x0, y1, b.z1]], [-1, 0, 0]);
+        addQuad([[x0, y0, b.z1], [x1, y0, b.z1], [x1, y1, b.z1], [x0, y1, b.z1]], [0, 0, 1]);
+        feats.push({
+            featureId: BigInt(b.featureId),
+            firstIndex,
+            indexCount: idxs.length - firstIndex,
+            statusCode: b.statusCode ?? 1,
+        });
+    }
+    const vCount = verts.length / 3;
+    const posOff = 96;
+    const normOff = posOff + Math.ceil((vCount * 6) / 4) * 4;
+    const idxOff = normOff + Math.ceil((vCount * 3) / 4) * 4;
+    const featOff = idxOff + idxs.length * 4;
+    const total = featOff + feats.length * 24;
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out.set([0x4d, 0x53, 0x54, 0x31], 0); // 'MST1'
+    view.setFloat64(24, minX, true);
+    view.setFloat64(32, minY, true);
+    view.setFloat64(40, spanX, true);
+    view.setFloat64(48, spanY, true);
+    view.setFloat32(56, zBase, true);
+    view.setUint32(60, vCount, true);
+    view.setUint32(64, idxs.length, true);
+    view.setUint32(68, feats.length, true);
+    view.setUint32(72, posOff, true);
+    view.setUint32(76, normOff, true);
+    view.setUint32(80, idxOff, true);
+    view.setUint32(84, featOff, true);
+    for (let v = 0; v < vCount; v += 1) {
+        const p = posOff + v * 6;
+        const t = v * 3;
+        view.setUint16(p, Math.max(0, Math.min(65535, Math.round(((verts[t] - minX) / spanX) * 65535))), true);
+        view.setUint16(p + 2, Math.max(0, Math.min(65535, Math.round(((verts[t + 1] - minY) / spanY) * 65535))), true);
+        view.setInt16(p + 4, Math.round((verts[t + 2] - zBase) * 10), true);
+        view.setInt8(normOff + t, Math.round(norms[t] * 127));
+        view.setInt8(normOff + t + 1, Math.round(norms[t + 1] * 127));
+        view.setInt8(normOff + t + 2, Math.round(norms[t + 2] * 127));
+    }
+    for (let i = 0; i < idxs.length; i += 1) view.setUint32(idxOff + i * 4, idxs[i], true);
+    for (let i = 0; i < feats.length; i += 1) {
+        const off = featOff + i * 24;
+        view.setBigUint64(off, feats[i].featureId, true);
+        view.setUint32(off + 8, feats[i].firstIndex, true);
+        view.setUint32(off + 12, feats[i].indexCount, true);
+        view.setUint8(off + 16, feats[i].statusCode);
+    }
+    return out;
+}
+
+test('S3T1 stand-in shells round-trip from MST1, exclude never_drawn boxes, stay zero-collision, and fold cleanly for shared owners', () => {
+    const tile = lonLatToTile(15.977, 45.813, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const midLat = (bounds.south + bounds.north) * 0.5;
+    const dLon = (bounds.east - bounds.west) * 0.05;
+    const dLat = (bounds.north - bounds.south) * 0.05;
+
+    const mst1 = buildSyntheticMst1Buffer(bounds, [
+        // 101: regular building (stays in buildings + collision)
+        { featureId: 101, lon0: midLon - dLon * 3, lat0: midLat - dLat, lon1: midLon - dLon * 2, lat1: midLat, z0: 120, z1: 135, statusCode: 1 },
+        // 202: hidden landmark building shared by two models (goes to shells, zero collision)
+        { featureId: 202, lon0: midLon, lat0: midLat, lon1: midLon + dLon, lat1: midLat + dLat, z0: 120, z1: 142.5, statusCode: 1 },
+        // 303: hidden never_drawn bridge box (in hiddenFeatureIds but NOT in shellOwnersByFeatureId -> discarded completely)
+        { featureId: 303, lon0: midLon + dLon * 2, lat0: midLat, lon1: midLon + dLon * 3, lat1: midLat + dLat, z0: 120, z1: 128, statusCode: 1 },
+    ]);
+
+    const heights = new Float32Array(16).fill(120);
+    const compiled = compileBakedCityTile({
+        tile,
+        elevationGrid: { width: 4, height: 4, bounds, heights },
+        mst1Buildings: [mst1],
+        hiddenFeatureIds: new Set(['202', '303']),
+        shellOwnersByFeatureId: new Map([['202', ['model-a', 'model-b']]]),
+        gridSize: 9,
+    });
+
+    assert.equal(compiled.stats.shellCount, 1);
+    assert.ok(compiled.stats.shellTriangles >= 10);
+
+    const decoded = decodeBakedCityTile(compiled.bytes);
+    assert.ok(decoded.buildings, 'regular building remains in buildings mesh');
+    assert.ok(decoded.shells, 'eligible hidden landmark feature is emitted into optional shells section');
+    assert.equal(decoded.shells.ranges.length, 1);
+    assert.deepEqual(decoded.shells.ranges[0].modelIds, ['model-a', 'model-b']);
+    assert.equal(decoded.shells.ranges[0].featureId, '202');
+    assert.ok(Math.abs(decoded.shells.ranges[0].heightM - 22.5) < 0.3, `expected ~22.5 m shell height, got ${decoded.shells.ranges[0].heightM}`);
+
+    // Worker-style facade attribute derivation succeeds on decoded shells
+    const { wall, style } = computeBuildingFacadeAttributes({
+        positions: decoded.shells.positions,
+        indices: decoded.shells.indices,
+        features: decoded.shells.ranges,
+    });
+    assert.equal(wall.length, (decoded.shells.positions.length / 3) * 4);
+    assert.equal(style.length, (decoded.shells.positions.length / 3) * 4);
+
+    // Shells and never_drawn boxes must NEVER contribute roof support or wall collision
+    const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+    const collision = createBakedTileCollision(decoded, 0, 0);
+    const regularCenter = geoToTileLocal(midLon - dLon * 2.5, midLat - dLat * 0.5, frame);
+    const shellCenter = geoToTileLocal(midLon + dLon * 0.5, midLat + dLat * 0.5, frame);
+    const bridgeCenter = geoToTileLocal(midLon + dLon * 2.5, midLat + dLat * 0.5, frame);
+    assert.ok(collision.roofYAt(regularCenter.x, regularCenter.z, Infinity) > 130, 'regular building has solid roof collision');
+    assert.equal(collision.roofYAt(shellCenter.x, shellCenter.z, Infinity), null, 'stand-in shell has zero roof collision');
+    assert.equal(collision.roofYAt(bridgeCenter.x, bridgeCenter.z, Infinity), null, 'never_drawn bridge box is discarded with zero collision');
+    assert.equal(collision.wallsNear(shellCenter.x, shellCenter.z, 3).length, 0, 'stand-in shell has zero wall collision');
+
+    // Index-range folding handles shared feature ownership (model-a OR model-b drawn)
+    const orig = decoded.shells.indices;
+    const work = new orig.constructor(orig);
+    const drawn = new Set();
+    let res = foldShellIndexRanges(orig, work, decoded.shells.ranges, id => drawn.has(id));
+    assert.equal(res.changed, false);
+    assert.equal(res.visibleTriangles, orig.length / 3);
+
+    drawn.add('model-a');
+    res = foldShellIndexRanges(orig, work, decoded.shells.ranges, id => drawn.has(id));
+    assert.equal(res.changed, true);
+    assert.equal(res.visibleTriangles, 0);
+    for (let i = 0; i < work.length; i += 3) {
+        assert.equal(work[i], work[i + 1]);
+        assert.equal(work[i], work[i + 2]);
+    }
+
+    // Switching ownership from model-a to model-b keeps the shared shell folded
+    drawn.delete('model-a');
+    drawn.add('model-b');
+    res = foldShellIndexRanges(orig, work, decoded.shells.ranges, id => drawn.has(id));
+    assert.equal(res.changed, false);
+    assert.equal(res.visibleTriangles, 0);
+
+    // Unfolding when both models leave budget restores exact original indices
+    drawn.delete('model-b');
+    res = foldShellIndexRanges(orig, work, decoded.shells.ranges, id => drawn.has(id));
+    assert.equal(res.changed, true);
+    assert.equal(res.visibleTriangles, orig.length / 3);
+    assert.deepEqual(Array.from(work), Array.from(orig));
+});
+
+test('resolveModelShellPolicy and planBakedModels skip distant <=30 m shells, wait while loading, keep tall monuments and civil bridges, and direct-coarse inside 380 m', () => {
+    const models = [
+        { id: 'near-building', sceneX: 220, sceneZ: 0, radiusM: 20, triangles: 20000, levelTriangles: { far: 1500, coarse: 5000, fine: 20000 }, levels: { far: null, coarse: null, fine: null }, drawn: null },
+        { id: 'distant-low', sceneX: 550, sceneZ: 0, radiusM: 20, triangles: 15000, levelTriangles: { far: 1200, coarse: 4000, fine: 15000 }, levels: { far: null, coarse: null, fine: null }, drawn: null },
+        { id: 'distant-loading', sceneX: 560, sceneZ: 0, radiusM: 20, triangles: 15000, levelTriangles: { far: 1200, coarse: 4000, fine: 15000 }, levels: { far: null, coarse: null, fine: null }, drawn: null },
+        { id: 'distant-loading-drawn', sceneX: 570, sceneZ: 0, radiusM: 20, triangles: 15000, levelTriangles: { far: 1200, coarse: 4000, fine: 15000 }, levels: { far: { triangles: 1200 }, coarse: null, fine: null }, drawn: 'far' },
+        { id: 'distant-cathedral', sceneX: 600, sceneZ: 0, radiusM: 35, triangles: 80000, levelTriangles: { far: 3000, coarse: 12000, fine: 80000 }, levels: { far: null, coarse: null, fine: null }, drawn: null },
+        { id: 'distant-bridge', sceneX: 620, sceneZ: 0, radiusM: 40, triangles: 40000, civil: { role: 'bespoke-civil' }, levelTriangles: { far: 2500, coarse: 9000, fine: 40000 }, levels: { far: null, coarse: null, fine: null }, drawn: null },
+    ];
+    const shellStates = {
+        'near-building': { status: 'resident', maxHeightM: 18 },
+        'distant-low': { status: 'resident', maxHeightM: 24 },
+        'distant-loading': { status: 'loading' },
+        'distant-loading-drawn': { status: 'loading' },
+        'distant-cathedral': { status: 'resident', maxHeightM: 104 },
+        'distant-bridge': { status: 'resident', maxHeightM: 12 },
+    };
+    const planned = planBakedModels({
+        models,
+        playerX: 0,
+        playerZ: 0,
+        shellPolicyForModel: (model, edgeDist) => resolveModelShellPolicy({
+            model,
+            edgeDist,
+            shellState: shellStates[model.id] || { status: 'none' },
+        }),
+    });
+    const byId = new Map(planned.map(p => [p.model.id, p]));
+    assert.equal(byId.get('near-building')?.level, 'coarse');
+    assert.equal(byId.get('near-building')?.shellPolicy, 'direct-coarse', 'mid-range model with resident shell skips far and upgrades directly to coarse');
+    assert.equal(byId.has('distant-low'), false, 'distant <= 30 m model with resident shell is skipped');
+    assert.equal(byId.has('distant-loading'), false, 'distant unloaded model waits while its tile is loading');
+    assert.equal(byId.get('distant-loading-drawn')?.level, 'far', 'already-drawn distant model is never blanked while a tile reloads');
+    assert.equal(byId.get('distant-cathedral')?.level, 'far', 'tall > 30 m monument keeps real LMD1 skyline silhouette');
+    assert.equal(byId.get('distant-bridge')?.level, 'far', 'bespoke-civil structure is never substituted by a building shell');
 });

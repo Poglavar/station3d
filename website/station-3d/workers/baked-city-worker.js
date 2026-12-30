@@ -6,6 +6,7 @@ import {
     buildBakedTileSpatialIndex,
     buildFarGroundLod,
     buildTileMinimapPixels,
+    computeBuildingFacadeAttributes,
     decodeBakedCityTile,
 } from '../core/baked-city-tile.js';
 import {
@@ -48,6 +49,14 @@ function collectTileTransferables(decoded) {
         buffers.add(decoded.buildings.wall.buffer);
         buffers.add(decoded.buildings.style.buffer);
         if (decoded.buildings.color?.byteLength) buffers.add(decoded.buildings.color.buffer);
+    }
+    if (decoded.shells) {
+        buffers.add(decoded.shells.positions.buffer);
+        buffers.add(decoded.shells.normals.buffer);
+        buffers.add(decoded.shells.indices.buffer);
+        if (decoded.shells.wall?.byteLength) buffers.add(decoded.shells.wall.buffer);
+        if (decoded.shells.style?.byteLength) buffers.add(decoded.shells.style.buffer);
+        if (decoded.shells.color?.byteLength) buffers.add(decoded.shells.color.buffer);
     }
     if (decoded.trees?.byteLength) buffers.add(decoded.trees.buffer);
     if (decoded.lamps?.byteLength) buffers.add(decoded.lamps.buffer);
@@ -96,6 +105,15 @@ self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, ne
             return;
         }
         const decoded = decodeBakedCityTile(buffer, { anchorLat, anchorLon });
+        if (decoded.shells?.positions?.length && decoded.shells?.indices?.length && decoded.shells?.ranges?.length) {
+            const { wall, style } = computeBuildingFacadeAttributes({
+                positions: decoded.shells.positions,
+                indices: decoded.shells.indices,
+                features: decoded.shells.ranges,
+            });
+            decoded.shells.wall = wall;
+            decoded.shells.style = style;
+        }
         decoded.farGround = buildFarGroundLod(decoded, { stonePaved });
         decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
         decoded.minimap = buildTileMinimapPixels(decoded);

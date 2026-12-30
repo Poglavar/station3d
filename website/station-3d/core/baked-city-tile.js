@@ -456,6 +456,7 @@ export function encodeBakedCityTile({
     heightGrid,
     surfaces = [],
     buildings = null,
+    shells = null,
     trees = null,
     lamps = null,
     props = null,
@@ -548,6 +549,46 @@ export function encodeBakedCityTile({
         };
     }
 
+    let shellsHeader = null;
+    if (shells?.positions?.length && shells?.indices?.length && Array.isArray(shells.ranges) && shells.ranges.length > 0) {
+        const vertexCount = Math.floor(shells.positions.length / 3);
+        const indexCount = shells.indices.length;
+        const b = meshBoundsXZ(shells.positions, frame.spanX, frame.spanZ);
+        const posRef = pushBytes(packQuantizedPositions(shells.positions, b.minX, b.spanX, b.minZ, b.spanZ, baseY));
+        const normRef = pushBytes(packNormals(shells.normals));
+        const indexBytes = vertexCount <= 65535 ? 2 : 4;
+        const packedIdx = indexBytes === 2 ? Uint16Array.from(shells.indices) : Uint32Array.from(shells.indices);
+        const idxRef = pushBytes(packedIdx);
+        const colorRef = shells.color?.length ? pushBytes(shells.color) : null;
+        const ranges = shells.ranges
+            .filter(r => r && Array.isArray(r.modelIds) && r.modelIds.length > 0 && r.indexCount >= 3)
+            .map(r => ({
+                modelIds: r.modelIds.map(String),
+                firstIndex: r.firstIndex,
+                indexCount: r.indexCount,
+                heightM: Math.max(0, Math.round((Number(r.heightM) || 0) * 10) / 10),
+                featureId: r.featureId != null ? String(r.featureId) : '',
+                ...(r.statusCode != null ? { statusCode: r.statusCode } : {}),
+                ...(r.plain ? { plain: true } : {}),
+            }));
+        if (ranges.length > 0) {
+            shellsHeader = {
+                vertexCount,
+                indexCount,
+                indexBytes,
+                minX: b.minX,
+                spanX: b.spanX,
+                minZ: b.minZ,
+                spanZ: b.spanZ,
+                pos: posRef,
+                norm: normRef,
+                idx: idxRef,
+                color: colorRef,
+                ranges,
+            };
+        }
+    }
+
     const treeCount = trees ? Math.floor(trees.length / 6) : 0;
     const treesRef = treeCount > 0 ? pushBytes(trees instanceof Float32Array ? trees : Float32Array.from(trees)) : null;
 
@@ -577,6 +618,7 @@ export function encodeBakedCityTile({
         heightGrid: gridBytes,
         surfaces: surfaceHeaders,
         buildings: buildingHeader,
+        shells: shellsHeader || undefined,
         trees: treeCount > 0 ? { count: treeCount, ...treesRef } : null,
         lamps: lampCount > 0 ? { count: lampCount, ...lampsRef } : null,
         props: propCount > 0 ? { count: propCount, ...propsRef } : null,
@@ -697,6 +739,38 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null,
         buildings = { positions, normals, indices, wall, style, color };
     }
 
+    let shells = null;
+    if (header.shells) {
+        const sh = header.shells;
+        const positions = unpackQuantizedPositions(
+            sliceBytes(sh.pos), sh.vertexCount, sh.minX, sh.spanX, sh.minZ, sh.spanZ, header.baseY,
+        );
+        const normals = unpackNormals(new Int8Array(
+            bytes.buffer, bytes.byteOffset + dataStart + sh.norm.offset, sh.norm.byteLength,
+        ));
+        const indices = sh.indexBytes === 2
+            ? copyTyped(Uint16Array, sh.idx)
+            : copyTyped(Uint32Array, sh.idx);
+        const color = sh.color ? copyTyped(Uint8Array, sh.color) : null;
+        const ranges = Array.isArray(sh.ranges)
+            ? sh.ranges.map((r) => {
+                const statusCode = r.statusCode ?? null;
+                return {
+                    modelIds: Array.isArray(r.modelIds) ? r.modelIds.map(String) : [],
+                    firstIndex: Number(r.firstIndex) || 0,
+                    indexCount: Number(r.indexCount) || 0,
+                    heightM: Number(r.heightM) || 0,
+                    featureId: r.featureId != null ? String(r.featureId) : '',
+                    statusCode,
+                    surveyed: statusCode === 1,
+                    measuredRoof: statusCode === 1 || statusCode === 2 || statusCode === 5,
+                    plain: Boolean(r.plain),
+                };
+            })
+            : [];
+        shells = { positions, normals, indices, color, ranges, wall: null, style: null };
+    }
+
     const trees = header.trees ? copyTyped(Float32Array, header.trees) : new Float32Array(0);
     const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
     const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
@@ -729,6 +803,13 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null,
                 }
                 if (buildings) {
                     const p = buildings.positions;
+                    for (let i = 0; i < p.length; i += 3) {
+                        p[i] *= scaleX;
+                        p[i + 2] *= scaleZ;
+                    }
+                }
+                if (shells) {
+                    const p = shells.positions;
                     for (let i = 0; i < p.length; i += 3) {
                         p[i] *= scaleX;
                         p[i + 2] *= scaleZ;
@@ -777,6 +858,7 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null,
         heightGrid,
         surfaces,
         buildings,
+        shells,
         trees,
         lamps,
         props,
@@ -1681,6 +1763,10 @@ export function buildTileMinimapPixels(decoded, { mapSize = 128 } = {}) {
     const b = decoded?.buildings;
     if (b?.positions?.length && b?.normals?.length && b?.indices?.length) {
         rasterizeMesh(b.positions, b.indices, 60, 71, 87, b.normals);
+    }
+    const sh = decoded?.shells;
+    if (sh?.positions?.length && sh?.normals?.length && sh?.indices?.length) {
+        rasterizeMesh(sh.positions, sh.indices, 60, 71, 87, sh.normals);
     }
     return { size: mapSize, pixels };
 }
