@@ -556,7 +556,7 @@ const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
 import { ROLLING_STOCK_HZ_7022, selectRollingStock } from '../core/rolling-stock.js';
 import { disposeGroup } from '../core/dispose.js';
 import { smoothRailTrackFeatures } from '../world/rail-track-smoothing.js';
-import { updateCabInterior, prewarmCabInterior, disposeCabInterior } from '../vehicles/cab-interior.js';
+import { updateCabInterior, prewarmCabInterior, disposeCabInterior, isCabInteriorVisible } from '../vehicles/cab-interior.js';
 import { updateCarCabInterior, disposeCarCabInterior } from '../vehicles/car-cab-interior.js';
 
 const carCabQuatScratch = new THREE.Quaternion();
@@ -570,6 +570,8 @@ import {
     setDashboardSpeed,
     setDashboardStation,
     setDashboardVisible,
+    setDashboardInCab,
+    dashboardStationText,
     setDashboardBellHandler,
     setDashboardDoorHandler,
     setDashboardDoorState,
@@ -587,10 +589,12 @@ import {
 } from '../ui/dashboard.js';
 import {
     dropLoadingCurtain,
+    loadingCurtainRaised,
     raiseLoadingCurtain,
     setLoadingCurtainDetails,
 } from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
+import { createAutoBoard } from '../core/auto-board.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
     createDriverState, resnapDriverState, sampleDriverStateAtOffset, DRIVER_TUNING,
@@ -650,6 +654,12 @@ const CAB_HEIGHT = 2.5;
 const WALK_EYE_HEIGHT = 1.7;
 const CAB_FORWARD_OFFSET = 7.0;
 const CAB_LOOKAHEAD = 60;
+// A driver looks at the track a little way ahead, which also brings the desk
+// into view: about three degrees below level.
+const CAB_GAZE_DROP_M = 3.1;
+// An upright phone looks lower still: the desk then clears the buttons below it.
+const CAB_GAZE_DROP_UPRIGHT_M = 8.4;
+const cabGazeDropM = () => (camera.aspect < 0.8 ? CAB_GAZE_DROP_UPRIGHT_M : CAB_GAZE_DROP_M);
 const HEADING_SMOOTH = 0.18;
 // Vertical eye/tram Y is EMA-smoothed like heading: the rail-formation ground
 // sample can step when the lookup drops in/out near curves/junctions, which
@@ -5789,7 +5799,7 @@ function cabStep() {
         // and the rear cab sees the slope inverted.
         const gradeY = Math.tan(rear ? -posePitch : posePitch) * CAB_LOOKAHEAD;
         camera.position.set(camX, cabEyeY, camZ);
-        camera.lookAt(camX + viewFx * CAB_LOOKAHEAD, cabEyeY - 0.3 + pitchY + gradeY, camZ + viewFz * CAB_LOOKAHEAD);
+        camera.lookAt(camX + viewFx * CAB_LOOKAHEAD, cabEyeY - cabGazeDropM() + pitchY + gradeY, camZ + viewFz * CAB_LOOKAHEAD);
         // Cab interior frame around the first-person view. It tracks the
         // tram HEADING (drag-look rotates the head inside it) and skips
         // train sessions — the viaduct cab is a different vehicle.
@@ -5804,14 +5814,13 @@ function cabStep() {
             speedKmh: Number(pose?.status?.speedKmh) || 0,
             speedLimitKmh: Number(pose?.status?.speedLimitKmh) || 50,
             throttle: cabState.driver?.throttleTarget || 0,
-            headingDeg: cabViewHeadingDeg(h, look.yaw, cabState.cameraMode),
             altitudeM: Number.isFinite(pose?.altitudeM) ? pose.altitudeM : (trackBaseY + railVisualPoseY),
             gradePct: Number.isFinite(signedGrade) ? signedGrade * 100 : 0,
             tripM: Number(pose?.chainageM) || 0,
             doorsOpen: Boolean(cabState.doors?.open),
             inTunnel: Boolean(cabState.insideTunnelSpan),
             isTrain: Boolean(cabState.isTrainSession),
-            rear,
+            message: dashboardStationText(),
         });
         updateCarCabInterior({ visible: false });
     }
@@ -6143,7 +6152,7 @@ function cabStep() {
                 camera.position.set(seatX, seatY, seatZ);
                 camera.lookAt(
                     seatX + vFx * CAB_LOOKAHEAD,
-                    seatY - 0.25 + pitchLookY + gradeLookY,
+                    seatY - cabGazeDropM() + pitchLookY + gradeLookY,
                     seatZ + vFz * CAB_LOOKAHEAD,
                 );
                 updateCabInterior({
@@ -6157,14 +6166,12 @@ function cabStep() {
                     speedKmh,
                     speedLimitKmh,
                     throttle,
-                    headingDeg: viewHeadingDeg,
                     altitudeM: altM,
                     gradePct,
                     tripM,
                     doorsOpen: Boolean(tramPose.doorsOpen),
                     inTunnel: Boolean(tramPose.inTunnel),
                     isTrain: Boolean(tramPose.isTrain),
-                    rear,
                 });
                 updateRailHeadlight({
                     x: seatX,
@@ -6226,6 +6233,7 @@ function cabStep() {
             }
         }
     }
+    setDashboardInCab(isCabInteriorVisible());
     // Update the shared 3D spatial-audio listener every frame (true 3D camera
     // position in absolute session metres, stereo right vector, 3D velocity for
     // acoustic Doppler, and closed-cabin / high-AGL aircraft isolation).
@@ -6439,9 +6447,8 @@ function cabStep() {
         // campaign transition preserves control without teleporting on foot.
         claimInitialGtaVehicle(cabState, local);
         if (cabState.pendingAutoBoardTram && isBakedCityActive()) {
-            if (Number.isFinite(cabState.pendingAutoBoardTramDeadlineMs)
-                && performance.now() >= cabState.pendingAutoBoardTramDeadlineMs) {
-                cabState.pendingAutoBoardTram = false;
+            if (!cabState.pendingAutoBoardTram.keepsLooking(performance.now(), loadingCurtainRaised())) {
+                cabState.pendingAutoBoardTram = null;
             } else if (isPlayerOnFoot(cabState)) {
                 const headingDeg = Number(cabState.lastRenderedPose?.headingDeg ?? cabState.walkMode?.headingDeg);
                 const spawned = bakedCitySpawnAndClaimTram(
@@ -6451,7 +6458,7 @@ function cabStep() {
                     480,
                 );
                 if (spawned && enterBakedTram(cabState, spawned.id, Boolean(spawned.isTrain))) {
-                    cabState.pendingAutoBoardTram = false;
+                    cabState.pendingAutoBoardTram = null;
                 }
             }
         }
@@ -6723,10 +6730,7 @@ export function openCab(train, line, poseFn, options) {
         : null;
     const cabState = createCabState(initialPose, options);
     cabState.photoTrackFrame = photoTrackFrame;
-    cabState.pendingAutoBoardTram = options?.startInTram === true;
-    cabState.pendingAutoBoardTramDeadlineMs = cabState.pendingAutoBoardTram
-        ? (performance.now() + 20000)
-        : null;
+    cabState.pendingAutoBoardTram = options?.startInTram === true ? createAutoBoard(performance.now()) : null;
     // Ordinary walk mode keeps its established opt-in crowd. GTA starts with
     // ambient people visible; the GTA obstacle policy deliberately gives
     // people neither a collider nor damage/destruction interaction.

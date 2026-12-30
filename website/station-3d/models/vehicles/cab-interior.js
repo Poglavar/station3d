@@ -1,451 +1,461 @@
-// First-principles modern European rail/tram first-person driver's cab cockpit.
-// Pure Three.js factory (safe in headless Node without DOM). Placement, live
-// MFD canvas redraws, animated throttle lever, wipers, and lighting live in
+// Driver's cab of a low-floor tram, seen from the driver's eye.
+//
+// The desk is one moulded surface: a cross-section swept along a path that is
+// straight ahead of the driver and curves back past both hands. Everything that
+// sits on it (display, lever, buttons) asks that same surface where it is, so
+// nothing floats above the desk or sinks into it.
+//
+// Local frame: the driver's eye is the origin, -z is ahead, y is up, metres.
+// The camera's near plane is 0.5 m, so nothing may come closer to the eye.
+// Pure Three.js factory (runs headlessly); live state is in
 // `vehicles/cab-interior.js`.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { registerShared } from '../../core/dispose.js';
+import { CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH } from './cab-display.js';
 
-const FRAME_COLOR = 0x1d2229;
-const DASH_COLOR = 0x262c35;
-const COWL_TOP_COLOR = 0x181c22;
-const TRIM_METAL_COLOR = 0x8e98a6;
-const CHROME_COLOR = 0xc8d0da;
-const RUBBER_COLOR = 0x101318;
+const DESK_LIGHT = 0xa9adae;
+const DESK_ACCENT = 0x1d4f94;
+const HOOD = 0x24272b;
+const LINING = 0x8f9598;
+const SEAL = 0x0d0f11;
 
-function box(w, h, d, mat) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    return mesh;
+// ─── The desk surface ──────────────────────────────────────────────────────
+const DESK_EDGE_Z = -0.65;      // near edge, straight ahead
+const STRAIGHT_HALF = 0.27;     // half-length of the straight middle
+const TURN_X = 0.42;
+const TURN_Z = 0.55;
+const TURN_MAX = 1.42;          // rad, how far the wings come round
+const TURN_LENGTH = TURN_MAX * (TURN_X + TURN_Z) / 2;
+export const DESK_HALF_LENGTH = STRAIGHT_HALF + TURN_LENGTH;
+
+// Cross-section stations: distance out from the near edge, and height — in the
+// middle (instrument hood) and on the wings (low, so the side windows stay clear).
+const STATIONS = [
+    { name: 'skirt', d: 0.03, y: -1.28, wd: 0.03, wy: -1.28, r: 0 },
+    { name: 'edge', d: 0, y: -0.458, wd: 0, wy: -0.458, r: 0.022 },
+    { name: 'panelFoot', d: 0.158, y: -0.44, wd: 0.17, wy: -0.445, r: 0.03 },
+    { name: 'panelTop', d: 0.232, y: -0.246, wd: 0.235, wy: -0.405, r: 0.006 },
+    { name: 'lipUnder', d: 0.196, y: -0.236, wd: 0.243, wy: -0.4, r: 0.006 },
+    { name: 'lipTop', d: 0.2, y: -0.216, wd: 0.26, wy: -0.395, r: 0.009 },
+    { name: 'deck', d: 0.32, y: -0.207, wd: 0.33, wy: -0.392, r: 0.05 },
+    { name: 'glass', d: 0.72, y: -0.33, wd: 0.72, wy: -0.41, r: 0 },
+];
+const PANEL_FOOT = 2;
+const PANEL_TOP = 3;
+const FILLET_STEPS = 5;
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => {
+    const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+};
+
+function pathAt(s) {
+    const side = Math.sign(s) || 1;
+    const along = Math.abs(s);
+    if (along <= STRAIGHT_HALF) return { x: s, z: DESK_EDGE_Z, nx: 0, nz: -1 };
+    const a = Math.min(TURN_MAX, (along - STRAIGHT_HALF) / TURN_LENGTH * TURN_MAX);
+    const nx = Math.sin(a) / TURN_X;
+    const nz = -Math.cos(a) / TURN_Z;
+    const len = Math.hypot(nx, nz);
+    return {
+        x: side * (STRAIGHT_HALF + TURN_X * Math.sin(a)),
+        z: DESK_EDGE_Z + TURN_Z * (1 - Math.cos(a)),
+        nx: side * nx / len,
+        nz: nz / len,
+    };
 }
 
-function cyl(rt, rb, h, segs, mat) {
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, segs, 1), mat);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    return mesh;
+// The cross-section at path position s, corners not yet rounded.
+function sectionAt(s) {
+    const wing = smooth(0.44, 0.72, Math.abs(s));
+    return STATIONS.map((p) => ({ d: lerp(p.d, p.wd, wing), y: lerp(p.y, p.wy, wing), r: p.r }));
 }
 
-function plane(w, h, mat, u0 = 0, u1 = 1, v0 = 0, v1 = 1) {
-    const geo = new THREE.PlaneGeometry(w, h);
-    if (u0 !== 0 || u1 !== 1 || v0 !== 0 || v1 !== 1) {
-        const uv = geo.attributes.uv;
-        uv.setXY(0, u0, v1);
-        uv.setXY(1, u1, v1);
-        uv.setXY(2, u0, v0);
-        uv.setXY(3, u1, v0);
-        uv.needsUpdate = true;
+// Rounded corners: each becomes a short arc (a quadratic through the corner).
+// The point count is the same for every s, so sections join into a grid.
+function roundedSection(s) {
+    const pts = sectionAt(s);
+    const out = [];
+    pts.forEach((p, i) => {
+        const before = pts[i - 1];
+        const after = pts[i + 1];
+        if (!before || !after || !p.r) { out.push({ d: p.d, y: p.y, at: i }); return; }
+        const toward = (q) => {
+            const len = Math.hypot(q.d - p.d, q.y - p.y) || 1;
+            const cut = Math.min(p.r, len * 0.48);
+            return { d: p.d + (q.d - p.d) / len * cut, y: p.y + (q.y - p.y) / len * cut };
+        };
+        const a = toward(before);
+        const b = toward(after);
+        for (let k = 0; k <= FILLET_STEPS; k += 1) {
+            const t = k / FILLET_STEPS;
+            const u = 1 - t;
+            out.push({
+                d: u * u * a.d + 2 * u * t * p.d + t * t * b.d,
+                y: u * u * a.y + 2 * u * t * p.y + t * t * b.y,
+                at: i + (t - 0.5) * 0.02,
+            });
+        }
+    });
+    return out;
+}
+
+function deskPoint(s, p) {
+    const path = pathAt(s);
+    return new THREE.Vector3(path.x + path.nx * p.d, p.y, path.z + path.nz * p.d);
+}
+
+// Where something mounted on the desk belongs: `from`/`to` name the two
+// cross-section stations, `t` how far between them. Its +z looks out of the
+// surface and its +y runs up it.
+export function deskMount(s, t, from = PANEL_FOOT, to = PANEL_TOP) {
+    const section = sectionAt(s);
+    const at = { d: lerp(section[from].d, section[to].d, t), y: lerp(section[from].y, section[to].y, t) };
+    const position = deskPoint(s, at);
+    const up = deskPoint(s, section[to]).sub(deskPoint(s, section[from])).normalize();
+    const e = 0.004;
+    const across = deskPoint(s + e, at).sub(deskPoint(s - e, at)).normalize();
+    const out = new THREE.Vector3().crossVectors(across, up).normalize();
+    const right = new THREE.Vector3().crossVectors(up, out);
+    return { position, basis: new THREE.Matrix4().makeBasis(right, up, out).setPosition(position) };
+}
+
+function tint(geometry, hex, shade = null) {
+    const color = new THREE.Color(hex);
+    const position = geometry.attributes.position;
+    const colors = new Float32Array(position.count * 3);
+    for (let i = 0; i < position.count; i += 1) {
+        const k = shade ? shade(position.getX(i), position.getY(i), position.getZ(i)) : 1;
+        colors.set([color.r * k, color.g * k, color.b * k], i * 3);
     }
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geometry;
+}
+
+// One strip of the desk between two station numbers, in one colour, darker
+// where the hood keeps the light out.
+function deskStrip(from, to, hex, shadeAt) {
+    const cuts = 72;
+    const rows = [];
+    for (let i = 0; i <= cuts; i += 1) {
+        const s = lerp(-DESK_HALF_LENGTH, DESK_HALF_LENGTH, i / cuts);
+        const full = roundedSection(s);
+        // The strip's own ends, so neighbouring strips share an edge exactly.
+        const cut = (at) => {
+            const k = full.findIndex((p) => p.at >= at);
+            const b = full[Math.max(0, k)];
+            const a = full[Math.max(0, k - 1)];
+            const t = b.at === a.at ? 0 : (at - a.at) / (b.at - a.at);
+            return { d: lerp(a.d, b.d, t), y: lerp(a.y, b.y, t), at };
+        };
+        rows.push([cut(from), ...full.filter((p) => p.at > from && p.at < to), cut(to)].map((p) => ({ v: deskPoint(s, p), at: p.at })));
+    }
+    const wide = rows[0].length;
+    const position = [];
+    const color = [];
+    const index = [];
+    const c = new THREE.Color(hex);
+    rows.forEach((row, i) => row.forEach(({ v, at }, j) => {
+        position.push(v.x, v.y, v.z);
+        const k = shadeAt(at, Math.abs(lerp(-1, 1, i / cuts)));
+        color.push(c.r * k, c.g * k, c.b * k);
+        if (i && j) {
+            const q = i * wide + j;
+            index.push(q - wide - 1, q - 1, q, q - wide - 1, q, q - wide);
+        }
+    }));
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+    geometry.setIndex(index);
+    geometry.computeVertexNormals();
+    return geometry;
+}
+
+// The upright face that closes the desk at the end of a wing.
+function deskEnd(side) {
+    const s = side * DESK_HALF_LENGTH;
+    const section = roundedSection(s);
+    const outline = [...section, { d: section[section.length - 1].d, y: -1.28 }];
+    const flat = new THREE.ShapeGeometry(new THREE.Shape(outline.map((p) => new THREE.Vector2(p.d, p.y))));
+    const p = flat.attributes.position;
+    for (let i = 0; i < p.count; i += 1) {
+        const v = deskPoint(s, { d: p.getX(i), y: p.getY(i) });
+        p.setXYZ(i, v.x, v.y, v.z);
+    }
+    flat.computeVertexNormals();
+    return tint(flat, HOOD);
+}
+
+// ─── Small helpers ─────────────────────────────────────────────────────────
+function merged(parts, material, name) {
+    const flat = parts.map((g) => {
+        const out = g.index ? g.toNonIndexed() : g;
+        for (const key of Object.keys(out.attributes)) {
+            if (!['position', 'normal', 'color'].includes(key)) out.deleteAttribute(key);
+        }
+        return out;
+    });
+    const mesh = new THREE.Mesh(mergeGeometries(flat, false), material);
+    mesh.name = name;
     return mesh;
 }
+
+const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+function roundedRect(target, x0, y0, x1, y1, r) {
+    target.moveTo(x0 + r, y0);
+    target.lineTo(x1 - r, y0);
+    target.absarc(x1 - r, y0 + r, r, -Math.PI / 2, 0, false);
+    target.lineTo(x1, y1 - r);
+    target.absarc(x1 - r, y1 - r, r, 0, Math.PI / 2, false);
+    target.lineTo(x0 + r, y1);
+    target.absarc(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, false);
+    target.lineTo(x0, y0 + r);
+    target.absarc(x0 + r, y0 + r, r, Math.PI, Math.PI * 1.5, false);
+    return target;
+}
+
+// A flat ring with rounded corners: outer rectangle minus an opening.
+function frame(outer, opening, depth, bevel = 0.012) {
+    const shape = roundedRect(new THREE.Shape(), ...outer);
+    shape.holes.push(roundedRect(new THREE.Path(), ...opening));
+    return new THREE.ExtrudeGeometry(shape, {
+        depth, curveSegments: 10, bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 3,
+    });
+}
+
+const WINDSCREEN_Z = -1.3;
+const WINDSCREEN_CURVE = 0.2;
+// The windscreen is one curved pane: its frame bends back toward the sides.
+function bendAcross(geometry) {
+    const p = geometry.attributes.position;
+    for (let i = 0; i < p.count; i += 1) p.setZ(i, p.getZ(i) + WINDSCREEN_CURVE * p.getX(i) ** 2);
+    geometry.computeVertexNormals();
+    return geometry;
+}
+
+// Button faces: white pictograms on dark caps, one atlas for the whole desk.
+export const CAB_BUTTON_ICONS = Object.freeze(['fan', 'wiper', 'heat', 'light', 'pantograph', 'sand']);
+const ICON_PX = 128;
+
+function drawIcon(ctx, name) {
+    const line = (...pts) => {
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.stroke();
+    };
+    const arc = (x, y, r, a = 0, b = Math.PI * 2) => { ctx.beginPath(); ctx.arc(x, y, r, a, b); ctx.stroke(); };
+    if (name === 'fan') {
+        for (let k = 0; k < 3; k += 1) {
+            ctx.save(); ctx.rotate(k * Math.PI * 2 / 3);
+            ctx.beginPath(); ctx.ellipse(0, -17, 8, 15, 0.35, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+        }
+    } else if (name === 'wiper') {
+        arc(0, 26, 48, -Math.PI * 0.8, -Math.PI * 0.2); line([0, 26], [22, -14]); arc(0, 26, 3);
+    } else if (name === 'heat') {
+        for (const x of [-18, 0, 18]) {
+            ctx.beginPath(); ctx.moveTo(x, 28); ctx.bezierCurveTo(x - 14, 10, x + 14, -8, x, -28); ctx.stroke();
+        }
+    } else if (name === 'light') {
+        ctx.beginPath(); ctx.arc(4, 0, 22, -Math.PI / 2, Math.PI / 2); ctx.closePath(); ctx.stroke();
+        for (const y of [-16, 0, 16]) line([-8, y], [-30, y + 5]);
+    } else if (name === 'pantograph') {
+        line([-28, -26], [28, -26]); line([0, -26], [22, 0], [0, 26]); line([-20, 26], [20, 26]);
+    } else {
+        line([-16, -28], [16, -28], [6, -4], [-6, -4], [-16, -28]);
+        for (const [x, y] of [[0, 8], [-9, 20], [9, 20], [0, 30]]) arc(x, y, 1.6);
+    }
+}
+
+function buttonAtlas() {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = ICON_PX * CAB_BUTTON_ICONS.length;
+    canvas.height = ICON_PX;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#343a41';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    CAB_BUTTON_ICONS.forEach((name, i) => {
+        ctx.save();
+        ctx.translate((i + 0.5) * ICON_PX, ICON_PX / 2);
+        ctx.strokeStyle = name === 'light' ? '#8fd0ff' : '#e8edf2';
+        drawIcon(ctx, name);
+        ctx.restore();
+    });
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 8;
+    return texture;
+}
+
+export const CAB_DISPLAY_SIZE_M = Object.freeze({ width: 0.436, height: 0.436 * CAB_DISPLAY_HEIGHT / CAB_DISPLAY_WIDTH });
 
 export function createCabInterior() {
     const g = new THREE.Group();
     g.name = 'CabInterior';
 
-    const frameMat = new THREE.MeshStandardMaterial({
-        color: FRAME_COLOR,
-        emissive: 0x16202e,
-        emissiveIntensity: 0.16,
-        roughness: 0.76,
-        metalness: 0.16,
-        envMapIntensity: 0.35,
+    const trimMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, roughness: 0.82, metalness: 0,
+        emissive: 0x3c4248, emissiveIntensity: 0.2, envMapIntensity: 0.4,
     });
-    const dashMat = new THREE.MeshStandardMaterial({
-        color: DASH_COLOR,
-        emissive: 0x1d2c40,
-        emissiveIntensity: 0.22,
-        roughness: 0.68,
-        metalness: 0.18,
-        envMapIntensity: 0.38,
+    const metalMat = new THREE.MeshStandardMaterial({
+        color: 0xc3c9ce, roughness: 0.28, metalness: 0.75,
+        emissive: 0x3c4248, emissiveIntensity: 0.2, envMapIntensity: 0.8,
     });
-    const cowlTopMat = new THREE.MeshStandardMaterial({
-        color: COWL_TOP_COLOR,
-        roughness: 0.92,
-        metalness: 0.05,
-        envMapIntensity: 0.18,
+    const gripMat = new THREE.MeshStandardMaterial({ color: 0x16181b, roughness: 0.55, metalness: 0.05, envMapIntensity: 0.5 });
+    const redMat = new THREE.MeshStandardMaterial({
+        color: 0xc9241a, emissive: 0x4a0b07, emissiveIntensity: 0.4, roughness: 0.38, metalness: 0,
     });
-    const trimMetalMat = new THREE.MeshStandardMaterial({
-        color: TRIM_METAL_COLOR,
-        emissive: 0x2c3e55,
-        emissiveIntensity: 0.24,
-        roughness: 0.34,
-        metalness: 0.72,
-        envMapIntensity: 0.65,
-    });
-    const chromeMat = new THREE.MeshStandardMaterial({
-        color: CHROME_COLOR,
-        roughness: 0.22,
-        metalness: 0.86,
-        envMapIntensity: 0.8,
-    });
-    const rubberMat = new THREE.MeshStandardMaterial({
-        color: RUBBER_COLOR,
-        roughness: 0.96,
-        metalness: 0.02,
-        envMapIntensity: 0.12,
-    });
-    const glassMat = new THREE.MeshStandardMaterial({
-        color: 0x8fb6c8,
-        transparent: true,
-        opacity: 0.11,
-        roughness: 0.1,
-        metalness: 0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-    });
-    const visorMat = new THREE.MeshBasicMaterial({
-        color: 0x070d14,
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-    });
-    const emergRedMat = new THREE.MeshStandardMaterial({
-        color: 0xd92d20,
-        emissive: 0x4a0b07,
-        emissiveIntensity: 0.45,
-        roughness: 0.35,
-        metalness: 0.1,
-    });
-    const safetyYellowMat = new THREE.MeshStandardMaterial({
-        color: 0xf0b400,
-        roughness: 0.45,
-        metalness: 0.1,
-    });
+    registerShared(trimMat, metalMat, gripMat, redMat);
 
-    // Dynamic per-instance indicator & MFD materials (not shared so live updates stay isolated)
-    const doorLampMat = new THREE.MeshStandardMaterial({
-        color: 0x1f4d36,
-        emissive: 0x22e57b,
-        emissiveIntensity: 0.25,
-        roughness: 0.32,
-    });
-    const lightLampMat = new THREE.MeshStandardMaterial({
-        color: 0x1d3b5c,
-        emissive: 0x38a8ff,
-        emissiveIntensity: 0.25,
-        roughness: 0.32,
-    });
-    const bellLampMat = new THREE.MeshStandardMaterial({
-        color: 0x5c4218,
-        emissive: 0xffb733,
-        emissiveIntensity: 0.35,
-        roughness: 0.32,
-    });
-    const indicatorMat = new THREE.MeshStandardMaterial({
-        color: 0x2b4536,
-        emissive: 0x7ef5a2,
-        emissiveIntensity: 0.35,
-        roughness: 0.35,
-    });
+    // ─── Desk ──────────────────────────────────────────────────────────────
+    const middle = (away) => 1 - smooth(0.42, 0.72, away);
+    const lightShade = (at, away) => lerp(1, 0.62, smooth(1.3, 1.94, at) * lerp(0.35, 1, middle(away))) * (at < 1 ? 0.45 + 0.55 * at : 1);
+    const hoodShade = (at) => (at > 3.5 ? 1 : lerp(1.15, 0.6, smooth(2.2, 3.2, at)));
+    const trim = [
+        deskStrip(0, 1.965, DESK_LIGHT, lightShade),
+        deskStrip(1.965, 1.992, DESK_ACCENT, () => 1),
+        deskStrip(1.992, 7, HOOD, hoodShade),
+        deskEnd(-1),
+        deskEnd(1),
+    ];
 
-    // Live dual-MFD canvas texture (1024x384: left 512px ETCS Speed/Power, right 512px Telemetry/Nav)
-    let mfdCanvas = null;
-    let mfdTexture = null;
+    // ─── Display: one glass panel straight ahead ───────────────────────────
+    const { width: dw, height: dh } = CAB_DISPLAY_SIZE_M;
+    const mount = deskMount(0, 0.5).basis;
+    const housingShape = roundedRect(new THREE.Shape(), -dw / 2 - 0.012, -dh / 2 - 0.01, dw / 2 + 0.012, dh / 2 + 0.01, 0.014);
+    trim.push(tint(new THREE.ExtrudeGeometry(housingShape, {
+        depth: 0.004, curveSegments: 8, bevelEnabled: true, bevelSize: 0.003, bevelThickness: 0.003, bevelSegments: 3,
+    }), SEAL).applyMatrix4(mount));
+
+    let displayCanvas = null;
+    let displayTexture = null;
     if (typeof document !== 'undefined') {
-        mfdCanvas = document.createElement('canvas');
-        mfdCanvas.width = 1024;
-        mfdCanvas.height = 384;
-        mfdTexture = new THREE.CanvasTexture(mfdCanvas);
-        mfdTexture.colorSpace = THREE.SRGBColorSpace;
-        mfdTexture.anisotropy = 4;
+        displayCanvas = document.createElement('canvas');
+        displayCanvas.width = CAB_DISPLAY_WIDTH;
+        displayCanvas.height = CAB_DISPLAY_HEIGHT;
+        displayTexture = new THREE.CanvasTexture(displayCanvas);
+        displayTexture.colorSpace = THREE.SRGBColorSpace;
+        displayTexture.anisotropy = 16;
+        // Drawn at the size it is seen, so it needs no smaller copies.
+        displayTexture.generateMipmaps = false;
+        displayTexture.minFilter = THREE.LinearFilter;
     }
-    const mfdMat = new THREE.MeshBasicMaterial({
-        color: mfdTexture ? 0xffffff : 0x102030,
-        map: mfdTexture,
-        toneMapped: false,
-    });
+    const displayMat = new THREE.MeshBasicMaterial({ color: displayTexture ? 0xffffff : 0x0a0d11, map: displayTexture, toneMapped: false });
+    const display = new THREE.Mesh(new THREE.PlaneGeometry(dw, dh).translate(0, 0, 0.0085).applyMatrix4(mount), displayMat);
+    display.name = 'CabDisplay';
+    g.add(display);
 
-    registerShared(
-        frameMat, dashMat, cowlTopMat, trimMetalMat, chromeMat,
-        rubberMat, glassMat, visorMat, emergRedMat, safetyYellowMat,
-    );
-
-    // ─── 1. Sculpted Ergonomic Driver's Desk & Anti-Glare Instrument Binnacle ───
-    // Positioned cleanly below the panoramic windshield (y < -0.25 at z = -0.96)
-    // with recessed backing so the dual backlit MFD screens, animated master controller,
-    // and tactile switch pod sit proudly above the bottom console bar.
-    const deskBase = box(2.14, 0.36, 0.44, dashMat);
-    deskBase.position.set(0, -0.60, -0.96);
-    g.add(deskBase);
-
-    // Angled instrument binnacle backing recessed behind the glowing MFD screens
-    const consoleFace = box(1.96, 0.25, 0.14, dashMat);
-    consoleFace.position.set(0, -0.39, -0.99);
-    consoleFace.rotation.x = -0.32;
-    g.add(consoleFace);
-
-    // Anti-glare matte black cowl top + overhanging instrument visor brow
-    const cowlDeck = box(2.16, 0.036, 0.34, cowlTopMat);
-    cowlDeck.position.set(0, -0.285, -1.07);
-    cowlDeck.rotation.x = 0.04;
-    g.add(cowlDeck);
-
-    const visorBrow = box(0.94, 0.024, 0.16, cowlTopMat);
-    visorBrow.position.set(0, -0.258, -0.92);
-    visorBrow.rotation.x = -0.06;
-    g.add(visorBrow);
-
-    // Brushed aluminum horizontal accent trim bar framing the lower desk edge
-    const trimBar = box(2.04, 0.012, 0.022, trimMetalMat);
-    trimBar.position.set(0, -0.455, -0.78);
-    g.add(trimBar);
-
-    // Soft-touch padded driver wrist/armrest lip along the near edge
-    const armrest = box(1.88, 0.032, 0.068, rubberMat);
-    armrest.position.set(0, -0.482, -0.74);
-    armrest.rotation.x = -0.12;
-    g.add(armrest);
-
-    // Side ergonomic wing pods curving gently toward the side windows
-    for (const side of [-1, 1]) {
-        const wing = box(0.32, 0.12, 0.48, dashMat);
-        wing.position.set(side * 0.94, -0.44, -0.82);
-        wing.rotation.y = -side * 0.22;
-        wing.rotation.z = -side * 0.06;
-        g.add(wing);
+    // ─── Left hand: drive and brake lever ──────────────────────────────────
+    const metal = [];
+    const leverAt = deskMount(-0.35, 0.66, 1, PANEL_FOOT);
+    const plate = roundedRect(new THREE.Shape(), -0.042, -0.062, 0.042, 0.062, 0.03);
+    trim.push(tint(new THREE.ExtrudeGeometry(plate, {
+        depth: 0.004, curveSegments: 8, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 2,
+    }), HOOD).applyMatrix4(leverAt.basis));
+    for (const [along, wide] of [[-0.046, 0.02], [-0.023, 0.01], [0, 0.026], [0.023, 0.01], [0.046, 0.02]]) {
+        metal.push(box(wide, 0.0022, 0.002, 0.018 + wide / 2, along, 0.0068).applyMatrix4(leverAt.basis));
     }
-
-    // ─── 2. Dual Recessed Glass-Cockpit MFD Screens (Left: ETCS Speed, Right: Telemetry) ───
-    // Proud in front of consoleFace at z = -0.885 so zero desk geometry clips the displays!
-    const mfdAngle = -0.30;
-    const mfdZ = -0.885;
-    const mfdY = -0.352;
-    const mfdW = 0.35;
-    const mfdH = 0.162;
-    for (const [side, u0, u1] of [[-1, 0, 0.5], [1, 0.5, 1]]) {
-        const cx = side * 0.205;
-        // Brushed aluminum recessed bezel frame
-        const bezel = box(mfdW + 0.022, mfdH + 0.020, 0.016, trimMetalMat);
-        bezel.position.set(cx, mfdY, mfdZ - 0.008);
-        bezel.rotation.x = mfdAngle;
-        g.add(bezel);
-
-        const innerFrame = box(mfdW + 0.008, mfdH + 0.008, 0.016, rubberMat);
-        innerFrame.position.set(cx, mfdY, mfdZ - 0.004);
-        innerFrame.rotation.x = mfdAngle;
-        g.add(innerFrame);
-
-        // Glowing backlit MFD display plane
-        const screen = plane(mfdW, mfdH, mfdMat, u0, u1, 0, 1);
-        screen.position.set(cx, mfdY + 0.002, mfdZ + 0.007);
-        screen.rotation.x = mfdAngle;
-        g.add(screen);
-    }
-
-    // ─── 3. Left-Hand Animated Master Controller (Traction / Brake Lever) ───
-    const gateBase = box(0.11, 0.016, 0.22, trimMetalMat);
-    gateBase.position.set(-0.56, -0.40, -0.84);
-    gateBase.rotation.x = -0.28;
-    g.add(gateBase);
-
-    const gateSlot = box(0.024, 0.018, 0.17, rubberMat);
-    gateSlot.position.set(-0.56, -0.397, -0.84);
-    gateSlot.rotation.x = -0.28;
-    g.add(gateSlot);
-
-    // Pivoting lever assembly (rotates around X: forward = throttle, back = brake)
     const leverPivot = new THREE.Group();
     leverPivot.name = 'CabMasterController';
-    leverPivot.position.set(-0.56, -0.415, -0.84);
-    const stalk = cyl(0.008, 0.010, 0.125, 10, chromeMat);
-    stalk.position.set(0, 0.062, 0);
-    leverPivot.add(stalk);
-    const handleBar = cyl(0.016, 0.016, 0.12, 12, rubberMat);
-    handleBar.rotation.z = Math.PI / 2;
-    handleBar.position.set(0, 0.125, 0);
-    leverPivot.add(handleBar);
-    // Metallic end-caps + red deadman button on the T-grip
-    for (const endSide of [-1, 1]) {
-        const cap = cyl(0.0165, 0.0165, 0.012, 12, trimMetalMat);
-        cap.rotation.z = Math.PI / 2;
-        cap.position.set(endSide * 0.060, 0.125, 0);
-        leverPivot.add(cap);
-    }
-    const deadman = cyl(0.009, 0.009, 0.009, 10, emergRedMat);
-    deadman.position.set(0.030, 0.140, 0);
-    leverPivot.add(deadman);
+    leverPivot.position.copy(leverAt.position);
+    const lathe = (pts, mat) => new THREE.Mesh(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 28), mat);
+    leverPivot.add(
+        lathe([[0.03, 0.004], [0.027, 0.012], [0.029, 0.016], [0.021, 0.024], [0.023, 0.028], [0.012, 0.038], [0, 0.038]], gripMat),
+        lathe([[0.0065, 0.03], [0.0065, 0.078], [0.013, 0.08], [0.013, 0.084], [0, 0.084]], metalMat),
+        lathe([[0, 0.082], [0.012, 0.083], [0.0165, 0.094], [0.0185, 0.112], [0.022, 0.134], [0.0225, 0.146], [0.0185, 0.158], [0.01, 0.163], [0, 0.1635]], gripMat),
+        lathe([[0.0098, 0.1625], [0.0095, 0.1665], [0.006, 0.168], [0, 0.168]], redMat),
+    );
     g.add(leverPivot);
 
-    // ─── 4. Right-Hand Tactile Switch Pod & Emergency Mushroom Button ───
-    const switchPod = box(0.24, 0.020, 0.18, cowlTopMat);
-    switchPod.position.set(0.56, -0.375, -0.86);
-    switchPod.rotation.x = -0.32;
-    g.add(switchPod);
+    // ─── Right hand: two rows of round buttons and the emergency stop ──────
+    const atlas = buttonAtlas();
+    const capMat = new THREE.MeshStandardMaterial({
+        color: atlas ? 0xffffff : 0x343a41, map: atlas, emissive: 0xffffff, emissiveMap: atlas,
+        emissiveIntensity: atlas ? 0.35 : 0, roughness: 0.45, metalness: 0,
+    });
+    const caps = [];
+    CAB_BUTTON_ICONS.forEach((icon, i) => {
+        const at = deskMount(0.305 + (i % 3) * 0.054, i < 3 ? 0.68 : 0.32).basis;
+        metal.push(new THREE.TorusGeometry(0.0178, 0.0022, 10, 32).translate(0, 0, 0.0015).applyMatrix4(at));
+        trim.push(tint(new THREE.CylinderGeometry(0.0142, 0.0158, 0.008, 32, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.003), 0x4a5158).applyMatrix4(at));
+        const cap = new THREE.CircleGeometry(0.0143, 32).translate(0, 0, 0.007);
+        const uv = cap.attributes.uv;
+        for (let k = 0; k < uv.count; k += 1) uv.setX(k, (i + uv.getX(k)) / CAB_BUTTON_ICONS.length);
+        caps.push(cap.applyMatrix4(at));
+    });
+    const capMesh = new THREE.Mesh(mergeGeometries(caps, false), capMat);
+    capMesh.name = 'CabButtons';
+    g.add(capMesh);
 
-    // Emergency Stop Mushroom Button (red dome on yellow safety collar)
-    const eStopCollar = cyl(0.028, 0.032, 0.014, 14, safetyYellowMat);
-    eStopCollar.position.set(0.625, -0.355, -0.825);
-    eStopCollar.rotation.x = -0.32;
-    g.add(eStopCollar);
-    const eStopCap = cyl(0.021, 0.017, 0.020, 14, emergRedMat);
-    eStopCap.position.set(0.625, -0.342, -0.818);
-    eStopCap.rotation.x = -0.32;
-    g.add(eStopCap);
+    const stopAt = deskMount(0.36, 0.72, 1, PANEL_FOOT);
+    const collar = new THREE.CylinderGeometry(0.03, 0.033, 0.01, 30).rotateX(Math.PI / 2).translate(0, 0, 0.005);
+    trim.push(tint(collar, 0xe2ab12).applyMatrix4(stopAt.basis));
+    const stop = lathe([[0.011, 0.008], [0.011, 0.018], [0.0225, 0.02], [0.024, 0.027], [0.0195, 0.034], [0, 0.0365]], redMat);
+    stop.geometry.rotateX(Math.PI / 2).applyMatrix4(stopAt.basis);
+    g.add(stop);
 
-    // Illuminated physical pushbuttons (Doors, Headlights, Bell/Horn, Status)
-    const btnSpecs = [
-        [0.485, -0.342, -0.855, doorLampMat],
-        [0.530, -0.342, -0.855, lightLampMat],
-        [0.575, -0.342, -0.855, bellLampMat],
-        [0.485, -0.382, -0.825, indicatorMat],
-        [0.530, -0.382, -0.825, indicatorMat],
-    ];
-    for (const [bx, by, bz, bMat] of btnSpecs) {
-        const bezelBtn = box(0.028, 0.012, 0.028, trimMetalMat);
-        bezelBtn.position.set(bx, by - 0.004, bz - 0.003);
-        bezelBtn.rotation.x = -0.32;
-        g.add(bezelBtn);
-        const capBtn = box(0.021, 0.015, 0.021, bMat);
-        capBtn.position.set(bx, by, bz + 0.003);
-        capBtn.rotation.x = -0.32;
-        g.add(capBtn);
-    }
-
-    // ─── 5. Panoramic Windshield Framing, A-Pillars, Grab Handrails, Sun Visor & Wipers ───
-    // Upper windshield header + roof console
-    const header = box(2.38, 0.14, 0.18, frameMat);
-    header.position.set(0, 0.57, -1.16);
-    g.add(header);
-    const headerGasket = box(2.16, 0.026, 0.04, rubberMat);
-    headerGasket.position.set(0, 0.495, -1.15);
-    g.add(headerGasket);
-
-    // Smoked acrylic overhead sun visor strip (reduces harsh sky glare while staying see-through)
-    const sunVisor = plane(1.84, 0.085, visorMat);
-    sunVisor.position.set(0, 0.455, -1.12);
-    sunVisor.rotation.x = 0.08;
-    g.add(sunVisor);
-    const visorBar = box(1.86, 0.012, 0.016, trimMetalMat);
-    visorBar.position.set(0, 0.498, -1.11);
-    g.add(visorBar);
-
-    const roof = box(2.42, 0.06, 2.35, frameMat);
-    roof.position.set(0, 0.67, 0.02);
-    g.add(roof);
-
-    // Sculpted tapered A-pillars (wider spacing ±0.92 for panoramic view) + inner rubber gasket + handrails
+    // ─── Cab body: one curved windscreen, side windows, roof, back wall ────
+    const windscreen = [-1.0, -0.62, 1.0, 0.56, 0.17];
+    trim.push(tint(bendAcross(frame([-1.3, -1.35, 1.3, 0.86, 0.05], windscreen, 0.1).translate(0, 0, WINDSCREEN_Z)), LINING,
+        (x, y) => 0.72 + 0.28 * smooth(-0.4, 0.5, y)));
+    trim.push(tint(bendAcross(frame([-1.004, -0.624, 1.004, 0.564, 0.172], [-0.972, -0.6, 0.972, 0.534, 0.15], 0.05, 0.004)
+        .translate(0, 0, WINDSCREEN_Z + 0.02)), SEAL));
     for (const side of [-1, 1]) {
-        const pillar = cyl(0.042, 0.052, 1.38, 12, frameMat);
-        pillar.scale.z = 1.65;
-        pillar.position.set(side * 0.92, -0.02, -1.12);
-        pillar.rotation.z = side * 0.04;
-        pillar.rotation.y = side * 0.18;
-        g.add(pillar);
-
-        const gasket = box(0.022, 1.24, 0.025, rubberMat);
-        gasket.position.set(side * 0.875, 0.02, -1.14);
-        gasket.rotation.z = side * 0.04;
-        g.add(gasket);
-
-        // Brushed chrome vertical cab grab handrail just inside the pillar
-        const rail = cyl(0.011, 0.011, 0.56, 10, chromeMat);
-        rail.position.set(side * 0.86, 0.04, -1.03);
-        g.add(rail);
-        for (const ry of [-0.24, 0.32]) {
-            const bracket = box(0.045, 0.018, 0.020, trimMetalMat);
-            bracket.position.set(side * 0.885, ry, -1.055);
-            g.add(bracket);
-        }
-
-        // Exterior aerodynamic side mirror visible just past the A-pillar
-        const mirrorArm = box(0.14, 0.016, 0.018, rubberMat);
-        mirrorArm.position.set(side * 1.02, -0.10, -1.17);
-        g.add(mirrorArm);
-        const mirrorHousing = box(0.065, 0.22, 0.042, frameMat);
-        mirrorHousing.position.set(side * 1.09, -0.03, -1.17);
-        mirrorHousing.rotation.y = -side * 0.22;
-        g.add(mirrorHousing);
+        const wall = frame([-1.3, -1.35, 1.12, 0.86, 0.02], [-0.42, -0.36, 0.86, 0.52, 0.12], 0.05)
+            .rotateY(Math.PI / 2).translate(side > 0 ? 1.13 : -1.18, 0, 0);
+        const seal = frame([-0.424, -0.364, 0.864, 0.524, 0.122], [-0.4, -0.34, 0.84, 0.5, 0.104], 0.03, 0.003)
+            .rotateY(Math.PI / 2).translate(side > 0 ? 1.12 : -1.15, 0, 0);
+        trim.push(tint(wall, LINING, (x, y) => 0.6 + 0.34 * smooth(-0.6, 0.6, y)), tint(seal, SEAL));
     }
+    trim.push(
+        tint(box(2.5, 0.05, 2.6, 0, 0.78, 0), 0xb4b8ba),
+        // The rolled-up sun blind.
+        tint(new THREE.CylinderGeometry(0.03, 0.03, 1.72, 18).rotateZ(Math.PI / 2).translate(0, 0.6, -1.08), 0x3a3e43),
+        tint(box(2.5, 0.05, 2.6, 0, -1.3, 0), 0x2b2e31),
+        tint(frame([-1.2, -1.35, 1.2, 0.86, 0.02], [-0.8, -0.3, 0.8, 0.5, 0.06], 0.05).translate(0, 0, 1.2), LINING, () => 0.8),
+        // Dark glass toward the passengers.
+        tint(box(1.7, 0.9, 0.02, 0, 0.1, 1.23), 0x14181c),
+        tint(box(0.5, 0.12, 0.5, 0, -0.84, 0.28), 0x23262a),
+        tint(box(0.48, 0.66, 0.1, 0, -0.5, 0.6), 0x23262a),
+    );
+    const trimMesh = merged(trim, trimMat, 'CabTrim');
+    trimMat.side = THREE.DoubleSide;
+    g.add(trimMesh, merged(metal, metalMat, 'CabMetal'));
 
-    // Twin articulated windshield wipers parked cleanly outward along the lower cowl
-    const wipers = [];
-    for (const side of [-1, 1]) {
-        const pivot = new THREE.Group();
-        pivot.position.set(side * 0.42, -0.295, -1.16);
-        const arm = box(0.009, 0.34, 0.009, rubberMat);
-        arm.position.set(0, 0.17, 0);
-        pivot.add(arm);
-        const blade = box(0.013, 0.30, 0.011, rubberMat);
-        blade.position.set(-side * 0.010, 0.30, 0.004);
-        blade.rotation.z = side * 0.08;
-        pivot.add(blade);
-        // Park flat outward along each side of the lower cowl so the center track view stays 100% clear
-        pivot.rotation.z = -side * 1.49;
-        g.add(pivot);
-        wipers.push({ pivot, side });
+    // One wiper, parked flat behind the hood until it rains.
+    const wiperPivot = new THREE.Group();
+    wiperPivot.position.set(0, -0.37, WINDSCREEN_Z - 0.06);
+    const wiperParts = [box(0.014, 0.5, 0.01, 0, 0.25, 0), box(0.03, 0.05, 0.014, 0.004, 0.5, 0), box(0.009, 0.6, 0.016, 0.012, 0.52, 0.004)];
+    wiperPivot.add(merged(wiperParts, gripMat, 'CabWiper'));
+    wiperPivot.rotation.z = CAB_WIPER_PARKED;
+    g.add(wiperPivot);
+
+    for (const mesh of g.children) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
     }
-
-    // ─── 6. Enclosed Side Cab Windows, Bulkhead, Floor & Driver Seat ───
-    const floor = box(2.3, 0.05, 2.4, rubberMat);
-    floor.position.set(0, -1.275, 0);
-    g.add(floor);
-
-    const frontWall = box(2.3, 0.72, 0.08, frameMat);
-    frontWall.position.set(0, -0.95, -1.12);
-    g.add(frontWall);
-
-    for (const side of [-1, 1]) {
-        const post = box(0.10, 1.55, 0.14, frameMat);
-        post.position.set(side * 1.14, -0.02, 0.42);
-        g.add(post);
-        const sill = box(0.07, 0.08, 1.60, dashMat);
-        sill.position.set(side * 1.14, -0.46, -0.32);
-        g.add(sill);
-        const panel = box(0.06, 0.80, 2.3, frameMat);
-        panel.position.set(side * 1.15, -0.88, 0);
-        g.add(panel);
-        const win = plane(1.95, 1.0, glassMat);
-        win.position.set(side * 1.13, 0.05, -0.025);
-        win.rotation.y = Math.PI / 2;
-        g.add(win);
-        const bpost = box(0.12, 1.55, 0.15, frameMat);
-        bpost.position.set(side * 1.14, -0.02, 1.1);
-        g.add(bpost);
-    }
-
-    const bhLower = box(2.3, 0.9, 0.08, frameMat);
-    bhLower.position.set(0, -0.80, 1.18);
-    g.add(bhLower);
-    const bhHeader = box(2.3, 0.25, 0.08, frameMat);
-    bhHeader.position.set(0, 0.575, 1.18);
-    g.add(bhHeader);
-    for (const side of [-1, 1]) {
-        const jamb = box(0.25, 0.8, 0.08, frameMat);
-        jamb.position.set(side * 1.025, 0.05, 1.18);
-        g.add(jamb);
-    }
-    const bhWindow = plane(1.8, 0.8, glassMat);
-    bhWindow.position.set(0, 0.05, 1.18);
-    g.add(bhWindow);
-
-    const cushion = box(0.55, 0.12, 0.5, rubberMat);
-    cushion.position.set(0, -0.78, 0.30);
-    g.add(cushion);
-    const backrest = box(0.55, 0.65, 0.10, rubberMat);
-    backrest.position.set(0, -0.40, 0.55);
-    g.add(backrest);
-
-    // Avoid adding a dynamic THREE.PointLight here: adding one mid-session
-    // changes NUM_POINT_LIGHTS (0 -> 1) and forces WebGL to synchronously
-    // recompile all ~80 scene shaders (a multi-second freeze on boarding).
-    // Subtle emissive lift on frameMat/dashMat/trimMetalMat keeps the sculpted
-    // cockpit crisp and dimensional inside tunnels and at night with zero cost.
+    // No light of its own: a light added mid-ride recompiles every shader in
+    // the scene. A little self-light on the trim keeps it readable at night.
     g.visible = false;
-    g.userData.indicatorMaterial = indicatorMat;
-    g.userData.doorLampMaterial = doorLampMat;
-    g.userData.lightLampMaterial = lightLampMat;
-    g.userData.bellLampMaterial = bellLampMat;
-    g.userData.mfdCanvas = mfdCanvas;
-    g.userData.mfdTexture = mfdTexture;
-    g.userData.mfdMaterial = mfdMat;
-    g.userData.leverPivot = leverPivot;
-    g.userData.wipers = wipers;
-    g.userData.interiorGlowMaterials = [frameMat, dashMat, trimMetalMat];
-    g.userData.ownedMaterials = [doorLampMat, lightLampMat, bellLampMat, indicatorMat, mfdMat];
+    Object.assign(g.userData, {
+        displayCanvas, displayTexture, leverPivot, wiperPivot,
+        glowMaterials: [trimMat, metalMat],
+        buttonMaterial: capMat,
+        ownedMaterials: [displayMat, capMat],
+        ownedTextures: [displayTexture, atlas].filter(Boolean),
+    });
     return g;
 }
+
+// From the driver's eye to the middle of the display.
+export const CAB_DISPLAY_DISTANCE_M = deskMount(0, 0.5).position.length();
+export const CAB_WIPER_PARKED = 1.54;
+export const CAB_WIPER_SWEPT = -1.15;

@@ -1378,6 +1378,9 @@
     transform: translateY(0);
     transition: transform 70ms ease, filter 90ms ease, border-color 90ms ease, box-shadow 70ms ease;
 }
+/* The host page's own button margin must not push the second row off screen. */
+.station-3d-dash-btn,
+.station-3d-console-button { margin: 0; }
 .station-3d-console-button:hover { filter: brightness(1.12); }
 .station-3d-console-button svg {
     display: block;
@@ -3294,4 +3297,43 @@ body.station3d-dialogue-active .station3d-dev-overlay {
         top: 64px;
         font-size: 0.78rem;
     }
+}
+
+/* ─── Driving from a cab ─────────────────────────────────────────────────
+   The vehicle's own display shows every reading, so the console drops its
+   panel, gauges and station line and leaves just the buttons in the corners. */
+.station-3d-cab-view .station-3d-dashboard {
+    height: auto;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding: 0 16px 16px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: none;
+}
+.station-3d-cab-view .station-3d-dash-center,
+.station-3d-cab-view .station-3d-dash-statusline { display: none; }
+.station-3d-cab-view .station-3d-dash-slot { pointer-events: auto; }
+.station-3d-cab-view .station-3d-dash-left { gap: 8px; }
+.station-3d-cab-view .station-3d-console-button,
+.station-3d-cab-view .station-3d-dash-btn {
+    height: 46px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 12px;
+    background: rgba(17, 21, 26, 0.66);
+    box-shadow: none;
+}
+.station-3d-cab-view .station-3d-console-button { width: 46px; }
+.station-3d-cab-view .station-3d-console-button.is-on { background: rgba(35, 122, 70, 0.85); }
+/* Hints stand against the sky, clear of the track, the desk and each other. */
+.station-3d-cab-view .station-3d-toast { top: 172px; bottom: auto; }
+.station-3d-cab-view .station-3d-sound-prompt { top: 220px; bottom: auto; }
+.station-3d-cab-view .station-3d-night-notice { top: 270px; bottom: auto; }
+@media (max-height: 520px) {
+    .station-3d-cab-view .station-3d-toast { top: 106px; }
+    .station-3d-cab-view :is(.station-3d-sound-prompt, .station-3d-night-notice) { top: 166px; }
 }
