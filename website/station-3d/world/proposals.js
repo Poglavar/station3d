@@ -30,7 +30,7 @@
 // Buildings therefore wait for proposalsReady() before they are built, so a legacy building can
 // never be drawn before its road-carve or track-demolition fate is known.
 //
-// structureProposal.geometry/decorations are authoritative for newly edited parks and squares;
+// structureProposal.geometry/decorationDesign are authoritative for newly edited parks and squares;
 // geometry.<kind>Graphics remains supported for old records.
 //
 // URL trigger: ?proposals=8,9,10,... on the /voznja walk-mode deeplink, and/or
@@ -46,6 +46,7 @@ import {
     getGravelTexture,
     GRAVEL_UV_PER_M,
     getSidewalkTexture,
+    camera,
 } from '../scene/setup.js';
 import {
     DEG_TO_RAD,
@@ -133,6 +134,10 @@ import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
 import { applyGroundOwnership } from './terrain.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
 import { applyUploadedModelMaterials } from '../core/uploaded-model-materials.js';
+import { packTrees, readTree } from '../core/tree-description.js';
+import { TREE_LIGHT_UNIFORMS } from '../core/baked-facade-material.js';
+import { acquireTreeKit, buildTreeInstances, drawTreesAtDistance, releaseTreeKit } from './trees.js';
+import { getSunDirection, isSceneNight } from '../scene/sky.js';
 import { WATER_LEVELS } from './ground-surface-levels.js';
 import {
     SURFACE_CLASS,
@@ -274,6 +279,8 @@ const PROPOSAL_ROAD_SURFACE_TILE_KEY = 'proposal-overlay:surfaces';
 let proposalRoadFormationModel = null;
 let registeredProposalRoadFormationIds = [];
 let proposalsGroup = null;
+let planTrees = [];           // Array<{ near, far, bounds, isNear }>
+let treeKit = null;
 // Proposal road, park, square, and path tops are included in the walk support raycast. Water and
 // vertical furniture stay outside this group so the player cannot land on a pond or tree crown.
 let proposalsWalkableGroup = null;
@@ -899,9 +906,9 @@ function geometryForKind(proposal, key, kind) {
 
 function decorationsForKind(proposal, key, kind) {
     const structure = proposal && proposal.structureProposal;
-    if (structure && String(structure.kind || '').toLowerCase() === kind
-        && structure.decorations && typeof structure.decorations === 'object') {
-        return { value: structure.decorations, authored: true };
+    if (structure && String(structure.kind || '').toLowerCase() === kind) {
+        const authored = structure.decorationDesign || structure.decorations; // the second: older records
+        if (authored && typeof authored === 'object') return { value: authored, authored: true };
     }
     const direct = proposal && proposal.geometry && proposal.geometry[key];
     const properties = direct && direct.type === 'Feature' ? direct.properties : null;
@@ -1405,8 +1412,6 @@ const PROPOSAL_PAINT_CLAIM = proposalSurfaceClaim(
 
 const grassMat      = () => getMat('grass',    () => authorizeProposalSurfaceMaterial(new THREE.MeshStandardMaterial({ map: getGrassTexture(), roughness: 0.95, ...GROUND_SHARED }), PROPOSAL_GRASS_CLAIM));
 const pathMat       = () => getMat('path',     () => authorizeProposalSurfaceMaterial(new THREE.MeshStandardMaterial({ map: getGravelTexture(), roughness: 0.95, ...GROUND_SHARED }), PROPOSAL_PATH_CLAIM));
-const trunkMat      = () => getMat('trunk',    () => new THREE.MeshStandardMaterial({ color: 0x5c3d1e, roughness: 0.9 }));
-const foliageMat    = () => getMat('foliage',  () => new THREE.MeshStandardMaterial({ color: 0x3a6b35, roughness: 0.85 }));
 const waterMat      = () => getMat('water',    () => authorizeProposalSurfaceMaterial(createWaterMaterial({
     profile: 'sheltered',
     ...GROUND_SHARED,
@@ -2140,51 +2145,39 @@ function emitBuildingModel(b, anchorLat, anchorLon) {
 // GROUND (park grass, square paving, road verge) — each instance samples the
 // terrain at its own trunk, so an avenue on a slope steps downhill with the
 // street instead of floating at the anchor plane.
-function emitTreeInstancesAtCoordinates(
-    coordinates,
+// `entries` are descriptions (core/tree-description.js); their look is world/trees.js's business.
+function emitTrees(
+    entries,
     anchorLat,
     anchorLon,
     surfaceLiftY,
     name,
     surfaceYAtLocal = proposalGroundYAtLocal,
 ) {
-    const positions = (coordinates || []).map((coordinate) => {
-        const lat = Number(coordinate && (coordinate.lat ?? coordinate[1]));
-        const lng = Number(coordinate && (coordinate.lng ?? coordinate.lon ?? coordinate[0]));
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-        return {
-            ...latLonToLocal(lat, lng, anchorLat, anchorLon),
-            source: coordinate,
-        };
+    const trees = (entries || []).map((source) => {
+        const tree = readTree(source);
+        return tree && { ...tree, ...latLonToLocal(tree.lat, tree.lng, anchorLat, anchorLon), source };
     }).filter(Boolean);
-    if (positions.length === 0) return;
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.28, 3.0, 6);
-    const foliageGeo = new THREE.ConeGeometry(2.2, 4.0, 8);
-    const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat(), positions.length);
-    const foliageMesh = new THREE.InstancedMesh(foliageGeo, foliageMat(), positions.length);
-    trunkMesh.name = `${name}:trunks`;
-    foliageMesh.name = `${name}:foliage`;
-    trunkMesh.castShadow = true;
-    foliageMesh.castShadow = true;
-    foliageMesh.receiveShadow = true;
-    const dummy = new THREE.Object3D();
-    positions.forEach((position, index) => {
-        const scale = 0.85 + hash01(position.x, position.z) * 0.4;
-        const baseY = surfaceYAtLocal(position.x, position.z, position.source) + surfaceLiftY;
-        dummy.position.set(position.x, baseY + 1.5, position.z);
-        dummy.scale.setScalar(scale);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        trunkMesh.setMatrixAt(index, dummy.matrix);
-        dummy.position.set(position.x, baseY + 5.0, position.z);
-        dummy.updateMatrix();
-        foliageMesh.setMatrixAt(index, dummy.matrix);
-    });
-    trunkMesh.instanceMatrix.needsUpdate = true;
-    foliageMesh.instanceMatrix.needsUpdate = true;
-    trunkMesh.userData.disposables = [trunkGeo];
-    foliageMesh.userData.disposables = [foliageGeo];
-    proposalsGroup.add(trunkMesh, foliageMesh);
+    if (trees.length === 0) return;
+    treeKit ||= acquireTreeKit();
+    const packed = packTrees(trees, ({ x, z, source }) => ({ x, y: surfaceYAtLocal(x, z, source) + surfaceLiftY, z }));
+    const { near, far } = buildTreeInstances(packed, treeKit, name);
+    const bounds = new THREE.Box2().setFromPoints(trees.map(({ x, z }) => new THREE.Vector2(x, z)));
+    planTrees.push({ near, far, bounds, isNear: undefined });
+    proposalsGroup.add(near, far);
+}
+
+const viewer = new THREE.Vector2();
+function updatePlanTrees() {
+    if (planTrees.length === 0) return;
+    viewer.set(camera.position.x, camera.position.z);
+    for (const group of planTrees) {
+        group.isNear = drawTreesAtDistance(group.near, group.far, group.bounds.distanceToPoint(viewer), group.isNear);
+    }
+    if (bakedSession) return; // the baked city keeps the trees' clock and sun
+    TREE_LIGHT_UNIFORMS.uBakedNight.value = isSceneNight() ? 1 : 0;
+    TREE_LIGHT_UNIFORMS.uBakedSunDir.value.copy(getSunDirection()).normalize();
+    TREE_LIGHT_UNIFORMS.uBakedTime.value = performance.now() / 1000;
 }
 
 // Painted dividers follow the saved traffic-lane boundaries. Legacy proposals without a profile
@@ -2897,12 +2890,12 @@ function emitAuthoredParkDecorations(decorations, anchorLat, anchorLon) {
         mesh.receiveShadow = true;
         proposalsGroup.add(mesh);
     }
-    emitTreeInstancesAtCoordinates(
+    emitTrees(
         Array.isArray(decorations.trees) ? decorations.trees : [],
         anchorLat,
         anchorLon,
         PARK_SURFACE_Y,
-        'ProposalParkTrees',
+        'ProposalParkTree',
     );
 }
 
@@ -2978,7 +2971,7 @@ function emitParkTrees(park, anchorLat, anchorLon) {
     }
     // Trunk and foliage geometry is shared through the same instanced helper used by authored
     // tree points and landscaped road strips.
-    emitTreeInstancesAtCoordinates(coordinates, anchorLat, anchorLon, PARK_SURFACE_Y, 'ProposalParkTrees');
+    emitTrees(coordinates, anchorLat, anchorLon, PARK_SURFACE_Y, 'ProposalParkTree');
 }
 
 function emitSquare(s, anchorLat, anchorLon) {
@@ -3020,12 +3013,12 @@ function emitAuthoredSquareDecorations(decorations, anchorLat, anchorLon) {
     for (const coordinate of fountains) {
         if (decorationCoordinate(coordinate)) emitFountainAt(coordinate, anchorLat, anchorLon);
     }
-    emitTreeInstancesAtCoordinates(
+    emitTrees(
         Array.isArray(decorations.trees) ? decorations.trees : [],
         anchorLat,
         anchorLon,
         SQUARE_SURFACE_Y,
-        'ProposalSquareTrees',
+        'ProposalSquareTree',
     );
     for (const bench of Array.isArray(decorations.benches) ? decorations.benches : []) {
         const coordinate = decorationCoordinate(bench && (bench.coordinate || bench.position || bench));
@@ -3462,12 +3455,12 @@ function emitAll(anchorLat, anchorLon) {
     addItem(null, () => finalizeParkingMarkings(parkingPositions), { afterRoads: true });
     addItem(
         landscapedTrees,
-        () => emitTreeInstancesAtCoordinates(
+        () => emitTrees(
             landscapedTrees,
             anchorLat,
             anchorLon,
             PROPOSAL_RAISED_STRIP_Y,
-            'ProposalRoadTrees',
+            'ProposalRoadTree',
             (x, z, source) => proposalRoadYAtLocal(source, x, z),
         ),
         { requiresRoadFormation: activeRoads.some(road => road.formationId != null), afterRoads: true },
@@ -3779,6 +3772,7 @@ export const proposalsLayer = {
     },
     onFrame() {
         updateProposalRoadFormationRefresh();
+        updatePlanTrees();
         if (proposalsGroup && sharedMats.water) {
             animateWaterMaterials(
                 [sharedMats.water],
@@ -3812,6 +3806,9 @@ export const proposalsLayer = {
             disposeGroup(proposalsGroup);
             proposalsGroup = null;
         }
+        planTrees = [];
+        if (treeKit) releaseTreeKit();
+        treeKit = null;
         proposalsBuildingsGroup = null;
         proposalsGhostGroup = null;
         proposalsWalkableGroup = null;

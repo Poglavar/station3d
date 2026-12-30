@@ -726,6 +726,7 @@
     "__tests__/tram-draw-batching.test.mjs",
     "__tests__/tram-fleet.test.mjs",
     "__tests__/tram-trackbed-dimensions.test.mjs",
+    "__tests__/tree-description.test.mjs",
     "__tests__/tree-shape.test.mjs",
     "__tests__/triangle-geometry-chunks.test.mjs",
     "__tests__/tunnel-distance-markers.test.mjs",

@@ -94,10 +94,115 @@ float landmarkPaneGlow(vec3 viewNormal) {
 }
 `;
 
+// The trees sway and light up with the same clock and sun as the city; whoever runs the sky sets these.
+export const TREE_LIGHT_UNIFORMS = {
+    uBakedNight: { value: 0 },
+    uBakedTime: { value: 0 },
+    uBakedSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52) },
+};
+
+export function createTreeMaterials() {
+    const treeBarkTex = createProceduralBarkTexture();
+    const broadleafSprigTex = createProceduralBroadleafTexture();
+    const coniferBoughTex = createProceduralConiferTexture();
+
+    const treeTrunk = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        map: treeBarkTex,
+        vertexColors: true,
+    });
+    treeTrunk.name = 'BakedCityTreeTrunk';
+
+    const makeFoliageMaterial = (name, map, alphaTest, swayAmp, cacheKey) => {
+        const mat = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            map,
+            vertexColors: true,
+            alphaTest,
+            side: THREE.DoubleSide,
+        });
+        mat.name = name;
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uBakedTime = TREE_LIGHT_UNIFORMS.uBakedTime;
+            shader.uniforms.uBakedSunDir = TREE_LIGHT_UNIFORMS.uBakedSunDir;
+            shader.uniforms.uBakedNight = TREE_LIGHT_UNIFORMS.uBakedNight;
+            shader.vertexShader = shader.vertexShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform float uBakedTime;\nvarying vec3 vLeafWorldPos;',
+                )
+                .replace(
+                    '#include <begin_vertex>',
+                    `#include <begin_vertex>
+                    vec3 instOrigin = vec3(0.0);
+                    #ifdef USE_INSTANCING
+                        instOrigin = instanceMatrix[3].xyz;
+                    #endif
+                    float windPhase = uBakedTime * 1.45 + instOrigin.x * 0.13 + instOrigin.z * 0.17 + position.x * 2.1 + position.z * 1.9;
+                    float crownFlex = clamp(position.y + 0.55, 0.0, 1.6);
+                    transformed.x += sin(windPhase) * ${swayAmp.toFixed(4)} * crownFlex;
+                    transformed.z += cos(windPhase * 0.83 + 1.1) * ${(swayAmp * 0.78).toFixed(4)} * crownFlex;`,
+                )
+                .replace(
+                    '#include <worldpos_vertex>',
+                    `#include <worldpos_vertex>
+                    vLeafWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+                    #ifdef USE_INSTANCING
+                        vLeafWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+                    #endif`,
+                );
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform vec3 uBakedSunDir;\nuniform float uBakedNight;\nvarying vec3 vLeafWorldPos;',
+                )
+                .replace(
+                    '#include <dithering_fragment>',
+                    `vec3 leafViewDir = normalize(cameraPosition - vLeafWorldPos);
+                    vec3 leafSun = normalize(uBakedSunDir);
+                    float sunElev = smoothstep(0.04, 0.35, leafSun.y) * (1.0 - uBakedNight);
+                    float backLit = pow(max(dot(-leafViewDir, leafSun), 0.0), 3.0) * sunElev;
+                    gl_FragColor.rgb += diffuseColor.rgb * vec3(0.46, 0.52, 0.14) * backLit * 0.55;
+                    #include <dithering_fragment>`,
+                );
+        };
+        mat.customProgramCacheKey = () => cacheKey;
+        return mat;
+    };
+
+    const treeCrown = makeFoliageMaterial('BakedCityTreeCrown', broadleafSprigTex, 0.42, 0.022, 'baked-tree-broadleaf-v1');
+    const treeConifer = makeFoliageMaterial('BakedCityTreeConifer', coniferBoughTex, 0.40, 0.014, 'baked-tree-conifer-v1');
+
+    // Ultra-fast opaque single-sided far-LOD tree materials (no alphaTest discard, no DoubleSide,
+    // full early-Z on distant tiles > ~250 m where individual leaves are sub-pixel).
+    const treeCrownFar = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.FrontSide,
+    });
+    treeCrownFar.name = 'BakedCityTreeCrownFar';
+    const treeTrunkFar = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.FrontSide,
+    });
+    treeTrunkFar.name = 'BakedCityTreeTrunkFar';
+    return {
+        treeTrunk,
+        treeCrown,
+        treeConifer,
+        treeTrunkFar,
+        treeCrownFar,
+        all: [treeTrunk, treeCrown, treeConifer, treeTrunkFar, treeCrownFar],
+        textures: [treeBarkTex, broadleafSprigTex, coniferBoughTex].filter(Boolean),
+    };
+}
+
 export function createBakedCityMaterials({ facadeTheme = null } = {}) {
     const palette = facadeTheme?.stoneFacade ? FACADE_PALETTES.stone : FACADE_PALETTES.continental;
     const colors = list => ({ value: list.map(hex => new THREE.Color(hex)) });
     const facadeUniforms = {
+        ...TREE_LIGHT_UNIFORMS,
         uBakedWalls: colors(palette.walls),
         uBakedShutters: colors(palette.shutters),
         uBakedAccents: colors(FACADE_ACCENTS),
@@ -107,10 +212,7 @@ export function createBakedCityMaterials({ facadeTheme = null } = {}) {
         uBakedRoofFlat: { value: new THREE.Color(facadeTheme?.roofFlat ?? DEFAULT_PALETTE.roofFlat) },
         uBakedUnderside: { value: new THREE.Color(DEFAULT_PALETTE.underside) },
         uBakedStoneMix: { value: facadeTheme?.stoneFacade ? 1.0 : 0.0 },
-        uBakedNight: { value: 0 },
         uBakedPhase: { value: 0 },
-        uBakedTime: { value: 0 },
-        uBakedSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52) },
     };
 
     const building = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -477,92 +579,6 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
         if (surfaces[kind]) applyBakedProjectSurfaceCutout(surfaces[kind]);
     }
 
-    const treeBarkTex = createProceduralBarkTexture();
-    const broadleafSprigTex = createProceduralBroadleafTexture();
-    const coniferBoughTex = createProceduralConiferTexture();
-
-    const treeTrunk = new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        map: treeBarkTex,
-        vertexColors: true,
-    });
-    treeTrunk.name = 'BakedCityTreeTrunk';
-
-    const makeFoliageMaterial = (name, map, alphaTest, swayAmp, cacheKey) => {
-        const mat = new THREE.MeshLambertMaterial({
-            color: 0xffffff,
-            map,
-            vertexColors: true,
-            alphaTest,
-            side: THREE.DoubleSide,
-        });
-        mat.name = name;
-        mat.onBeforeCompile = (shader) => {
-            shader.uniforms.uBakedTime = facadeUniforms.uBakedTime;
-            shader.uniforms.uBakedSunDir = facadeUniforms.uBakedSunDir;
-            shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
-            shader.vertexShader = shader.vertexShader
-                .replace(
-                    '#include <common>',
-                    '#include <common>\nuniform float uBakedTime;\nvarying vec3 vLeafWorldPos;',
-                )
-                .replace(
-                    '#include <begin_vertex>',
-                    `#include <begin_vertex>
-                    vec3 instOrigin = vec3(0.0);
-                    #ifdef USE_INSTANCING
-                        instOrigin = instanceMatrix[3].xyz;
-                    #endif
-                    float windPhase = uBakedTime * 1.45 + instOrigin.x * 0.13 + instOrigin.z * 0.17 + position.x * 2.1 + position.z * 1.9;
-                    float crownFlex = clamp(position.y + 0.55, 0.0, 1.6);
-                    transformed.x += sin(windPhase) * ${swayAmp.toFixed(4)} * crownFlex;
-                    transformed.z += cos(windPhase * 0.83 + 1.1) * ${(swayAmp * 0.78).toFixed(4)} * crownFlex;`,
-                )
-                .replace(
-                    '#include <worldpos_vertex>',
-                    `#include <worldpos_vertex>
-                    vLeafWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-                    #ifdef USE_INSTANCING
-                        vLeafWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-                    #endif`,
-                );
-            shader.fragmentShader = shader.fragmentShader
-                .replace(
-                    '#include <common>',
-                    '#include <common>\nuniform vec3 uBakedSunDir;\nuniform float uBakedNight;\nvarying vec3 vLeafWorldPos;',
-                )
-                .replace(
-                    '#include <dithering_fragment>',
-                    `vec3 leafViewDir = normalize(cameraPosition - vLeafWorldPos);
-                    vec3 leafSun = normalize(uBakedSunDir);
-                    float sunElev = smoothstep(0.04, 0.35, leafSun.y) * (1.0 - uBakedNight);
-                    float backLit = pow(max(dot(-leafViewDir, leafSun), 0.0), 3.0) * sunElev;
-                    gl_FragColor.rgb += diffuseColor.rgb * vec3(0.46, 0.52, 0.14) * backLit * 0.55;
-                    #include <dithering_fragment>`,
-                );
-        };
-        mat.customProgramCacheKey = () => cacheKey;
-        return mat;
-    };
-
-    const treeCrown = makeFoliageMaterial('BakedCityTreeCrown', broadleafSprigTex, 0.42, 0.022, 'baked-tree-broadleaf-v1');
-    const treeConifer = makeFoliageMaterial('BakedCityTreeConifer', coniferBoughTex, 0.40, 0.014, 'baked-tree-conifer-v1');
-
-    // Ultra-fast opaque single-sided far-LOD tree materials (no alphaTest discard, no DoubleSide,
-    // full early-Z on distant tiles > ~250 m where individual leaves are sub-pixel).
-    const treeCrownFar = new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-        side: THREE.FrontSide,
-    });
-    treeCrownFar.name = 'BakedCityTreeCrownFar';
-    const treeTrunkFar = new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-        side: THREE.FrontSide,
-    });
-    treeTrunkFar.name = 'BakedCityTreeTrunkFar';
-
     const lampPole = new THREE.MeshLambertMaterial({ color: 0x3a3f46 });
     lampPole.name = 'BakedLampPole';
 
@@ -650,11 +666,6 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
     return {
         building,
         surfaces,
-        treeTrunk,
-        treeCrown,
-        treeConifer,
-        treeTrunkFar,
-        treeCrownFar,
         lampPole,
         lampBulb,
         lampHalo,
@@ -665,14 +676,6 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
         facadeUniforms,
         dispose() {
             building.dispose();
-            treeTrunk.dispose();
-            treeCrown.dispose();
-            treeConifer.dispose();
-            treeTrunkFar.dispose();
-            treeCrownFar.dispose();
-            treeBarkTex?.dispose();
-            broadleafSprigTex?.dispose();
-            coniferBoughTex?.dispose();
             tramBedTex?.dispose();
             grassTurfTex?.dispose();
             ballastTex?.dispose();
