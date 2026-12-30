@@ -13,6 +13,7 @@ import {
     PROP_KINDS,
     sampleTileHeightGrid,
     tileBoundsGeo,
+    tileLocalFrame,
 } from '../core/baked-city-tile.js';
 import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availability.js';
 import { SLOW_TILE_MS, fractionalTile, modelFetchLimit, orderBakedTiles, tileFetchLimit } from '../core/baked-tile-order.js';
@@ -22,16 +23,47 @@ import {
     extractCivilLandmarkCollisionParts,
     MODEL_LEVELS,
     planBakedModels,
+    resolveBakedModelUrl,
+    selectBestLoadedModelLevel,
+    selectModelLevelsToEvict,
+    shouldAdoptArrivedModelLevel,
+    shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
-import { getLocation, resolveRegionalLocation } from '../core/locations.js';
+import { acquireTreeKit, buildTreeInstances, drawTreesAtDistance, releaseTreeKit } from './trees.js';
+import { createColoredBox, createColoredCyl, mergeColoredGeometries } from './colored-geometry.js';
+import { ownReadSnapshot } from '../core/read-snapshot-lifetime.js';
+import {
+    applyBakedProjectSurfaceCutout,
+    clearBakedProjectCutouts,
+    setBakedDesignGround,
+    setBakedStructureOpenings,
+    isPointInsideBakedProjectCutout,
+    updateBakedProjectCutoutsFromRailFormation,
+} from '../core/baked-project-cutout.js';
+import { normalizeCivilContract } from '../core/baked-civil-structures.js';
+import { getLocation, LOCATIONS, resolveRegionalLocation } from '../core/locations.js';
 import { pedestrianConversationCity } from '../core/pedestrian-conversations.js';
 import {
     getLowRiseFacadeStyle,
     getPitchedRoofStyle,
 } from '../core/building-architectural-style.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
-import { stitchRailRoutes } from '../core/baked-traffic-network.js';
+import {
+    stitchRailRoutes,
+    subtractReplacedRailRoutes,
+} from '../core/baked-traffic-network.js';
+import {
+    compileReplacementDecisions,
+    extractProjectRailClearanceSamples,
+    matchPointTangentToDecisions,
+    resolveBakedTileReplacements,
+} from '../core/baked-world-replacement.js';
+import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
+import { station3dAssetUrl } from '../core/asset-url.js';
+import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
+import { getDesignBuildings, getDesignClearance, onDesignGroundDrawn, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
+import { addDesignBuildings, clearDesignLand, compileDesignClearance, insideRegions } from '../core/baked-design-clearance.js';
 import {
     checkVehicleBreakableHits,
     createDebrisPiecesForBreak,
@@ -47,19 +79,32 @@ import { createBakedCityLife } from './baked-city-life.js';
 import { getExternalControlledOrParkedVehiclesNear } from './cars.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { createLaneSegmentIndex, openWallForLanes } from '../core/lane-wall-openings.js';
-import { geoToLocal, localToGeo } from '../core/math.js';
+import { finiteOrNull, geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
+import { hideGhostVisibilityToggle, updateGhostVisibilityToggle } from '../ui/hud.js';
+import { hideCoBoredReplacementNotice, showCoBoredReplacementNotice } from '../ui/replacement-notice.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
 const DEFAULT_KEEP_RADIUS = 3;
 const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 1;
 const MAX_MODEL_UPLOADS_PER_FRAME = 1;
-const MODEL_KEEP_MULTIPLIER = 4;
-const TREE_LOD_NEAR_M = 150;
-const TREE_LOD_FAR_M = 185;
+const MODEL_KEEP_MULTIPLIER_DESKTOP = 12;
+const MODEL_KEEP_MULTIPLIER_MOBILE = 5;
+
+function resolveModelKeepMultiplier() {
+    if (typeof navigator === 'undefined') return MODEL_KEEP_MULTIPLIER_DESKTOP;
+    const mem = Number(navigator.deviceMemory);
+    const coarsePointer = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(pointer: coarse)').matches;
+    if ((Number.isFinite(mem) && mem > 0 && mem <= 4) || coarsePointer) {
+        return MODEL_KEEP_MULTIPLIER_MOBILE;
+    }
+    return MODEL_KEEP_MULTIPLIER_DESKTOP;
+}
 const DETAIL_LOD_NEAR_M = 175;
 const DETAIL_LOD_FAR_M = 215;
 const DETAIL_LOD_LOOK_NEAR_M = 300;
@@ -69,6 +114,7 @@ const GROUND_LOD_FAR_M = 340;
 const GROUND_LOD_LOOK_NEAR_M = 680;
 const GROUND_LOD_LOOK_FAR_M = 760;
 const LOOK_LOD_MIN_DOT = 0.35;
+const PAVED_SQUARE_REACH_DEG = 0.15;
 const SEA_HORIZON_EXTENT_M = 2800;
 const SEA_HORIZON_Y_M = -0.02;
 const SEA_HORIZON_OVERLAP_M = 0.5;
@@ -81,31 +127,6 @@ const DETAIL_LOD_SURFACE_KINDS = new Set([
     'curb', 'roadMarking', 'railSteel', 'railSleepers', 'tramBed', 'catenaryWire',
     'tactileStrip', 'hedge',
 ]);
-const TREE_TONE_COLORS = [
-    new THREE.Color(0x4b773c),
-    new THREE.Color(0x5b8946),
-    new THREE.Color(0x3f6935),
-    new THREE.Color(0x6b944e),
-    new THREE.Color(0x4f7d47),
-    new THREE.Color(0x638840),
-    new THREE.Color(0x3d663a),
-    new THREE.Color(0x749951),
-];
-const CONIFER_TONE_COLORS = [
-    new THREE.Color(0x2c5234),
-    new THREE.Color(0x36603e),
-    new THREE.Color(0x25462c),
-    new THREE.Color(0x3e6a45),
-    new THREE.Color(0x2f5a44),
-    new THREE.Color(0x335732),
-];
-const TREE_BARK_COLORS = [
-    new THREE.Color(0x9e8974),
-    new THREE.Color(0x8c7763),
-    new THREE.Color(0xa99988),
-    new THREE.Color(0x7e6b59),
-];
-
 let active = null;
 
 function tileKey(z, x, y) {
@@ -164,546 +185,7 @@ function createWorkerDecoder() {
     return { decode, stop };
 }
 
-function createColoredBox(w, h, d, tx, ty, tz, hexColor) {
-    const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(tx, ty, tz);
-    return [g, hexColor];
-}
-
-function createColoredCyl(rt, rb, h, segs, tx, ty, tz, hexColor) {
-    const g = new THREE.CylinderGeometry(rt, rb, h, segs);
-    g.translate(tx, ty, tz);
-    return [g, hexColor];
-}
-
-function mergeColoredGeometries(parts) {
-    let totalVerts = 0;
-    let totalIdx = 0;
-    for (const [g] of parts) {
-        totalVerts += g.attributes.position.count;
-        totalIdx += g.index ? g.index.count : g.attributes.position.count;
-    }
-    const pos = new Float32Array(totalVerts * 3);
-    const norm = new Float32Array(totalVerts * 3);
-    const col = new Float32Array(totalVerts * 3);
-    const idx = new Uint16Array(totalIdx);
-    const tmpColor = new THREE.Color();
-    let vOff = 0;
-    let iOff = 0;
-    for (const [g, hex] of parts) {
-        const count = g.attributes.position.count;
-        pos.set(g.attributes.position.array, vOff * 3);
-        norm.set(g.attributes.normal.array, vOff * 3);
-        tmpColor.setHex(hex);
-        for (let i = 0; i < count; i += 1) {
-            const c = (vOff + i) * 3;
-            col[c] = tmpColor.r;
-            col[c + 1] = tmpColor.g;
-            col[c + 2] = tmpColor.b;
-        }
-        if (g.index) {
-            const gi = g.index.array;
-            for (let i = 0; i < gi.length; i += 1) idx[iOff + i] = gi[i] + vOff;
-            iOff += gi.length;
-        } else {
-            for (let i = 0; i < count; i += 1) idx[iOff + i] = i + vOff;
-            iOff += count;
-        }
-        vOff += count;
-        g.dispose();
-    }
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-    merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    merged.setIndex(new THREE.BufferAttribute(idx, 1));
-    return merged;
-}
-
-function makeTreeRng(seed) {
-    let s = seed >>> 0;
-    return () => {
-        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-        return s / 4294967296;
-    };
-}
-
-function mergeTexturedColoredParts(parts) {
-    let totalVerts = 0;
-    let totalIdx = 0;
-    for (const p of parts) {
-        totalVerts += p.positions.length / 3;
-        totalIdx += p.indices.length;
-    }
-    const pos = new Float32Array(totalVerts * 3);
-    const norm = new Float32Array(totalVerts * 3);
-    const uv = new Float32Array(totalVerts * 2);
-    const col = new Float32Array(totalVerts * 3);
-    const idx = new Uint16Array(totalIdx);
-    let vOff = 0;
-    let iOff = 0;
-    for (const p of parts) {
-        pos.set(p.positions, vOff * 3);
-        norm.set(p.normals, vOff * 3);
-        uv.set(p.uvs, vOff * 2);
-        col.set(p.colors, vOff * 3);
-        for (let i = 0; i < p.indices.length; i += 1) {
-            idx[iOff + i] = p.indices[i] + vOff;
-        }
-        vOff += p.positions.length / 3;
-        iOff += p.indices.length;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    return geo;
-}
-
-function buildOrganicTubePart(spinePoints, radialSegs, {
-    uvRepeatU = 1.5,
-    uvScaleV = 1.8,
-    rootFluteAmp = 0,
-    baseShade = 0.80,
-    topShade = 0.72,
-} = {}) {
-    const rings = spinePoints.length;
-    const cols = radialSegs + 1;
-    const positions = new Float32Array(rings * cols * 3);
-    const normals = new Float32Array(rings * cols * 3);
-    const uvs = new Float32Array(rings * cols * 2);
-    const colors = new Float32Array(rings * cols * 3);
-    const indices = [];
-
-    const prevDir = new THREE.Vector3(0, 1, 0);
-    const dir = new THREE.Vector3();
-    const right = new THREE.Vector3(1, 0, 0);
-    const fwd = new THREE.Vector3(0, 0, 1);
-    const refUp = new THREE.Vector3(0, 1, 0);
-    let cumV = 0;
-
-    for (let r = 0; r < rings; r += 1) {
-        const pt = spinePoints[r];
-        if (r > 0) {
-            const p0 = spinePoints[r - 1];
-            cumV += Math.hypot(pt.x - p0.x, pt.y - p0.y, pt.z - p0.z);
-        }
-        if (r < rings - 1) {
-            const p1 = spinePoints[r + 1];
-            dir.set(p1.x - pt.x, p1.y - pt.y, p1.z - pt.z);
-        } else {
-            const p0 = spinePoints[r - 1];
-            dir.set(pt.x - p0.x, pt.y - p0.y, pt.z - p0.z);
-        }
-        if (dir.lengthSq() < 1e-6) dir.copy(prevDir);
-        else dir.normalize();
-        prevDir.copy(dir);
-
-        if (Math.abs(dir.y) > 0.94) right.set(1, 0, 0);
-        else right.crossVectors(refUp, dir).normalize();
-        fwd.crossVectors(dir, right).normalize();
-        right.crossVectors(fwd, dir).normalize();
-
-        const t = rings > 1 ? r / (rings - 1) : 0;
-        const fluteWeight = rootFluteAmp > 0 ? Math.max(0, 1 - t * 3.2) : 0;
-        // Mid-trunk sunlit, darker at root collar and under crown crotch
-        const shade = t < 0.35
-            ? baseShade + (1.0 - baseShade) * (t / 0.35)
-            : 1.0 - (1.0 - topShade) * ((t - 0.35) / 0.65);
-
-        for (let s = 0; s <= radialSegs; s += 1) {
-            const uFrac = s / radialSegs;
-            const ang = uFrac * Math.PI * 2;
-            const flute = fluteWeight > 0 ? 1 + Math.cos(ang * 5 + 0.4) * rootFluteAmp * fluteWeight : 1;
-            const rad = pt.r * flute;
-            const ca = Math.cos(ang);
-            const sa = Math.sin(ang);
-            const nx = right.x * ca + fwd.x * sa;
-            const ny = right.y * ca + fwd.y * sa;
-            const nz = right.z * ca + fwd.z * sa;
-
-            const vIdx = r * cols + s;
-            positions[vIdx * 3] = pt.x + nx * rad;
-            positions[vIdx * 3 + 1] = pt.y + ny * rad;
-            positions[vIdx * 3 + 2] = pt.z + nz * rad;
-            normals[vIdx * 3] = nx;
-            normals[vIdx * 3 + 1] = ny;
-            normals[vIdx * 3 + 2] = nz;
-            uvs[vIdx * 2] = uFrac * uvRepeatU;
-            uvs[vIdx * 2 + 1] = cumV * uvScaleV;
-            const rootDip = fluteWeight > 0 ? (0.94 + 0.06 * Math.cos(ang * 5 + 0.4)) : 1.0;
-            const c = shade * rootDip;
-            colors[vIdx * 3] = c;
-            colors[vIdx * 3 + 1] = c * 0.99;
-            colors[vIdx * 3 + 2] = c * 0.96;
-        }
-    }
-
-    for (let r = 0; r < rings - 1; r += 1) {
-        for (let s = 0; s < radialSegs; s += 1) {
-            const a = r * cols + s;
-            const b = a + 1;
-            const c = (r + 1) * cols + s;
-            const d = c + 1;
-            indices.push(a, b, d, a, d, c);
-        }
-    }
-    return { positions, normals, uvs, colors, indices };
-}
-
-function createOrganicTrunkGeometry() {
-    const parts = [];
-    // Main trunk with flared buttress root collar buried -0.18 below ground so hillside trunks never float
-    parts.push(buildOrganicTubePart([
-        { x: 0.00, y: -0.18, z: 0.00, r: 0.31 },
-        { x: 0.00, y: 0.04, z: 0.00, r: 0.23 },
-        { x: 0.015, y: 0.34, z: -0.01, r: 0.175 },
-        { x: 0.025, y: 0.68, z: 0.01, r: 0.145 },
-        { x: 0.01, y: 0.98, z: 0.00, r: 0.11 },
-        { x: -0.01, y: 1.24, z: 0.01, r: 0.065 },
-    ], 8, { uvRepeatU: 2.0, uvScaleV: 1.9, rootFluteAmp: 0.18, baseShade: 0.72, topShade: 0.68 }));
-
-    // 5 primary limbs forking into the lower canopy + secondary sub-branches visible from underneath
-    const boughs = [
-        { ang: 0.25, y0: 0.78, reach: 0.56, rise: 0.58, r0: 0.085, r1: 0.028 },
-        { ang: 1.52, y0: 0.84, reach: 0.52, rise: 0.56, r0: 0.080, r1: 0.026 },
-        { ang: 2.74, y0: 0.80, reach: 0.58, rise: 0.54, r0: 0.082, r1: 0.028 },
-        { ang: 4.02, y0: 0.88, reach: 0.50, rise: 0.58, r0: 0.076, r1: 0.025 },
-        { ang: 5.26, y0: 0.94, reach: 0.46, rise: 0.62, r0: 0.072, r1: 0.024 },
-    ];
-    for (let i = 0; i < boughs.length; i += 1) {
-        const b = boughs[i];
-        const ca = Math.cos(b.ang);
-        const sa = Math.sin(b.ang);
-        const midX = ca * b.reach * 0.52;
-        const midY = b.y0 + b.rise * 0.46;
-        const midZ = sa * b.reach * 0.52;
-        const tipX = ca * b.reach;
-        const tipY = b.y0 + b.rise;
-        const tipZ = sa * b.reach;
-        parts.push(buildOrganicTubePart([
-            { x: ca * 0.05, y: b.y0, z: sa * 0.05, r: b.r0 },
-            { x: midX, y: midY, z: midZ, r: (b.r0 + b.r1) * 0.52 },
-            { x: tipX, y: tipY, z: tipZ, r: b.r1 },
-        ], 5, { uvRepeatU: 1.0, uvScaleV: 2.2, baseShade: 0.74, topShade: 0.58 }));
-
-        // Secondary twig fork splitting outward/upward off each primary bough
-        const forkAng = b.ang + (i % 2 === 0 ? 0.52 : -0.52);
-        parts.push(buildOrganicTubePart([
-            { x: midX, y: midY, z: midZ, r: b.r0 * 0.56 },
-            {
-                x: midX + Math.cos(forkAng) * b.reach * 0.48,
-                y: midY + b.rise * 0.44,
-                z: midZ + Math.sin(forkAng) * b.reach * 0.48,
-                r: b.r1 * 0.72,
-            },
-        ], 4, { uvRepeatU: 1.0, uvScaleV: 2.4, baseShade: 0.66, topShade: 0.54 }));
-    }
-    return mergeTexturedColoredParts(parts);
-}
-
-function createBroadleafCrownGeometry(seed, variant = 0) {
-    const rng = makeTreeRng(seed);
-    const parts = [];
-    const crownCenterY = variant === 0 ? 0.06 : 0.14;
-
-    // 1. Compact shaded inner foliage core (blocks hollow gaps without masking outer leaf silhouettes)
-    const core = new THREE.IcosahedronGeometry(variant === 0 ? 0.42 : 0.38, 1);
-    core.scale(1.0, variant === 0 ? 0.85 : 1.08, 1.0);
-    core.translate(0, crownCenterY, 0);
-    const cPos = core.attributes.position.array;
-    const cCount = core.attributes.position.count;
-    const cNorm = new Float32Array(cCount * 3);
-    const cUv = new Float32Array(cCount * 2);
-    const cCol = new Float32Array(cCount * 3);
-    for (let i = 0; i < cCount; i += 1) {
-        const vx = cPos[i * 3];
-        const vy = cPos[i * 3 + 1];
-        const vz = cPos[i * 3 + 2];
-        const len = Math.hypot(vx, vy - crownCenterY, vz) || 1;
-        cNorm[i * 3] = vx / len;
-        cNorm[i * 3 + 1] = ((vy - crownCenterY) / len) * 0.7 + 0.3;
-        cNorm[i * 3 + 2] = vz / len;
-        // Sample the dense opaque interior of the leaf sprig texture
-        cUv[i * 2] = 0.38 + (i % 3) * 0.12;
-        cUv[i * 2 + 1] = 0.38 + ((i >> 1) % 3) * 0.12;
-        const sh = 0.44 + Math.max(0, (vy - crownCenterY + 0.4) * 0.22);
-        cCol[i * 3] = sh * 0.94;
-        cCol[i * 3 + 1] = sh;
-        cCol[i * 3 + 2] = sh * 0.92;
-    }
-    const cIdx = core.index ? Array.from(core.index.array) : Array.from({ length: cCount }, (_, k) => k);
-    parts.push({ positions: Float32Array.from(cPos), normals: cNorm, uvs: cUv, colors: cCol, indices: cIdx });
-    core.dispose();
-
-    // 2. Organic multi-lobe clusters of V-creased foliage sprig cards (30 fuller cards = ~36% less overdraw)
-    const lobes = variant === 0
-        ? [
-            { x: 0.00, y: 0.42, z: 0.00, rx: 0.62, ry: 0.44, rz: 0.62, count: 7 },
-            { x: 0.46, y: 0.04, z: 0.22, rx: 0.50, ry: 0.42, rz: 0.48, count: 5 },
-            { x: -0.45, y: 0.08, z: 0.26, rx: 0.50, ry: 0.42, rz: 0.48, count: 5 },
-            { x: 0.14, y: -0.02, z: -0.46, rx: 0.48, ry: 0.40, rz: 0.48, count: 5 },
-            { x: -0.30, y: -0.10, z: -0.34, rx: 0.46, ry: 0.38, rz: 0.46, count: 4 },
-            { x: 0.05, y: -0.22, z: 0.38, rx: 0.44, ry: 0.32, rz: 0.44, count: 4 },
-        ]
-        : [
-            { x: 0.00, y: 0.62, z: 0.02, rx: 0.50, ry: 0.46, rz: 0.50, count: 7 },
-            { x: 0.40, y: 0.24, z: -0.18, rx: 0.46, ry: 0.44, rz: 0.46, count: 5 },
-            { x: -0.42, y: 0.20, z: 0.22, rx: 0.46, ry: 0.44, rz: 0.46, count: 5 },
-            { x: 0.24, y: -0.12, z: 0.40, rx: 0.44, ry: 0.38, rz: 0.44, count: 5 },
-            { x: -0.26, y: -0.06, z: -0.38, rx: 0.44, ry: 0.40, rz: 0.44, count: 4 },
-            { x: 0.00, y: -0.24, z: -0.04, rx: 0.48, ry: 0.30, rz: 0.48, count: 4 },
-        ];
-
-    const vPos = [];
-    const vNorm = [];
-    const vUv = [];
-    const vCol = [];
-    const vIdx = [];
-
-    const right = new THREE.Vector3();
-    const up = new THREE.Vector3();
-    const fwd = new THREE.Vector3();
-    const euler = new THREE.Euler();
-    const mat = new THREE.Matrix4();
-    const pt = new THREE.Vector3();
-    const nVec = new THREE.Vector3();
-
-    // Local 6-vertex V-creased sprig card (4 tris): spine bowed slightly so it never goes paper-thin edge-on
-    const cardLocal = [
-        [-0.50, -0.50, -0.11, 0, 0],
-        [0.00, -0.50, 0.08, 0.5, 0],
-        [0.50, -0.50, -0.11, 1, 0],
-        [-0.50, 0.50, -0.11, 0, 1],
-        [0.00, 0.50, 0.08, 0.5, 1],
-        [0.50, 0.50, -0.11, 1, 1],
-    ];
-    const cardTris = [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4];
-
-    for (const lobe of lobes) {
-        for (let k = 0; k < lobe.count; k += 1) {
-            // Golden-angle spherical shell sampling around each sub-lobe
-            const u = (k + 0.5) / lobe.count;
-            const phi = Math.acos(1 - 2 * u);
-            const theta = k * 2.3999632 + rng() * 0.45;
-            const rad = 0.52 + rng() * 0.48;
-            const cx = lobe.x + Math.sin(phi) * Math.cos(theta) * lobe.rx * rad;
-            const cy = lobe.y + Math.cos(phi) * lobe.ry * rad;
-            const cz = lobe.z + Math.sin(phi) * Math.sin(theta) * lobe.rz * rad;
-
-            // Orient card roughly tangent to the outer crown + organic random tumble
-            fwd.set(cx, cy - crownCenterY, cz);
-            if (fwd.lengthSq() < 1e-4) fwd.set(0, 1, 0);
-            else fwd.normalize();
-            const yaw = Math.atan2(fwd.x, fwd.z) + (rng() - 0.5) * 1.15;
-            const pitch = -Math.asin(Math.max(-0.95, Math.min(0.95, fwd.y))) + (rng() - 0.5) * 1.1;
-            const roll = rng() * Math.PI * 2;
-            euler.set(pitch, yaw, roll, 'YXZ');
-            mat.makeRotationFromEuler(euler);
-            right.set(1, 0, 0).applyMatrix4(mat);
-            up.set(0, 1, 0).applyMatrix4(mat);
-            fwd.set(0, 0, 1).applyMatrix4(mat);
-
-            const cardSize = (variant === 0 ? 0.74 : 0.70) * (0.82 + rng() * 0.36);
-            const cardTintR = 0.95 + rng() * 0.10;
-            const cardTintG = 0.96 + rng() * 0.08;
-            const cardTintB = 0.93 + rng() * 0.10;
-            const flipU = rng() < 0.5;
-            const baseV = vPos.length / 3;
-
-            for (let i = 0; i < 6; i += 1) {
-                const [lx, ly, lz, u0, v0] = cardLocal[i];
-                pt.set(cx, cy, cz)
-                    .addScaledVector(right, lx * cardSize)
-                    .addScaledVector(up, ly * cardSize)
-                    .addScaledVector(fwd, lz * cardSize);
-                vPos.push(pt.x, pt.y, pt.z);
-
-                // Smooth outward radial crown normal (eliminates harsh planar quad seams)
-                nVec.set(pt.x, (pt.y - crownCenterY) * 1.15 + 0.30, pt.z).normalize();
-                vNorm.push(nVec.x, nVec.y, nVec.z);
-                vUv.push(flipU ? 1 - u0 : u0, v0);
-
-                // Volumetric AO: darker deep inside & underneath crown, bright sunlit upper/outer tips
-                const distNorm = Math.min(1.15, Math.hypot(pt.x, (pt.y - crownCenterY) * 0.9, pt.z));
-                const heightNorm = Math.max(0, Math.min(1, (pt.y + 0.65) / 1.55));
-                const shade = Math.max(0.52, Math.min(1.08, 0.54 + distNorm * 0.24 + heightNorm * 0.30));
-                vCol.push(shade * cardTintR, shade * cardTintG, shade * cardTintB);
-            }
-            for (let i = 0; i < cardTris.length; i += 1) {
-                vIdx.push(baseV + cardTris[i]);
-            }
-        }
-    }
-    parts.push({
-        positions: Float32Array.from(vPos),
-        normals: Float32Array.from(vNorm),
-        uvs: Float32Array.from(vUv),
-        colors: Float32Array.from(vCol),
-        indices: vIdx,
-    });
-    return mergeTexturedColoredParts(parts);
-}
-
-function createConiferCrownGeometry() {
-    const rng = makeTreeRng(77319);
-    const parts = [];
-
-    // 1. Dark shaded central needle spire core
-    const core = new THREE.ConeGeometry(0.28, 0.92, 6, 1, true);
-    core.translate(0, 0.52, 0);
-    const cPos = core.attributes.position.array;
-    const cNorm = core.attributes.normal.array;
-    const cCount = core.attributes.position.count;
-    const cUv = new Float32Array(cCount * 2);
-    const cCol = new Float32Array(cCount * 3);
-    for (let i = 0; i < cCount; i += 1) {
-        cUv[i * 2] = 0.42 + (i % 2) * 0.16;
-        cUv[i * 2 + 1] = 0.35 + ((i >> 1) % 2) * 0.25;
-        const sh = 0.42 + Math.max(0, cPos[i * 3 + 1]) * 0.24;
-        cCol[i * 3] = sh * 0.92;
-        cCol[i * 3 + 1] = sh;
-        cCol[i * 3 + 2] = sh * 0.94;
-    }
-    const cIdx = core.index ? Array.from(core.index.array) : Array.from({ length: cCount }, (_, k) => k);
-    parts.push({
-        positions: Float32Array.from(cPos),
-        normals: Float32Array.from(cNorm),
-        uvs: cUv,
-        colors: cCol,
-        indices: cIdx,
-    });
-    core.dispose();
-
-    // 2. 6 spiral whorls of drooping, V-creased spruce/pine bough fronds
-    const tiers = [
-        { y: 0.10, len: 1.06, wid: 0.66, droop: -0.18, count: 8, shade: 0.66 },
-        { y: 0.26, len: 0.94, wid: 0.60, droop: -0.14, count: 7, shade: 0.74 },
-        { y: 0.42, len: 0.80, wid: 0.54, droop: -0.10, count: 7, shade: 0.82 },
-        { y: 0.58, len: 0.64, wid: 0.46, droop: -0.06, count: 6, shade: 0.89 },
-        { y: 0.74, len: 0.48, wid: 0.38, droop: -0.02, count: 5, shade: 0.95 },
-        { y: 0.87, len: 0.32, wid: 0.28, droop: 0.04, count: 4, shade: 1.02 },
-    ];
-    const vPos = [];
-    const vNorm = [];
-    const vUv = [];
-    const vCol = [];
-    const vIdx = [];
-    const frondTris = [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4];
-    const nVec = new THREE.Vector3();
-
-    for (let tIdx = 0; tIdx < tiers.length; tIdx += 1) {
-        const tier = tiers[tIdx];
-        const tierTwist = tIdx * 0.68;
-        for (let i = 0; i < tier.count; i += 1) {
-            const ang = tierTwist + (i / tier.count) * Math.PI * 2 + (rng() - 0.5) * 0.26;
-            const ca = Math.cos(ang);
-            const sa = Math.sin(ang);
-            const rx = -sa;
-            const rz = ca;
-            const yBase = tier.y + (rng() - 0.5) * 0.04;
-            const fLen = tier.len * (0.90 + rng() * 0.20);
-            const fWid = tier.wid * (0.90 + rng() * 0.20);
-            const tipY = yBase + tier.droop + (rng() - 0.5) * 0.05;
-            const creaseY = 0.065;
-
-            const baseV = vPos.length / 3;
-            // Root (v=0) at trunk, tip (v=1) extending radially outward & drooping slightly
-            const pts = [
-                [ca * 0.08 - rx * fWid * 0.36, yBase - creaseY * 0.4, sa * 0.08 - rz * fWid * 0.36, 0, 0, 0.80],
-                [ca * 0.06, yBase + creaseY * 0.5, sa * 0.06, 0.5, 0, 0.86],
-                [ca * 0.08 + rx * fWid * 0.36, yBase - creaseY * 0.4, sa * 0.08 + rz * fWid * 0.36, 1, 0, 0.80],
-                [ca * fLen - rx * fWid * 0.52, tipY - creaseY, sa * fLen - rz * fWid * 0.52, 0, 1, 1.00],
-                [ca * (fLen * 1.04), tipY + creaseY * 0.35, sa * (fLen * 1.04), 0.5, 1, 1.04],
-                [ca * fLen + rx * fWid * 0.52, tipY - creaseY, sa * fLen + rz * fWid * 0.52, 1, 1, 1.00],
-            ];
-            for (const [px, py, pz, u0, v0, tipBoost] of pts) {
-                vPos.push(px, py, pz);
-                nVec.set(px * 0.9, 0.65, pz * 0.9).normalize();
-                vNorm.push(nVec.x, nVec.y, nVec.z);
-                vUv.push(u0, v0);
-                const sh = Math.min(1.08, tier.shade * tipBoost);
-                vCol.push(sh * 0.96, sh, sh * 0.97);
-            }
-            for (let k = 0; k < frondTris.length; k += 1) vIdx.push(baseV + frondTris[k]);
-        }
-    }
-
-    // 2 crossed vertical leader spire cards at top
-    for (let c = 0; c < 2; c += 1) {
-        const ang = c * (Math.PI * 0.5) + 0.35;
-        const rx = Math.cos(ang) * 0.24;
-        const rz = Math.sin(ang) * 0.24;
-        const baseV = vPos.length / 3;
-        const spirePts = [
-            [-rx, 0.82, -rz, 0, 0],
-            [0, 0.82, 0, 0.5, 0],
-            [rx, 0.82, rz, 1, 0],
-            [-rx * 0.65, 1.08, -rz * 0.65, 0, 1],
-            [0, 1.12, 0, 0.5, 1],
-            [rx * 0.65, 1.08, rz * 0.65, 1, 1],
-        ];
-        for (const [px, py, pz, u0, v0] of spirePts) {
-            vPos.push(px, py, pz);
-            vNorm.push(px * 0.4, 0.95, pz * 0.4);
-            vUv.push(u0, v0);
-            const sh = 0.92 + v0 * 0.14;
-            vCol.push(sh * 0.96, sh, sh * 0.97);
-        }
-        for (let k = 0; k < frondTris.length; k += 1) vIdx.push(baseV + frondTris[k]);
-    }
-
-    parts.push({
-        positions: Float32Array.from(vPos),
-        normals: Float32Array.from(vNorm),
-        uvs: Float32Array.from(vUv),
-        colors: Float32Array.from(vCol),
-        indices: vIdx,
-    });
-    return mergeTexturedColoredParts(parts);
-}
-
 function createSharedPropGeometries() {
-    // Organic furrowed branching trunk with flared roots + 5 primary & secondary boughs
-    const trunkGeo = createOrganicTrunkGeometry();
-
-    // Two distinct leafy broadleaf crown archetypes (rounded European linden + taller airy elm)
-    const crownGeoA = createBroadleafCrownGeometry(104729, 0);
-    const crownGeoB = createBroadleafCrownGeometry(224737, 1);
-
-    // Tiered drooping spruce/pine bough crown
-    const coniferGeo = createConiferCrownGeometry();
-
-    // Ultra-fast opaque far-LOD tree geometries for outer tiles (> ~250 m):
-    // 10-tri trunk, 60-tri 3-lobe crown, 24-tri 2-tier conifer (zero alphaTest, zero DoubleSide).
-    const trunkFarGeo = mergeColoredGeometries([
-        createColoredCyl(0.11, 0.24, 1.15, 5, 0, 0.425, 0, 0xc8c4be),
-    ]);
-    const makeFarLobe = (r, x, y, z, shade) => {
-        const g = new THREE.IcosahedronGeometry(r, 0);
-        g.scale(1.0, 0.88, 1.0);
-        g.translate(x, y, z);
-        const c = Math.round(shade * 255);
-        return [g, (c << 16) | (c << 8) | c];
-    };
-    const crownFarGeo = mergeColoredGeometries([
-        makeFarLobe(0.72, 0.0, 0.22, 0.0, 0.90),
-        makeFarLobe(0.58, 0.40, -0.06, 0.20, 0.80),
-        makeFarLobe(0.56, -0.38, -0.08, -0.22, 0.74),
-    ]);
-    const makeFarTier = (r, h, y, shade) => {
-        const g = new THREE.ConeGeometry(r, h, 6);
-        g.translate(0, y, 0);
-        const c = Math.round(shade * 255);
-        return [g, (c << 16) | (c << 8) | c];
-    };
-    const coniferFarGeo = mergeColoredGeometries([
-        makeFarTier(0.98, 0.56, 0.28, 0.74),
-        makeFarTier(0.68, 0.58, 0.74, 0.90),
-    ]);
-
     // Sleek 6.4 m streetlamp post + 1.3 m arm pointing along +X (over the carriageway).
     const post = new THREE.CylinderGeometry(0.06, 0.11, 6.4, 6);
     post.translate(0, 3.2, 0);
@@ -841,13 +323,6 @@ function createSharedPropGeometries() {
     ]);
 
     return {
-        trunkGeo,
-        crownGeoA,
-        crownGeoB,
-        coniferGeo,
-        trunkFarGeo,
-        crownFarGeo,
-        coniferFarGeo,
         poleGeo,
         bulbGeo,
         haloGeo,
@@ -862,13 +337,6 @@ function createSharedPropGeometries() {
         trashBinGeo,
         roadSignGeo,
         dispose() {
-            trunkGeo.dispose();
-            crownGeoA.dispose();
-            crownGeoB.dispose();
-            coniferGeo.dispose();
-            trunkFarGeo.dispose();
-            crownFarGeo.dispose();
-            coniferFarGeo.dispose();
             poleGeo.dispose();
             bulbGeo.dispose();
             haloGeo.dispose();
@@ -921,7 +389,7 @@ function mergeSimpleGeometries(geos) {
     return merged;
 }
 
-function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
+function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos, treeKit) {
     const group = new THREE.Group();
     group.name = `BakedTile:${tileKey(decoded.tile.z, decoded.tile.x, decoded.tile.y)}`;
     group.position.set(offsetX, 0, offsetZ);
@@ -943,6 +411,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     detailNearGroup.updateMatrix();
     group.add(groundNearGroup, detailNearGroup);
 
+    const surfaceMeshes = new Map();
     for (const surface of decoded.surfaces || []) {
         const mat = materials.surfaces[surface.kind] || materials.surfaces.terrain;
         const geo = new THREE.BufferGeometry();
@@ -951,7 +420,8 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         if (surface.uvs?.length) {
             geo.setAttribute('uv', new THREE.BufferAttribute(surface.uvs, 2));
         }
-        geo.setIndex(new THREE.BufferAttribute(surface.indices, 1));
+        const baseIndexAttr = new THREE.BufferAttribute(surface.indices, 1);
+        geo.setIndex(baseIndexAttr);
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
 
@@ -961,6 +431,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         mesh.castShadow = false;
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
+        surfaceMeshes.set(surface.kind, { mesh, baseIndexAttr, surface });
         if (GROUND_LOD_SURFACE_KINDS.has(surface.kind)) {
             groundNearGroup.add(mesh);
         } else if (DETAIL_LOD_SURFACE_KINDS.has(surface.kind)) {
@@ -971,7 +442,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     }
 
     let groundFarMesh = null;
-    const farGround = decoded.farGround || buildFarGroundLod(decoded);
+    const farGround = decoded.farGround || buildFarGroundLod(decoded, { stonePaved: active?.stonePaved });
     if (farGround && groundNearGroup.children.length > 0) {
         const fgGeo = new THREE.BufferGeometry();
         fgGeo.setAttribute('position', new THREE.BufferAttribute(farGround.positions, 3));
@@ -1003,6 +474,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             side: THREE.FrontSide,
         });
         fgMat.name = 'BakedGroundFarMat';
+        applyBakedProjectSurfaceCutout(fgMat);
         ownedMaterials.push(fgMat);
 
         groundFarMesh = new THREE.Mesh(fgGeo, fgMat);
@@ -1016,6 +488,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     }
 
     let buildingMesh = null;
+    let buildingBaseIndexAttr = null;
     if (decoded.buildings) {
         const b = decoded.buildings;
         const geo = new THREE.BufferGeometry();
@@ -1027,7 +500,8 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             ? b.color
             : new Uint8Array((b.positions.length / 3) * 4);
         geo.setAttribute('aBakedColor', new THREE.BufferAttribute(colorArr, 4, true));
-        geo.setIndex(new THREE.BufferAttribute(b.indices, 1));
+        buildingBaseIndexAttr = new THREE.BufferAttribute(b.indices, 1);
+        geo.setIndex(buildingBaseIndexAttr);
         geo.computeBoundingSphere();
         ownedGeometries.push(geo);
 
@@ -1053,182 +527,14 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     let treeNearGroup = null;
     let treeFarGroup = null;
     if (treeCount > 0) {
-        treeNearGroup = new THREE.Group();
-        treeNearGroup.name = 'BakedTreesNear';
-        treeNearGroup.matrixAutoUpdate = false;
-        treeNearGroup.updateMatrix();
-        treeFarGroup = new THREE.Group();
-        treeFarGroup.name = 'BakedTreesFar';
-        treeFarGroup.visible = false;
-        treeFarGroup.matrixAutoUpdate = false;
-        treeFarGroup.updateMatrix();
+        const drawn = buildTreeInstances(trees, treeKit, 'BakedTree');
+        treeNearGroup = drawn.near;
+        treeFarGroup = drawn.far;
         group.add(treeNearGroup, treeFarGroup);
-
-        const broadleafA = [];
-        const broadleafB = [];
-        const broadleafAll = [];
-        const conifers = [];
-        const treeBatchSlot = new Array(treeCount);
-        const treeHash = (tx, tz) => {
-            const h = Math.sin(tx * 12.9898 + tz * 78.233) * 43758.5453;
-            return h - Math.floor(h);
-        };
-        for (let i = 0; i < treeCount; i += 1) {
-            const off = i * 6;
-            const kindAndTone = Math.round(trees[off + 5]);
-            if (kindAndTone >= 4) {
-                treeBatchSlot[i] = { kind: 'conifer', idx: conifers.length };
-                conifers.push(i);
-            } else {
-                const allIdx = broadleafAll.length;
-                broadleafAll.push(i);
-                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) {
-                    treeBatchSlot[i] = { kind: 'broadA', idx: broadleafA.length, allIdx };
-                    broadleafA.push(i);
-                } else {
-                    treeBatchSlot[i] = { kind: 'broadB', idx: broadleafB.length, allIdx };
-                    broadleafB.push(i);
-                }
-            }
-        }
-        const dummy = new THREE.Matrix4();
-        const pos = new THREE.Vector3();
-        const euler = new THREE.Euler();
-        const quat = new THREE.Quaternion();
-        const scale = new THREE.Vector3();
-        const setTreeTransform = (tx, tz) => {
-            const h1 = treeHash(tx, tz);
-            const h2 = treeHash(tx * 1.37 + 19.1, tz * 1.13 - 5.3);
-            const h3 = treeHash(tx * 0.71 - 11.4, tz * 1.79 + 3.7);
-            euler.set((h2 - 0.5) * 0.065, h1 * Math.PI * 2, (h3 - 0.5) * 0.065, 'YXZ');
-            quat.setFromEuler(euler);
-            return h1;
-        };
-
-        const trunks = new THREE.InstancedMesh(propGeos.trunkGeo, materials.treeTrunk, treeCount);
-        trunks.name = 'BakedTreeTrunks';
-        trunks.castShadow = false;
-        trunks.receiveShadow = true;
-        trunks.matrixAutoUpdate = false;
-        for (let i = 0; i < treeCount; i += 1) {
-            const off = i * 6;
-            const tx = trees[off];
-            const ty = trees[off + 1];
-            const tz = trees[off + 2];
-            const h = trees[off + 3];
-            const trunkH = h * 0.45;
-            const trunkR = Math.max(0.42, Math.min(2.0, h * 0.075));
-            const h1 = setTreeTransform(tx, tz);
-            pos.set(tx, ty, tz);
-            scale.set(trunkR, trunkH, trunkR);
-            dummy.compose(pos, quat, scale);
-            trunks.setMatrixAt(i, dummy);
-            trunks.setColorAt(i, TREE_BARK_COLORS[Math.floor(h1 * TREE_BARK_COLORS.length) % TREE_BARK_COLORS.length]);
-        }
-        trunks.instanceMatrix.needsUpdate = true;
-        if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
-        trunks.computeBoundingSphere();
-        trunks.updateMatrix();
-        treeNearGroup.add(trunks);
-
-        // Far-LOD trunks share the exact matrix & color buffers (zero extra RAM, 22x fewer tris)
-        const trunksFar = new THREE.InstancedMesh(propGeos.trunkFarGeo, materials.treeTrunkFar, treeCount);
-        trunksFar.name = 'BakedTreeTrunksFar';
-        trunksFar.castShadow = false;
-        trunksFar.receiveShadow = false;
-        trunksFar.matrixAutoUpdate = false;
-        trunksFar.instanceMatrix = trunks.instanceMatrix;
-        trunksFar.instanceColor = trunks.instanceColor;
-        trunksFar.boundingSphere = trunks.boundingSphere;
-        trunksFar.updateMatrix();
-        treeFarGroup.add(trunksFar);
-
-        const addBroadleafBatch = (indices, geo, mat, name, yFrac, syFrac, targetGroup, castShadow) => {
-            if (indices.length === 0) return;
-            const crowns = new THREE.InstancedMesh(geo, mat, indices.length);
-            crowns.name = name;
-            crowns.castShadow = castShadow;
-            crowns.receiveShadow = castShadow;
-            crowns.matrixAutoUpdate = false;
-            for (let k = 0; k < indices.length; k += 1) {
-                const off = indices[k] * 6;
-                const tx = trees[off];
-                const ty = trees[off + 1];
-                const tz = trees[off + 2];
-                const h = trees[off + 3];
-                const r = trees[off + 4] * 1.06;
-                const toneBase = Math.round(trees[off + 5]) % 4;
-                const h1 = setTreeTransform(tx, tz);
-                const tone = (toneBase * 2 + (h1 > 0.5 ? 1 : 0)) % TREE_TONE_COLORS.length;
-                const crownSy = Math.min(h * syFrac, r * 1.45);
-                const crownY = ty + Math.max(h * yFrac, h - crownSy * 0.92);
-                pos.set(tx, crownY, tz);
-                scale.set(r, crownSy, r);
-                dummy.compose(pos, quat, scale);
-                crowns.setMatrixAt(k, dummy);
-                crowns.setColorAt(k, TREE_TONE_COLORS[tone]);
-            }
-            crowns.instanceMatrix.needsUpdate = true;
-            if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-            crowns.computeBoundingSphere();
-            crowns.updateMatrix();
-            targetGroup.add(crowns);
-            return crowns;
-        };
-        const crownsMeshA = addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
-        const crownsMeshB = addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
-        const crownsMeshFar = addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
-
-        let conesMesh = null;
-        if (conifers.length > 0) {
-            const cones = new THREE.InstancedMesh(propGeos.coniferGeo, materials.treeConifer, conifers.length);
-            conesMesh = cones;
-            cones.name = 'BakedConiferCrowns';
-            cones.castShadow = true;
-            cones.receiveShadow = true;
-            cones.matrixAutoUpdate = false;
-            for (let k = 0; k < conifers.length; k += 1) {
-                const off = conifers[k] * 6;
-                const tx = trees[off];
-                const ty = trees[off + 1];
-                const tz = trees[off + 2];
-                const h = trees[off + 3];
-                const r = trees[off + 4] * 0.92;
-                const toneBase = Math.max(0, Math.round(trees[off + 5]) - 4);
-                const h1 = setTreeTransform(tx, tz);
-                const tone = (toneBase + (h1 > 0.5 ? 2 : 0)) % CONIFER_TONE_COLORS.length;
-                pos.set(tx, ty + h * 0.18, tz);
-                scale.set(r, h * 0.82, r);
-                dummy.compose(pos, quat, scale);
-                cones.setMatrixAt(k, dummy);
-                cones.setColorAt(k, CONIFER_TONE_COLORS[tone]);
-            }
-            cones.instanceMatrix.needsUpdate = true;
-            if (cones.instanceColor) cones.instanceColor.needsUpdate = true;
-            cones.computeBoundingSphere();
-            cones.updateMatrix();
-            treeNearGroup.add(cones);
-
-            const conesFar = new THREE.InstancedMesh(propGeos.coniferFarGeo, materials.treeCrownFar, conifers.length);
-            conesFar.name = 'BakedConiferCrownsFar';
-            conesFar.castShadow = false;
-            conesFar.receiveShadow = false;
-            conesFar.matrixAutoUpdate = false;
-            conesFar.instanceMatrix = cones.instanceMatrix;
-            conesFar.instanceColor = cones.instanceColor;
-            conesFar.boundingSphere = cones.boundingSphere;
-            conesFar.updateMatrix();
-            treeFarGroup.add(conesFar);
-        }
 
         // Register street trees as breakable (snapping at the stump when struck at speed).
         for (let i = 0; i < treeCount; i += 1) {
             const off = i * 6;
-            const slot = treeBatchSlot[i];
-            const toneBase = Math.round(trees[off + 5]);
-            const crownColorHex = toneBase >= 4
-                ? CONIFER_TONE_COLORS[Math.max(0, toneBase - 4) % CONIFER_TONE_COLORS.length].getHex()
-                : TREE_TONE_COLORS[(toneBase * 2) % TREE_TONE_COLORS.length].getHex();
             breakables.push({
                 kind: 'tree',
                 x: offsetX + trees[off],
@@ -1237,19 +543,9 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 yaw: 0,
                 height: trees[off + 3],
                 radius: trees[off + 4],
-                color: crownColorHex,
+                color: drawn.crownColorHex(i),
                 broken: false,
-                hideInstance() {
-                    hideInstancedSlot(trunks, i);
-                    if (slot?.kind === 'conifer') hideInstancedSlot(conesMesh, slot.idx);
-                    else if (slot?.kind === 'broadA') {
-                        hideInstancedSlot(crownsMeshA, slot.idx);
-                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
-                    } else if (slot?.kind === 'broadB') {
-                        hideInstancedSlot(crownsMeshB, slot.idx);
-                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
-                    }
-                },
+                hideInstance: () => drawn.hide(i),
             });
         }
     }
@@ -1521,23 +817,23 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
     }
 
     // Classic bidirectional tunnel exit-distance wall markings (batched 1-draw canvas atlas per tile)
+    const tunnelMarkerMeshes = [];
     if (Array.isArray(decoded.tunnelMarkers) && decoded.tunnelMarkers.length > 0) {
         const markerMeshes = buildTunnelMarkerPlates(decoded.tunnelMarkers);
         for (const m of markerMeshes) {
             m.matrixAutoUpdate = false;
             m.updateMatrix();
             group.add(m);
-            if (m.geometry) ownedGeometries.push(m.geometry);
-            if (m.material) {
-                ownedMaterials.push(m.material);
-                if (m.material.map) ownedTextures.push(m.material.map);
-            }
+            tunnelMarkerMeshes.push(m);
         }
     }
 
     return {
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -1674,11 +970,362 @@ function createBakedDebrisSystem(root) {
     };
 }
 
+function disposeMarkerMeshes(meshes) {
+    for (const m of meshes || []) {
+        m.parent?.remove(m);
+        m.geometry?.dispose?.();
+        if (m.material) {
+            m.material.map?.dispose?.();
+            m.material.dispose?.();
+        }
+    }
+}
+
+function disposeTileReplacementGraphics(entry) {
+    if (entry.ghostGroup) {
+        entry.ghostGroup.parent?.remove(entry.ghostGroup);
+        entry.ghostGroup = null;
+    }
+    for (const geo of entry.ghostGeometries || []) geo.dispose();
+    entry.ghostGeometries = [];
+}
+
 function disposeTileEntry(entry) {
+    disposeTileReplacementGraphics(entry);
+    if (entry.portalCapMeshes) {
+        for (const capMesh of entry.portalCapMeshes.values()) {
+            capMesh.parent?.remove(capMesh);
+            capMesh.geometry?.dispose?.();
+        }
+        entry.portalCapMeshes.clear();
+    }
+    disposeMarkerMeshes(entry.tunnelMarkerMeshes);
+    entry.tunnelMarkerMeshes = [];
     entry.group.parent?.remove(entry.group);
     for (const geo of entry.ownedGeometries) geo.dispose();
     for (const mat of entry.ownedMaterials || []) mat.dispose();
     for (const tex of entry.ownedTextures || []) tex.dispose();
+}
+
+function buildFilteredIndexArray(baseIndices, maskA, maskB) {
+    let kept = 0;
+    const triCount = Math.floor(baseIndices.length / 3);
+    for (let t = 0; t < triCount; t += 1) {
+        if (maskA?.[t] || maskB?.[t]) continue;
+        kept += 3;
+    }
+    if (kept === baseIndices.length) return null;
+    const OutArray = baseIndices instanceof Uint16Array ? Uint16Array : Uint32Array;
+    const out = new OutArray(kept);
+    let cursor = 0;
+    for (let t = 0; t < triCount; t += 1) {
+        if (maskA?.[t] || maskB?.[t]) continue;
+        const base = t * 3;
+        out[cursor++] = baseIndices[base];
+        out[cursor++] = baseIndices[base + 1];
+        out[cursor++] = baseIndices[base + 2];
+    }
+    return out;
+}
+
+function appendMaskedTrianglePositions(positions, indices, mask, outList) {
+    if (!positions?.length || !indices?.length || !mask) return 0;
+    let added = 0;
+    const triCount = Math.min(mask.length, Math.floor(indices.length / 3));
+    for (let t = 0; t < triCount; t += 1) {
+        if (!mask[t]) continue;
+        const base = t * 3;
+        const ia = indices[base] * 3;
+        const ib = indices[base + 1] * 3;
+        const ic = indices[base + 2] * 3;
+        outList.push(
+            positions[ia], positions[ia + 1], positions[ia + 2],
+            positions[ib], positions[ib + 1], positions[ib + 2],
+            positions[ic], positions[ic + 1], positions[ic + 2],
+        );
+        added += 1;
+    }
+    return added;
+}
+
+function applyReplacementsToTile(state, entry) {
+    if (!state || !entry) return null;
+    const res = resolveBakedTileReplacements({
+        decoded: entry.decoded,
+        offsetX: entry.offsetX,
+        offsetZ: entry.offsetZ,
+        anchorLon: state.anchorLon,
+        anchorLat: state.anchorLat,
+        compiledDecisions: state.replacementDecisions,
+        proposalImpactIndex: state.proposalImpactIndex,
+        clearanceRuns: state.clearanceRuns,
+        displaceCoBoredSiding: state.displaceCoBoredSiding,
+        isInsideCutout: isPointInsideBakedProjectCutout,
+    });
+    entry.replacementResult = res;
+    entry.collision.setCollisionMask(res.collisionMask);
+
+    // 1. Update solid surface mesh index buffers (never mutating `decoded.*.indices`)
+    for (const [kind, slot] of entry.surfaceMeshes.entries()) {
+        const retiredMask = res.surfaceRetiredTris?.get(kind) || null;
+        const ghostMask = res.surfaceGhostTris?.get(kind) || null;
+        if (!retiredMask && !ghostMask) {
+            if (slot.mesh.geometry.getIndex() !== slot.baseIndexAttr) {
+                slot.mesh.geometry.setIndex(slot.baseIndexAttr);
+            }
+            continue;
+        }
+        const filtered = buildFilteredIndexArray(slot.surface.indices, retiredMask, ghostMask);
+        if (!filtered) {
+            if (slot.mesh.geometry.getIndex() !== slot.baseIndexAttr) {
+                slot.mesh.geometry.setIndex(slot.baseIndexAttr);
+            }
+        } else {
+            slot.mesh.geometry.setIndex(new THREE.BufferAttribute(filtered, 1));
+        }
+    }
+
+    // 2. Update solid buildings index buffer
+    if (entry.buildingMesh && entry.buildingBaseIndexAttr) {
+        if (!res.disabledBuildingTris) {
+            if (entry.buildingMesh.geometry.getIndex() !== entry.buildingBaseIndexAttr) {
+                entry.buildingMesh.geometry.setIndex(entry.buildingBaseIndexAttr);
+            }
+        } else {
+            const filtered = buildFilteredIndexArray(entry.decoded.buildings.indices, res.disabledBuildingTris, null);
+            if (!filtered) {
+                if (entry.buildingMesh.geometry.getIndex() !== entry.buildingBaseIndexAttr) {
+                    entry.buildingMesh.geometry.setIndex(entry.buildingBaseIndexAttr);
+                }
+            } else {
+                entry.buildingMesh.geometry.setIndex(new THREE.BufferAttribute(filtered, 1));
+            }
+        }
+    }
+
+    // 3. Build ONE merged orange ghost mesh + building-only edge outlines when needed
+    disposeTileReplacementGraphics(entry);
+    const ghostFillPositions = [];
+    const ghostBuildingPositions = [];
+    if (res.disabledBuildingTris && entry.decoded.buildings) {
+        appendMaskedTrianglePositions(
+            entry.decoded.buildings.positions,
+            entry.decoded.buildings.indices,
+            res.disabledBuildingTris,
+            ghostBuildingPositions,
+        );
+        for (let i = 0; i < ghostBuildingPositions.length; i += 1) {
+            ghostFillPositions.push(ghostBuildingPositions[i]);
+        }
+    }
+    if (res.surfaceGhostTris) {
+        for (const [kind, mask] of res.surfaceGhostTris.entries()) {
+            const slot = entry.surfaceMeshes.get(kind);
+            if (!slot) continue;
+            appendMaskedTrianglePositions(
+                slot.surface.positions,
+                slot.surface.indices,
+                mask,
+                ghostFillPositions,
+            );
+        }
+    }
+    if (ghostFillPositions.length > 0 && state.ghostFillMaterial) {
+        const ghostGroup = new THREE.Group();
+        ghostGroup.name = 'BakedReplacementGhosts';
+        ghostGroup.visible = state.ghostVisibility === 'orange';
+        ghostGroup.matrixAutoUpdate = false;
+        ghostGroup.updateMatrix();
+
+        const fillGeo = new THREE.BufferGeometry();
+        fillGeo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(ghostFillPositions), 3));
+        fillGeo.computeBoundingSphere();
+        const fillMesh = new THREE.Mesh(fillGeo, state.ghostFillMaterial);
+        fillMesh.name = 'BakedReplacementGhostFillMesh';
+        fillMesh.renderOrder = 4;
+        fillMesh.castShadow = false;
+        fillMesh.receiveShadow = false;
+        fillMesh.userData.proposalTrackDemolitionGhost = true;
+        fillMesh.matrixAutoUpdate = false;
+        fillMesh.updateMatrix();
+        ghostGroup.add(fillMesh);
+        entry.ghostGeometries.push(fillGeo);
+
+        if (ghostBuildingPositions.length > 0 && state.ghostEdgeMaterial) {
+            const bldgTmpGeo = new THREE.BufferGeometry();
+            bldgTmpGeo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(ghostBuildingPositions), 3));
+            const edgesGeo = new THREE.EdgesGeometry(bldgTmpGeo, 25);
+            bldgTmpGeo.dispose();
+            const edgeLines = new THREE.LineSegments(edgesGeo, state.ghostEdgeMaterial);
+            edgeLines.name = 'BakedReplacementGhostEdgesMesh';
+            edgeLines.renderOrder = 5;
+            edgeLines.userData.proposalTrackDemolitionGhost = true;
+            edgeLines.matrixAutoUpdate = false;
+            edgeLines.updateMatrix();
+            ghostGroup.add(edgeLines);
+            entry.ghostGeometries.push(edgesGeo);
+        }
+
+        entry.group.add(ghostGroup);
+        entry.ghostGroup = ghostGroup;
+    }
+
+    // 4. Activate or hide watertight portal mouth terrain/riser caps
+    const portalCaps = entry.decoded.provenance?.portalCaps || [];
+    entry.portalCapMeshes ||= new Map();
+    for (let pIdx = 0; pIdx < portalCaps.length; pIdx += 1) {
+        const wantVisible = Boolean(res.enabledPortalCaps?.[pIdx]);
+        let capMesh = entry.portalCapMeshes.get(pIdx);
+        if (wantVisible && !capMesh) {
+            const cap = portalCaps[pIdx];
+            if (cap?.positions?.length && cap?.indices?.length) {
+                const capGeo = new THREE.BufferGeometry();
+                capGeo.setAttribute('position', new THREE.BufferAttribute(cap.positions, 3));
+                capGeo.setAttribute('normal', new THREE.BufferAttribute(cap.normals, 3));
+                capGeo.setIndex(new THREE.BufferAttribute(cap.indices, 1));
+                capGeo.computeBoundingSphere();
+                capMesh = new THREE.Mesh(capGeo, state.materials.surfaces.terrain);
+                capMesh.name = `BakedPortalCap:${pIdx}`;
+                capMesh.receiveShadow = true;
+                capMesh.castShadow = false;
+                capMesh.matrixAutoUpdate = false;
+                capMesh.updateMatrix();
+                entry.group.add(capMesh);
+                entry.portalCapMeshes.set(pIdx, capMesh);
+            }
+        }
+        if (capMesh) capMesh.visible = wantVisible;
+    }
+
+    // 5. Filter tunnel distance wall markers when bore rings retire
+    const rawMarkers = entry.decoded.tunnelMarkers || [];
+    const retiredCount = res.retiredMarkerIndices?.size || 0;
+    const prevRetiredCount = entry.lastRetiredMarkerCount || 0;
+    if (rawMarkers.length > 0 && (retiredCount > 0 || prevRetiredCount > 0)) {
+        disposeMarkerMeshes(entry.tunnelMarkerMeshes);
+        entry.tunnelMarkerMeshes = [];
+        const survivingMarkers = retiredCount > 0
+            ? rawMarkers.filter((_, idx) => !res.retiredMarkerIndices.has(idx))
+            : rawMarkers;
+        if (survivingMarkers.length > 0) {
+            const rebuilt = buildTunnelMarkerPlates(survivingMarkers);
+            for (const m of rebuilt) {
+                m.matrixAutoUpdate = false;
+                m.updateMatrix();
+                entry.group.add(m);
+                entry.tunnelMarkerMeshes.push(m);
+            }
+        }
+        entry.lastRetiredMarkerCount = retiredCount;
+    }
+
+    return res;
+}
+
+function syncReplacementUiAndDemolitions(state, { resetDemolitions = false } = {}) {
+    if (!state) return;
+    if (resetDemolitions) resetTrackDemolitions();
+    let anyGhosts = false;
+    const coBoredIds = new Set();
+    let ghostedBuildingCount = 0;
+    let activeCapCount = 0;
+
+    for (const entry of state.resident.values()) {
+        if (entry.ghostGroup) anyGhosts = true;
+        const res = entry.replacementResult;
+        if (!res) continue;
+        for (const b of res.ghostedBuildings || []) {
+            ghostedBuildingCount += 1;
+            recordTrackDemolition(b.id, b.lat, b.lon);
+        }
+        for (const c of res.coBoredDisplacements || []) {
+            for (const id of c.displacedOsmIds || []) coBoredIds.add(id);
+        }
+        if (res.enabledPortalCaps) {
+            for (let i = 0; i < res.enabledPortalCaps.length; i += 1) {
+                if (res.enabledPortalCaps[i]) activeCapCount += 1;
+            }
+        }
+    }
+
+    state.coBoredDisplacedOsmIds = coBoredIds;
+    state.ghostedBuildingCount = ghostedBuildingCount;
+    state.activePortalCapCount = activeCapCount;
+
+    updateGhostVisibilityToggle({
+        visible: anyGhosts,
+        mode: state.ghostVisibility,
+        onToggle: () => toggleBakedCityGhostVisibility(),
+    });
+    if (coBoredIds.size > 0) {
+        showCoBoredReplacementNotice({
+            count: coBoredIds.size,
+            signature: [...coBoredIds].sort().join(','),
+            displaced: state.displaceCoBoredSiding,
+            onToggle: () => setBakedCityCoBoredDisplacement(!state.displaceCoBoredSiding),
+        });
+    } else {
+        hideCoBoredReplacementNotice();
+    }
+}
+
+function recomputeAllTileReplacements(state) {
+    if (!state) return;
+    state.clearanceRuns = extractProjectRailClearanceSamples(state.railFormation);
+    for (const entry of state.resident.values()) {
+        applyReplacementsToTile(state, entry);
+    }
+    syncReplacementUiAndDemolitions(state, { resetDemolitions: true });
+}
+
+function filterAmbientNetworkForReplacements(state, network) {
+    if (!state || !network?.trains?.length) return network;
+    const hasReplace = state.replacementDecisions?.some(d => d.action === 'replace');
+    const displacedIds = state.displaceCoBoredSiding ? state.coBoredDisplacedOsmIds : null;
+    if (!hasReplace && (!displacedIds || displacedIds.size === 0)) return network;
+    const filteredTrains = subtractReplacedRailRoutes(network.trains, {
+        isSegmentReplaced: (a, b, meta) => {
+            if (displacedIds && meta.osmId && displacedIds.has(meta.osmId)) return true;
+            if (!hasReplace) return false;
+            const la = geoToLocal(a[0], a[1], state.anchorLon, state.anchorLat);
+            const lb = geoToLocal(b[0], b[1], state.anchorLon, state.anchorLat);
+            const mx = (la.x + lb.x) * 0.5;
+            const mz = (la.z + lb.z) * 0.5;
+            const tx = lb.x - la.x;
+            const tz = lb.z - la.z;
+            return Boolean(matchPointTangentToDecisions(
+                mx, mz, tx, tz, meta.ref, state.replacementDecisions, { mode: 'rail' },
+            ));
+        },
+    });
+    return { ...network, trains: filteredTrains };
+}
+
+export function setBakedCityGhostVisibility(mode) {
+    if (!active) return 'orange';
+    const next = mode === 'hidden' ? 'hidden' : 'orange';
+    if (active.ghostVisibility === next) return next;
+    active.ghostVisibility = next;
+    const show = next === 'orange';
+    for (const entry of active.resident.values()) {
+        if (entry.ghostGroup) entry.ghostGroup.visible = show;
+    }
+    syncReplacementUiAndDemolitions(active);
+    return next;
+}
+
+export function toggleBakedCityGhostVisibility() {
+    if (!active) return 'orange';
+    return setBakedCityGhostVisibility(active.ghostVisibility === 'orange' ? 'hidden' : 'orange');
+}
+
+export function setBakedCityCoBoredDisplacement(displace) {
+    if (!active) return true;
+    const next = Boolean(displace);
+    if (active.displaceCoBoredSiding === next) return next;
+    active.displaceCoBoredSiding = next;
+    recomputeAllTileReplacements(active);
+    return next;
 }
 
 function resolveTileUrl(state, z, x, y) {
@@ -1779,8 +1426,9 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 }
 
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
+    const insideProjectCut = isPointInsideBakedProjectCutout(x, z, walkerY);
     const hit = findEntryAtLocal(active, x, z);
-    const exactY = findExactGroundYAtLocal(active, x, z, maxY);
+    const exactY = insideProjectCut ? null : findExactGroundYAtLocal(active, x, z, maxY);
     // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
@@ -1807,7 +1455,7 @@ export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null
             best = vehRoof.y;
         }
     }
-    if (best === -Infinity) {
+    if (best === -Infinity && !insideProjectCut) {
         const fallbackY = Number.isFinite(exactY)
             ? exactY
             : (hit ? sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz) : null);
@@ -1868,8 +1516,8 @@ export function bakedCityHoldDog(id, held) {
     active?.cityLife?.holdDogInteraction?.(id, held);
 }
 
-export function bakedCityNearbyCar(x, z, maxDistM = 5.4) {
-    return active?.cityLife?.getNearbyCar?.(x, z, maxDistM) || null;
+export function bakedCityNearbyCar(x, z, maxDistM = 5.4, y = null) {
+    return active?.cityLife?.getNearbyCar?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimCar(id) {
@@ -1896,8 +1544,8 @@ export function bakedCityReleaseTrafficCarFromPhysics(id, pose) {
     return active?.cityLife?.releaseTrafficCarFromPhysics?.(id, pose) || false;
 }
 
-export function bakedCityNearbyTram(x, z, maxDistM = 5.6) {
-    return active?.cityLife?.getNearbyTram?.(x, z, maxDistM) || null;
+export function bakedCityNearbyTram(x, z, maxDistM = 5.6, y = null) {
+    return active?.cityLife?.getNearbyTram?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimTram(id) {
@@ -1920,8 +1568,8 @@ export function bakedCityDrivenTramPose() {
     return active?.cityLife?.getDrivenTramPose?.() || null;
 }
 
-export function bakedCityNearbyBoat(x, z, maxDistM = 11.5) {
-    return active?.cityLife?.getNearbyBoat?.(x, z, maxDistM) || null;
+export function bakedCityNearbyBoat(x, z, maxDistM = 11.5, y = null) {
+    return active?.cityLife?.getNearbyBoat?.(x, z, maxDistM, y) || null;
 }
 
 export function bakedCityClaimBoat(id) {
@@ -2063,8 +1711,8 @@ export function bakedCitySoundSurfaceAt(x, z) {
 export function bakedCityEntrancesNear(x, z, radiusM = 2.6, walkerY = null) {
     if (!active) return [];
     const gy = bakedCityTerrainHeightAtLocal(x, z);
-    // When underground inside a tunnel bore, surface buildings overhead must never offer a street door.
-    if (Number.isFinite(walkerY) && Number.isFinite(gy) && walkerY < gy - 2.2) return [];
+    // Neither from a tunnel under the building nor from its roof or a neighbour's.
+    if (Number.isFinite(walkerY) && Number.isFinite(gy) && Math.abs(walkerY - gy) > 2.2) return [];
     const baseHint = Number.isFinite(gy) ? gy : 0;
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM + 2.5, {
         minY: baseHint - 1.5,
@@ -2285,6 +1933,11 @@ export function bakedCityStats() {
         modelsInFlight: active.modelInFlight?.size || 0,
         totalBytesDownloaded: active.totalBytesDownloaded,
         initialRevealMs: active.initialRevealMs,
+        ghostVisibility: active.ghostVisibility,
+        displaceCoBoredSiding: active.displaceCoBoredSiding,
+        ghostedBuildings: active.ghostedBuildingCount || 0,
+        activePortalCaps: active.activePortalCapCount || 0,
+        coBoredDisplacedOsmIds: active.coBoredDisplacedOsmIds ? [...active.coBoredDisplacedOsmIds] : [],
         life: active.cityLife?.stats() || null,
     };
 }
@@ -2455,10 +2108,17 @@ export function bakedCityRoadSurfacePartsNear(x, z, radiusM, { drivableOnly = fa
     return out;
 }
 
-function createTerrainReferenceAdapter() {
-    const sample = (x, z) => {
-        const y = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
-        return Number.isFinite(y) ? y : bakedCityTerrainHeightAtLocal(x, z);
+function createTerrainReferenceAdapter(state, ctx) {
+    const sampleGround = (x, z) => {
+        const y = bakedCityTerrainHeightAtLocal(x, z);
+        if (Number.isFinite(y)) return y;
+        const sup = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
+        return Number.isFinite(sup) ? sup : null;
+    };
+    const evidenceSceneYAt = (lat, lon) => {
+        if (!active || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        const p = geoToLocal(lon, lat, active.anchorLon, active.anchorLat);
+        return sampleGround(p.x, p.z);
     };
     const captureReadSnapshot = () => {
         // Freeze the currently resident tile list so Rapier collider sampling
@@ -2523,25 +2183,43 @@ function createTerrainReferenceAdapter() {
             }
             return coveredTiles > 0 ? out : null;
         };
-        return Object.freeze({
+        return ownReadSnapshot({
             contract: 'station3d-ground-read-snapshot-v1',
             revision: rev,
             bounded: true,
+            anchorHeightM: 0,
+            isAvailable: true,
             evidenceSceneYAtLocal,
             sceneYAtLocal: evidenceSceneYAtLocal,
             exactTerrainPartsForBounds,
             absoluteToSceneY: (absY) => absY,
-            sampleStepMForBounds: () => 8,
-            release: () => {},
-        });
+            sampleStepMAtLocal: () => 2,
+            sampleStepMForBounds: () => 4,
+        }, []);
     };
     return Object.freeze({
-        get revision() { return active ? (active.nearTerrainRevision || active.resident.size) : 0; },
-        sceneYAtLocal: sample,
-        evidenceSceneYAtLocal: sample,
-        heightAtLocal: sample,
+        get revision() { return active === state ? (state.nearTerrainRevision || state.resident.size) : 0; },
+        anchorHeightM: 0,
+        isAvailable: true,
+        sceneYAtLocal: sampleGround,
+        evidenceSceneYAtLocal: sampleGround,
+        evidenceSceneYAt,
+        heightAtLocal: sampleGround,
         absoluteToSceneY: (absY) => absY,
-        sampleStepMForBounds: () => 8,
+        sampleStepMAtLocal: () => 2,
+        sampleStepMForBounds: () => 4,
+        onChange(listener) {
+            if (typeof listener !== 'function' || !state?.terrainListeners) return () => {};
+            state.terrainListeners.add(listener);
+            return () => { state.terrainListeners.delete(listener); };
+        },
+        setRailFormation(model) {
+            if (active !== state) return;
+            state.railFormation = model || null;
+            ctx?.onRailFormationPublished?.(model || null);
+            updateBakedProjectCutoutsFromRailFormation(model || null);
+            recomputeAllTileReplacements(state);
+        },
         captureReadSnapshot,
     });
 }
@@ -2720,13 +2398,7 @@ function updateTileLods(state, px, pz, camFwd = null) {
         }
 
         if (entry.treeNearGroup && entry.treeFarGroup) {
-            const wasNear = entry.treeNear !== false;
-            const isNear = wasNear ? dist <= TREE_LOD_FAR_M : dist < TREE_LOD_NEAR_M;
-            if (entry.treeNear !== isNear) {
-                entry.treeNear = isNear;
-                entry.treeNearGroup.visible = isNear;
-                entry.treeFarGroup.visible = !isNear;
-            }
+            entry.treeNear = drawTreesAtDistance(entry.treeNearGroup, entry.treeFarGroup, dist, entry.treeNear);
         }
         if (entry.detailNearGroup) {
             const wasNear = entry.detailNear !== false;
@@ -2760,12 +2432,44 @@ function updateTileLods(state, px, pz, camFwd = null) {
     }
 }
 
+// Once the link's designs are known: their land is cleared and their buildings are added in every tile
+// as it arrives, a modelled building they take is not drawn, and today's ground is hidden where their
+// own is drawn.
+async function applyDesigns(state) {
+    await proposalsReady();
+    const clearance = active === state ? getDesignClearance() : null;
+    if (clearance) {
+        state.designClearance = compileDesignClearance(clearance, state.anchorLon, state.anchorLat);
+        state.models = state.models.filter(model => model.civil || !insideRegions(state.designClearance.buildings, model.sceneX, model.sceneZ));
+        onDesignGroundDrawn((drawn) => {
+            if (active !== state) return;
+            setBakedDesignGround(state.designClearance.ground.filter((_, i) => drawn(clearance.ground[i].outer)));
+            updateBakedProjectCutoutsFromRailFormation(state.railFormation);
+        });
+        const features = getDesignBuildings();
+        if (features.length) {
+            const { buildBuildingsFromGeoJson } = await import('../core/baked-city-builder.js');
+            state.designBuildings = { features, compile: buildBuildingsFromGeoJson };
+        }
+    }
+}
+
+// Designs that cannot be applied cost the designs, never the city.
+function settleDesigns(state) {
+    return applyDesigns(state)
+        .catch(error => console.error('[baked-city] the designs could not be applied', error))
+        .finally(() => { state.designsReady = null; });
+}
+
 function publishDecodedTile(state, key, decoded) {
     if (active !== state) return;
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
     const {
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -2777,7 +2481,7 @@ function publishDecodedTile(state, key, decoded) {
         detailNearGroup,
         breakables,
     } = buildTileGroup(
-        decoded, offset.x, offset.z, state.materials, state.propGeos,
+        decoded, offset.x, offset.z, state.materials, state.propGeos, state.treeKit,
     );
     state.root.add(group);
     const collision = createBakedTileCollision(decoded, offset.x, offset.z);
@@ -2788,7 +2492,15 @@ function publishDecodedTile(state, key, decoded) {
         offsetZ: offset.z,
         decoded,
         group,
+        surfaceMeshes,
         buildingMesh,
+        buildingBaseIndexAttr,
+        tunnelMarkerMeshes,
+        ghostGroup: null,
+        ghostGeometries: [],
+        portalCapMeshes: new Map(),
+        replacementResult: null,
+        lastRetiredMarkerCount: 0,
         ownedGeometries,
         ownedMaterials,
         ownedTextures,
@@ -2806,6 +2518,8 @@ function publishDecodedTile(state, key, decoded) {
         collision,
     };
     state.resident.set(key, entry);
+    applyReplacementsToTile(state, entry);
+    syncReplacementUiAndDemolitions(state);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
     state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
     entry.loadSeq = state.roadSurfaceRevision;
@@ -2814,6 +2528,14 @@ function publishDecodedTile(state, key, decoded) {
         state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
     }
     state.seaHorizonDirty = true;
+    if (state.terrainListeners?.size) {
+        state.pendingTerrainBounds.push({
+            minX: entry.offsetX,
+            maxX: entry.offsetX + decoded.spanX,
+            minZ: entry.offsetZ,
+            maxZ: entry.offsetZ + decoded.spanZ,
+        });
+    }
     if (Number.isFinite(state.lastPlayerX) && Number.isFinite(state.lastPlayerZ)) {
         updateTileLods(state, state.lastPlayerX, state.lastPlayerZ);
     }
@@ -2844,11 +2566,28 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
         const decoded = await state.decoder.decode(buffer, controller.signal, {
+            stonePaved: state.stonePaved,
             type: 'tile',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
         });
+        if (state.designsReady) await state.designsReady;
         if (active !== state || controller.signal.aborted) return;
+        if (state.designClearance) {
+            const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
+            clearDesignLand(decoded, state.designClearance, offset.x, offset.z);
+            if (state.designBuildings) {
+                // Compiled in the tile's own metres, then fitted to the session's as the tile itself was.
+                const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+                const scaleX = decoded.spanX / frame.spanX;
+                const scaleZ = decoded.spanZ / frame.spanZ;
+                addDesignBuildings(decoded, state.designBuildings.compile(
+                    state.designBuildings.features,
+                    frame,
+                    (x, z) => sampleTileHeightGrid(decoded, x * scaleX, z * scaleZ) ?? decoded.baseY,
+                ), scaleX, scaleZ);
+            }
+        }
         if (immediate) {
             publishDecodedTile(state, key, decoded);
         } else {
@@ -2865,11 +2604,14 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     }
 }
 
-function resolveModelUrl(state, id, level) {
-    const template = state.modelUrlTemplate
-        .replace('{id}', encodeURIComponent(id))
-        .replace('{level}', encodeURIComponent(level));
-    return new URL(template, state.manifestBaseUrl).href;
+function resolveModelUrl(state, record, level) {
+    return resolveBakedModelUrl({
+        modelUrlTemplate: state.modelUrlTemplate,
+        directModelUrlTemplate: state.directModelUrlTemplate,
+        manifestBaseUrl: state.manifestBaseUrl,
+        record,
+        level,
+    });
 }
 
 function setModelDrawnLevel(record, level) {
@@ -2881,6 +2623,19 @@ function setModelDrawnLevel(record, level) {
     if (level && record.levels[level]?.mesh) {
         record.levels[level].mesh.visible = true;
     }
+    if (record.groundOpenings.length) openStructureGround(active);
+}
+
+// The ground under the drawn structures that open it, once what replaces it can be stood on.
+function openStructureGround(state) {
+    if (!state) return;
+    const open = state.models.filter(m => m.groundOpenings.length && m.drawn && m.collision);
+    const key = open.map(m => m.id).join();
+    if (key === state.openedGround) return;
+    state.openedGround = key;
+    setBakedStructureOpenings(open.flatMap(m => m.groundOpenings));
+    updateBakedProjectCutoutsFromRailFormation(state.railFormation || null);
+    state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
 }
 
 function publishDecodedModel(state, record, level, decoded) {
@@ -2919,10 +2674,7 @@ function publishDecodedModel(state, record, level, decoded) {
         state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
         record.civilColliderSeq = state.roadSurfaceRevision;
     }
-    const wantedIdx = record.wanted ? MODEL_LEVELS.indexOf(record.wanted) : -1;
-    const drawnIdx = record.drawn ? MODEL_LEVELS.indexOf(record.drawn) : -1;
-    const arrivedIdx = MODEL_LEVELS.indexOf(level);
-    if (wantedIdx >= 0 && arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) {
+    if (shouldAdoptArrivedModelLevel(record.wanted, record.drawn, level)) {
         setModelDrawnLevel(record, level);
     }
     if (record.wanted && level === record.wanted) {
@@ -2938,7 +2690,8 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
     const controller = new AbortController();
     state.modelInFlight.set(reqKey, controller);
     try {
-        const url = resolveModelUrl(state, record.id, level);
+        const url = resolveModelUrl(state, record, level);
+        if (!url) return;
         const res = await fetch(url, { signal: controller.signal });
         if (res.status === 404) {
             state.modelMissing.add(reqKey);
@@ -2951,7 +2704,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
             type: 'model',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
-            needCollision: needCollision || (!record.collision && level === 'fine'),
+            needCollision: shouldPrepareModelCollisionInWorker(level, Boolean(record.collision), needCollision),
         });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -2970,32 +2723,19 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
 }
 
 function trimKeptModels(state) {
-    const cap = state.modelBudgetTriangles * MODEL_KEEP_MULTIPLIER;
-    let total = 0;
-    const evictable = [];
-    for (const m of state.models) {
-        for (const level of MODEL_LEVELS) {
-            const slot = m.levels[level];
-            if (!slot) continue;
-            total += slot.triangles;
-            if (m.drawn !== level) evictable.push({ record: m, level, used: m.used, triangles: slot.triangles });
-        }
-    }
-    if (total <= cap) return;
-    evictable.sort((a, b) => a.used - b.used);
-    for (const item of evictable) {
-        if (total <= cap) break;
+    const cap = state.modelBudgetTriangles * resolveModelKeepMultiplier();
+    const toEvict = selectModelLevelsToEvict(state.models, cap);
+    for (const item of toEvict) {
         const slot = item.record.levels[item.level];
         if (!slot) continue;
         slot.mesh.parent?.remove(slot.mesh);
         slot.geometry.dispose();
         item.record.levels[item.level] = null;
-        total -= item.triangles;
     }
 }
 
-function pumpModels(state, playerX, playerZ, camFwd = null) {
-    if (!state.models.length || !state.modelUrlTemplate) {
+function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
+    if (state.designsReady || !state.models.length || (!state.modelUrlTemplate && !state.directModelUrlTemplate)) {
         state.pendingModelCount = 0;
         state.loadedModelCount = 0;
         return;
@@ -3006,6 +2746,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         models: state.models,
         playerX,
         playerZ,
+        playerY,
         camFwdX: fwd?.x,
         camFwdZ: fwd?.z,
         budgetTriangles: state.modelBudgetTriangles,
@@ -3021,14 +2762,10 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         record.used = state.modelClock;
         record.wanted = entry.level;
         const targetRank = MODEL_LEVELS.indexOf(entry.level);
-        // Display the highest already-loaded level up to targetRank
-        let bestLoaded = null;
-        for (let r = targetRank; r >= 0; r -= 1) {
-            if (record.levels[MODEL_LEVELS[r]]) {
-                bestLoaded = MODEL_LEVELS[r];
-                break;
-            }
-        }
+        // Display the highest already-loaded level <= target, or fall back upward to
+        // an already-loaded higher-detail mesh so landmarks never vanish while a
+        // lighter LOD downloads.
+        const bestLoaded = selectBestLoadedModelLevel(record.levels, entry.level);
         setModelDrawnLevel(record, bestLoaded);
         if (bestLoaded && record.levels[bestLoaded]?.mesh) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
@@ -3047,7 +2784,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
             if (!state.modelInFlight.has(targetKey)) {
                 fetchBuckets[0].push({ record, level: 'fine', needCollision: !record.collision });
             }
-        } else if (!bestLoaded && targetRank > 0) {
+        } else if (!bestLoaded) {
             const farKey = `${record.id}:far`;
             if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
                 fetchBuckets[1].push({ record, level: 'far', needCollision: false });
@@ -3460,7 +3197,7 @@ function buildDistantHorizonMesh(payload, anchorLon, anchorLat, { onDemandTiles 
     return { mesh, geo, mat, uniforms: horizonUniforms };
 }
 
-function prewarmBakedCityShaders(materials) {
+function prewarmBakedCityShaders(materials, treeMaterials) {
     if (!renderer || typeof renderer.compileAsync !== 'function' || !camera || !scene || !materials) return;
     const prewarmGroup = new THREE.Group();
     prewarmGroup.name = 'BakedCityShaderPrewarm';
@@ -3497,11 +3234,11 @@ function prewarmBakedCityShaders(materials) {
     }
     addMesh(materials.landmarkOpaque, { castShadow: true, receiveShadow: true });
     addMesh(materials.landmarkGlazed, { castShadow: true, receiveShadow: true });
-    addMesh(materials.treeTrunk, { castShadow: false, receiveShadow: true, instanced: true, instancedColor: true });
-    addMesh(materials.treeTrunkFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
-    addMesh(materials.treeCrown, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
-    addMesh(materials.treeCrownFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
-    addMesh(materials.treeConifer, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(treeMaterials.treeTrunk, { castShadow: false, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(treeMaterials.treeTrunkFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
+    addMesh(treeMaterials.treeCrown, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
+    addMesh(treeMaterials.treeCrownFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
+    addMesh(treeMaterials.treeConifer, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
     addMesh(materials.lampPole, { castShadow: false, receiveShadow: true, instanced: true });
     addMesh(materials.lampBulb, { castShadow: false, receiveShadow: false, instanced: true });
     addMesh(materials.lampHalo, { castShadow: false, receiveShadow: false, instanced: true });
@@ -3573,8 +3310,28 @@ export const bakedCityLayer = {
             }
             : null;
 
-        const materials = createBakedCityMaterials({ facadeTheme });
+        const { pavedSquare: squareLayout } = Object.values(LOCATIONS).find(({ pavedSquare: s }) => s
+            && Math.hypot(s.lon - ctx.anchorLon, s.lat - ctx.anchorLat) < PAVED_SQUARE_REACH_DEG) || {};
+        const pavedSquare = squareLayout
+            ? { layout: squareLayout, at: geoToLocal(squareLayout.lon, squareLayout.lat, ctx.anchorLon, ctx.anchorLat) } : null;
+        const materials = createBakedCityMaterials({ facadeTheme, pavedSquare });
+        const ghostFillMaterial = new THREE.MeshBasicMaterial({
+            color: 0xff7a45,
+            transparent: true,
+            opacity: 0.16,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+        });
+        ghostFillMaterial.name = 'BakedReplacementGhostFill';
+        const ghostEdgeMaterial = new THREE.LineBasicMaterial({
+            color: 0xff9a72,
+            transparent: true,
+            opacity: 0.62,
+            depthWrite: false,
+        });
+        ghostEdgeMaterial.name = 'BakedReplacementGhostEdges';
         const propGeos = createSharedPropGeometries();
+        const treeKit = acquireTreeKit();
         const root = new THREE.Group();
         root.name = 'BakedCityWorld';
         markInspectionLayer(root, {
@@ -3598,9 +3355,15 @@ export const bakedCityLayer = {
                 sceneX: pos.x,
                 sceneZ: pos.z,
                 radiusM: Number(m.radiusM) || 30,
+                groundM: finiteOrNull(m.groundM),
                 triangles: Number(m.triangles) || 1000,
                 levelTriangles: m.levelTriangles || {},
                 civil: m.civil || null,
+                groundOpenings: (normalizeCivilContract(m)?.groundOpenings || []).map((box) => {
+                    const at = geoToLocal(box.lon, box.lat, ctx.anchorLon, ctx.anchorLat);
+                    const turn = box.bearingDeg * Math.PI / 180;
+                    return { ...box, x: at.x, z: at.z, tangentX: Math.sin(turn), tangentZ: -Math.cos(turn) };
+                }),
                 levels: { far: null, coarse: null, fine: null },
                 drawn: null,
                 wanted: null,
@@ -3612,6 +3375,13 @@ export const bakedCityLayer = {
             };
         });
 
+        const projectTracks = Array.isArray(ctx.customTrackCorridors) ? ctx.customTrackCorridors : [];
+        const replacementDecisions = compileReplacementDecisions({
+            decisions: ctx.replacementDecisions,
+            projectTracks,
+            anchorLon: ctx.anchorLon,
+            anchorLat: ctx.anchorLat,
+        });
         const onDemandTiles = Boolean(cfg.onDemandTiles || manifest.onDemandTiles);
         const state = {
             anchorLat: ctx.anchorLat,
@@ -3622,18 +3392,31 @@ export const bakedCityLayer = {
             manifestBaseUrl: new URL('./', manifestUrl).href,
             tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
             modelUrlTemplate: cfg.modelUrlTemplate || manifest.modelUrlTemplate || null,
+            directModelUrlTemplate: cfg.directModelUrlTemplate || manifest.directModelUrlTemplate || null,
             onDemandTiles,
             availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
             modelGroup,
             materials,
+            ghostFillMaterial,
+            ghostEdgeMaterial,
             propGeos,
+            treeKit,
+            replacementDecisions,
+            proposalImpactIndex: null,
+            clearanceRuns: [],
+            ghostVisibility: 'orange',
+            displaceCoBoredSiding: true,
+            coBoredDisplacedOsmIds: new Set(),
+            ghostedBuildingCount: 0,
+            activePortalCapCount: 0,
             streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
             debris: createBakedDebrisSystem(root),
             cityLife: null,
             lifeAbort: new AbortController(),
             halosVisible: null,
             decoder: createWorkerDecoder(),
+            stonePaved: useStoneFacade,
             resident: new Map(),
             inFlight: new Map(),
             missing: new Set(),
@@ -3664,10 +3447,77 @@ export const bakedCityLayer = {
             travelFromX: 0,
             travelFromZ: 0,
             simTimeSec: 0,
+            terrainListeners: new Set(),
+            pendingTerrainBounds: [],
+            lastTerrainNotifyMs: 0,
+            railFormation: null,
+            designClearance: null,
+            designBuildings: null,
+            designsReady: null,
         };
         active = state;
-        ctx.terrain = createTerrainReferenceAdapter();
-        if (typeof window !== 'undefined') window.__bakedCityStats = bakedCityStats;
+        if (ctx.hasDesigns) state.designsReady = settleDesigns(state);
+        if (projectTracks.length > 0) {
+            state.proposalImpactIndex = new ProposalTrackImpactIndex({
+                anchorLat: ctx.anchorLat,
+                anchorLon: ctx.anchorLon,
+                features: projectTracks,
+                halfWidthForFeature: (feature) => getTrackbedHalfWidthMeters(
+                    feature?.properties || {},
+                ) + 0.75,
+                railFormation: () => state.railFormation || ctx.railFormation || null,
+                absoluteToSceneY: (absY) => absY,
+            });
+        }
+        clearBakedProjectCutouts();
+        resetTrackDemolitions();
+        hideGhostVisibilityToggle();
+        hideCoBoredReplacementNotice({ resetDismissed: true });
+        ctx.terrain = createTerrainReferenceAdapter(state, ctx);
+        ctx.terrainSource = ctx.terrain;
+        ctx.captureSurfaceBuildGround = function* captureBakedSurfaceBuildGround() {
+            const terrain = ctx.terrain.captureReadSnapshot();
+            const railModel = state.railFormation || ctx.railFormation || null;
+            let railFormation = null;
+            let handedOff = false;
+            try {
+                if (railModel && typeof railModel.captureReadSnapshotSteps === 'function') {
+                    railFormation = yield* railModel.captureReadSnapshotSteps({
+                        baseSceneYAtLocal: railModel.baseSceneYAtLocal,
+                    });
+                } else {
+                    railFormation = railModel;
+                }
+                const dependencies = [terrain];
+                if (railFormation && typeof railFormation.retain === 'function') {
+                    dependencies.push(railFormation);
+                }
+                handedOff = true;
+                return ownReadSnapshot({
+                    terrain,
+                    civilGround: ctx.civilGround || null,
+                    railFormation,
+                    roadFormation: null,
+                    verticalAlignments: null,
+                    mappedWater: null,
+                    isCurrent: () => active === state
+                        && (state.railFormation || ctx.railFormation || null) === railModel,
+                }, dependencies);
+            } finally {
+                if (!handedOff) {
+                    railFormation?.release?.();
+                    terrain?.release?.();
+                }
+            }
+        };
+        if (typeof window !== 'undefined') {
+            window.__bakedCityStats = bakedCityStats;
+            window.__bakedCityReplacementControls = {
+                setGhostVisibility: setBakedCityGhostVisibility,
+                toggleGhostVisibility: toggleBakedCityGhostVisibility,
+                setCoBoredDisplacement: setBakedCityCoBoredDisplacement,
+            };
+        }
 
         // Report all asynchronous baked tiles, landmark LODs, and city-life loading to the
         // shared background-activity registry so the HUD status dot stays amber until ready.
@@ -3731,7 +3581,7 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        const startupModels = (state.modelUrlTemplate && state.models.length > 0)
+        const startupModels = ((state.modelUrlTemplate || state.directModelUrlTemplate) && state.models.length > 0)
             ? planBakedModels({
                 models: state.models,
                 playerX: 0,
@@ -3786,7 +3636,7 @@ export const bakedCityLayer = {
         state.initialRevealMs = Math.round(performance.now() - startedAt);
         syncAtmosphere(state);
         state.streetSigns?.update(0, 0, true);
-        prewarmBakedCityShaders(state.materials);
+        prewarmBakedCityShaders(state.materials, state.treeKit.materials);
 
         // Kick off surrounding tiles, detailed model LODs, and dynamic city life asynchronously.
         // The first frame asks for the surrounding tiles, once it knows which way the player faces.
@@ -3916,7 +3766,13 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             if (railType === 'rail') {
                 // Keep open-air, bridge, and tunnel rail segments tagged separately so trains
                 // follow tunnel slabs & rail bridges without ever snapping up onto road overpasses!
-                railSegs.push({ pts, tunnel: isTunnel, bridge: isBridge });
+                railSegs.push({
+                    pts,
+                    tunnel: isTunnel,
+                    bridge: isBridge,
+                    osmId: props.osm_id != null ? String(props.osm_id) : '',
+                    ref: String(props.ref ?? props.tags?.ref ?? ''),
+                });
             } else if (railType === 'tram' && !isTunnel) {
                 rawTrams.push({ pts, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && DRIVABLE.has(hwType) && !isTopoCovered) {
@@ -4090,14 +3946,17 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             const netUrl = manifest.networkUrl ? new URL(manifest.networkUrl, state.manifestBaseUrl).href : null;
             const tramModelsUrl = manifest.tramModelsUrl
                 ? new URL(manifest.tramModelsUrl, state.manifestBaseUrl).href
-                : null;
+                : station3dAssetUrl('models/vehicles/trams.json');
             Promise.all([
                 netUrl
                     ? fetch(netUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
                     : Promise.resolve(null),
-                tramModelsUrl
-                    ? fetch(tramModelsUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
-                    : Promise.resolve(null),
+                fetch(tramModelsUrl, { signal: state.lifeAbort.signal })
+                    .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+                    .catch((err) => {
+                        if (active === state) console.warn('[baked-city] no trams, their models did not load:', err?.message || err);
+                        return null;
+                    }),
             ])
                 .then(async ([prebakedNetwork, tramModels]) => {
                     if (active !== state) return;
@@ -4111,9 +3970,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                         ).catch(() => null);
                     }
                     if (!network || active !== state) return;
+                    const activeNetwork = filterAmbientNetworkForReplacements(state, network);
                     state.compiledTopology = network.topology || null;
                     state.cityLife = createBakedCityLife({
-                        network,
+                        network: activeNetwork,
                         tramModels,
                         tramGaugeM: manifest.tramGaugeM,
                         anchorLon: state.anchorLon,
@@ -4240,6 +4100,19 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         if (state.seaHorizonDirty) {
             rebuildSeaHorizon(state);
         }
+        if (state.pendingTerrainBounds.length > 0 && state.terrainListeners?.size) {
+            const settled = state.inFlight.size === 0 && state.uploadQueue.length === 0;
+            if (settled) {
+                const bounds = state.pendingTerrainBounds.splice(0);
+                state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
+                state.lastTerrainNotifyMs = performance.now();
+                const event = state.railFormation ? { bounds } : {};
+                for (const listener of state.terrainListeners) {
+                    try { listener(state.nearTerrainRevision, event); } catch { /* listener error isolated */ }
+                }
+            }
+        }
+        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         const modelTurned = Boolean(curFwd && (
             !Number.isFinite(state.lastModelFwdX)
@@ -4252,11 +4125,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 state.lastModelFwdX = curFwd.x;
                 state.lastModelFwdZ = curFwd.z;
             }
-            pumpModels(state, playerPos.x, playerPos.z, curFwd);
+            pumpModels(state, playerPos.x, playerPos.z, curFwd, playerY);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
         state.debris?.update(simDt !== null ? simDt : 0.016, (dx, dz, dy) => bakedCitySupportYAtLocal(dx, dz, { maxY: dy + 1.5 }));
-        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY);
     },
 
@@ -4264,6 +4136,14 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const state = active;
         if (!state) return;
         active = null;
+        setBakedDesignGround([]);
+        setBakedStructureOpenings([]);
+        clearBakedProjectCutouts();
+        resetTrackDemolitions();
+        hideGhostVisibilityToggle();
+        hideCoBoredReplacementNotice({ resetDismissed: true });
+        state.terrainListeners?.clear();
+        state.railFormation = null;
         for (const unreg of state.unregisterActivityReaders || []) unreg();
         state.unregisterActivityReaders = [];
         state.lifeAbort?.abort();
@@ -4306,7 +4186,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             state.prevCameraFar = null;
         }
         state.root.parent?.remove(state.root);
+        state.ghostFillMaterial?.dispose?.();
+        state.ghostEdgeMaterial?.dispose?.();
         state.materials.dispose();
         state.propGeos.dispose();
+        releaseTreeKit();
     },
 };

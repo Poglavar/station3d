@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { routeOverlayTopPx, statusOverlayTopPx } from '../core/navigation-guidance.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 import { finiteOrNull } from '../core/math.js';
 import { escapeHtml, formatCurrencyEur } from '../core/text.js';
 import { formatAircraftInstruments } from '../core/aircraft-readout.js';
@@ -20,6 +21,7 @@ function fixture() {
         parentNode = null;
         innerHTML = '';
         textContent = '';
+        dataset = {};
         attributes = {};
         style = new Proxy({}, { set: (target, key, value) => {
             if (key === 'top' && this.classList.contains('station-3d-route-overlay')) topWrites++;
@@ -51,7 +53,7 @@ function fixture() {
             constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
             observe(target, options) { this.targets.push({ target, options }); }
         },
-        escapeHtml, formatCurrencyEur, finiteOrNull, routeOverlayTopPx, statusOverlayTopPx,
+        attachClickToCopy, escapeHtml, formatCurrencyEur, finiteOrNull, routeOverlayTopPx, statusOverlayTopPx,
         campaignOwnsInteraction: () => false,
         t: key => key, onLangChange: fn => languageListeners.push(fn),
         setShareToastHandler() {}, ensureDashboard() {}, adoptIntoDashboardLeft() {},

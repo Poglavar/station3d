@@ -9,6 +9,40 @@ export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
 
+// Resolves the download URL for a custom 3D model LOD. Ordinary models with a
+// version stamp use directModelUrlTemplate when advertised (serving pre-encoded
+// immutable LMD1 files directly without duplicating them through the tile baker),
+// while bespoke-civil models (which need terrain-conformed baking) and older
+// manifests remain on modelUrlTemplate.
+export function resolveBakedModelUrl({
+    modelUrlTemplate,
+    directModelUrlTemplate = null,
+    manifestBaseUrl,
+    record,
+    level,
+}) {
+    const id = String(record?.id || '');
+    const version = String(record?.version || '');
+    const isBespokeCivil = Boolean(record?.civil?.role);
+    const chosen = (!isBespokeCivil && directModelUrlTemplate && version)
+        ? directModelUrlTemplate
+        : modelUrlTemplate;
+    if (!chosen) return null;
+    const filled = chosen
+        .replace(/\{id\}/g, encodeURIComponent(id))
+        .replace(/\{level\}/g, encodeURIComponent(level))
+        .replace(/\{detail\}/g, encodeURIComponent(level))
+        .replace(/\{version\}/g, encodeURIComponent(version));
+    return manifestBaseUrl ? new URL(filled, manifestBaseUrl).href : filled;
+}
+
+// Decides whether the Web Worker must pre-build landmark wall/roof collision
+// data during decode so publishDecodedModel never falls back to synchronous
+// collision building on the main thread (even when an LMD1 header omits `detail`).
+export function shouldPrepareModelCollisionInWorker(level, hasCollision, explicitNeed = false) {
+    return Boolean(explicitNeed || level === 'coarse' || !hasCollision);
+}
+
 const FALLBACK_GREY = 128;
 
 export function linearByte(srgbByte) {
@@ -408,14 +442,85 @@ function estimateLevelTriangles(model, level, fallbackRatio) {
     return Math.max(50, Math.round((model?.triangles || 1000) * fallbackRatio));
 }
 
+// Picks the best already-loaded LOD mesh for a target level without ever
+// blanking out a loaded landmark. Prefers the highest loaded level <= target,
+// then falls back upward to the nearest loaded higher-detail mesh until the
+// lighter level finishes downloading.
+export function selectBestLoadedModelLevel(levels, targetLevel) {
+    if (!levels || !targetLevel) return null;
+    const targetRank = MODEL_LEVELS.indexOf(targetLevel);
+    if (targetRank < 0) return null;
+    for (let r = targetRank; r >= 0; r -= 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    for (let r = targetRank + 1; r < MODEL_LEVELS.length; r += 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    return null;
+}
+
+// Decides whether a freshly decoded LOD level should immediately replace the
+// currently drawn mesh: upgrades toward wanted, or steps down cleanly from an
+// upward-fallback mesh once the requested lighter LOD arrives.
+export function shouldAdoptArrivedModelLevel(wantedLevel, drawnLevel, arrivedLevel) {
+    const wantedIdx = wantedLevel ? MODEL_LEVELS.indexOf(wantedLevel) : -1;
+    const arrivedIdx = arrivedLevel ? MODEL_LEVELS.indexOf(arrivedLevel) : -1;
+    if (wantedIdx < 0 || arrivedIdx < 0) return false;
+    const drawnIdx = drawnLevel ? MODEL_LEVELS.indexOf(drawnLevel) : -1;
+    if (drawnIdx < 0) return true;
+    if (arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) return true;
+    if (drawnIdx > wantedIdx && arrivedIdx <= wantedIdx) return true;
+    return false;
+}
+
+// Chooses unused cached LOD geometries to dispose when total kept triangles
+// exceed maxKeptTriangles. Frees heavy unused 'fine' meshes first, then
+// 'coarse', keeping lightweight 'far' silhouettes resident longest (LRU within
+// each tier). Never evicts a model's currently drawn level.
+export function selectModelLevelsToEvict(models, maxKeptTriangles) {
+    const cap = Math.max(0, Number(maxKeptTriangles) || 0);
+    let total = 0;
+    const evictable = [];
+    for (const m of models || []) {
+        for (const level of MODEL_LEVELS) {
+            const slot = m?.levels?.[level];
+            if (!slot) continue;
+            const tris = Number(slot.triangles) || 0;
+            total += tris;
+            if (m.drawn !== level) {
+                const tierPriority = level === 'fine' ? 0 : level === 'coarse' ? 1 : 2;
+                evictable.push({
+                    record: m,
+                    level,
+                    tierPriority,
+                    used: Number(m.used) || 0,
+                    triangles: tris,
+                });
+            }
+        }
+    }
+    if (total <= cap) return [];
+    evictable.sort((a, b) => a.tierPriority - b.tierPriority || a.used - b.used || b.triangles - a.triangles);
+    const chosen = [];
+    for (const item of evictable) {
+        if (total <= cap) break;
+        chosen.push(item);
+        total -= item.triangles;
+    }
+    return chosen;
+}
+
 // Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
-// around the player's local (x, z) position within a hard triangle budget.
+// around the player's local (x, z, optional y) position within a hard triangle budget.
 // Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
-// distant landmarks) can never starve buildings right in front of the player into 'far'.
+// distant landmarks) can never starve buildings right in front of the player into 'far',
+// and accounts for 3D altitude so airborne views do not burn 'fine' budget on roofs
+// 200+ m directly beneath the aircraft while starving the visible skyline.
 export function planBakedModels({
     models,
     playerX,
     playerZ,
+    playerY = null,
     camFwdX = null,
     camFwdZ = null,
     maxRangeM = 1100,
@@ -424,28 +529,50 @@ export function planBakedModels({
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
 }) {
     const hasView = Number.isFinite(camFwdX) && Number.isFinite(camFwdZ);
+    const hasPlayerY = Number.isFinite(playerY);
+    let minAgl = Infinity;
     const candidates = [];
     for (const m of models || []) {
         const dx = m.sceneX - playerX;
         const dz = m.sceneZ - playerZ;
-        const centerDist = Math.hypot(dx, dz);
-        const edgeDist = Math.max(0, centerDist - (m.radiusM || 0));
-        if (edgeDist > maxRangeM) continue;
-        // Gently prioritize models in the camera's forward cone when competing for budget.
+        const groundM = Number.isFinite(m.groundM) ? m.groundM : null;
+        const dy = (hasPlayerY && groundM != null) ? Math.max(0, playerY - groundM) : 0;
+        const horizDist = Math.hypot(dx, dz);
+        if (hasPlayerY && groundM != null && horizDist < 300 && dy < minAgl) minAgl = dy;
+        const centerDist = Math.hypot(horizDist, dy);
+        const radiusM = Number(m.radiusM) || 0;
+        const edgeDist = Math.max(0, centerDist - radiusM);
+        const effectiveMaxRange = dy > 100 ? Math.max(maxRangeM, 1400) : maxRangeM;
+        if (edgeDist > effectiveMaxRange) continue;
+        // Gently prioritize models in the camera's forward cone, keep major wide
+        // or high-detail monuments (cathedrals, towers, complexes) admitted, and
+        // apply retention hysteresis so orbiting an area does not blink models out.
         let sortDist = edgeDist;
-        if (hasView && centerDist > 1) {
-            const dot = (dx * camFwdX + dz * camFwdZ) / centerDist;
-            if (dot > 0.25) sortDist = Math.max(0, edgeDist - 22 * dot);
-            else if (dot < -0.25) sortDist = edgeDist + 22 * (-dot);
+        if (hasView && horizDist > 1) {
+            const dot = (dx * camFwdX + dz * camFwdZ) / horizDist;
+            if (dot > 0.25) sortDist = Math.max(0, sortDist - (dy > 100 ? 110 : 22) * dot);
+            else if (dot < -0.25) sortDist += (dy > 100 ? 110 : 22) * (-dot);
+        }
+        const tris = Number(m.triangles) || 0;
+        const prominenceBonus = (radiusM > 32 ? Math.min(180, (radiusM - 32) * 3.5) : 0)
+            + (tris >= 60_000 ? Math.min(140, (tris - 60_000) / 800) : 0);
+        if (prominenceBonus > 0) {
+            sortDist = Math.max(0, sortDist - Math.min(240, prominenceBonus));
+        }
+        if (m.drawn) {
+            sortDist = Math.max(0, sortDist - 45);
+        } else if (m.levels && (m.levels.far || m.levels.coarse || m.levels.fine)) {
+            sortDist = Math.max(0, sortDist - 20);
         }
         candidates.push({ model: m, edgeDist, centerDist, sortDist });
     }
     candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
-    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% of budget)
-    // while always admitting immediate foreground models so distant landmarks never eat the
-    // whole triangle budget before close-up upgrades run.
-    const farBaseCap = Math.round(budgetTriangles * 0.28);
+    const airborne = Number.isFinite(minAgl) && minAgl > 90;
+    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% on the
+    // ground so foreground 'fine' buildings are never starved; 58% when airborne so the
+    // whole visible city skyline stays populated instead of being crowded out by nearby roofs).
+    const farBaseCap = Math.round(budgetTriangles * (airborne ? 0.58 : 0.28));
     const planned = [];
     const deferred = [];
     let usedTris = 0;

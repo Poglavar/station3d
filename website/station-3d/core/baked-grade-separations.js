@@ -146,15 +146,19 @@ function projectOntoSpine(x, z, pts, cum) {
 function stitchBridgeSpans(rawEntries) {
     const items = (rawEntries || [])
         .filter(e => Array.isArray(e?.line) && e.line.length >= 2 && polylineLength(e.line) >= 1.5)
-        .map(e => {
-            const osmIds = new Set();
-            if (e.osmId != null && String(e.osmId).trim() !== '') osmIds.add(String(e.osmId).trim());
+        .map((e) => {
+            const osmId = e.osmId != null ? String(e.osmId).trim() : '';
+            const osmIds = new Set(osmId ? [osmId] : []);
             if (e.osmIds) for (const id of e.osmIds) osmIds.add(String(id));
+            const meta = { osmId, ref: e.ref != null ? String(e.ref) : '' };
             return {
                 ...e,
-                osmId: e.osmId != null ? String(e.osmId) : null,
+                osmId: osmId || null,
                 osmIds,
                 line: e.line.slice(),
+                segMeta: Array.isArray(e.segMeta) && e.segMeta.length === e.line.length - 1
+                    ? e.segMeta.slice()
+                    : new Array(e.line.length - 1).fill(meta),
                 layer: Number.isFinite(e.layer) ? Math.max(1, Math.min(3, Math.round(e.layer))) : 1,
             };
         })
@@ -165,7 +169,7 @@ function stitchBridgeSpans(rawEntries) {
     for (let i = 0; i < items.length; i += 1) {
         if (used[i]) continue;
         used[i] = 1;
-        const cur = { ...items[i], line: items[i].line.slice() };
+        const cur = { ...items[i], line: items[i].line.slice(), segMeta: items[i].segMeta.slice() };
         let grew = true;
         while (grew) {
             grew = false;
@@ -176,6 +180,7 @@ function stitchBridgeSpans(rawEntries) {
                 if ((cand.railType || '') !== (cur.railType || '')) continue;
                 const chain = cur.line;
                 const c = cand.line;
+                const cMeta = cand.segMeta;
                 const head = chain[0];
                 const tail = chain[chain.length - 1];
                 const c0 = c[0];
@@ -187,12 +192,16 @@ function stitchBridgeSpans(rawEntries) {
                 const ok = (u, v) => Boolean(u && v && (u[0] * v[0] + u[1] * v[1]) >= 0.48);
                 if (Math.hypot(tail[0] - c0[0], tail[1] - c0[1]) <= 1.8 && ok(tailDir, cStartDir)) {
                     cur.line = chain.concat(c.slice(1));
+                    cur.segMeta = cur.segMeta.concat(cMeta);
                 } else if (Math.hypot(tail[0] - c1[0], tail[1] - c1[1]) <= 1.8 && cEndDir && ok(tailDir, [-cEndDir[0], -cEndDir[1]])) {
                     cur.line = chain.concat(c.slice(0, -1).reverse());
+                    cur.segMeta = cur.segMeta.concat(cMeta.slice().reverse());
                 } else if (Math.hypot(head[0] - c1[0], head[1] - c1[1]) <= 1.8 && ok(cEndDir, headDir)) {
                     cur.line = c.slice(0, -1).concat(chain);
+                    cur.segMeta = cMeta.concat(cur.segMeta);
                 } else if (Math.hypot(head[0] - c0[0], head[1] - c0[1]) <= 1.8 && cStartDir && ok([-cStartDir[0], -cStartDir[1]], headDir)) {
                     cur.line = c.slice(1).reverse().concat(chain);
+                    cur.segMeta = cMeta.slice().reverse().concat(cur.segMeta);
                 } else {
                     continue;
                 }
@@ -646,6 +655,7 @@ export function emitGradeSeparations({
     streetNearFn = null,
     // Distance from a point to the next way whose surface lies in a height range.
     nextEdgeAt = () => Infinity,
+    outRailWays = null,
 }) {
     if (!plan?.bridges?.length) return;
 
@@ -996,23 +1006,33 @@ export function emitGradeSeparations({
                 addDashedLaneMarkingsFn(roadMarkingCollector, m.line, m.laneOffsets, bridgeMarkingHeightAt, frame);
             }
             if (!(m.gaugeM > 0)) continue;
-            const smoothLine = smoothRailPolyline(m.line, {
+            const sm = smoothRailPolyline(m.line, {
                 maxFilletM: 14.0,
                 minTurnDeg: 2.0,
                 sampleSpacingM: 1.8,
-            }).pts;
+                segMeta: m.segMeta,
+            });
+            const smoothLine = sm.pts;
+            const provOpts = outRailWays ? {
+                segMeta: sm.segMeta,
+                mode: m.railType === 'rail' ? 'rail' : 'tram',
+                inTunnel: false,
+                onBridge: true,
+                boreIndex: -1,
+                outRailWays,
+            } : null;
             if (m.railType === 'rail') {
                 const layer = sleeperLayers ? (sleeperLayers[railMemberIdx++] || 0) : 0;
                 const sleeperLiftM = 0.02 + layer * 0.02;
                 const railLiftM = Math.max(0.04, sleeperLiftM + 0.012);
                 if (addRailSleeperStripFn && railSleeperCollector) {
-                    addRailSleeperStripFn(railSleeperCollector, smoothLine, m.gaugeM, br.elevAt, frame, sleeperLiftM);
+                    addRailSleeperStripFn(railSleeperCollector, smoothLine, m.gaugeM, br.elevAt, frame, sleeperLiftM, provOpts);
                 }
                 if (addSteelRailsFn && railSteelCollector) {
-                    addSteelRailsFn(railSteelCollector, smoothLine, m.gaugeM, br.elevAt, frame, railLiftM, 0.045);
+                    addSteelRailsFn(railSteelCollector, smoothLine, m.gaugeM, br.elevAt, frame, railLiftM, 0.045, null, provOpts);
                 }
             } else if (addSteelRailsFn && railSteelCollector) {
-                addSteelRailsFn(railSteelCollector, smoothLine, m.gaugeM, br.elevAt, frame, 0.03, 0.035);
+                addSteelRailsFn(railSteelCollector, smoothLine, m.gaugeM, br.elevAt, frame, 0.03, 0.035, null, provOpts);
             }
         }
     }

@@ -2,6 +2,10 @@
 // and height/wall spatial queries. Pure JS with no DOM or Three.js dependencies.
 
 import { classifyBuildingFabric, FACADE_FLAGS } from './baked-building-fabric.js';
+import {
+    decodeBakedTileProvenance,
+    encodeBakedTileProvenance,
+} from './baked-tile-provenance.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, geoToLocal } from './math.js';
 
 export const S3T1_MAGIC = 0x31543353; // 'S3T1' little-endian
@@ -457,6 +461,7 @@ export function encodeBakedCityTile({
     props = null,
     walls = null,
     tunnelMarkers = null,
+    provenance = null,
 }) {
     if (!tile || !frame) throw new TypeError('encodeBakedCityTile requires tile and frame');
     const chunks = [];
@@ -555,6 +560,11 @@ export function encodeBakedCityTile({
     const wallCount = walls ? Math.floor(walls.length / 8) : 0;
     const wallsRef = wallCount > 0 ? pushBytes(walls instanceof Float32Array ? walls : Float32Array.from(walls)) : null;
 
+    const provenanceBytes = provenance
+        ? (provenance instanceof Uint8Array ? provenance : encodeBakedTileProvenance(provenance))
+        : null;
+    const provenanceRef = provenanceBytes?.byteLength ? pushBytes(provenanceBytes) : null;
+
     const header = {
         v: S3T1_VERSION,
         tile: { z: tile.z, x: tile.x, y: tile.y },
@@ -572,6 +582,7 @@ export function encodeBakedCityTile({
         props: propCount > 0 ? { count: propCount, ...propsRef } : null,
         walls: wallCount > 0 ? { count: wallCount, ...wallsRef } : null,
         tunnelMarkers: Array.isArray(tunnelMarkers) && tunnelMarkers.length > 0 ? tunnelMarkers : undefined,
+        provenance: provenanceRef || undefined,
     };
     const headerBytes = new TextEncoder().encode(JSON.stringify(header));
     const headerPadded = align4(headerBytes.byteLength);
@@ -592,11 +603,30 @@ export function encodeBakedCityTile({
     return out;
 }
 
+// The replacement record lies on the same ground as the tile's meshes, so it is rescaled with them.
+function scaleProvenanceXZ(provenance, scaleX, scaleZ) {
+    if (!provenance) return;
+    const scalePairs = (values) => {
+        for (let i = 0; i + 1 < values.length; i += 2) { values[i] *= scaleX; values[i + 1] *= scaleZ; }
+    };
+    for (const way of provenance.railWays || []) scalePairs(way.polyline);
+    for (const bore of provenance.tunnelBores || []) {
+        for (const member of bore.members) scalePairs(member.polyline);
+        for (const ring of bore.rings) { ring.cx *= scaleX; ring.cz *= scaleZ; }
+    }
+    for (const cap of provenance.portalCaps || []) {
+        cap.x *= scaleX;
+        cap.z *= scaleZ;
+        for (let i = 0; i + 2 < cap.positions.length; i += 3) { cap.positions[i] *= scaleX; cap.positions[i + 2] *= scaleZ; }
+        for (let i = 0; i + 3 < cap.walls.length; i += 8) scalePairs(cap.walls.subarray(i, i + 4));
+    }
+}
+
 // Decodes an S3T1 binary tile into GPU-ready typed arrays (safe to run inside a Web Worker).
 // When anchorLat/anchorLon are provided, rescales the tile's local XZ span from its
 // own tile-north projection to the session anchor's local metre projection so adjacent
 // tiles meet seamlessly (0 mm gap) at any latitude distance from the session anchor.
-export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null } = {}) {
+export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null, decodeProvenance = true } = {}) {
     const bytes = input instanceof Uint8Array
         ? input
         : input instanceof ArrayBuffer
@@ -671,8 +701,10 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null 
     const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
     const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
+    const provenance = (decodeProvenance && header.provenance)
+        ? decodeBakedTileProvenance(sliceBytes(header.provenance))
+        : null;
     let tunnelMarkers = Array.isArray(header.tunnelMarkers) ? header.tunnelMarkers : [];
-
     let spanX = header.spanX;
     let spanZ = header.spanZ;
     if (Number.isFinite(anchorLat) && Number.isFinite(anchorLon)
@@ -727,6 +759,7 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null 
                             : m
                     ));
                 }
+                scaleProvenanceXZ(provenance, scaleX, scaleZ);
                 spanX = targetSpanX;
                 spanZ = targetSpanZ;
             }
@@ -749,6 +782,7 @@ export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null 
         props,
         walls,
         tunnelMarkers,
+        provenance,
     };
 }
 
@@ -807,6 +841,20 @@ function collectGroundMeshes(decoded) {
     for (const s of decoded?.surfaces || []) {
         if (s?.kind !== 'platform' && GROUND_SURFACE_KINDS.has(s?.kind) && s.positions?.length && s.indices?.length) {
             out.push({ kind: s.kind, pos: s.positions, idx: s.indices });
+        }
+    }
+    const caps = decoded?.provenance?.portalCaps;
+    if (Array.isArray(caps)) {
+        for (let pIdx = 0; pIdx < caps.length; pIdx += 1) {
+            const cap = caps[pIdx];
+            if (cap?.positions?.length && cap?.groundIndices?.length) {
+                out.push({
+                    kind: 'terrain',
+                    pos: cap.positions,
+                    idx: cap.groundIndices,
+                    portalCapIndex: pIdx,
+                });
+            }
         }
     }
     return out;
@@ -1002,7 +1050,10 @@ export function buildBakedTileSpatialIndex(decoded, {
 // Fast spatial query for building roofs, ground surfaces, and walls inside one decoded baked tile.
 // Consumes prebuilt worker CSR grids in O(1) when present, falling back transparently if called
 // directly on a raw decoded tile in tests or non-worker contexts.
-export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM = 32 } = {}) {
+export function createBakedTileCollision(decoded, offsetX, offsetZ, {
+    cellSizeM = 32,
+    getCollisionMask = null,
+} = {}) {
     const walls = decoded.walls || new Float32Array(0);
     const supportMeshes = collectSupportMeshes(decoded);
     const groundMeshes = collectGroundMeshes(decoded);
@@ -1011,6 +1062,11 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     const wallGrid = spatial.wallGrid;
     const roofGrid = spatial.roofGrid;
     const groundGrid = spatial.groundGrid;
+    let currentMask = null;
+    const setCollisionMask = (mask) => {
+        currentMask = mask || null;
+    };
+    const readMask = () => (typeof getCollisionMask === 'function' ? getCollisionMask() : currentMask);
 
     function roofYAt(x, z, maxY = Infinity, { bridgeOnly = false } = {}) {
         if (supportMeshes.length === 0 || !roofGrid) return null;
@@ -1023,13 +1079,19 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const start = roofGrid.offsets[cell] * 2;
         const end = roofGrid.offsets[cell + 1] * 2;
         if (start >= end) return null;
+        const mask = readMask();
         const entries = roofGrid.entries;
         let best = -Infinity;
         for (let k = start; k < end; k += 2) {
             const mesh = supportMeshes[entries[k]];
             if (bridgeOnly && !mesh.isBridge) continue;
-            const { pos: bPos, idx: bIdx } = mesh;
             const tri = entries[k + 1];
+            if (mask) {
+                const triIdx = tri / 3;
+                if (!mesh.isBridge && mask.disabledBuildingTris?.[triIdx]) continue;
+                if (mesh.isBridge && mask.disabledBridgeDeckTris?.[triIdx]) continue;
+            }
+            const { pos: bPos, idx: bIdx } = mesh;
             const ia = bIdx[tri] * 3;
             const ib = bIdx[tri + 1] * 3;
             const ic = bIdx[tri + 2] * 3;
@@ -1053,51 +1115,80 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
     }
 
     function wallsNear(x, z, radiusM, verticalRange = null, tileTag = '') {
-        if (!wallGrid || wallCount === 0) return [];
-        const lx = x - offsetX;
-        const lz = z - offsetZ;
-        const minCx = Math.max(0, Math.floor((lx - radiusM - wallGrid.originX) / wallGrid.cellSizeM));
-        const maxCx = Math.min(wallGrid.cols - 1, Math.floor((lx + radiusM - wallGrid.originX) / wallGrid.cellSizeM));
-        const minCz = Math.max(0, Math.floor((lz - radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
-        const maxCz = Math.min(wallGrid.rows - 1, Math.floor((lz + radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
-        if (minCx > maxCx || minCz > maxCz) return [];
-        const seen = new Set();
+        const mask = readMask();
+        const extraWalls = mask?.activePortalCapWalls;
+        const hasBaseWalls = Boolean(wallGrid && wallCount > 0);
+        if (!hasBaseWalls && !extraWalls?.length) return [];
         const minY = verticalRange?.minY ?? -Infinity;
         const maxY = verticalRange?.maxY ?? Infinity;
         const segments = [];
-        const offsets = wallGrid.offsets;
-        const entries = wallGrid.entries;
-        for (let cz = minCz; cz <= maxCz; cz += 1) {
-            const rowOff = cz * wallGrid.cols;
-            for (let cx = minCx; cx <= maxCx; cx += 1) {
-                const cell = rowOff + cx;
-                const start = offsets[cell];
-                const end = offsets[cell + 1];
-                for (let k = start; k < end; k += 1) {
-                    const idx = entries[k];
-                    if (seen.has(idx)) continue;
-                    seen.add(idx);
-                    const off = idx * 8;
-                    const baseY = walls[off + 4];
-                    const topY = walls[off + 5];
-                    if (topY <= minY || baseY >= maxY) continue;
-                    const ax = walls[off] + offsetX;
-                    const az = walls[off + 1] + offsetZ;
-                    const bx = walls[off + 2] + offsetX;
-                    const bz = walls[off + 3] + offsetZ;
-                    if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
-                    if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
-                    segments.push({
-                        ax,
-                        az,
-                        bx,
-                        bz,
-                        baseY,
-                        topY,
-                        normalX: walls[off + 6],
-                        normalZ: walls[off + 7],
-                    });
+        if (hasBaseWalls) {
+            const lx = x - offsetX;
+            const lz = z - offsetZ;
+            const minCx = Math.max(0, Math.floor((lx - radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+            const maxCx = Math.min(wallGrid.cols - 1, Math.floor((lx + radiusM - wallGrid.originX) / wallGrid.cellSizeM));
+            const minCz = Math.max(0, Math.floor((lz - radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+            const maxCz = Math.min(wallGrid.rows - 1, Math.floor((lz + radiusM - wallGrid.originZ) / wallGrid.cellSizeM));
+            if (minCx <= maxCx && minCz <= maxCz) {
+                const seen = new Set();
+                const offsets = wallGrid.offsets;
+                const entries = wallGrid.entries;
+                const disabledWalls = mask?.disabledWalls;
+                for (let cz = minCz; cz <= maxCz; cz += 1) {
+                    const rowOff = cz * wallGrid.cols;
+                    for (let cx = minCx; cx <= maxCx; cx += 1) {
+                        const cell = rowOff + cx;
+                        const start = offsets[cell];
+                        const end = offsets[cell + 1];
+                        for (let k = start; k < end; k += 1) {
+                            const idx = entries[k];
+                            if (disabledWalls?.[idx]) continue;
+                            if (seen.has(idx)) continue;
+                            seen.add(idx);
+                            const off = idx * 8;
+                            const baseY = walls[off + 4];
+                            const topY = walls[off + 5];
+                            if (topY <= minY || baseY >= maxY) continue;
+                            const ax = walls[off] + offsetX;
+                            const az = walls[off + 1] + offsetZ;
+                            const bx = walls[off + 2] + offsetX;
+                            const bz = walls[off + 3] + offsetZ;
+                            if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
+                            if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
+                            segments.push({
+                                ax,
+                                az,
+                                bx,
+                                bz,
+                                baseY,
+                                topY,
+                                normalX: walls[off + 6],
+                                normalZ: walls[off + 7],
+                            });
+                        }
+                    }
                 }
+            }
+        }
+        if (extraWalls?.length) {
+            for (const w of extraWalls) {
+                if (w.topY <= minY || w.baseY >= maxY) continue;
+                const ax = w.ax + offsetX;
+                const az = w.az + offsetZ;
+                const bx = w.bx + offsetX;
+                const bz = w.bz + offsetZ;
+                if (Math.max(ax, bx) < x - radiusM || Math.min(ax, bx) > x + radiusM) continue;
+                if (Math.max(az, bz) < z - radiusM || Math.min(az, bz) > z + radiusM) continue;
+                segments.push({
+                    ax,
+                    az,
+                    bx,
+                    bz,
+                    baseY: w.baseY,
+                    topY: w.topY,
+                    normalX: w.normalX,
+                    normalZ: w.normalZ,
+                });
             }
         }
         if (segments.length === 0) return [];
@@ -1120,10 +1211,14 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         const start = groundGrid.offsets[cell] * 2;
         const end = groundGrid.offsets[cell + 1] * 2;
         if (start >= end) return null;
+        const mask = readMask();
         const entries = groundGrid.entries;
         let fallback = null;
         for (let k = start; k < end; k += 2) {
             const mesh = groundMeshes[entries[k]];
+            if (mesh.portalCapIndex !== undefined && !mask?.enabledPortalCaps?.[mesh.portalCapIndex]) {
+                continue;
+            }
             const { pos, idx } = mesh;
             const tri = entries[k + 1];
             const ia = idx[tri] * 3;
@@ -1155,13 +1250,18 @@ export function createBakedTileCollision(decoded, offsetX, offsetZ, { cellSizeM 
         return hit ? hit.y : null;
     }
 
-    return { roofYAt, groundAt, groundYAt, wallsNear, wallCount };
+    return { roofYAt, groundAt, groundYAt, wallsNear, wallCount, setCollisionMask };
 }
 
 // Surface albedo colors (sRGB) matching baked-facade-material.js for seamless far-tile ground LOD.
+// What people walk on, and yards, are slabs in a town built of stone and asphalt elsewhere.
+const FAR_WALKED_COLORS = Object.freeze({
+    stone: Object.freeze({ sidewalk: [203, 196, 184], yard: [196, 191, 183] }),
+    asphalt: Object.freeze({ sidewalk: [98, 96, 91], yard: [92, 89, 85] }),
+});
 const FAR_GROUND_SURFACE_COLORS = Object.freeze([
     ['greenery', 76, 107, 42],
-    ['sidewalk', 203, 196, 184],
+    ['sidewalk'],
     ['footpath', 200, 189, 169],
     ['cycleway', 155, 84, 76],
     ['rail', 124, 120, 114],
@@ -1182,7 +1282,9 @@ export function buildFarGroundLod(decoded, {
     targetDivisions = 32,
     mapSize = 256,
     skirtDepthM = 1.4,
+    stonePaved = false,
 } = {}) {
+    const walked = FAR_WALKED_COLORS[stonePaved ? 'stone' : 'asphalt'];
     const gridSize = decoded?.heightGridSize || 0;
     const grid = decoded?.heightGrid;
     const spanX = decoded?.spanX || 0;
@@ -1278,9 +1380,9 @@ export function buildFarGroundLod(decoded, {
             const natG = 136 + (139 - 136) * cliffMask;
             const natB = 85 + (132 - 85) * cliffMask;
             const out = (py * mapSize + px) * 4;
-            colorMap[out] = Math.round(196 + (natR - 196) * slopeMask);
-            colorMap[out + 1] = Math.round(191 + (natG - 191) * slopeMask);
-            colorMap[out + 2] = Math.round(183 + (natB - 183) * slopeMask);
+            colorMap[out] = Math.round(walked.yard[0] + (natR - walked.yard[0]) * slopeMask);
+            colorMap[out + 1] = Math.round(walked.yard[1] + (natG - walked.yard[1]) * slopeMask);
+            colorMap[out + 2] = Math.round(walked.yard[2] + (natB - walked.yard[2]) * slopeMask);
             colorMap[out + 3] = 255;
         }
     }
@@ -1299,7 +1401,8 @@ export function buildFarGroundLod(decoded, {
     const sz = mapSize / spanZ;
     const maxPix = mapSize - 1;
 
-    for (const [kind, cr, cg, cb] of FAR_GROUND_SURFACE_COLORS) {
+    for (const [kind, ...own] of FAR_GROUND_SURFACE_COLORS) {
+        const [cr, cg, cb] = walked[kind] || own;
         const surf = surfaceByKind.get(kind);
         if (!surf) continue;
         const isWater = kind === 'water';
@@ -1583,8 +1686,10 @@ export function buildTileMinimapPixels(decoded, { mapSize = 128 } = {}) {
 }
 
 // Pure session policy deciding when Station3D activates the baked S3T1 city
-// engine versus specialized classic modes (?photo Google 3D Tiles, dynamic
-// rail/tunnel proposals, authored Sloboda campaign packs, underground stations).
+// engine versus specialized classic modes (?photo Google 3D Tiles, authored
+// Sloboda campaign packs, and legacy underground-only sessions). User-drawn
+// Prijevoz transit projects (customTrackCorridors) and applied designs
+// (?proposals=, ?plan=) are drawn over the baked city tiles.
 // Note: ?elevation=1 is Sloboda's default terrain flag and baked S3T1 tiles
 // already carry full LiDAR/DTM elevation, so elevationMode stays on bakedCity.
 export function shouldUseBakedCitySession({
@@ -1592,16 +1697,56 @@ export function shouldUseBakedCitySession({
     isPhotoWorld = false,
     isUndergroundSession = false,
     campaignWorldPack = null,
-    proposalIds = null,
-    customTrackCorridors = null,
-    hasNamedPlan = false,
 } = {}) {
     if (!bakedTilesConfig) return false;
     if (isPhotoWorld) return false;
     if (isUndergroundSession) return false;
     if (campaignWorldPack) return false;
-    if (Array.isArray(proposalIds) && proposalIds.length > 0) return false;
-    if (Array.isArray(customTrackCorridors) && customTrackCorridors.length > 0) return false;
-    if (hasNamedPlan) return false;
     return true;
+}
+
+const BAKED_EXISTING_TRACK_SOURCES = new Set(['osm', 'reference-project']);
+const BAKED_PROJECT_TRACK_SOURCES = new Set([
+    'user',
+    'user-line',
+    'proposal',
+    'cb-proposal',
+    'transit-project',
+]);
+
+function isBakedProjectOverlayTrack(feature) {
+    const props = feature?.properties;
+    if (!props) return false;
+    if (BAKED_PROJECT_TRACK_SOURCES.has(props.source)) return true;
+    return props.proposalId != null;
+}
+
+function normalizeBakedProjectOverlayTrack(feature) {
+    const props = feature?.properties || {};
+    if (props.elevationDatum === 'asl'
+        || props.elevationMode === 'absolute'
+        || props.elevationMode === 'ground-relative') {
+        return feature;
+    }
+    return {
+        ...feature,
+        properties: { ...props, elevationMode: 'ground-relative' },
+    };
+}
+
+// Existing OSM trams and HŽ reference rails are already baked into S3T1 tiles.
+// Keep only dynamic user/project/proposal tracks as live overlays (including
+// Prijevoz cab tracks with source:'user-line', walk tracks with source:'user',
+// and proposal tracks), falling back to customTrackCorridors when callers pass
+// custom corridors without a recognized source tag or cloned separately by
+// smoothing. Any relative-level sketch without an explicit elevation mode is
+// promoted to ground-relative so it seats on real EVRF2000 baked ground.
+export function filterBakedProjectOverlayTracks(otherTracks, customTrackCorridors) {
+    const rawOther = Array.isArray(otherTracks) ? otherTracks : [];
+    const rawCustom = Array.isArray(customTrackCorridors) ? customTrackCorridors : [];
+    const matched = rawOther.filter(isBakedProjectOverlayTrack);
+    const selected = matched.length > 0
+        ? matched
+        : rawCustom.filter(feature => !BAKED_EXISTING_TRACK_SOURCES.has(feature?.properties?.source));
+    return selected.map(normalizeBakedProjectOverlayTrack);
 }

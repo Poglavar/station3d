@@ -88,6 +88,7 @@ import {
     bakedCityDrivenBoatPose,
     bakedCityDrivenTramPose,
     bakedCityEntrancesNear,
+    bakedCityTerrainHeightAtLocal,
     bakedCityExteriorSpawnAtLocal,
     bakedCityGetPromotedTrafficTarget,
     bakedCityHoldDog,
@@ -112,7 +113,10 @@ import {
     getBakedTilesConfig,
     isBakedCityActive,
 } from '../world/baked-city.js';
-import { shouldUseBakedCitySession } from '../core/baked-city-tile.js';
+import {
+    filterBakedProjectOverlayTracks,
+    shouldUseBakedCitySession,
+} from '../core/baked-city-tile.js';
 import { parseEnsPlanParam } from '../core/ens-plan.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
 import {
@@ -338,6 +342,7 @@ import {
     cycleProposalBuildingDisplay, setLivePlannedBuildings,
     getProposalsBuildingsGroup,
     getProposalsWalkableGroup,
+    getUploadedModelFloorY,
     isPointInProposalLake,
     markTrackDemolitionPassed,
     plannedBuildingNear,
@@ -552,7 +557,7 @@ const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
 import { ROLLING_STOCK_HZ_7022, selectRollingStock } from '../core/rolling-stock.js';
 import { disposeGroup } from '../core/dispose.js';
 import { smoothRailTrackFeatures } from '../world/rail-track-smoothing.js';
-import { updateCabInterior, prewarmCabInterior, disposeCabInterior } from '../vehicles/cab-interior.js';
+import { updateCabInterior, prewarmCabInterior, disposeCabInterior, isCabInteriorVisible } from '../vehicles/cab-interior.js';
 import { updateCarCabInterior, disposeCarCabInterior } from '../vehicles/car-cab-interior.js';
 
 const carCabQuatScratch = new THREE.Quaternion();
@@ -566,6 +571,8 @@ import {
     setDashboardSpeed,
     setDashboardStation,
     setDashboardVisible,
+    setDashboardInCab,
+    dashboardStationText,
     setDashboardBellHandler,
     setDashboardDoorHandler,
     setDashboardDoorState,
@@ -583,10 +590,12 @@ import {
 } from '../ui/dashboard.js';
 import {
     dropLoadingCurtain,
+    loadingCurtainRaised,
     raiseLoadingCurtain,
     setLoadingCurtainDetails,
 } from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
+import { createAutoBoard } from '../core/auto-board.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
     createDriverState, resnapDriverState, sampleDriverStateAtOffset, DRIVER_TUNING,
@@ -646,6 +655,12 @@ const CAB_HEIGHT = 2.5;
 const WALK_EYE_HEIGHT = 1.7;
 const CAB_FORWARD_OFFSET = 7.0;
 const CAB_LOOKAHEAD = 60;
+// A driver looks at the track a little way ahead, which also brings the desk
+// into view: about three degrees below level.
+const CAB_GAZE_DROP_M = 3.1;
+// An upright phone looks lower still: the desk then clears the buttons below it.
+const CAB_GAZE_DROP_UPRIGHT_M = 8.4;
+const cabGazeDropM = () => (camera.aspect < 0.8 ? CAB_GAZE_DROP_UPRIGHT_M : CAB_GAZE_DROP_M);
 const HEADING_SMOOTH = 0.18;
 // Vertical eye/tram Y is EMA-smoothed like heading: the rail-formation ground
 // sample can step when the lookup drops in/out near curves/junctions, which
@@ -859,14 +874,31 @@ const BAKED_CITY_SKIPPED_LAYERS = new Set([
     'campaignTower', 'campaignFireworks', 'campaignMusic', 'gricTunnelLandmark', 'jetpackShop',
 ]);
 
+const BAKED_CITY_PROJECT_RAIL_LAYERS = new Set([
+    'rails', 'electrification', 'plannerElevation',
+    'undergroundStations', 'platforms', 'ambientTrains',
+]);
+
 export function bakedCityLayerEntries(entries = surfaceLayerEntries, {
     includeGtaCars = false,
     includePlannedBuildings = false,
+    includeProjectRail = false,
+    includeProjectOtherTrains = false,
+    includeDesigns = false,
 } = {}) {
-    return entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
-        || (includePlannedBuildings && entry?.name === 'proposals'))
+    const kept = entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
+        || ((includePlannedBuildings || includeDesigns) && entry?.name === 'proposals')
+        || (includeProjectRail && BAKED_CITY_PROJECT_RAIL_LAYERS.has(entry?.name)))
         && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
-            || (includeGtaCars && (entry?.name === 'cars' || entry?.name === 'gtaSpecialVehicles'))));
+            || (includeGtaCars && (entry?.name === 'cars' || entry?.name === 'gtaSpecialVehicles'))
+            || (includeProjectRail && entry?.name === 'ambientTrains')
+            || (includeProjectOtherTrains && entry?.name === 'otherTrams')));
+    if (!includeDesigns) return kept;
+    // The designs start loading before the tiles, which wait for them (settleDesigns in baked-city.js).
+    return [
+        ...kept.filter(entry => entry.name === 'proposals').map(entry => ({ ...entry, blocking: true })),
+        ...kept.filter(entry => entry.name !== 'proposals'),
+    ];
 }
 
 function getSessionLayerEntries(
@@ -875,12 +907,21 @@ function getSessionLayerEntries(
     useBakedCity = false,
     includeGtaCars = false,
     includePlannedBuildings = false,
+    includeProjectRail = false,
+    includeProjectOtherTrains = false,
+    includeDesigns = false,
 ) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
         ? campaignWorldPackLayerEntries()
         : useBakedCity
-            ? bakedCityLayerEntries(surfaceLayerEntries, { includeGtaCars, includePlannedBuildings })
+            ? bakedCityLayerEntries(surfaceLayerEntries, {
+                includeGtaCars,
+                includePlannedBuildings,
+                includeProjectRail,
+                includeProjectOtherTrains,
+                includeDesigns,
+            })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode() || useBakedCity) return entries;
     return entries.filter(entry => includeSurfaceLayerInElevationMode(entry.name));
@@ -1231,13 +1272,24 @@ async function startSessionLayers(cabState, ctx, entries) {
         if (!cabState.campaignScene && !isPhotoWorld()) {
             if (useBakedCity) {
                 setLoadingCurtainDetails({ tasks: '', activity: '' });
-                requestAnimationFrame(() => {
+                const waitForProjectOverlays = cabState.hasProjectRailOverlays === true;
+                const revealDeadlineMs = performance.now() + 8000;
+                const checkReveal = (settledFrames = 0) => {
                     if (state.cabState !== cabState || cabState.worldBuildFailed) return;
-                    requestAnimationFrame(() => {
-                        if (state.cabState !== cabState || cabState.worldBuildFailed) return;
-                        maybeDropSessionLoadingCurtain(cabState);
-                    });
-                });
+                    const overlaysReady = !waitForProjectOverlays
+                        || (Boolean(cabState.railFormation) && railsLayer.groundReady())
+                        || performance.now() >= revealDeadlineMs;
+                    if (!overlaysReady) {
+                        requestAnimationFrame(() => checkReveal(0));
+                        return;
+                    }
+                    if (settledFrames < 2) {
+                        requestAnimationFrame(() => checkReveal(settledFrames + 1));
+                        return;
+                    }
+                    maybeDropSessionLoadingCurtain(cabState);
+                };
+                requestAnimationFrame(() => checkReveal(0));
             } else {
                 maybeDropSessionLoadingCurtain(cabState);
             }
@@ -2055,14 +2107,22 @@ function computeControlledRailPose(cabState) {
             ? TRAIN_CAR_CENTER_OFFSETS_M
             : null,
         switchRules: cabState.switchRules,
-        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph ? PLANNER_HEADING_CHORD_M : 0,
+        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph
+            ? (cabState.isTrainSession ? PLANNER_TRAIN_HEADING_CHORD_M : PLANNER_HEADING_CHORD_M)
+            : 0,
     });
 }
 
 // The heading a planner ride looks along: the track across this chord, centred
 // on the cab (modes/driver.js chordHeadingM), so the view turns smoothly through
-// a densely noded curve instead of stepping at every vertex.
+// a densely noded curve instead of stepping at every vertex. Heavy-rail lines
+// carry ~20 m survey chords, so trains use a 28 m bogie-span chord while tight
+// city tram curves keep the 8 m chord.
 const PLANNER_HEADING_CHORD_M = 8;
+const PLANNER_TRAIN_HEADING_CHORD_M = 28;
+const HEADING_SMOOTH_TAU_S = 0.09;
+const TRAIN_HEADING_SMOOTH_TAU_S = 0.28;
+const PLANNER_RIGHT_OFFSET_TAU_S = 0.35;
 
 // The host's scripted ride (openCab's poseFn) carries the bearing of the line
 // segment it is on, and so steps at every vertex too; the planner also sets its
@@ -2081,19 +2141,41 @@ function withPlannerChordHeading(cabState, pose) {
     const graph = cabState.plannerDriverGraph;
     const snap = snapPoseToGraph(graph, pose.lat, pose.lon, pose.headingDeg, PLANNER_HEADING_SNAP_M);
     if (!snap) return pose;
+    const chordHeadingM = cabState.isTrainSession
+        ? PLANNER_TRAIN_HEADING_CHORD_M
+        : PLANNER_HEADING_CHORD_M;
     const axis = computeDriverPose({ ...snap, speed: 0 }, graph, {
         switchRules: cabState.switchRules,
-        chordHeadingM: PLANNER_HEADING_CHORD_M,
+        chordHeadingM,
     });
     if (!Number.isFinite(axis.headingDeg)) return pose;
     // Signed distance of the host pose right of the line (scene x east, z south),
     // measured across the segment the planner offset it from, so it is exactly
     // the planner's offset rather than that offset seen through the chord.
+    // Filter out high-frequency polygonal sagitta jitter (unsmoothed host chord
+    // vs smoothed graph arc) with a wall-clock EMA so the cab does not weave
+    // sideways at every curve vertex while still tracking island-platform flares.
     const edge = graph.edges[snap.edgeId];
     const a = geoToLocal(axis.lon, axis.lat, cabState.anchorLon, cabState.anchorLat);
     const p = geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat);
     const bearing = (snap.direction === 1 ? edge.bearing : edge.bearing + 180) * DEG_TO_RAD;
-    const rightM = (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing);
+    const rawRightM = (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let rightM = rawRightM;
+    if (Number.isFinite(cabState.smoothedPlannerRightM)
+        && Math.abs(rawRightM - cabState.smoothedPlannerRightM) < 3.0) {
+        const dtRight = Number.isFinite(cabState.smoothedPlannerRightAtMs)
+            ? Math.max(0, Math.min(0.1, (nowMs - cabState.smoothedPlannerRightAtMs) / 1000))
+            : 0;
+        if (dtRight > 0 && !cabState.simPaused && !pose?.status?.paused) {
+            const alpha = 1 - Math.exp(-dtRight / PLANNER_RIGHT_OFFSET_TAU_S);
+            cabState.smoothedPlannerRightM += (rawRightM - cabState.smoothedPlannerRightM) * alpha;
+        }
+        rightM = cabState.smoothedPlannerRightM;
+    } else {
+        cabState.smoothedPlannerRightM = rawRightM;
+    }
+    cabState.smoothedPlannerRightAtMs = nowMs;
     return { ...pose, ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM), headingDeg: axis.headingDeg };
 }
 
@@ -2923,7 +3005,7 @@ function getUnifiedGtaInteraction(cabState, local) {
         isTrainSession: cabState?.isTrainSession,
         walkMode: cabState?.walkMode,
         controllerId: cabState?.controllerRouter?.activeId,
-    })) return null;
+    }) || walkerInFlight(cabState)) return null;
     if (cabState?.ambientTramClaim) {
         const speedMps = Math.abs(Number(cabState.driver?.speed) || 0);
         const kind = cabState.ambientTramClaim.kind;
@@ -3641,6 +3723,8 @@ function getGtaPhysicsGroundY(localX, localZ, hintY = null) {
     return finiteOrNull(terrainY);
 }
 
+const highestOf = (y, floorY) => (floorY !== null && floorY > y ? floorY : y);
+
 export function getWalkGroundY(localX, localZ, walkerY = 999) {
     const liftY = liftFloorYAt(localX, localZ, walkerY);
     if (liftY !== null) return liftY;
@@ -3668,11 +3752,13 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // ceiling. Reuse exact repeated queries; never reuse a neighbour's floor.
     const positionKey = localX + '|' + localZ + '|' + rayTopY;
     // Baked city queries are O(1) and include live moving tram/car roofs, so skip the 500 ms static cache.
-    if (isBakedCityActive()) {
+    // When dynamic project rail overlays (viaducts, tunnels, platforms) are mounted on top of baked city,
+    // fall through to the unified support resolver below so project floors & cutouts participate too.
+    if (isBakedCityActive() && !state.cabState?.hasProjectRailOverlays) {
         const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
         if (Number.isFinite(interiorY)) return interiorY;
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
-        if (Number.isFinite(bakedY)) return bakedY;
+        if (Number.isFinite(bakedY)) return highestOf(bakedY, getUploadedModelFloorY(localX, localZ, rayTopY));
     }
     if (_walkGroundPositionCache.has(positionKey)) {
         return _walkGroundPositionCache.get(positionKey);
@@ -3702,11 +3788,12 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // payload. Resolve them before the live-world ownership graph: none of the
     // streaming formations below exist in this session, and consulting them
     // would reintroduce the invisible/stale-floor disagreement the pack removes.
-    if (isBakedCityActive()) {
+    if (isBakedCityActive() && !state.cabState?.hasProjectRailOverlays) {
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
         if (Number.isFinite(bakedY)) {
-            _walkGroundPositionCache.set(positionKey, bakedY);
-            return bakedY;
+            const supportY = highestOf(bakedY, getUploadedModelFloorY(localX, localZ, rayTopY));
+            _walkGroundPositionCache.set(positionKey, supportY);
+            return supportY;
         }
     }
     const campaignPackY = campaignWorldPackSupportYAtLocal(localX, localZ, {
@@ -3943,6 +4030,15 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
         && !insideRoadReplacementCorridor
         ? terrainGroundY
         : -Infinity;
+    if (isBakedCityActive()
+        && !activeStructuralCutout
+        && !insideSubsurfaceCorridor
+        && !insideRoadReplacementCorridor) {
+        const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
+        if (Number.isFinite(bakedY) && bakedY <= rayTopY + 0.01 && bakedY > bestY) {
+            bestY = bakedY;
+        }
+    }
     if (Number.isFinite(authoredGroundY) && authoredGroundY > bestY) bestY = authoredGroundY;
     if (insideSubsurfaceCorridor && Number.isFinite(plannerTrackSupportY) && plannerTrackSupportY <= rayTopY + 0.01) {
         bestY = plannerTrackSupportY;
@@ -4098,6 +4194,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // a roof overhead is never taken for the ground under it.
     const landmarkFloorY = getLandmarkSupportYNear(localX, localZ, rayTopY);
     if (landmarkFloorY !== null && landmarkFloorY > bestY) bestY = landmarkFloorY;
+    bestY = highestOf(bestY, getUploadedModelFloorY(localX, localZ, rayTopY));
     // Photo mode: the fixed track deck / trench floor is firm ground. Inside a
     // cut the carve rejects the Google terrain as ghost (isPhotorealGhostGround),
     // the rails trackbed is not a raycast target, and the dressing floor-slab
@@ -4372,7 +4469,7 @@ function getBuildingRoofY(localX, localZ) {
     // floors have separate step-capped support. Water and demolished
     // silhouettes let the ray through to the next physical roof.
     function supportsRoof(object) {
-        if (object?.userData?.proposalTrackDemolitionGhost) return false;
+        if (object?.userData?.proposalTrackDemolitionGhost || object?.userData?.standsOnFloors) return false;
         const material = object?.material;
         return Array.isArray(material) || (material?.userData?.walkSupport !== false
             && !material?.userData?.landmarkSurface);
@@ -5356,12 +5453,19 @@ function cabStep() {
         : null;
     const trackBaseY = Number.isFinite(cabState.trackBaseY) ? cabState.trackBaseY : 0;
     const targetHeading = (photoFrameOrientation?.headingDeg ?? pose.headingDeg) * Math.PI / 180;
+    const headingTauS = cabState.isTrainSession
+        ? TRAIN_HEADING_SMOOTH_TAU_S
+        : HEADING_SMOOTH_TAU_S;
+    const headingAlpha = Number.isFinite(dt) && dt > 0
+        ? 1 - Math.exp(-dt / headingTauS)
+        : HEADING_SMOOTH;
     if (cabState.smoothedHeading == null) {
         cabState.smoothedHeading = targetHeading;
     } else if (!cabState.simPaused && !status.paused) {
         // Hold heading while stopped at a platform (status.paused) so the view
-        // doesn't drift or turn during the dwell.
-        cabState.smoothedHeading = lerpAngle(cabState.smoothedHeading, targetHeading, HEADING_SMOOTH);
+        // doesn't drift or turn during the dwell. Frame-rate-independent EMA
+        // keeps 120 FPS rides as composed as 60 FPS rides.
+        cabState.smoothedHeading = lerpAngle(cabState.smoothedHeading, targetHeading, headingAlpha);
     }
     const h = cabState.smoothedHeading;
 
@@ -5409,7 +5513,7 @@ function cabStep() {
         cabState.smoothedPitch = targetPitch;
     } else if (!cabState.simPaused && !status.paused) {
         // Hold the gaze pitch too while stopped at a platform.
-        cabState.smoothedPitch += (targetPitch - cabState.smoothedPitch) * HEADING_SMOOTH;
+        cabState.smoothedPitch += (targetPitch - cabState.smoothedPitch) * headingAlpha;
     }
     const posePitch = cabState.smoothedPitch;
 
@@ -5707,7 +5811,7 @@ function cabStep() {
         // and the rear cab sees the slope inverted.
         const gradeY = Math.tan(rear ? -posePitch : posePitch) * CAB_LOOKAHEAD;
         camera.position.set(camX, cabEyeY, camZ);
-        camera.lookAt(camX + viewFx * CAB_LOOKAHEAD, cabEyeY - 0.3 + pitchY + gradeY, camZ + viewFz * CAB_LOOKAHEAD);
+        camera.lookAt(camX + viewFx * CAB_LOOKAHEAD, cabEyeY - cabGazeDropM() + pitchY + gradeY, camZ + viewFz * CAB_LOOKAHEAD);
         // Cab interior frame around the first-person view. It tracks the
         // tram HEADING (drag-look rotates the head inside it) and skips
         // train sessions — the viaduct cab is a different vehicle.
@@ -5722,14 +5826,13 @@ function cabStep() {
             speedKmh: Number(pose?.status?.speedKmh) || 0,
             speedLimitKmh: Number(pose?.status?.speedLimitKmh) || 50,
             throttle: cabState.driver?.throttleTarget || 0,
-            headingDeg: cabViewHeadingDeg(h, look.yaw, cabState.cameraMode),
             altitudeM: Number.isFinite(pose?.altitudeM) ? pose.altitudeM : (trackBaseY + railVisualPoseY),
             gradePct: Number.isFinite(signedGrade) ? signedGrade * 100 : 0,
             tripM: Number(pose?.chainageM) || 0,
             doorsOpen: Boolean(cabState.doors?.open),
             inTunnel: Boolean(cabState.insideTunnelSpan),
             isTrain: Boolean(cabState.isTrainSession),
-            rear,
+            message: dashboardStationText(),
         });
         updateCarCabInterior({ visible: false });
     }
@@ -6061,7 +6164,7 @@ function cabStep() {
                 camera.position.set(seatX, seatY, seatZ);
                 camera.lookAt(
                     seatX + vFx * CAB_LOOKAHEAD,
-                    seatY - 0.25 + pitchLookY + gradeLookY,
+                    seatY - cabGazeDropM() + pitchLookY + gradeLookY,
                     seatZ + vFz * CAB_LOOKAHEAD,
                 );
                 updateCabInterior({
@@ -6075,14 +6178,12 @@ function cabStep() {
                     speedKmh,
                     speedLimitKmh,
                     throttle,
-                    headingDeg: viewHeadingDeg,
                     altitudeM: altM,
                     gradePct,
                     tripM,
                     doorsOpen: Boolean(tramPose.doorsOpen),
                     inTunnel: Boolean(tramPose.inTunnel),
                     isTrain: Boolean(tramPose.isTrain),
-                    rear,
                 });
                 updateRailHeadlight({
                     x: seatX,
@@ -6144,6 +6245,7 @@ function cabStep() {
             }
         }
     }
+    setDashboardInCab(isCabInteriorVisible());
     // Update the shared 3D spatial-audio listener every frame (true 3D camera
     // position in absolute session metres, stereo right vector, 3D velocity for
     // acoustic Doppler, and closed-cabin / high-AGL aircraft isolation).
@@ -6357,9 +6459,8 @@ function cabStep() {
         // campaign transition preserves control without teleporting on foot.
         claimInitialGtaVehicle(cabState, local);
         if (cabState.pendingAutoBoardTram && isBakedCityActive()) {
-            if (Number.isFinite(cabState.pendingAutoBoardTramDeadlineMs)
-                && performance.now() >= cabState.pendingAutoBoardTramDeadlineMs) {
-                cabState.pendingAutoBoardTram = false;
+            if (!cabState.pendingAutoBoardTram.keepsLooking(performance.now(), loadingCurtainRaised())) {
+                cabState.pendingAutoBoardTram = null;
             } else if (isPlayerOnFoot(cabState)) {
                 const headingDeg = Number(cabState.lastRenderedPose?.headingDeg ?? cabState.walkMode?.headingDeg);
                 const spawned = bakedCitySpawnAndClaimTram(
@@ -6369,7 +6470,7 @@ function cabStep() {
                     480,
                 );
                 if (spawned && enterBakedTram(cabState, spawned.id, Boolean(spawned.isTrain))) {
-                    cabState.pendingAutoBoardTram = false;
+                    cabState.pendingAutoBoardTram = null;
                 }
             }
         }
@@ -6641,10 +6742,7 @@ export function openCab(train, line, poseFn, options) {
         : null;
     const cabState = createCabState(initialPose, options);
     cabState.photoTrackFrame = photoTrackFrame;
-    cabState.pendingAutoBoardTram = options?.startInTram === true;
-    cabState.pendingAutoBoardTramDeadlineMs = cabState.pendingAutoBoardTram
-        ? (performance.now() + 20000)
-        : null;
+    cabState.pendingAutoBoardTram = options?.startInTram === true ? createAutoBoard(performance.now()) : null;
     // Ordinary walk mode keeps its established opt-in crowd. GTA starts with
     // ambient people visible; the GTA obstacle policy deliberately gives
     // people neither a collider nor damage/destruction interaction.
@@ -6707,14 +6805,18 @@ export function openCab(train, line, poseFn, options) {
     // story writes into the URL bar, so the header drops the link icon.
     const inCampaign = !!(options && (options.campaignScene || options.campaignDefinition));
     const controls = getSessionHost().explorerControls;
-    if (controls && !inCampaign && cabState.sessionPresetId === 'gta') {
-        setExplorerHour(parseTimeOfDayOverride(window.location.search));
+    if (!inCampaign) {
+        if (controls.onChange) setExplorerHour(parseTimeOfDayOverride(window.location.search));
         cabState.explorerHour = (hour, commit) => {
             hideNightNotice();
             setExplorerHour(hour);
-            if (commit) controls.onChange(explorerViewChange(window.location.href, { hour }));
+            if (!commit) return;
+            const change = explorerViewChange(window.location.href, { hour });
+            if (controls.onChange) controls.onChange(change);
+            else window.history.replaceState(window.history.state, '', change.url);
         };
-        cabState.onPlanChange = status => {
+        const plansSwitchable = !!controls.onChange && cabState.sessionPresetId === 'gta';
+        if (plansSwitchable) cabState.onPlanChange = status => {
             if (state.cabState !== cabState) return;
             updateExplorerPlan(status);
             if (status.error) showCabToast(t('more.unavailable'), 2400);
@@ -6726,7 +6828,7 @@ export function openCab(train, line, poseFn, options) {
             }));
         };
         setExplorerControls({
-            available: !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
+            available: plansSwitchable && !isPhotoWorld() && !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
             plannedBuildingsLabel: controls.plannedBuildingsLabel,
             planned: options?.plannedBuildings === true,
             hour: getCurrentHour,
@@ -6780,6 +6882,9 @@ export function openCab(train, line, poseFn, options) {
     cabState.walkLaunchOptions = {
         otherTracks,
         customTrackCorridors,
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         tracksAlreadySmoothed: true,
         allStops: (options && options.allStops) || [],
         ambientTrainServices: (options && options.ambientTrainServices) || [],
@@ -6941,6 +7046,9 @@ export function openCab(train, line, poseFn, options) {
         terrainRenderCompilers: cabState.terrainRenderCompilers,
         otherTracks,
         customTrackCorridors,
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         allStops: (options && options.allStops) || [],
         ambientTrainServices: (options && options.ambientTrainServices) || [],
         // ASL sessions (planner tracks with authored vertical profiles): the
@@ -7004,10 +7112,12 @@ export function openCab(train, line, poseFn, options) {
             isPhotoWorld: isPhotoWorld(),
             isUndergroundSession,
             campaignWorldPack: (options && options.campaignWorldPack) || null,
-            proposalIds: (options && options.proposalIds) || null,
-            customTrackCorridors,
-            hasNamedPlan: !!parseEnsPlanParam(),
         }),
+        // Designs named by the link (?proposals=, ?plan=), which a baked world waits for.
+        hasDesigns: !!options?.proposalIds?.length || !!parseEnsPlanParam(),
+        onRailFormationPublished: (model) => {
+            if (state.cabState === cabState) cabState.railFormation = model || null;
+        },
         onCampaignRailVehicleReady: (vehicleId) => {
             const effect = options?.campaignRailResumeEffect;
             if (!effect || effect.vehicleId !== vehicleId) return;
@@ -7055,12 +7165,32 @@ export function openCab(train, line, poseFn, options) {
     cabState.occupant = createOccupantState();
     installVehicleControllers(cabState, ctx);
     cabState.controllerRouter = createSessionControllerRouter(cabState);
+    const hasProjectRailOverlays = !!ctx.useBakedCity && (
+        (Array.isArray(customTrackCorridors) && customTrackCorridors.length > 0)
+        || (Array.isArray(ctx.ambientTrainServices) && ctx.ambientTrainServices.length > 0)
+    );
+    if (hasProjectRailOverlays) {
+        // Existing OSM trams and HŽ rail tracks are already baked into S3T1
+        // tiles. Restrict overlay layers (rails, plannerElevation, platforms,
+        // undergroundStations, ambientTrains) to dynamic user/proposal tracks
+        // only so reference rails never spawn duplicate flat-world -10 m boxes.
+        const projectOnlyTracks = filterBakedProjectOverlayTracks(
+            ctx.otherTracks,
+            customTrackCorridors,
+        );
+        ctx.otherTracks = projectOnlyTracks;
+        ctx.customTrackCorridors = projectOnlyTracks;
+    }
+    cabState.hasProjectRailOverlays = hasProjectRailOverlays;
     cabState.sessionLayerEntries = getSessionLayerEntries(
         isUndergroundSession,
         !!ctx.campaignWorldPack,
         !!ctx.useBakedCity,
         hasEnterableVehicleCapability(cabState.sessionCapabilities),
         !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
+        hasProjectRailOverlays,
+        hasProjectRailOverlays && typeof ctx.otherTrainsFn === 'function',
+        ctx.hasDesigns,
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,
@@ -7297,6 +7427,9 @@ function openFreeRoam(lat, lon, options, presetId) {
         driverTracks: (options && options.driverTracks) || undefined,
         otherTracks: (options && options.otherTracks) || [],
         customTrackCorridors: (options && options.customTrackCorridors) || [],
+        replacementDecisions: Array.isArray(options && options.replacementDecisions)
+            ? options.replacementDecisions
+            : null,
         tracksAlreadySmoothed: !!(options && options.tracksAlreadySmoothed),
         altitudeDatumM: Number.isFinite(options && options.altitudeDatumM) ? options.altitudeDatumM : null,
         photoTrackFrame: (options && options.photoTrackFrame) || null,
@@ -8915,13 +9048,18 @@ function exitBakedTramDrive(cab) {
     return true;
 }
 
+// Whoever flies past is offered nothing to enter, board or drive.
+function walkerInFlight(cab) {
+    return (cab?.controllerRouter?.activeId || 'foot') === 'foot' && cab?.walkMode?.airborne === true;
+}
+
 function nearbyWorldInteraction(cab) {
     if (!cab?.walkMode || cab.passengerLiftRide || cab.bakedTramDrive || cab.bakedBoatDrive || worldChoicesOpen()
-        || (cab.controllerRouter?.activeId || 'foot') !== 'foot') return null;
+        || (cab.controllerRouter?.activeId || 'foot') !== 'foot' || walkerInFlight(cab)) return null;
     const w = cab.walkMode;
     const p = geoToLocal(w.lon, w.lat, cab.anchorLon, cab.anchorLat);
     if (isBakedCityActive()) {
-        const boat = bakedCityNearbyBoat(p.x, p.z, 11.5);
+        const boat = bakedCityNearbyBoat(p.x, p.z, 11.5, w.y);
         if (boat) {
             return {
                 id: `baked-boat:${boat.id}`,
@@ -8930,7 +9068,7 @@ function nearbyWorldInteraction(cab) {
                 label: getLang() === 'hr' ? 'Vozi brod' : 'Drive boat',
             };
         }
-        const tram = bakedCityNearbyTram(p.x, p.z, 5.6);
+        const tram = bakedCityNearbyTram(p.x, p.z, 5.6, w.y);
         if (tram) {
             return {
                 id: `baked-tram:${tram.id}`,
@@ -8952,7 +9090,7 @@ function nearbyWorldInteraction(cab) {
                     label: getLang() === 'hr' ? 'Uđi u avion' : 'Board airplane',
                 };
             }
-            const car = bakedCityNearbyCar(p.x, p.z, 5.2);
+            const car = bakedCityNearbyCar(p.x, p.z, 5.2, w.y);
             if (car) {
                 return {
                     id: `baked-car:${car.id}`,
@@ -8970,32 +9108,38 @@ function nearbyWorldInteraction(cab) {
     if (lift) return { ...lift, kind: 'lift' };
     const shop = getNearbyJetpackShop(p.x, p.z, w.y);
     if (shop) return { ...shop, kind: 'shop' };
+    // A building is entered at its wall, not from the roof.
     if (cab.buildingInterior) return null;
-    const door = nearestBuildingDoor(p.x, p.z, w.y);
+    const door = nearestBuildingDoor(p.x, p.z, w.y, w.yaw);
     if (door) return { id: `building:${door.objectId}`, objectId: door.objectId, doorX: door.x, doorZ: door.z, bakedSource: door.bakedSource || null, kind: 'enter', nameKey: 'world.enterBuilding' };
     // A planned building is entered wherever the walker stands at it: its
     // street door, or a balcony reached with the jetpack.
-    const planned = plannedBuildingNear(p.x, p.z, PLANNED_BUILDING_REACH_M);
-    return planned
+    const planned = plannedBuildingNear(p.x, p.z, BUILDING_REACH_M);
+    const groundY = isBakedCityActive() ? bakedCityTerrainHeightAtLocal(p.x, p.z) : null;
+    const onRoof = Number.isFinite(groundY) && Number.isFinite(planned?.heightM) && w.y > groundY + planned.heightM - 1.5;
+    return planned && !onRoof
         ? { id: `planned:${planned.buildingId}`, planned, kind: 'enter', nameKey: 'world.enterBuilding' }
         : null;
 }
 
-// How close to a planned building's outline the walker stands to enter it:
-// a balcony's depth from the facade, with room to spare.
-const PLANNED_BUILDING_REACH_M = 2.5;
+// How close to a building's wall or door the walker stands to enter it.
+const BUILDING_REACH_M = 1.5;
 
-// A building's street door within reach (one indexed lookup; the interior
-// itself is loaded only when the player presses E there).
-const BUILDING_DOOR_REACH_M = 2.5;
-function nearestBuildingDoor(x, z, walkerY = null) {
+// A building's street door within reach and in view (one indexed lookup; the
+// interior itself is loaded only when the player presses E there). The baked
+// city has no surveyed doors: there every wall can be entered, so whoever only
+// walks along one is not asked.
+function nearestBuildingDoor(x, z, walkerY = null, yaw = null) {
     const candidates = isBakedCityActive()
-        ? bakedCityEntrancesNear(x, z, BUILDING_DOOR_REACH_M, walkerY)
-        : getBuildingEntrancesNear(x, z, BUILDING_DOOR_REACH_M);
+        ? bakedCityEntrancesNear(x, z, BUILDING_REACH_M, walkerY)
+        : getBuildingEntrancesNear(x, z, BUILDING_REACH_M);
     let nearest = null;
     let best = Infinity;
     for (const entrance of candidates) {
         const distance = Math.hypot(entrance.x - x, entrance.z - z);
+        const facing = Number.isFinite(yaw)
+            ? (entrance.x - x) * Math.sin(yaw) - (entrance.z - z) * Math.cos(yaw) : distance;
+        if (facing < distance * 0.6) continue;
         if (distance < best) { best = distance; nearest = entrance; }
     }
     return nearest;

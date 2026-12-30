@@ -142,6 +142,14 @@ export function getPublishedPlannerEntranceCuts() {
     return publishedEntranceCuts;
 }
 
+export function getPlannerEntranceCutUniforms() {
+    return entranceUniforms;
+}
+
+export function getPlannerSurfaceCutoutUniforms() {
+    return uniforms;
+}
+
 export function getPlannerEntranceCutState() {
     return {
         count: entranceUniforms.uPlannerEntranceCutCount.value,

@@ -102,9 +102,19 @@ export function mergeLaneTopologyTiles(tiles) {
     const signals = new Map();
     const nodes = new Map();
     const tramTracks = new Map();
+    const markings = new Map();
+    let nonEmptyTiles = 0;
+    let preSolvedTiles = 0;
 
     for (const tile of tiles || []) {
         if (!tile || typeof tile !== 'object') continue;
+        const hasGeometry = Boolean(tile.lanes?.length || tile.surfaceLanes?.length || tile.connections?.length);
+        if (hasGeometry) {
+            nonEmptyTiles += 1;
+            if ((Number(tile.surfaceGeometryVersion) || 0) >= 1 && Array.isArray(tile.markings)) {
+                preSolvedTiles += 1;
+            }
+        }
         for (const wayId of tile.coveredWayIds || []) {
             if (wayId != null && wayId !== '') coveredWayIds.add(String(wayId));
         }
@@ -136,9 +146,21 @@ export function mergeLaneTopologyTiles(tiles) {
         for (const item of tile.tramTracks || []) {
             if (item?.id && !tramTracks.has(item.id)) tramTracks.set(item.id, item);
         }
+        for (const item of tile.markings || []) {
+            if (!item || !Array.isArray(item.points) || item.points.length < 2) continue;
+            const first = item.points[0];
+            const last = item.points[item.points.length - 1];
+            const key = `${item.kind || ''}|${item.dashed ? 1 : 0}|${item.filled ? 1 : 0}|${item.laneId || ''}|`
+                + `${Math.round((Number(first?.[0]) || 0) * 1e5)},${Math.round((Number(first?.[1]) || 0) * 1e5)}|`
+                + `${Math.round((Number(last?.[0]) || 0) * 1e5)},${Math.round((Number(last?.[1]) || 0) * 1e5)}`;
+            if (!markings.has(key)) markings.set(key, item);
+        }
     }
 
+    const surfaceGeometryVersion = nonEmptyTiles > 0 && preSolvedTiles === nonEmptyTiles ? 1 : 0;
+
     return {
+        surfaceGeometryVersion,
         coveredWayIds: [...coveredWayIds],
         surfaceLanes: [...surfaceLanes.values()],
         lanes: [...lanes.values()],
@@ -146,6 +168,7 @@ export function mergeLaneTopologyTiles(tiles) {
         signals: [...signals.values()],
         nodes: [...nodes.values()],
         tramTracks: [...tramTracks.values()],
+        markings: [...markings.values()],
     };
 }
 
@@ -1397,42 +1420,118 @@ export function compileLaneTopologyGeometry(
     const planarToScenePair = ([eastM, northM]) => [eastM, -northM];
 
     const nodesMap = new Map(merged.nodes.map(node => [node.id, node]));
-    const sourceLanesMap = new Map();
-    for (const lane of merged.lanes) {
-        if (!Array.isArray(lane.points) || lane.points.length < 2) continue;
-        const planarPath = createPlanarPath(lane.points.map(projectGeo));
-        if (planarPath.length < 0.05) continue;
-        sourceLanesMap.set(lane.id, { ...lane, path: planarPath });
+    const usePreSolved = (merged.surfaceGeometryVersion || 0) >= 1;
+    let network;
+    if (usePreSolved) {
+        // Shared topology API already solved tapers, corner rounding, and trims:
+        // project directly into local scene coordinates without re-running the solver.
+        const solvedLanes = new Map();
+        for (const lane of merged.lanes) {
+            const pts = Array.isArray(lane.solvedPoints) && lane.solvedPoints.length >= 2
+                ? lane.solvedPoints
+                : lane.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+            const planarPath = createPlanarPath(pts.map(projectGeo));
+            if (planarPath.length < 0.05) continue;
+            const rawPath = Array.isArray(lane.points) && lane.points.length >= 2
+                ? createPlanarPath(lane.points.map(projectGeo))
+                : planarPath;
+            solvedLanes.set(lane.id, {
+                ...lane,
+                rawPath,
+                path: planarPath,
+                sourceStops: [],
+                startTrim: finiteOrNull(lane.startTrim) ?? 0,
+                endTrim: finiteOrNull(lane.endTrim) ?? 0,
+                startTaper: Boolean(lane.startTaper),
+                endTaper: Boolean(lane.endTaper),
+            });
+        }
+        const solvedConnections = new Map();
+        for (const conn of merged.connections) {
+            if (!solvedLanes.has(conn.fromLaneId) || !solvedLanes.has(conn.toLaneId)) continue;
+            const pts = Array.isArray(conn.solvedPoints) && conn.solvedPoints.length >= 2
+                ? conn.solvedPoints
+                : conn.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+            const planarPath = createPlanarPath(pts.map(projectGeo));
+            if (planarPath.length < 0.02) continue;
+            solvedConnections.set(conn.id, {
+                ...conn,
+                path: planarPath,
+                geometryKind: conn.geometryKind || null,
+                portalGap: finiteOrNull(conn.portalGap) ?? 0,
+            });
+        }
+        network = { lanes: solvedLanes, connections: solvedConnections };
+    } else {
+        const sourceLanesMap = new Map();
+        for (const lane of merged.lanes) {
+            if (!Array.isArray(lane.points) || lane.points.length < 2) continue;
+            const planarPath = createPlanarPath(lane.points.map(projectGeo));
+            if (planarPath.length < 0.05) continue;
+            sourceLanesMap.set(lane.id, { ...lane, path: planarPath });
+        }
+        const sourceConnectionsMap = new Map();
+        for (const conn of merged.connections) {
+            if (!sourceLanesMap.has(conn.fromLaneId) || !sourceLanesMap.has(conn.toLaneId)) continue;
+            if (!Array.isArray(conn.points) || conn.points.length < 2) continue;
+            const planarPath = createPlanarPath(conn.points.map(projectGeo));
+            if (planarPath.length < 0.02) continue;
+            sourceConnectionsMap.set(conn.id, { ...conn, path: planarPath });
+        }
+        network = buildPlanarTopologyNetwork(
+            sourceLanesMap,
+            sourceConnectionsMap,
+            nodesMap,
+            merged.signals,
+        );
     }
-    const sourceConnectionsMap = new Map();
-    for (const conn of merged.connections) {
-        if (!sourceLanesMap.has(conn.fromLaneId) || !sourceLanesMap.has(conn.toLaneId)) continue;
-        if (!Array.isArray(conn.points) || conn.points.length < 2) continue;
-        const planarPath = createPlanarPath(conn.points.map(projectGeo));
-        if (planarPath.length < 0.02) continue;
-        sourceConnectionsMap.set(conn.id, { ...conn, path: planarPath });
-    }
-
-    const network = buildPlanarTopologyNetwork(
-        sourceLanesMap,
-        sourceConnectionsMap,
-        nodesMap,
-        merged.signals,
-    );
 
     const projectedSurfaceLanes = [];
     if (includeSurface || includeMarkings || includeCurbs) {
         for (const lane of merged.surfaceLanes) {
-            if (!Array.isArray(lane.points) || lane.points.length < 2) continue;
-            const planarPath = createPlanarPath(lane.points.map(projectGeo));
+            const pts = usePreSolved && Array.isArray(lane.solvedPoints) && lane.solvedPoints.length >= 2
+                ? lane.solvedPoints
+                : lane.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+            const planarPath = createPlanarPath(pts.map(projectGeo));
             if (planarPath.length < 0.05) continue;
-            projectedSurfaceLanes.push({ ...lane, path: planarPath });
+            projectedSurfaceLanes.push({ ...lane, path: planarPath, preSolvedRibbon: usePreSolved && Array.isArray(lane.solvedPoints) });
         }
     }
 
-    const surface = (includeSurface || includeMarkings || includeCurbs)
-        ? buildPlanarSurfaceRibbons(network, projectedSurfaceLanes)
-        : { lanes: [], connections: [] };
+    let surface = { lanes: [], connections: [] };
+    if (includeSurface || includeMarkings || includeCurbs) {
+        if (usePreSolved) {
+            const ribbonLanes = projectedSurfaceLanes.map((source) => {
+                const width = Math.max(1.8, Number(source.width) || 3);
+                return { ...source, width, startWidth: width, endWidth: width, path: source.path };
+            });
+            const ribbonConns = [];
+            for (const connection of network.connections.values()) {
+                if (connection.forbidden) continue;
+                const from = network.lanes.get(connection.fromLaneId);
+                const to = network.lanes.get(connection.toLaneId);
+                if (!from || !to || !connection.path?.points?.length || connection.path.length < 0.03) continue;
+                const startWidth = Math.max(1.8, Number(from.width) || 3);
+                const endWidth = Math.max(1.8, Number(to.width) || startWidth);
+                ribbonConns.push({
+                    ...connection,
+                    width: (startWidth + endWidth) * 0.5,
+                    startWidth,
+                    endWidth,
+                    sourceWayId: from.sourceWayId,
+                    toSourceWayId: to.sourceWayId,
+                    tags: from.tags || to.tags || {},
+                    highway: from.highway || to.highway || '',
+                });
+            }
+            surface = { lanes: ribbonLanes, connections: ribbonConns };
+        } else {
+            surface = buildPlanarSurfaceRibbons(network, projectedSurfaceLanes);
+        }
+    }
     const ringsByWayId = new Map();
     const metaByWayId = new Map();
     const ringsByVerticalLayer = new Map();
@@ -1510,7 +1609,16 @@ export function compileLaneTopologyGeometry(
     }
 
     const planarMarkings = includeMarkings
-        ? buildPlanarMarkings(network, surface, nodesMap)
+        ? (usePreSolved
+            ? merged.markings.map(item => ({
+                points: item.points.map(projectGeo),
+                dashed: Boolean(item.dashed),
+                filled: Boolean(item.filled),
+                widthM: finiteOrNull(item.widthM) ?? 0.14,
+                kind: item.kind || 'divider',
+                sourceWayId: item.sourceWayId ?? null,
+            }))
+            : buildPlanarMarkings(network, surface, nodesMap))
         : [];
     const markingPaths = planarMarkings.map(item => ({
         points: item.points.map(planarToSceneLocal),

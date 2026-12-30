@@ -50,7 +50,7 @@ Production builds load optional sound samples only when those files are in the
 audited package inventory. Omitted clips stay disabled; procedural footsteps
 and other synthesized sounds remain available.
 
-> **Station3D v1.7.0** can draw a world from baked tiles (`worldProfile.bakedTiles`):
+> **Station3D v1.10.1** can draw a world from baked tiles (`worldProfile.bakedTiles`):
 > streets, tracks, bridges, tunnels and terrain are solved together when a tile
 > is made, by the baker the package exports as `station3d/city-tile-baker`.
 > Worlds may name their own photo tileset and water sounds.
@@ -88,19 +88,19 @@ available on the build machine for this step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.7.0
+  git+https://github.com/Poglavar/station3d.git#v1.10.1
 ```
 
 To build once and reuse the result, run `npm pack` in a clean checkout of
 the release tag and install the tarball in the consumer.
 
 ```sh
-# In Station3D at v1.7.0
+# In Station3D at v1.10.1
 pnpm install --frozen-lockfile
 npm pack
 
 # In the consuming application
-npm install --save-exact /absolute/path/to/station3d-1.7.0.tgz
+npm install --save-exact /absolute/path/to/station3d-1.10.1.tgz
 ```
 
 Do not use `npm link` for release testing. Symlinks can hide missing files and
@@ -203,9 +203,10 @@ the lightweight facade available through `window.__station3DReady`.
 ```
 
 Call `configureWorld()` and `configureHost()` before opening the first session.
-To group secondary actions under More and expose the clock and planned building
-comparison, supply [explorerControls](docs/consumer-integration.md#free-roam-controls)
-in the host options. The clock and comparison update the running world.
+Secondary actions and the clock are under More in every session outside a campaign.
+To add the planned building comparison and your own links, supply
+[explorerControls](docs/consumer-integration.md#free-roam-controls) in the host
+options. The clock and comparison update the running world.
 Sharing stays in the header and includes the active time and comparison.
 Select the header status light for pending work or a loaded-area summary.
 More → About the simulator shows provider and live-weather credits alongside

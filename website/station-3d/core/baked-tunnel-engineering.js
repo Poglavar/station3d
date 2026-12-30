@@ -15,7 +15,10 @@ import {
     planTunnelDistanceMarkers,
     TUNNEL_MARKER_CENTRE_ABOVE_FLOOR_M,
 } from './tunnel-distance-markers.js';
-import { smoothRailPolyline } from './baked-traffic-network.js';
+import {
+    groupContiguousWayPieces,
+    smoothRailPolyline,
+} from './baked-traffic-network.js';
 
 const ARCH_SEGMENTS = 10;
 const RAIL_CLEAR_H_M = 5.6;
@@ -59,21 +62,54 @@ function insideBounds(x, z, frame, margin = 0) {
     return x >= -margin && x <= frame.spanX + margin && z >= -margin && z <= frame.spanZ + margin;
 }
 
-function resampleLine(line, maxStepM = 6.0) {
-    if (!line || line.length < 2) return line ? line.slice() : [];
+function resampleLineWithMeta(line, segMeta = null, maxStepM = 6.0) {
+    if (!line || line.length < 2) {
+        return { pts: line ? line.slice() : [], segMeta: [] };
+    }
+    const hasMeta = Array.isArray(segMeta) && segMeta.length >= line.length - 1;
     const out = [[line[0][0], line[0][1]]];
+    const outMeta = hasMeta ? [] : null;
     for (let i = 1; i < line.length; i += 1) {
         const a = line[i - 1];
         const b = line[i];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
         if (len < 0.05) continue;
         const steps = Math.max(1, Math.ceil(len / maxStepM));
+        const meta = hasMeta ? segMeta[i - 1] : null;
         for (let s = 1; s <= steps; s += 1) {
             const t = s / steps;
             out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            if (outMeta) outMeta.push(meta);
         }
     }
-    return out;
+    return { pts: out, segMeta: outMeta };
+}
+
+function resampleLine(line, maxStepM = 6.0) {
+    return resampleLineWithMeta(line, null, maxStepM).pts;
+}
+
+function projectPointToBoreChainage(px, pz, pts, cumDist) {
+    let bestD2 = Infinity;
+    let bestS = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+        const ax = pts[i][0];
+        const az = pts[i][1];
+        const bx = pts[i + 1][0];
+        const bz = pts[i + 1][1];
+        const dx = bx - ax;
+        const dz = bz - az;
+        const lenSq = dx * dx + dz * dz;
+        const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq)) : 0;
+        const qx = ax + dx * t;
+        const qz = az + dz * t;
+        const d2 = (px - qx) ** 2 + (pz - qz) ** 2;
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            bestS = cumDist[i] + (cumDist[i + 1] - cumDist[i]) * t;
+        }
+    }
+    return bestS;
 }
 
 // Compute the canonical arched cross-section offsets (rOff, yOff) for half-width `hw` and clear height `clearH`.
@@ -340,7 +376,17 @@ function stitchTunnelSegments(tunnelEntries) {
         if (!tun?.line || tun.line.length < 2) continue;
         let list = byCat.get(tun.category);
         if (!list) byCat.set(tun.category, list = []);
-        list.push({ ...tun, line: tun.line.slice() });
+        const meta = {
+            osmId: tun.osmId != null ? String(tun.osmId) : '',
+            ref: tun.ref != null ? String(tun.ref) : '',
+        };
+        list.push({
+            ...tun,
+            line: tun.line.slice(),
+            segMeta: Array.isArray(tun.segMeta) && tun.segMeta.length === tun.line.length - 1
+                ? tun.segMeta.slice()
+                : new Array(tun.line.length - 1).fill(meta),
+        });
     }
     const stitched = [];
     for (const [category, list] of byCat.entries()) {
@@ -350,6 +396,7 @@ function stitchTunnelSegments(tunnelEntries) {
             if (used[i]) continue;
             used[i] = 1;
             let chain = list[i].line.slice();
+            let chainMeta = list[i].segMeta.slice();
             let maxHalfW = list[i].halfW;
             let gaugeM = list[i].gaugeM || 0;
             let grew = true;
@@ -358,6 +405,7 @@ function stitchTunnelSegments(tunnelEntries) {
                 for (let j = 0; j < list.length; j += 1) {
                     if (used[j]) continue;
                     const c = list[j].line;
+                    const cMeta = list[j].segMeta;
                     const head = chain[0];
                     const tail = chain[chain.length - 1];
                     const c0 = c[0];
@@ -369,12 +417,16 @@ function stitchTunnelSegments(tunnelEntries) {
                     const forwardOk = (u, v) => Boolean(u && v && (u[0] * v[0] + u[1] * v[1]) >= 0.45);
                     if (Math.hypot(tail[0] - c0[0], tail[1] - c0[1]) <= 0.55 && forwardOk(tailDir, cStartDir)) {
                         chain = chain.concat(c.slice(1));
+                        chainMeta = chainMeta.concat(cMeta);
                     } else if (Math.hypot(tail[0] - c1[0], tail[1] - c1[1]) <= 0.55 && cEndDir && forwardOk(tailDir, [-cEndDir[0], -cEndDir[1]])) {
                         chain = chain.concat(c.slice(0, -1).reverse());
+                        chainMeta = chainMeta.concat(cMeta.slice().reverse());
                     } else if (Math.hypot(head[0] - c1[0], head[1] - c1[1]) <= 0.55 && forwardOk(cEndDir, headDir)) {
                         chain = c.slice(0, -1).concat(chain);
+                        chainMeta = cMeta.concat(chainMeta);
                     } else if (Math.hypot(head[0] - c0[0], head[1] - c0[1]) <= 0.55 && cStartDir && forwardOk([-cStartDir[0], -cStartDir[1]], headDir)) {
                         chain = c.slice(1).reverse().concat(chain);
+                        chainMeta = cMeta.slice().reverse().concat(chainMeta);
                     } else {
                         continue;
                     }
@@ -390,8 +442,9 @@ function stitchTunnelSegments(tunnelEntries) {
             const dZ = chain[chain.length - 1][1] - chain[0][1];
             if (Math.abs(dZ) >= Math.abs(dX) ? dZ < 0 : dX < 0) {
                 chain.reverse();
+                chainMeta.reverse();
             }
-            stitched.push({ category, line: chain, halfW: maxHalfW, gaugeM, lenM: polylineLength(chain) });
+            stitched.push({ category, line: chain, segMeta: chainMeta, halfW: maxHalfW, gaugeM, lenM: polylineLength(chain) });
         }
     }
     stitched.sort((a, b) => b.lenM - a.lenM);
@@ -429,6 +482,8 @@ export function planEngineeredTunnels({
             bores: [],
             mouthOutlines: () => [],
             onThreshold: () => false,
+            thresholdPortalIndex: () => -1,
+            findExcludingPortalIndex: () => () => -1,
             createGroundExcluder: () => null,
             isInPortalCutout2D: () => false,
             ceilingAt: () => null,
@@ -872,26 +927,30 @@ export function planEngineeredTunnels({
     // and strictly between the concrete piers (`|r| < clearHalfW + MOUTH_LAP_M`) and reaching
     // below the tunnel crown (`lowY < floorY + clearH + 0.15`), NEVER carving open-air ground
     // outside the portal mouth (u < 0) so ballast, grass, and sidewalks seat 100% snugly!
-    const excludePortalMouth = portals.length
+    const excludePortalIndexOnly = portals.length
         ? (cx, lowY, cz) => {
-            for (const p of portals) {
+            for (let pIdx = 0; pIdx < portals.length; pIdx += 1) {
+                const p = portals[pIdx];
                 const dx = cx - p.x;
                 const dz = cz - p.z;
                 const u = dx * p.ux + dz * p.uz;
                 if (u < 0.0 || u > p.hoodEndU + 1.2) continue;
                 const r = Math.abs(dx * p.rx + dz * p.rz);
                 if (r > p.clearHalfW + MOUTH_LAP_M) continue;
-                if (lowY < p.floorY + p.clearH + 0.15) return true;
+                if (lowY < p.floorY + p.clearH + 0.15) return pIdx;
             }
-            return false;
+            return -1;
         }
         : null;
 
-    function createGroundExcluder(sampleLocal) {
+    function findExcludingPortalIndex(sampleLocal) {
         const bores = finalizeBores(sampleLocal);
-        if (!portals.length && !bores.length) return null;
+        if (!portals.length && !bores.length) return () => -1;
         return (cx, lowY, cz, highY = lowY) => {
-            if (excludePortalMouth && excludePortalMouth(cx, lowY, cz)) return true;
+            if (excludePortalIndexOnly) {
+                const hit = excludePortalIndexOnly(cx, lowY, cz);
+                if (hit >= 0) return hit;
+            }
             for (const b of bores) {
                 if (cx < b.bbox.minX || cx > b.bbox.maxX || cz < b.bbox.minZ || cz > b.bbox.maxZ) continue;
                 for (let i = 0; i < b.pts.length - 1; i += 1) {
@@ -917,20 +976,39 @@ export function planEngineeredTunnels({
                     const hw = b.halfWidths[i] + (b.halfWidths[i + 1] - b.halfWidths[i]) * t;
                     if ((cx - px) ** 2 + (cz - pz) ** 2 > (hw + MOUTH_LAP_M) ** 2) continue;
                     const fy = b.floorYs[i] + (b.floorYs[i + 1] - b.floorYs[i]) * t;
-                    if ((lowY + highY) / 2 > fy + 0.25 && lowY < fy + b.clearH - 0.10) return true;
+                    if ((lowY + highY) / 2 > fy + 0.25 && lowY < fy + b.clearH - 0.10) {
+                        const targetPortal = (inStartMouth && (!inEndMouth || dStart <= dEnd))
+                            ? b.startPortal
+                            : b.endPortal;
+                        return portals.indexOf(targetPortal);
+                    }
                 }
             }
-            return false;
+            return -1;
         };
+    }
+
+    function createGroundExcluder(sampleLocal) {
+        const bores = finalizeBores(sampleLocal);
+        if (!portals.length && !bores.length) return null;
+        const finder = findExcludingPortalIndex(sampleLocal);
+        return (cx, lowY, cz, highY = lowY) => finder(cx, lowY, cz, highY) >= 0;
+    }
+
+    // Returns the portal index at road or track level on the threshold of a portal, or -1.
+    function thresholdPortalIndex(x, z, y) {
+        for (let pIdx = 0; pIdx < portals.length; pIdx += 1) {
+            const p = portals[pIdx];
+            const u = (x - p.x) * p.ux + (z - p.z) * p.uz;
+            const r = Math.abs((x - p.x) * p.rx + (z - p.z) * p.rz);
+            if (Math.abs(u) < 1.4 && r < p.clearHalfW && Math.abs(y - p.floorY) < 1.5) return pIdx;
+        }
+        return -1;
     }
 
     // Is a point at road or track level on the threshold of a portal, where no kerb or wall belongs?
     function onThreshold(x, z, y) {
-        return portals.some((p) => {
-            const u = (x - p.x) * p.ux + (z - p.z) * p.uz;
-            const r = Math.abs((x - p.x) * p.rx + (z - p.z) * p.rz);
-            return Math.abs(u) < 1.4 && r < p.clearHalfW && Math.abs(y - p.floorY) < 1.5;
-        });
+        return thresholdPortalIndex(x, z, y) >= 0;
     }
 
     // Outlines of the ground openings above, for the ground meshes to be split along.
@@ -1063,15 +1141,28 @@ export function planEngineeredTunnels({
         assignSleeperLayersFn = null,
         outWalls = null,
         outMarkers = null,
+        outProvenance = null,
     }) {
         const bores = finalizeBores(sampleLocal);
+        const portalHeadwallSpans = new Array(portals.length).fill(null);
 
         // 1. Monumental arched concrete portal headwalls, cut-and-cover hoods, & sloped wing walls
         //    (owned strictly by the single tile [0..spanX, 0..spanZ) containing the portal mouth)
-        for (const p of portals) {
+        for (let pIdx = 0; pIdx < portals.length; pIdx += 1) {
+            const p = portals[pIdx];
             if (!p.suppressHeadwall && p.x >= 0 && p.x < frame.spanX && p.z >= 0 && p.z < frame.spanZ) {
+                const startIdx = structCollector.indices.length;
                 emitArchedPortalHeadwall(structCollector, p, sampleLocal);
+                const count = structCollector.indices.length - startIdx;
+                if (count > 0) {
+                    portalHeadwallSpans[pIdx] = { firstIndex: startIdx, indexCount: count };
+                }
             }
+        }
+        if (outProvenance) {
+            outProvenance.portalHeadwallSpans = portalHeadwallSpans;
+            outProvenance.tunnelBores ||= [];
+            outProvenance.railWays ||= [];
         }
 
         // Where bores branch or cross, the lining of one must not close off the other.
@@ -1089,7 +1180,8 @@ export function planEngineeredTunnels({
         });
 
         // 2. Full-length lined vaulted bores with safety walkways, arch ribs, lights, rails & catenary
-        for (const b of bores) {
+        for (let boreIdx = 0; boreIdx < bores.length; boreIdx += 1) {
+            const b = bores[boreIdx];
             const { pts, cumDist, halfWidths, floorYs, rights, clearH, startPortal, endPortal } = b;
             const rings = [];
             for (let i = 0; i < pts.length; i += 1) {
@@ -1101,6 +1193,7 @@ export function planEngineeredTunnels({
                 rings.push(profile.map(([rOff, yOff]) => [px + rx * rOff, fy + yOff, pz + rz * rOff]));
             }
 
+            const emittedRings = [];
             let nextRibDist = (startPortal ? PORTAL_FLOOR_SKIRT_M : 0) + 12.0;
 
             for (let i = 0; i < pts.length - 1; i += 1) {
@@ -1112,6 +1205,12 @@ export function planEngineeredTunnels({
                 // hugging a tile edge or 4-tile corner never leave a gap on the neighbor tile.
                 const margin = Math.max(14.0, Math.max(hw0, hw1) + 5.0);
                 if (!insideBounds(mx, mz, frame, margin)) continue;
+
+                const floorStart = floorCollector.indices.length;
+                const structStart = structCollector.indices.length;
+                const liningStart = liningCollector.indices.length;
+                const lightStart = lightCollector ? lightCollector.indices.length : 0;
+                const wallStartLocal = outWalls ? Math.floor(outWalls.length / 8) : 0;
 
                 const r0 = rings[i];
                 const r1 = rings[i + 1];
@@ -1129,12 +1228,46 @@ export function planEngineeredTunnels({
                 const rx0 = rights[i][0]; const rz0 = rights[i][1];
                 const rx1 = rights[i + 1][0]; const rz1 = rights[i + 1][1];
 
+                const recordEmittedRing = () => {
+                    if (!outProvenance) return;
+                    const spans = [];
+                    const pushSpan = (kind, start, cur) => {
+                        if (cur > start) spans.push({ kind, firstIndex: start, indexCount: cur - start });
+                    };
+                    pushSpan('bridgeDeck', floorStart, floorCollector.indices.length);
+                    pushSpan('bridgeStructure', structStart, structCollector.indices.length);
+                    pushSpan('passage', liningStart, liningCollector.indices.length);
+                    if (lightCollector) pushSpan('roadMarking', lightStart, lightCollector.indices.length);
+                    const wallEndLocal = outWalls ? Math.floor(outWalls.length / 8) : wallStartLocal;
+                    const wallCount = wallEndLocal - wallStartLocal;
+                    if (!spans.length && !wallCount) return;
+                    emittedRings.push({
+                        axisFromM: cumDist[i],
+                        axisToM: cumDist[i + 1],
+                        sMid,
+                        dFromStart,
+                        dFromEnd,
+                        cx: mx,
+                        cz: mz,
+                        floorY: my,
+                        crownY: my + clearH,
+                        halfWidthM: Math.max(hw0, hw1),
+                        wallStartLocal,
+                        wallCount,
+                        spans,
+                        markerIndices: [],
+                    });
+                };
+
                 // Walkable/drivable tunnel floor slab (+Y upward normal)
                 pushOrientedQuad(floorCollector, f0L, f1L, f1R, f0R, 0, 1, 0);
 
                 // Strictly start the interior arch vault & ribs at the portal headwall using
                 // arc-length chainage (100% invariant on 270° spiral and loop tunnels!).
-                if (dFromStart < -0.05 || dFromEnd < -0.05) continue;
+                if (dFromStart < -0.05 || dFromEnd < -0.05) {
+                    recordEmittedRing();
+                    continue;
+                }
 
                 // Continuous raised concrete safety walkways (banquettes) along both tunnel walls
                 const ww = Math.min(WALKWAY_WIDTH_M, Math.min(hw0, hw1) * 0.25);
@@ -1255,12 +1388,30 @@ export function planEngineeredTunnels({
 
                     nextRibDist = cumDist[i + 1] + RIB_INTERVAL_M;
                 }
+                recordEmittedRing();
             }
 
             // Emit bidirectional classic tunnel exit-distance wall markings (every 50 m along bore)
             // measured from sStart = 0 so adjacent tiles stay 100% phase-locked across tile borders.
             const tunnelSpanM = Number.isFinite(b.sStart) && Number.isFinite(b.sEnd) ? (b.sEnd - b.sStart) : 0;
             if (outMarkers && tunnelSpanM >= 50) {
+                const attachMarkerToRing = (targetS, markerIdx) => {
+                    if (!emittedRings.length) return;
+                    let bestRing = null;
+                    let bestDist = Infinity;
+                    for (const r of emittedRings) {
+                        if (targetS >= r.axisFromM - 1e-3 && targetS <= r.axisToM + 1e-3) {
+                            bestRing = r;
+                            break;
+                        }
+                        const d = Math.min(Math.abs(targetS - r.axisFromM), Math.abs(targetS - r.axisToM));
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestRing = r;
+                        }
+                    }
+                    if (bestRing) bestRing.markerIndices.push(markerIdx);
+                };
                 const planned = planTunnelDistanceMarkers([{ startM: 0, endM: tunnelSpanM }]);
                 const sampleAtChainage = (targetS) => {
                     for (let i = 0; i < pts.length - 1; i += 1) {
@@ -1283,7 +1434,8 @@ export function planEngineeredTunnels({
                     return null;
                 };
                 for (const m of planned) {
-                    const st = sampleAtChainage(b.sStart + m.chainageM);
+                    const targetS = b.sStart + m.chainageM;
+                    const st = sampleAtChainage(targetS);
                     if (!st) continue;
                     // Strictly own markers inside [0..spanX, 0..spanZ) so neighbor tiles never duplicate
                     if (st.x < 0 || st.x >= frame.spanX || st.z < 0 || st.z >= frame.spanZ) continue;
@@ -1303,6 +1455,7 @@ export function planEngineeredTunnels({
                             dirZ: Math.round(-st.uz * 1000) / 1000,
                             text: String(m.rightM),
                         });
+                        attachMarkerToRing(targetS, outMarkers.length - 1);
                     }
                     if (m.leftM != null) {
                         outMarkers.push({
@@ -1313,8 +1466,70 @@ export function planEngineeredTunnels({
                             dirZ: Math.round(st.uz * 1000) / 1000,
                             text: String(m.leftM),
                         });
+                        attachMarkerToRing(targetS, outMarkers.length - 1);
                     }
                 }
+            }
+
+            let emittedBoreIndex = -1;
+            if (outProvenance && emittedRings.length > 0) {
+                const startPortalCapIndex = startPortal ? portals.indexOf(startPortal) : -1;
+                const endPortalCapIndex = endPortal ? portals.indexOf(endPortal) : -1;
+                let startMouthRingIndex = -1;
+                if (startPortalCapIndex >= 0) {
+                    const maxStartD = (startPortal.hoodEndU || 8) + 8.0;
+                    for (let rIdx = 0; rIdx < emittedRings.length; rIdx += 1) {
+                        if (emittedRings[rIdx].dFromStart >= -0.05 && emittedRings[rIdx].dFromStart <= maxStartD) {
+                            startMouthRingIndex = rIdx;
+                            break;
+                        }
+                    }
+                    if (startMouthRingIndex < 0 && emittedRings[0].dFromStart <= maxStartD) {
+                        startMouthRingIndex = 0;
+                    }
+                }
+                let endMouthRingIndex = -1;
+                if (endPortalCapIndex >= 0) {
+                    const maxEndD = (endPortal.hoodEndU || 8) + 8.0;
+                    for (let rIdx = emittedRings.length - 1; rIdx >= 0; rIdx -= 1) {
+                        if (emittedRings[rIdx].dFromEnd >= -0.05 && emittedRings[rIdx].dFromEnd <= maxEndD) {
+                            endMouthRingIndex = rIdx;
+                            break;
+                        }
+                    }
+                    if (endMouthRingIndex < 0 && emittedRings[emittedRings.length - 1].dFromEnd <= maxEndD) {
+                        endMouthRingIndex = emittedRings.length - 1;
+                    }
+                }
+                const members = [];
+                for (const tr of b.tracks) {
+                    for (const piece of groupContiguousWayPieces(tr.line, tr.segMeta)) {
+                        const s0 = projectPointToBoreChainage(piece.line[0][0], piece.line[0][1], pts, cumDist);
+                        const s1 = projectPointToBoreChainage(
+                            piece.line[piece.line.length - 1][0],
+                            piece.line[piece.line.length - 1][1],
+                            pts,
+                            cumDist,
+                        );
+                        members.push({
+                            osmId: piece.osmId,
+                            ref: piece.ref,
+                            axisFromM: Math.min(s0, s1),
+                            axisToM: Math.max(s0, s1),
+                            polyline: piece.line,
+                        });
+                    }
+                }
+                emittedBoreIndex = outProvenance.tunnelBores.length;
+                outProvenance.tunnelBores.push({
+                    category: b.category,
+                    startPortalCapIndex,
+                    endPortalCapIndex,
+                    startMouthRingIndex,
+                    endMouthRingIndex,
+                    members,
+                    rings: emittedRings,
+                });
             }
 
             // Emit gleaming twin steel rails + overhead catenary wire for each rail track in the bore
@@ -1340,33 +1555,49 @@ export function planEngineeredTunnels({
                     }
                     return bestY;
                 };
-                const resampledTracks = b.tracks.map(track => ({
-                    track,
-                    tPts: resampleLine(
-                        smoothRailPolyline(track.line, { maxFilletM: 14.0, minTurnDeg: 2.0, sampleSpacingM: 2.0 }).pts,
-                        4.5,
-                    ),
-                }));
+                const resampledTracks = b.tracks.map((track) => {
+                    const sm = smoothRailPolyline(track.line, {
+                        maxFilletM: 14.0,
+                        minTurnDeg: 2.0,
+                        sampleSpacingM: 2.0,
+                        segMeta: track.segMeta,
+                    });
+                    const res = resampleLineWithMeta(sm.pts, sm.segMeta, 4.5);
+                    return {
+                        track,
+                        tPts: res.pts,
+                        tSegMeta: res.segMeta,
+                    };
+                });
                 const sleeperLayers = typeof assignSleeperLayersFn === 'function'
                     ? assignSleeperLayersFn(resampledTracks.map(r => r.tPts))
                     : resampledTracks.map(() => 0);
                 for (let ti = 0; ti < resampledTracks.length; ti += 1) {
-                    const { track, tPts } = resampledTracks[ti];
+                    const { track, tPts, tSegMeta } = resampledTracks[ti];
                     const layer = sleeperLayers[ti] || 0;
                     const sleeperLiftM = 0.04 + layer * 0.02;
                     const railLiftM = Math.max(0.06, sleeperLiftM + 0.018);
+                    const provOpts = outProvenance ? {
+                        segMeta: tSegMeta,
+                        mode: 'rail',
+                        inTunnel: true,
+                        boreIndex: emittedBoreIndex,
+                        outRailWays: outProvenance.railWays,
+                    } : null;
                     if (sleeperCollector && addRailSleeperStripFn) {
-                        addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, sleeperLiftM);
+                        addRailSleeperStripFn(sleeperCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, sleeperLiftM, provOpts);
                     }
                     if (railCollector && addSteelRailsFn) {
-                        addSteelRailsFn(railCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, railLiftM, 0.045);
+                        addSteelRailsFn(railCollector, tPts, track.gaugeM || 1.435, boreFloorAt, frame, railLiftM, 0.045, null, provOpts);
                     }
                     if (catenaryCollector && tPts.length >= 2) {
                         const wireH = clearH - 0.62;
                         const wireR = 0.032;
+                        const catSpansByPiece = provOpts ? new Map() : null;
                         for (let k = 0; k < tPts.length - 1; k += 1) {
                             const a = tPts[k]; const c = tPts[k + 1];
                             if (!insideBounds((a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5, frame, 6.0)) continue;
+                            const beforeCat = catenaryCollector.indices.length;
                             const dx = c[0] - a[0]; const dz = c[1] - a[1];
                             const l = Math.hypot(dx, dz) || 1;
                             const rwx = (-dz / l) * wireR; const rwz = (dx / l) * wireR;
@@ -1380,6 +1611,43 @@ export function planEngineeredTunnels({
                                 [c[0] - rwx, yc, c[1] - rwz],
                                 0, -1, 0,
                             );
+                            const afterCat = catenaryCollector.indices.length;
+                            if (catSpansByPiece && afterCat > beforeCat) {
+                                const m = tSegMeta?.[k] || {};
+                                const pk = `${m.osmId ?? ''}\0${m.ref ?? ''}`;
+                                let rec = catSpansByPiece.get(pk);
+                                if (!rec) {
+                                    rec = { osmId: m.osmId || '', ref: m.ref || '', pts: [a], spans: [] };
+                                    catSpansByPiece.set(pk, rec);
+                                }
+                                rec.pts.push(c);
+                                const last = rec.spans[rec.spans.length - 1];
+                                if (last && last.firstIndex + last.indexCount === beforeCat) {
+                                    last.indexCount += (afterCat - beforeCat);
+                                } else {
+                                    rec.spans.push({
+                                        kind: 'catenaryWire',
+                                        firstIndex: beforeCat,
+                                        indexCount: afterCat - beforeCat,
+                                        pieceIndices: 6,
+                                    });
+                                }
+                            }
+                        }
+                        if (catSpansByPiece) {
+                            for (const rec of catSpansByPiece.values()) {
+                                if (!rec.spans.length) continue;
+                                outProvenance.railWays.push({
+                                    osmId: rec.osmId,
+                                    ref: rec.ref,
+                                    mode: 'rail',
+                                    inTunnel: true,
+                                    onBridge: false,
+                                    boreIndex: emittedBoreIndex,
+                                    polyline: rec.pts,
+                                    spans: rec.spans,
+                                });
+                            }
                         }
                     }
                 }
@@ -1393,6 +1661,8 @@ export function planEngineeredTunnels({
         portals,
         mouthOutlines,
         onThreshold,
+        thresholdPortalIndex,
+        findExcludingPortalIndex,
         createGroundExcluder,
         isInPortalCutout2D,
         ceilingAt,

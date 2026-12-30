@@ -34,6 +34,8 @@ export const BAKER_VERSION = (() => {
         './city-tile-baker.mjs',
         '../../website/station-3d/core/baked-city-builder.js',
         '../../website/station-3d/core/baked-city-tile.js',
+        '../../website/station-3d/core/baked-tile-provenance.js',
+        '../../website/station-3d/core/baked-traffic-network.js',
         '../../website/station-3d/core/baked-building-fabric.js',
         '../../website/station-3d/core/baked-ground-partition.js',
         '../../website/station-3d/core/baked-tunnel-engineering.js',
@@ -41,7 +43,6 @@ export const BAKER_VERSION = (() => {
         '../../website/station-3d/core/baked-grade-separations.js',
         '../../website/station-3d/core/baked-elevation-solver.js',
         '../../website/station-3d/core/baked-civil-structures.js',
-        '../../website/station-3d/core/baked-landmark-model.js',
         '../../website/station-3d/core/baked-way-regime.js',
         '../../website/station-3d/core/lane-topology-surface.js',
         '../../website/station-3d/core/sparse-ldl.js',
@@ -955,6 +956,73 @@ export function createCityTileBaker({
         return job;
     }
 
+    async function loadLandmarkCatalog() {
+        const [allModelsCatalog, releaseModelsCatalog, towersRes] = await Promise.all([
+            !skipModels
+                ? fetchJson(
+                    `${cleanApiBase}/buildings/landmark-models?${massingRelease ? `release=${encodeURIComponent(massingRelease)}&` : ''}scope=all`,
+                    { optional: true, timeoutMs: 25000, retries: 1 },
+                ).then(res => (res?.models?.length
+                    ? res
+                    : fetchJson(`${cleanApiBase}/buildings/landmark-models?scope=all`, { optional: true, timeoutMs: 25000, retries: 1 })))
+                : Promise.resolve(null),
+            (!skipModels && massingRelease && cleanMassingBase !== cleanApiBase)
+                ? fetchJson(
+                    `${cleanMassingBase}/buildings/landmark-models?release=${encodeURIComponent(massingRelease)}`,
+                    { optional: true, timeoutMs: 25000, retries: 1 },
+                )
+                : Promise.resolve(null),
+            !skipModels
+                ? fetchJson(`${cleanApiBase}/buildings/towers`, { optional: true, timeoutMs: 15000, retries: 1 })
+                : Promise.resolve(null),
+        ]);
+        const towersMap = (towersRes?.towers && typeof towersRes.towers === 'object') ? towersRes.towers : null;
+        const mergedById = new Map();
+        for (const list of [releaseModelsCatalog?.models, allModelsCatalog?.models]) {
+            if (!Array.isArray(list)) continue;
+            for (const m of list) {
+                if (!Number.isFinite(m?.lon) || !Number.isFinite(m?.lat)) continue;
+                const towerCivil = towersMap?.[m.id]?._meta?.civil || null;
+                const civil = m.civil || towerCivil || null;
+                const prev = mergedById.get(m.id);
+                if (!prev) {
+                    mergedById.set(m.id, {
+                        ...m,
+                        ...(civil ? { civil } : {}),
+                        hides: Array.isArray(m.hides) ? [...m.hides] : [],
+                    });
+                } else {
+                    const hides = new Set([...(prev.hides || []), ...(m.hides || [])]);
+                    mergedById.set(m.id, {
+                        ...prev,
+                        ...m,
+                        ...((civil || prev.civil) ? { civil: civil || prev.civil } : {}),
+                        hides: [...hides],
+                    });
+                }
+            }
+        }
+        if (mergedById.size > 0) {
+            const allMerged = [...mergedById.values()];
+            catalogModels = filterStation3DCatalogModels(allMerged);
+            const standinSkipped = allMerged.length - catalogModels.length;
+            const bespokeCount = catalogModels.filter(isBespokeCivilModel).length;
+            hiddenFeatureIds.clear();
+            for (const m of catalogModels) {
+                for (const id of m.hides || []) hiddenFeatureIds.add(String(id));
+            }
+            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs)`);
+            return true;
+        }
+        return false;
+    }
+
+    // What a viewer needs of a structure's civil contract: its role, and the ground it opens.
+    function manifestCivil(model) {
+        const { groundOpenings = [] } = normalizeCivilContract(model) || {};
+        return { role: model.civil.role, ...(groundOpenings.length ? { groundOpenings } : {}) };
+    }
+
     function getManifestModels() {
         return catalogModels.map(m => ({
             id: m.id,
@@ -964,15 +1032,16 @@ export function createCityTileBaker({
             radiusM: Number(m.radius_m) || 25,
             groundM: Number.isFinite(Number(m.ground_z_m)) ? Number(m.ground_z_m) : null,
             triangles: Number(m.triangles) || 1000,
-            levelTriangles: m.levelTriangles || {},
-            levelBytes: m.levelBytes || {},
-            ...(m.civil?.role ? { civil: { role: m.civil.role } } : {}),
+            levelTriangles: m.level_triangles || m.levelTriangles || {},
+            levelBytes: m.level_bytes || m.levelBytes || {},
+            ...(m.civil?.role ? { civil: manifestCivil(m) } : {}),
         }));
     }
 
     return {
         bakerVersion: BAKER_VERSION,
         ensureInitialized,
+        refreshCatalog: loadLandmarkCatalog,
         bakeTile,
         bakeModelLevel,
         getManifestModels,

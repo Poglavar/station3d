@@ -10,6 +10,7 @@ import {
 import { escapeHtml, formatCurrencyEur } from '../core/text.js';
 import { finiteOrNull } from '../core/math.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { attachClickToCopy } from '../core/clipboard-copy.js';
 import { campaignOwnsInteraction } from './walk-controls.js';
 import { routeOverlayTopPx, statusOverlayTopPx } from '../core/navigation-guidance.js';
 import {
@@ -32,6 +33,9 @@ let killCounterEl = null;
 let lastKillCount = -1;
 let demolishedCounterEl = null;
 let lastDemolishedCount = -1;
+let ghostToggleBtnEl = null;
+let ghostToggleHandler = null;
+let ghostToggleMode = 'orange';
 let ammoCounterEl = null;
 let lastAmmoCount = -1;
 let gunHintEl = null;
@@ -59,6 +63,7 @@ onLangChange(() => {
     lastRouteOverlayHTML = '';
 });
 let cabToastTimer = null;
+let cabToastText = '';
 let lastBellStation = null;
 let bellCtx = null;
 
@@ -74,6 +79,16 @@ export function ensureHud() {
         cabToastEl.className = 'station-3d-toast hidden';
         cabToastEl.setAttribute('aria-live', 'polite');
         cabToastEl.setAttribute('role', 'status');
+        attachClickToCopy(cabToastEl, {
+            getText: () => cabToastText || cabToastEl.textContent || '',
+            onCopied: () => {
+                if (cabToastTimer) clearTimeout(cabToastTimer);
+                cabToastTimer = setTimeout(() => {
+                    cabToastEl?.classList.add('hidden');
+                    cabToastTimer = null;
+                }, 1400);
+            },
+        });
         containerEl.appendChild(cabToastEl);
     }
     ensureCombatHudRow();
@@ -368,6 +383,45 @@ export function updateDemolishedCounter(count) {
 export function hideDemolishedCounter() {
     if (demolishedCounterEl) demolishedCounterEl.style.display = 'none';
     lastDemolishedCount = -1;
+}
+
+function renderGhostToggle() {
+    if (!ghostToggleBtnEl) return;
+    const isOrange = ghostToggleMode === 'orange';
+    ghostToggleBtnEl.setAttribute('aria-pressed', isOrange ? 'true' : 'false');
+    ghostToggleBtnEl.textContent = t(isOrange ? 'hud.ghosts.orange' : 'hud.ghosts.hidden');
+    ghostToggleBtnEl.title = t('hud.ghosts.title');
+}
+
+function ensureGhostToggle() {
+    if (ghostToggleBtnEl || !containerEl) return;
+    ensureCombatHudRow();
+    ghostToggleBtnEl = document.createElement('button');
+    ghostToggleBtnEl.type = 'button';
+    ghostToggleBtnEl.className = 'station-3d-ghost-toggle hidden';
+    ghostToggleBtnEl.addEventListener('click', () => {
+        ghostToggleHandler?.();
+    });
+    onLangChange(renderGhostToggle);
+    (combatHudCountersEl || combatHudRowEl || containerEl).appendChild(ghostToggleBtnEl);
+}
+
+export function updateGhostVisibilityToggle({ visible = false, mode = 'orange', onToggle = null } = {}) {
+    if (!visible) {
+        hideGhostVisibilityToggle();
+        return;
+    }
+    if (!ghostToggleBtnEl) ensureGhostToggle();
+    if (!ghostToggleBtnEl) return;
+    ghostToggleMode = mode === 'hidden' ? 'hidden' : 'orange';
+    if (typeof onToggle === 'function') ghostToggleHandler = onToggle;
+    renderGhostToggle();
+    ghostToggleBtnEl.classList.remove('hidden');
+}
+
+export function hideGhostVisibilityToggle() {
+    if (ghostToggleBtnEl) ghostToggleBtnEl.classList.add('hidden');
+    ghostToggleHandler = null;
 }
 
 // Ammo counter (gamification): pill below the kill counter, shown only
@@ -669,7 +723,10 @@ export function showCabToast(message, durationMs = 2200) {
         clearTimeout(cabToastTimer);
         cabToastTimer = null;
     }
-    cabToastEl.textContent = message;
+    cabToastText = String(message || '');
+    delete cabToastEl.dataset.copied;
+    delete cabToastEl.dataset.copyFailed;
+    cabToastEl.textContent = cabToastText;
     cabToastEl.classList.remove('hidden');
     cabToastTimer = setTimeout(() => {
         cabToastEl.classList.add('hidden');

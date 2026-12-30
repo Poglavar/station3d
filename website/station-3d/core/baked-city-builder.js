@@ -33,6 +33,7 @@ import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separa
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
 import {
+    createStructureGround,
     collectBespokeStructureWayIds,
     collectCivilElevationPins,
     filterStation3DCatalogModels,
@@ -325,9 +326,10 @@ export function decodeMst1Payload(input) {
     return { positions, normals, indices, features };
 }
 
-function extractWallSegmentsFromTriangles(positions, indices, outWalls) {
+function extractWallSegmentsFromRange(positions, indices, firstIndex, indexCount, outWalls) {
     const edgeMap = new Map();
-    for (let i = 0; i < indices.length; i += 3) {
+    const end = firstIndex + indexCount;
+    for (let i = firstIndex; i < end; i += 3) {
         const ia = indices[i] * 3;
         const ib = indices[i + 1] * 3;
         const ic = indices[i + 2] * 3;
@@ -371,6 +373,72 @@ function extractWallSegmentsFromTriangles(positions, indices, outWalls) {
     for (const w of edgeMap.values()) {
         outWalls.push(w.ax, w.az, w.bx, w.bz, w.baseY, w.topY, w.nx, w.nz);
     }
+}
+
+function buildBuildingProvenanceAndWalls(grounded, features, idPrefix = '') {
+    const walls = [];
+    const buildingFeatures = [];
+    const { positions, indices, featureSkirts } = grounded;
+    for (let fi = 0; fi < features.length; fi += 1) {
+        const f = features[fi];
+        const skirt = featureSkirts?.[fi] || null;
+        const skirtFirstIndex = skirt?.skirtFirstIndex || 0;
+        const skirtIndexCount = skirt?.skirtIndexCount || 0;
+
+        const wallStart = Math.floor(walls.length / 8);
+        extractWallSegmentsFromRange(positions, indices, f.firstIndex, f.indexCount, walls);
+        if (skirt?.skirtWalls?.length) {
+            for (let k = 0; k < skirt.skirtWalls.length; k += 1) {
+                walls.push(skirt.skirtWalls[k]);
+            }
+        }
+        const wallCount = Math.floor(walls.length / 8) - wallStart;
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+        const scanRange = (start, count) => {
+            const end = start + count;
+            for (let i = start; i < end; i += 1) {
+                const v = indices[i] * 3;
+                const x = positions[v];
+                const y = positions[v + 1];
+                const z = positions[v + 2];
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
+            }
+        };
+        scanRange(f.firstIndex, f.indexCount);
+        if (skirtIndexCount > 0) scanRange(skirtFirstIndex, skirtIndexCount);
+        if (!Number.isFinite(minX)) {
+            minX = 0; minY = 0; minZ = 0; maxX = 0; maxY = 0; maxZ = 0;
+        }
+        const rawId = String(f.featureId ?? fi);
+        const id = idPrefix && !rawId.includes(':') ? `${idPrefix}${rawId}` : rawId;
+        buildingFeatures.push({
+            id,
+            firstIndex: f.firstIndex,
+            indexCount: f.indexCount,
+            skirtFirstIndex,
+            skirtIndexCount,
+            wallStart,
+            wallCount,
+            minX,
+            minY,
+            minZ,
+            maxX,
+            maxY,
+            maxZ,
+        });
+    }
+    return { walls, buildingFeatures };
 }
 
 function parseHexRgb(hex) {
@@ -774,8 +842,13 @@ function pointClearOfAsphalt(px, pz, indexedAsphalt, marginM = 1.2) {
 }
 
 function appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, features, sampleLocal, outWalls, tunnelCeilingAt = null) {
+    const featureSkirts = Array.from({ length: features?.length || 0 }, () => ({
+        skirtFirstIndex: 0,
+        skirtIndexCount: 0,
+        skirtWalls: [],
+    }));
     if (!sampleLocal || !features?.length) {
-        return { positions, normals, indices, wall, style, color };
+        return { positions, normals, indices, wall, style, color, featureSkirts };
     }
     const extraPos = [];
     const extraNorm = [];
@@ -784,9 +857,13 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
     const extraStyle = [];
     const extraColor = color ? [] : null;
     const baseVertOffset = positions.length / 3;
+    const baseIdxOffset = indices.length;
     let addedVerts = 0;
 
-    for (const f of features) {
+    for (let fi = 0; fi < features.length; fi += 1) {
+        const f = features[fi];
+        const skirtInfo = featureSkirts[fi];
+        const skirtStartInExtra = extraIdx.length;
         const end = f.firstIndex + f.indexCount;
         let featMinY = Infinity;
         let sampleVert = -1;
@@ -909,13 +986,19 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
             }
             extraIdx.push(v0, v0 + 2, v0 + 1, v0, v0 + 3, v0 + 2);
             addedVerts += 4;
+            skirtInfo.skirtWalls.push(p0x, p0z, p1x, p1z, needY, e.baseY + 0.04, e.nx, e.nz);
             if (outWalls) {
                 outWalls.push(p0x, p0z, p1x, p1z, needY, e.baseY + 0.04, e.nx, e.nz);
             }
         }
+        const addedSkirtIndices = extraIdx.length - skirtStartInExtra;
+        if (addedSkirtIndices > 0) {
+            skirtInfo.skirtFirstIndex = baseIdxOffset + skirtStartInExtra;
+            skirtInfo.skirtIndexCount = addedSkirtIndices;
+        }
     }
 
-    if (addedVerts === 0) return { positions, normals, indices, wall, style, color };
+    if (addedVerts === 0) return { positions, normals, indices, wall, style, color, featureSkirts };
 
     const concatF32 = (a, b) => { const o = new Float32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
     const concatU32 = (a, b) => { const o = new Uint32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
@@ -929,6 +1012,7 @@ function appendMst1FoundationSkirts(positions, normals, indices, wall, style, co
         wall: concatU16(wall, extraWall),
         style: concatU8(style, extraStyle),
         color: extraColor ? concatU8(color, extraColor) : null,
+        featureSkirts,
     };
 }
 
@@ -1007,7 +1091,7 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
             }
         }
     }
-    if (collector.indices.length === 0) return { buildings: null, walls: [], coloredBuildings: 0 };
+    if (collector.indices.length === 0) return { buildings: null, walls: [], buildingFeatures: [], coloredBuildings: 0 };
     let positions = Float32Array.from(collector.positions);
     let normals = Float32Array.from(collector.normals);
     let indices = Uint32Array.from(collector.indices);
@@ -1030,10 +1114,9 @@ function buildBuildingsFromMst1(mst1Buffers, frame, hiddenFeatureIds = null, { c
     const { colors: color, matchedFeatures: coloredBuildings } = assignMeasuredBuildingColors(
         positions, indices, finalFeatures, colorPolys,
     );
-    const walls = [];
-    extractWallSegmentsFromTriangles(positions, indices, walls);
-    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, walls, tunnelCeilingAt);
-    return { buildings: grounded, walls, coloredBuildings };
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, null, tunnelCeilingAt);
+    const { walls, buildingFeatures } = buildBuildingProvenanceAndWalls(grounded, finalFeatures, 'mst1:');
+    return { buildings: grounded, walls, buildingFeatures, coloredBuildings };
 }
 
 function estimateBuildingHeightM(props, areaM2) {
@@ -1363,7 +1446,8 @@ function deriveKioskPlacementFromRing(ring, sampleLocal, frame) {
     return { x: cx, y: Number.isFinite(y) ? y : 0, z: cz, yaw, widthScale };
 }
 
-function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, outKiosks = null } = {}) {
+// Also compiles applied designs' buildings into a tile already baked (baked-design-clearance.js).
+export function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, outKiosks = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seen = new Set();
@@ -1495,7 +1579,7 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
             });
         }
     }
-    if (collector.indices.length === 0) return { buildings: null, walls: [], coloredBuildings: 0 };
+    if (collector.indices.length === 0) return { buildings: null, walls: [], buildingFeatures: [], coloredBuildings: 0 };
     let positions = Float32Array.from(collector.positions);
     let normals = Float32Array.from(collector.normals);
     let indices = Uint32Array.from(collector.indices);
@@ -1518,10 +1602,9 @@ function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { color
     const { colors: color, matchedFeatures: coloredBuildings } = assignMeasuredBuildingColors(
         positions, indices, finalFeatures, colorPolys,
     );
-    const walls = [];
-    extractWallSegmentsFromTriangles(positions, indices, walls);
-    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, walls, tunnelCeilingAt);
-    return { buildings: grounded, walls, coloredBuildings };
+    const grounded = appendMst1FoundationSkirts(positions, normals, indices, wall, style, color, finalFeatures, sampleLocal, null, tunnelCeilingAt);
+    const { walls, buildingFeatures: provenanceBuildings } = buildBuildingProvenanceAndWalls(grounded, finalFeatures, '');
+    return { buildings: grounded, walls, buildingFeatures: provenanceBuildings, coloredBuildings };
 }
 
 function packTrees(treeList, frame, sampleLocal, exclude2D = null) {
@@ -2036,9 +2119,11 @@ function computePolylineMiterJoins(line) {
     return joins;
 }
 
-function subdividePolyline(line, maxStepM = 1.8) {
-    if (!line || line.length < 2) return line || [];
+function subdividePolylineWithMeta(line, segMeta = null, maxStepM = 1.8) {
+    if (!line || line.length < 2) return { pts: line || [], segMeta: [] };
+    const hasMeta = Array.isArray(segMeta) && segMeta.length >= line.length - 1;
     const out = [line[0]];
+    const outMeta = hasMeta ? [] : null;
     for (let i = 0; i < line.length - 1; i += 1) {
         const a = line[i];
         const b = line[i + 1];
@@ -2047,9 +2132,85 @@ function subdividePolyline(line, maxStepM = 1.8) {
         const len = Math.hypot(dx, dz);
         if (len < 0.05) continue;
         const steps = Math.max(1, Math.ceil(len / maxStepM));
+        const meta = hasMeta ? segMeta[i] : null;
         for (let s = 1; s <= steps; s += 1) {
             const t = s / steps;
             out.push([a[0] + dx * t, a[1] + dz * t]);
+            if (outMeta) outMeta.push(meta);
+        }
+    }
+    return { pts: out, segMeta: outMeta };
+}
+
+function subdividePolyline(line, maxStepM = 1.8) {
+    return subdividePolylineWithMeta(line, null, maxStepM).pts;
+}
+
+function createRailSpanRecorder(provOpts, kind) {
+    if (!provOpts?.outRailWays) return null;
+    const byPiece = new Map();
+    const record = (segIdx, a, b, beforeIdx, afterIdx, expectedPieceIndices) => {
+        const count = afterIdx - beforeIdx;
+        if (!(count > 0)) return;
+        const m = provOpts.segMeta?.[segIdx] || {};
+        const osmId = m.osmId != null ? String(m.osmId) : '';
+        const ref = m.ref != null ? String(m.ref) : '';
+        const key = `${osmId}\0${ref}`;
+        let rec = byPiece.get(key);
+        if (!rec) {
+            rec = { osmId, ref, pts: [a], spans: [] };
+            byPiece.set(key, rec);
+        } else {
+            const prev = rec.pts[rec.pts.length - 1];
+            if (Math.hypot(a[0] - prev[0], a[1] - prev[1]) > 0.25) rec.pts.push(a);
+        }
+        rec.pts.push(b);
+        const pieceIndices = count === expectedPieceIndices ? expectedPieceIndices : count;
+        const last = rec.spans[rec.spans.length - 1];
+        if (last && last.firstIndex + last.indexCount === beforeIdx && last.pieceIndices === pieceIndices) {
+            last.indexCount += count;
+        } else {
+            rec.spans.push({ kind, firstIndex: beforeIdx, indexCount: count, pieceIndices });
+        }
+    };
+    const flush = () => {
+        for (const rec of byPiece.values()) {
+            if (!rec.spans.length) continue;
+            provOpts.outRailWays.push({
+                osmId: rec.osmId,
+                ref: rec.ref,
+                mode: provOpts.mode || 'rail',
+                inTunnel: Boolean(provOpts.inTunnel),
+                onBridge: Boolean(provOpts.onBridge),
+                boreIndex: Number.isInteger(provOpts.boreIndex) ? provOpts.boreIndex : -1,
+                polyline: rec.pts,
+                spans: rec.spans,
+            });
+        }
+    };
+    return { record, flush };
+}
+
+function mergeRailWayProvenance(rawList) {
+    if (!rawList?.length) return [];
+    const byKey = new Map();
+    const out = [];
+    for (const item of rawList) {
+        if (!item?.spans?.length) continue;
+        const key = `${item.osmId}\0${item.ref}\0${item.mode}\0${item.inTunnel ? 1 : 0}\0${item.onBridge ? 1 : 0}\0${item.boreIndex}`;
+        const existing = byKey.get(key);
+        if (!existing) {
+            const copy = {
+                ...item,
+                spans: item.spans.slice(),
+            };
+            byKey.set(key, copy);
+            out.push(copy);
+        } else {
+            if ((item.polyline?.length || 0) > (existing.polyline?.length || 0)) {
+                existing.polyline = item.polyline;
+            }
+            for (const sp of item.spans) existing.spans.push(sp);
         }
     }
     return out;
@@ -2075,7 +2236,13 @@ function prepareSmoothedTramTracks(rawEntries) {
                 pts.push(src[i]);
             }
         }
-        if (pts.length >= 2) cleaned.push({ line: pts, gaugeM: entry.gaugeM });
+        if (pts.length >= 2) {
+            const meta = {
+                osmId: entry.osmId != null ? String(entry.osmId) : '',
+                ref: entry.ref != null ? String(entry.ref) : '',
+            };
+            cleaned.push({ line: pts, segMeta: new Array(pts.length - 1).fill(meta), gaugeM: entry.gaugeM });
+        }
     }
 
     // 2. Stitch degree-2 split OSM ways that meet smoothly at a shared endpoint
@@ -2091,7 +2258,7 @@ function prepareSmoothedTramTracks(rawEntries) {
             endpointCount.set(ki, (endpointCount.get(ki) || 0) + 2);
         }
     }
-    const merged = cleaned.map(e => ({ line: e.line.slice(), gaugeM: e.gaugeM, alive: true }));
+    const merged = cleaned.map(e => ({ line: e.line.slice(), segMeta: e.segMeta.slice(), gaugeM: e.gaugeM, alive: true }));
     let didMerge = true;
     while (didMerge) {
         didMerge = false;
@@ -2112,10 +2279,13 @@ function prepareSmoothedTramTracks(rawEntries) {
                 const bStartKey = tramNodeKey(b.line[0]);
                 const bEndKey = tramNodeKey(b.line[b.line.length - 1]);
                 let cand = null;
+                let candMeta = null;
                 if (bStartKey === endKey) {
                     cand = b.line;
+                    candMeta = b.segMeta;
                 } else if (bEndKey === endKey) {
                     cand = b.line.slice().reverse();
+                    candMeta = b.segMeta.slice().reverse();
                 }
                 if (!cand) continue;
                 const bdx = cand[1][0] - cand[0][0];
@@ -2123,7 +2293,10 @@ function prepareSmoothedTramTracks(rawEntries) {
                 const bLen = Math.hypot(bdx, bdz) || 1;
                 const dot = (adx * bdx + adz * bdz) / (aLen * bLen);
                 if (dot < 0.55) continue; // only stitch smooth continuations (<= ~56 deg)
-                for (let k = 1; k < cand.length; k += 1) a.line.push(cand[k]);
+                for (let k = 1; k < cand.length; k += 1) {
+                    a.line.push(cand[k]);
+                    a.segMeta.push(candMeta[k - 1]);
+                }
                 b.alive = false;
                 didMerge = true;
                 break;
@@ -2168,10 +2341,12 @@ function prepareSmoothedTramTracks(rawEntries) {
         const pts = e.line;
         const isStruct = (idx) => idx <= 0 || idx >= pts.length - 1 || (nodeUseCount.get(tramNodeKey(pts[idx])) || 0) > 1;
         const out = [pts[0]];
+        const outMeta = [];
         for (let i = 1; i < pts.length - 1; i += 1) {
             const b = pts[i];
             if (isStruct(i) || isStruct(i - 1) || isStruct(i + 1)) {
                 out.push(b);
+                outMeta.push(e.segMeta[i - 1]);
                 continue;
             }
             const a = pts[i - 1];
@@ -2184,12 +2359,14 @@ function prepareSmoothedTramTracks(rawEntries) {
             const lout = Math.hypot(outx, outz);
             if (lin < MIN_ADJ_LEN_M || lout < MIN_ADJ_LEN_M) {
                 out.push(b);
+                outMeta.push(e.segMeta[i - 1]);
                 continue;
             }
             const dot = Math.max(-1, Math.min(1, (inx * outx + inz * outz) / (lin * lout)));
             const turnDeg = Math.acos(dot) * (180 / Math.PI);
             if (turnDeg < MIN_TURN_DEG || turnDeg > MAX_TURN_DEG) {
                 out.push(b);
+                outMeta.push(e.segMeta[i - 1]);
                 continue;
             }
             const d = Math.min(MAX_FILLET_M, lin * ADJ_LEN_FRACTION, lout * ADJ_LEN_FRACTION);
@@ -2206,17 +2383,22 @@ function prepareSmoothedTramTracks(rawEntries) {
                 const prev = out[out.length - 1];
                 if (Math.hypot(fx - prev[0], fz - prev[1]) >= 0.05) {
                     out.push([fx, fz]);
+                    outMeta.push(s === 0 || (s - 0.5) / samples <= 0.5 ? e.segMeta[i - 1] : e.segMeta[i]);
                 }
             }
         }
         const last = pts[pts.length - 1];
         const prev = out[out.length - 1];
-        if (Math.hypot(last[0] - prev[0], last[1] - prev[1]) >= 0.05) out.push(last);
+        if (Math.hypot(last[0] - prev[0], last[1] - prev[1]) >= 0.05) {
+            out.push(last);
+            outMeta.push(e.segMeta[pts.length - 2]);
+        }
 
         // Subdivide remaining long chords to 1.8 m so trackbed conforms tightly to the 2.2 m terrain grid
-        const dense = subdividePolyline(out, 1.8);
+        const sub = subdividePolylineWithMeta(out, outMeta, 1.8);
+        const dense = sub.pts;
         const joins = computePolylineMiterJoins(dense);
-        smoothedTracks.push({ line: dense, joins, gaugeM: e.gaugeM });
+        smoothedTracks.push({ line: dense, segMeta: sub.segMeta, joins, gaugeM: e.gaugeM });
     }
 
     // 5. Align shared miter joins at any remaining degree-2 shared endpoints across tracks
@@ -2271,8 +2453,9 @@ function pushUpwardQuadUv(collector, a, b, c, d) {
     }
 }
 
-function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, frame) {
+function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, frame, provOpts = null) {
     if (!line || line.length < 2) return;
+    const recorder = createRailSpanRecorder(provOpts, 'tramBed');
     const halfW = gaugeM * 0.5 + 0.55; // 1.05 m half-width (2.1 m total for 1.00 m gauge)
     // 2.5 cm lift clears 1 cm S3T1 Y-quantization cleanly above recessed asphalt with zero poke-through
     const liftM = 0.025;
@@ -2317,6 +2500,7 @@ function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, f
         // Wrap at 128 m = 80 * 1.6 m (exact integer multiple of both 1.6 m paver tile & 1.0 m curb)
         const u0 = s0.u % 128;
         const u1 = u0 + segLen;
+        const beforeIdx = collector.indices.length;
         pushUpwardQuadUv(
             collector,
             [s0.lx, s0.yL, s0.lz, u0, -halfW],
@@ -2331,7 +2515,9 @@ function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, f
             [s1.rx, s1.yR, s1.rz, u1, halfW],
             [s1.cx, s1.yC, s1.cz, u1, 0],
         );
+        recorder?.record(i, [s0.cx, s0.cz], [s1.cx, s1.cz], beforeIdx, collector.indices.length, 12);
     }
+    recorder?.flush();
 }
 
 function addTramJunctionPatches(collector, junctions, heightAt, frame) {
@@ -2434,9 +2620,13 @@ function assignTrackSleeperLayers(lines, overlapDistM = 2.65) {
     return layers;
 }
 
-function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0.014) {
+function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0.014, provOpts = null) {
     if (!line || line.length < 2) return;
-    const dense = subdividePolyline(line, 2.5);
+    const sub = subdividePolylineWithMeta(line, provOpts?.segMeta || null, 2.5);
+    const dense = sub.pts;
+    const recorder = provOpts?.outRailWays
+        ? createRailSpanRecorder({ ...provOpts, segMeta: sub.segMeta }, 'railSleepers')
+        : null;
     const miter = computePolylineMiterJoins(dense);
     const halfW = Math.max(1.26, gaugeM * 0.5 + 0.56); // 2.56 m sleeper bed for 1.435 m standard gauge
     const sleeperPitchM = 0.62;
@@ -2474,6 +2664,7 @@ function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0
         }
         const yA = heightAt(a[0], a[1]) + liftM;
         const yB = heightAt(b[0], b[1]) + liftM;
+        const beforeIdx = collector.indices.length;
         pushUpwardQuadUv(
             collector,
             [aLx, yA, aLz, u0, 0],
@@ -2481,12 +2672,19 @@ function addRailSleeperStrip(collector, line, gaugeM, heightAt, frame, liftM = 0
             [bRx, yB, bRz, u1, 1],
             [bLx, yB, bLz, u1, 0],
         );
+        recorder?.record(i, a, b, beforeIdx, collector.indices.length, 6);
     }
+    recorder?.flush();
 }
 
-function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.028, railHeightM = 0.032, joins = null) {
+function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.028, railHeightM = 0.032, joins = null, provOpts = null) {
     if (!line || line.length < 2) return;
-    const dense = joins ? line : subdividePolyline(line, 2.5);
+    const sub = joins ? { pts: line, segMeta: provOpts?.segMeta || null } : subdividePolylineWithMeta(line, provOpts?.segMeta || null, 2.5);
+    const dense = sub.pts;
+    const recorder = provOpts?.outRailWays
+        ? createRailSpanRecorder({ ...provOpts, segMeta: sub.segMeta }, 'railSteel')
+        : null;
+    const expectedPiece = railHeightM > 0.005 ? 36 : 12;
     const miter = joins || computePolylineMiterJoins(dense);
     const halfGauge = gaugeM * 0.5;
     const railHalfW = 0.036;
@@ -2494,6 +2692,7 @@ function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.0
         const a = dense[i];
         const b = dense[i + 1];
         if (!insideTile((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, frame, 3.0)) continue;
+        const beforeIdx = collector.indices.length;
         const [jaX, jaZ] = miter[i];
         const [jbX, jbZ] = miter[i + 1];
         for (const side of [-1, 1]) {
@@ -2527,7 +2726,9 @@ function addSteelRails(collector, line, gaugeM, heightAt, frame, railLiftM = 0.0
                 collector.pushFlatTri(ax1, yA, az1, bx1, yBTop, bz1, bx1, yB, bz1);
             }
         }
+        recorder?.record(i, a, b, beforeIdx, collector.indices.length, expectedPiece);
     }
+    recorder?.flush();
 }
 
 function placeStreetLampsForRoad(line, halfW, heightAt, frame, lampGrid, outLamps, maxLamps) {
@@ -2589,7 +2790,8 @@ function placeStreetLampsForRoad(line, halfW, heightAt, frame, lampGrid, outLamp
     }
 }
 
-function addTramCatenaryWires(collector, line, heightAt, frame) {
+function addTramCatenaryWires(collector, line, heightAt, frame, provOpts = null) {
+    const recorder = createRailSpanRecorder(provOpts, 'catenaryWire');
     const contactH = 5.45;
     const messengerH = 6.15;
     const maxStep = 14.0;
@@ -2612,8 +2814,10 @@ function addTramCatenaryWires(collector, line, heightAt, frame) {
             const x1 = a[0] + dx * t1;
             const z1 = a[1] + dz * t1;
             if (!insideTile((x0 + x1) * 0.5, (z0 + z1) * 0.5, frame, 2.0)) continue;
+            const beforeIdx = collector.indices.length;
             emitRibbonQuad(collector, x0, z0, x1, z1, contactHalfW, heightAt, contactH, 0.035);
             emitRibbonQuad(collector, x0, z0, x1, z1, messengerHalfW, heightAt, messengerH, 0.025);
+            recorder?.record(i, [x0, z0], [x1, z1], beforeIdx, collector.indices.length, 36);
         }
         // Subtle vertical dropper struts connecting messenger to contact wire every ~14 m
         let pos = 0;
@@ -2628,12 +2832,15 @@ function addTramCatenaryWires(collector, line, heightAt, frame) {
             const px = a[0] + (dx / segLen) * pos;
             const pz = a[1] + (dz / segLen) * pos;
             if (!insideTile(px, pz, frame, 0.5)) continue;
+            const beforeDrop = collector.indices.length;
             const gy = heightAt(px, pz);
             const hw = 0.018;
             collector.pushFlatTri(px - hw, gy + contactH, pz, px + hw, gy + contactH, pz, px + hw, gy + messengerH, pz);
             collector.pushFlatTri(px - hw, gy + contactH, pz, px + hw, gy + messengerH, pz, px - hw, gy + messengerH, pz);
+            recorder?.record(i, [px, pz], [px, pz], beforeDrop, collector.indices.length, 6);
         }
     }
+    recorder?.flush();
 }
 
 function placeCatenaryMastsForTrack(line, heightAt, frame, mastGrid, outProps, maxMasts, indexedAsphalt = null) {
@@ -3094,8 +3301,9 @@ export function compileBakedCityTile({
             const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (drawnHalfWidthM(f) ?? (isPedBr ? 1.55 : roadHalfWidthM(props))));
             const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
             const laneOffsets = (!railType && DRIVABLE_HIGHWAYS.has(hwType)) ? laneOffsetsForRoad(props) : [];
+            const ref = String(props.ref ?? props.tags?.ref ?? '');
             for (const line of bLines) {
-                bridgeEntries.push({ osmId: osmIdStr, line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets });
+                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets, osmId: osmIdStr ?? '', ref });
             }
             continue;
         }
@@ -3111,8 +3319,9 @@ export function compileBakedCityTile({
                 const halfW = isRailTun ? (railType === 'tram' ? 1.8 : 2.6) : (drawnHalfWidthM(f) ?? roadHalfWidthM(props));
                 const category = isRailTun ? 'rail' : 'road';
                 const gaugeM = isRailTun ? railGaugeMeters(props, railType) : 0;
+                const ref = String(props.ref ?? props.tags?.ref ?? '');
                 for (const line of tLines) {
-                    tunnelEntries.push({ osmId: osmIdStr, line, halfW, category, gaugeM });
+                    tunnelEntries.push({ line, halfW, category, gaugeM, osmId: osmIdStr ?? '', ref });
                 }
             }
             continue;
@@ -3121,8 +3330,10 @@ export function compileBakedCityTile({
         const key = `${props.osm_id ?? ''}:${railType}`;
         if (props.osm_id != null && preSeenIds.has(key)) continue;
         if (props.osm_id != null) preSeenIds.add(key);
+        const osmId = props.osm_id != null ? String(props.osm_id) : '';
+        const ref = String(props.ref ?? props.tags?.ref ?? '');
         for (const line of extractCenterlines(f, frame)) {
-            rawHeavyRailEntries.push({ kind: railType, halfW: 2.4, line, gaugeM: railGaugeMeters(props, railType) });
+            rawHeavyRailEntries.push({ kind: railType, halfW: 2.4, line, gaugeM: railGaugeMeters(props, railType), osmId, ref });
         }
     }
     const smoothedHeavyRail = prepareSmoothedHeavyRailTracks(rawHeavyRailEntries);
@@ -3134,10 +3345,13 @@ export function compileBakedCityTile({
         solvedDeckY: solved.queryBridgeY,
         bridgeEnds: formations.bridgeEnds,
     });
+    const structureGround = createStructureGround(activeCustomModels, (lon, lat) => geoToTileLocal(lon, lat, frame));
     // Ground never rises into a deck, and falls away beside it.
     const gradeAt = (x, z, natural) => {
         const base = region.hasSea ? Math.max(natural, 0.35) : natural;
-        const y = formations.gradeGround(x, z, base);
+        const graded = formations.gradeGround(x, z, base);
+        // Last: the mapped path over a flight of stairs has a graded slope of its own.
+        const y = structureGround ? structureGround(x, z, graded) : graded;
         return bridgePlan.groundUnderDecks(x, z, y);
     };
 
@@ -3353,9 +3567,11 @@ export function compileBakedCityTile({
 
         if (railType === 'tram' || railType === 'light_rail') {
             const gaugeM = railGaugeMeters(props, railType);
+            const osmId = props.osm_id != null ? String(props.osm_id) : '';
+            const ref = String(props.ref ?? props.tags?.ref ?? '');
             for (const line of lines) {
                 tramLines.push(line);
-                tramTrackEntries.push({ line, gaugeM });
+                tramTrackEntries.push({ line, gaugeM, osmId, ref });
             }
         }
 
@@ -3405,11 +3621,19 @@ export function compileBakedCityTile({
             if (near.length) rawGroundLayers.rail.push(...subtractPolygons(bp, near.map(e => endBox(e, END_LAP_M, 5, 4))));
             else rawGroundLayers.rail.push(bp);
         }
-        heavyRailLines.push({ line: hr.line, gaugeM: hr.gaugeM });
+        heavyRailLines.push({ line: hr.line, segMeta: hr.segMeta, gaugeM: hr.gaugeM });
     }
 
     // 3b. Ground excluder strictly carves rising hillside faces blocking portal mouths & any
     //     rogue terrain depressions dipping into underground bores while leaving hilltops intact.
+    //     Excluded triangles & threshold risers are captured into per-portal cap collectors so
+    //     a retired baked tunnel mouth can seal watertight at runtime without touching base tiles.
+    const portalCount = tunnelPlan.portals.length;
+    const portalCapCollectors = Array.from({ length: portalCount }, () => createMeshCollector());
+    const portalCapVertMaps = Array.from({ length: portalCount }, () => new Map());
+    const portalCapWalls = Array.from({ length: portalCount }, () => []);
+    const portalCapEmittedEdges = Array.from({ length: portalCount }, () => new Set());
+    const excludePortalIndex = portalCount > 0 ? tunnelPlan.findExcludingPortalIndex(sampleLocal) : null;
     const excludePortalMouth = tunnelPlan.createGroundExcluder(sampleLocal);
 
     // 4. Resolve ONE disjoint planar partition covering [0, spanX] x [0, spanZ]
@@ -3438,18 +3662,28 @@ export function compileBakedCityTile({
         emitConformingGroundSurface(collectors[kind], partitioned[kind], terrainField, {
             fixedHeightAt: groundAt,
             excludePolygon: excludePortalMouth,
+            excludePortalIndex,
+            portalCapCollectors,
+            portalCapVertMaps,
         });
     }
     emitConformingGroundSurface(collectors.rail, splitRail, terrainField, {
         fixedHeightAt: railFormationHeightAt,
         fixedNormalAt: railFormationNormalAt,
         excludePolygon: excludePortalMouth,
+        excludePortalIndex,
+        portalCapCollectors,
+        portalCapVertMaps,
     });
     emitConformingGroundSurface(collectors.asphalt, splitAsphalt, terrainField, {
         fixedHeightAt: roadFormationAsphaltAt,
         fixedNormalAt: roadFormationNormalAt,
         excludePolygon: excludePortalMouth,
+        excludePortalIndex,
+        portalCapCollectors,
+        portalCapVertMaps,
     });
+    const portalCapGroundIndexCounts = portalCapCollectors.map(c => c.indices.length);
     const { polyEvaluators: waterEntries, waterYAt } = buildFlatWaterEvaluator(partitioned.water, sampleSurvey, region.hasSea);
     emitFlatWaterSurface(collectors.water, waterEntries);
 
@@ -3478,9 +3712,9 @@ export function compileBakedCityTile({
 
     // The three surfaces that do not lie on the common ground: carriageways, trackbeds, water.
     // Probe up to 2.5 m across the edge so at-grade topology polygons meeting a bridge
-    // abutment never emit a perpendicular curb or guardrail across the carriageway.
-    const openEdgeAt = (x, z, nx, nz, y) => tunnelPlan.onThreshold(x, z, y)
-        || Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.9 }))
+    // abutment never emit a perpendicular curb or guardrail across the carriageway. A portal's
+    // threshold is not open here: its walls go into the portal's cap.
+    const openEdgeAt = (x, z, nx, nz, y) => Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.9 }))
         || Boolean(bridgePlan.deckNear(x + nx * 2.0, z + nz * 2.0, y, { extraM: 1.2 }));
     const wallsAround = (polygons, innerHeightAt, extra) => emitCivilFormationBoundaryWalls({
         curbCollector: collectors.curb,
@@ -3491,6 +3725,11 @@ export function compileBakedCityTile({
         innerHeightAt,
         outerHeightAt: outerLayerHeightAt,
         excludePolygon: excludePortalMouth,
+        excludePortalIndex,
+        thresholdPortalIndex: portalCount > 0 ? tunnelPlan.thresholdPortalIndex : null,
+        portalCapCollectors,
+        portalCapWalls,
+        portalCapEmittedEdges,
         tunnelCeilingAt,
         emittedEdgeKeys: emittedCivilEdges,
         openEdgeAt,
@@ -3522,19 +3761,36 @@ export function compileBakedCityTile({
             ? roadFormationAsphaltAt(x, z)
             : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z))
     );
+    const rawProvenanceRailWays = [];
     const heavyRailLayers = assignTrackSleeperLayers(heavyRailLines.map(r => r.line));
     for (let i = 0; i < heavyRailLines.length; i += 1) {
-        const { line, gaugeM } = heavyRailLines[i];
+        const { line, segMeta, gaugeM } = heavyRailLines[i];
         const sleeperLiftM = 0.01 + (heavyRailLayers[i] || 0) * 0.02;
         const railLiftM = Math.max(0.03, sleeperLiftM + 0.012);
-        addRailSleeperStrip(collectors.railSleepers, line, gaugeM, railFormationHeightAt, frame, sleeperLiftM);
-        addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, railLiftM, 0.045);
+        const provOpts = {
+            segMeta,
+            mode: 'rail',
+            inTunnel: false,
+            onBridge: false,
+            boreIndex: -1,
+            outRailWays: rawProvenanceRailWays,
+        };
+        addRailSleeperStrip(collectors.railSleepers, line, gaugeM, railFormationHeightAt, frame, sleeperLiftM, provOpts);
+        addSteelRails(collectors.railSteel, line, gaugeM, railFormationHeightAt, frame, railLiftM, 0.045, null, provOpts);
     }
     const { tracks: smoothedTramTracks, junctions: tramJunctions } = prepareSmoothedTramTracks(tramTrackEntries);
-    for (const { line, joins, gaugeM } of smoothedTramTracks) {
-        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, exactPartitionSurfaceYAt, frame);
-        addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.028, 0.032, joins);
-        addTramCatenaryWires(collectors.catenaryWire, line, tramSurfaceHeightAt, frame);
+    for (const { line, segMeta, joins, gaugeM } of smoothedTramTracks) {
+        const provOpts = {
+            segMeta,
+            mode: 'tram',
+            inTunnel: false,
+            onBridge: false,
+            boreIndex: -1,
+            outRailWays: rawProvenanceRailWays,
+        };
+        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, exactPartitionSurfaceYAt, frame, provOpts);
+        addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.028, 0.032, joins, provOpts);
+        addTramCatenaryWires(collectors.catenaryWire, line, tramSurfaceHeightAt, frame, provOpts);
         placeCatenaryMastsForTrack(line, exactPartitionSurfaceYAt, frame, mastGrid, packedProps, 80, indexedAsphalt);
     }
     addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
@@ -3567,6 +3823,7 @@ export function compileBakedCityTile({
         markingBaseOffsetM: -CARRIAGEWAY_RECESS_M,
         nextEdgeAt: formations.edgeDistAt,
         streetNearFn: (x, z, y) => pointInIndexedPolygons(x, z, indexedAsphalt) && Math.abs(roadFormationAsphaltAt(x, z) - y) < 0.5,
+        outRailWays: rawProvenanceRailWays,
     });
 
     // 8b. Emit monumental arched concrete tunnel portals, cut-and-cover overburden hoods,
@@ -3575,6 +3832,7 @@ export function compileBakedCityTile({
     //     and interior collision walls.
     const tunnelWalls = [];
     const tunnelMarkers = [];
+    const tunnelProvenance = { tunnelBores: [], railWays: [], portalHeadwallSpans: [] };
     tunnelPlan.emit({
         structCollector: collectors.bridgeStructure,
         liningCollector: collectors.passage,
@@ -3589,6 +3847,7 @@ export function compileBakedCityTile({
         assignSleeperLayersFn: assignTrackSleeperLayers,
         outWalls: tunnelWalls,
         outMarkers: tunnelMarkers,
+        outProvenance: tunnelProvenance,
     });
 
     // Record clear zones at 3+ way drivable road junctions so dashed lane markings stop cleanly
@@ -3834,7 +4093,43 @@ export function compileBakedCityTile({
     }
     const packedLamps = Float32Array.from(filteredLampCoords);
     const packedPropsArr = Float32Array.from(packedProps);
+    const buildingWallCount = Math.floor((builtBuildings.walls?.length || 0) / 8);
     const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...bridgeWalls, ...civilWalls]);
+
+    // Shift tunnel bore ring wall offsets past building walls so every wallStart indexes `decoded.walls`.
+    const provenanceTunnelBores = (tunnelProvenance.tunnelBores || []).map(tb => ({
+        ...tb,
+        rings: (tb.rings || []).map(r => ({
+            ...r,
+            wallStart: r.wallCount > 0 ? buildingWallCount + r.wallStartLocal : 0,
+        })),
+    }));
+    const provenancePortalCaps = tunnelPlan.portals.map((p, pIdx) => {
+        const col = portalCapCollectors[pIdx];
+        const hw = tunnelProvenance.portalHeadwallSpans?.[pIdx] || null;
+        return {
+            x: p.x,
+            z: p.z,
+            ux: p.ux,
+            uz: p.uz,
+            floorY: p.floorY,
+            clearH: p.clearH,
+            clearHalfW: p.clearHalfW,
+            headwallFirstIndex: hw?.firstIndex || 0,
+            headwallIndexCount: hw?.indexCount || 0,
+            positions: col.positions,
+            normals: col.normals,
+            indices: col.indices,
+            groundIndexCount: portalCapGroundIndexCounts[pIdx] || 0,
+            walls: portalCapWalls[pIdx],
+        };
+    });
+    const provenance = {
+        buildingFeatures: builtBuildings.buildingFeatures || [],
+        railWays: mergeRailWayProvenance([...rawProvenanceRailWays, ...(tunnelProvenance.railWays || [])]),
+        tunnelBores: provenanceTunnelBores,
+        portalCaps: provenancePortalCaps,
+    };
 
     const bytes = encodeBakedCityTile({
         tile,
@@ -3849,6 +4144,7 @@ export function compileBakedCityTile({
         props: packedPropsArr,
         walls: packedWalls,
         tunnelMarkers,
+        provenance,
     });
 
     const triangleCount = surfaces.reduce((sum, s) => sum + s.indices.length / 3, 0)

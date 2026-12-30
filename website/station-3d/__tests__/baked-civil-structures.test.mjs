@@ -9,6 +9,8 @@ import {
 } from '../core/baked-landmark-model.js';
 import { buildRenderedRoadSurfaceTrimeshData } from '../core/gta-road-surface.js';
 import {
+    createStructureGround,
+    normalizeCivilContract,
     collectBespokeStructureWayIds,
     collectCivilElevationPins,
     conformCivilLandmarkModelBytes,
@@ -581,4 +583,29 @@ test('solveRegionalElevations carves headroom for at-grade pedestrian/cycle unde
         underpassY < 116.6,
         `expected fake 119.5 m DTM ridge to be carved down below 116.6 m, got ${underpassY.toFixed(2)} m`,
     );
+});
+
+test('a structure says where the ground is opened under it, and half a box opens nothing', () => {
+    const box = { lon: 15.97688, lat: 45.81392, bearing_deg: 11, before_m: 9.6, after_m: 9.6, half_width_m: 4, min_y: 123.2, max_y: 133.9 };
+    const { groundOpenings } = normalizeCivilContract({
+        civil: { role: 'bespoke-civil', ground_openings: [box, { ...box, max_y: null }, { ...box, half_width_m: 0 }, { ...box, max_y: 100 }] },
+    });
+    assert.deepEqual(groundOpenings, [{
+        lon: 15.97688, lat: 45.81392, bearingDeg: 11, beforeM: 9.6, afterM: 9.6, halfWidthM: 4, minY: 123.2, maxY: 133.9,
+    }]);
+    // As the manifest carries it on.
+    assert.deepEqual(normalizeCivilContract({ civil: { role: 'bespoke-civil', groundOpenings } }).groundOpenings, groundOpenings);
+    assert.deepEqual(normalizeCivilContract({ civil: { role: 'bespoke-civil' } }).groundOpenings, []);
+});
+
+test('the ground a structure is built into is level at its foot and its top, and the survey\'s a few metres away', () => {
+    const box = { lon: 16, lat: 45.8, bearing_deg: 90, before_m: 10, half_width_m: 6 };
+    const ground = createStructureGround([{ civil: { role: 'bespoke-civil', ground_levels: [
+        { ...box, after_m: 0, y: 125 }, { ...box, before_m: 0, after_m: 10, y: 131 },
+    ] } }], () => ({ x: 100, z: 50 }));
+    assert.equal(ground(92, 50, 127.3), 125);
+    assert.equal(ground(108, 54, 127.3), 131);
+    assert.equal(ground(100, 40, 127.3), 127.3, 'beside it');
+    assert.ok(Math.abs(ground(88.5, 50, 128) - 126.5) < 1e-9, 'half way out of it');
+    assert.equal(createStructureGround([{ civil: { role: 'bespoke-civil' } }, { id: 'house' }], () => ({ x: 0, z: 0 })), null);
 });

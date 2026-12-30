@@ -293,7 +293,9 @@ function ensureDashboardDoor() {
     doorBtnEl = document.createElement('button');
     doorBtnEl.type = 'button';
     doorBtnEl.className = 'station-3d-console-button station-3d-dash-door';
-    doorBtnEl.textContent = '🚪';
+    doorBtnEl.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">'
+        + '<path d="M4 4h16v16H4zM12 4v16M9 11v3M15 11v3" '
+        + 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/></svg>';
     doorBtnEl.setAttribute('aria-pressed', 'false');
     const relabel = () => {
         if (!doorBtnEl) return;
@@ -756,6 +758,17 @@ export function setDashboardStation(html) {
     stationEl.innerHTML = next;
     stationEl.classList.toggle('station-3d-dash-station--empty', !next);
     lastStationHTML = next;
+}
+
+// The same line as plain words, for the cab's own display.
+export function dashboardStationText() {
+    return stationEl?.textContent || '';
+}
+
+// Inside a cab the vehicle's display is the dashboard: this console then keeps
+// only its buttons, so no reading is shown twice and the desk stays in sight.
+export function setDashboardInCab(inCab) {
+    modalEl?.classList.toggle('station-3d-cab-view', Boolean(inCab) && isDashboardVisible());
 }
 
 export function isDashboardVisible() {

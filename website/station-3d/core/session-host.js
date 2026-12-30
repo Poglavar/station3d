@@ -1,7 +1,6 @@
 // Small host boundary shared by the lazy facade and runtime. World rules stay
 // in the engine; the embedding app owns where an explicit exit takes the user
 // and whether the localhost diagnostics overlays open by themselves.
-let host = Object.freeze({});
 
 export const SESSION_HOST_CONFIGURED_EVENT = 'station3d:host-configured';
 
@@ -33,18 +32,18 @@ function loadingScreenConfiguration(value) {
     return Object.values(loadingScreen).some(Boolean) ? loadingScreen : null;
 }
 
-export function configureSessionHost(options = {}) {
-    host = Object.freeze({
+function sessionHost(options) {
+    return Object.freeze({
         basePath: options.basePath || null,
         name: options.name || null,
         onExit: typeof options.onExit === 'function' ? options.onExit : null,
-        ...(typeof options.explorerControls?.onChange === 'function' ? {
-            explorerControls: Object.freeze({
-                plannedBuildingsLabel: optionalString(options.explorerControls.plannedBuildingsLabel),
-                projects: projectLinks(options.explorerControls.projects),
-                onChange: options.explorerControls.onChange,
-            }),
-        } : {}),
+        // The More menu is in every session outside a campaign. A host that restores a view from its
+        // address takes the changes itself, which also adds the planned buildings switch.
+        explorerControls: Object.freeze({
+            plannedBuildingsLabel: optionalString(options.explorerControls?.plannedBuildingsLabel),
+            projects: projectLinks(options.explorerControls?.projects),
+            onChange: typeof options.explorerControls?.onChange === 'function' ? options.explorerControls.onChange : null,
+        }),
         // Loading-screen presentation belongs to the embedding product. The
         // engine supplies the layout and progress behavior, but no regional
         // logo or product palette of its own.
@@ -61,6 +60,12 @@ export function configureSessionHost(options = {}) {
         // inspectors can omit the entry point without forking the runtime.
         campaigns: options.campaigns !== false,
     });
+}
+
+let host = sessionHost({});
+
+export function configureSessionHost(options = {}) {
+    host = sessionHost(options);
     // State derived from the host (the interface language) is refreshed on this,
     // so a host configured after text was first drawn does not leave it stale.
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {

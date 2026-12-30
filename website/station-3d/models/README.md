@@ -15,6 +15,7 @@ trademark licence.
 | Family | Source | Runtime use |
 | --- | --- | --- |
 | TMK 2400 trams | `vehicles/tram.js`, `tmk-2400-detail.js`, `tmk-2400-fleet-geometry.js` | Player cab and ambient tram factories |
+| City tram fleet | `vehicles/trams.json`: TMK 2200, 2400 and 2100, KT4, GT6M and T4 by articulated section; built by `3d/tools/build-tram-models.py` in zagreb-zgrade | Trams of the baked city, unless its manifest names its own (`tramModelsUrl`) |
 | HŽ 7022 train | `vehicles/hz-7022.js` | Generic rail-vehicle publication |
 | Road fleet | `vehicles/road-vehicles.js`, `road-fleet-models.js`, `traffic-vehicle-catalog.js`, `vehicles/fleet/*.json` | Ambient and controllable road traffic |
 | Bicycles | `vehicles/bicycle.js` | Road-traffic adapters |

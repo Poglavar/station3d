@@ -53,6 +53,25 @@ function collectTileTransferables(decoded) {
     if (decoded.lamps?.byteLength) buffers.add(decoded.lamps.buffer);
     if (decoded.props?.byteLength) buffers.add(decoded.props.buffer);
     if (decoded.walls?.byteLength) buffers.add(decoded.walls.buffer);
+    if (decoded.provenance) {
+        for (const rw of decoded.provenance.railWays || []) {
+            if (rw.polyline?.byteLength) buffers.add(rw.polyline.buffer);
+        }
+        for (const tb of decoded.provenance.tunnelBores || []) {
+            for (const m of tb.members || []) {
+                if (m.polyline?.byteLength) buffers.add(m.polyline.buffer);
+            }
+            for (const r of tb.rings || []) {
+                if (r.markerIndices?.byteLength) buffers.add(r.markerIndices.buffer);
+            }
+        }
+        for (const cap of decoded.provenance.portalCaps || []) {
+            if (cap.positions?.byteLength) buffers.add(cap.positions.buffer);
+            if (cap.normals?.byteLength) buffers.add(cap.normals.buffer);
+            if (cap.indices?.byteLength) buffers.add(cap.indices.buffer);
+            if (cap.walls?.byteLength) buffers.add(cap.walls.buffer);
+        }
+    }
     return [...buffers];
 }
 
@@ -66,7 +85,7 @@ function collectModelTransferables(decoded) {
     return [...buffers];
 }
 
-self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false } }) => {
+self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false, stonePaved = false } }) => {
     try {
         if (type === 'model') {
             const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });
@@ -77,7 +96,7 @@ self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, ne
             return;
         }
         const decoded = decodeBakedCityTile(buffer, { anchorLat, anchorLon });
-        decoded.farGround = buildFarGroundLod(decoded);
+        decoded.farGround = buildFarGroundLod(decoded, { stonePaved });
         decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
         decoded.minimap = buildTileMinimapPixels(decoded);
         self.postMessage({ job, decoded }, collectTileTransferables(decoded));

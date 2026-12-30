@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { instanceCell } from '../core/static-instance-cells.js';
 import { getApiBase } from '../core/api.js';
+import { filterBakedProjectOverlayTracks } from '../core/baked-city-tile.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull } from '../core/math.js';
 import { ensurePersistentRenderRootAttached } from '../core/persistent-render-root.js';
 import {
@@ -7735,11 +7736,20 @@ export const railsLayer = {
             locationId,
             styleCityId,
         } = ctx;
-        const suppliedTracks = Array.isArray(otherTracks) ? otherTracks : [];
-        const streamsCroatiaRails = sessionCapabilityEnabled(
-            sessionCapabilities,
-            SESSION_CAPABILITY.CROATIA_RAIL_STREAMING,
-        )
+        const rawSuppliedTracks = Array.isArray(otherTracks) ? otherTracks : [];
+        const bakedCityOverlay = ctx.useBakedCity === true;
+        // In baked-city sessions, existing OSM trams and HŽ rails are already
+        // baked into S3T1 tiles. Render ONLY dynamic user/project/proposal
+        // tracks as live overlays, and seat any flat/relative-level sketch on
+        // real baked EVRF2000 ground via ground-relative elevation mode.
+        const suppliedTracks = bakedCityOverlay
+            ? filterBakedProjectOverlayTracks(rawSuppliedTracks, customTrackCorridors)
+            : rawSuppliedTracks;
+        const streamsCroatiaRails = !bakedCityOverlay
+            && sessionCapabilityEnabled(
+                sessionCapabilities,
+                SESSION_CAPABILITY.CROATIA_RAIL_STREAMING,
+            )
             && !!sharedTileSession;
         if (suppliedTracks.length === 0 && !streamsCroatiaRails) return;
         releaseCivilGroundAuthority = ctx.civilGround?.setGroundAuthority(
@@ -8227,7 +8237,12 @@ export const railsLayer = {
             }
         }
         if (terrainRevisionDirty) {
-            const fullRefresh = terrainDirtyFullRefresh;
+            // If no formation has been published yet (for example, a terrain
+            // update arrived and discarded the startup visual refresh before
+            // commit), never let railTerrainChangeImpact() see an empty
+            // lastRailFormation and skip the rebuild permanently.
+            const fullRefresh = terrainDirtyFullRefresh
+                || (!lastRailFormation && Array.isArray(lastFeatures) && lastFeatures.length > 0);
             const changeBounds = terrainDirtyBounds;
             terrainDirtyBounds = [];
             terrainDirtyFullRefresh = false;

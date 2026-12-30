@@ -76,6 +76,7 @@ let preparedProjectServices = [];
 let activeProjectTrains = [];
 let anchorLat = 0;
 let anchorLon = 0;
+let sessionTerrain = null;
 let enabled = false;
 let lastFrameS = 0;
 let nextSpawnAtS = 0;
@@ -291,6 +292,13 @@ function buildTrainMesh() {
     });
 }
 
+function sessionTerrainEvidenceSceneYAt(x, z, ctx = null) {
+    const t = ctx?.terrain || sessionTerrain;
+    const bakedY = t?.evidenceSceneYAtLocal?.(x, z);
+    if (Number.isFinite(bakedY)) return bakedY;
+    return terrainEvidenceSceneYAt(x, z);
+}
+
 function prepareLegacyPath(points) {
     const profiledPoints = points.map((point) => {
         // Legacy trains belong to THIS sampled legacy path. A global nearest
@@ -298,7 +306,7 @@ function prepareLegacyPath(points) {
         // crossing and can borrow the project viaduct above, making the train
         // jump onto it. yOff + DGU terrain is the visible legacy rail datum.
         if (Number.isFinite(point?.railY)) return point;
-        const terrainY = terrainEvidenceSceneYAt(point.x, point.z);
+        const terrainY = sessionTerrainEvidenceSceneYAt(point.x, point.z);
         return terrainY === null
             ? null
             : legacyTrainRailPoint(point, terrainY, DECK_TOP_Y);
@@ -337,14 +345,21 @@ function projectFeaturePoint(feature, coordinate, ctx) {
         maxDistanceM: Infinity,
     });
     const formationRailY = Number.isFinite(formation?.railY) ? formation.railY : null;
+    const absoluteRailY = formationRailY === null
+        && properties.elevationMode === 'absolute'
+        && Number.isFinite(elevationM)
+        && typeof ctx?.terrain?.absoluteToSceneY === 'function'
+        ? ctx.terrain.absoluteToSceneY(elevationM)
+        : null;
+    const resolvedRailY = formationRailY ?? (Number.isFinite(absoluteRailY) ? absoluteRailY : null);
     return projectTrackRailPoint({
         x: local.x,
         z: local.z,
         elevationM,
         elevationMode: properties.elevationMode,
-        formationRailY,
-        terrainY: formationRailY === null
-            ? terrainEvidenceSceneYAt(local.x, local.z)
+        formationRailY: resolvedRailY,
+        terrainY: resolvedRailY === null
+            ? sessionTerrainEvidenceSceneYAt(local.x, local.z, ctx)
             : null,
     });
 }
@@ -574,7 +589,7 @@ function updateTrain(train, dt) {
         const hasProfiledRailY = Number.isFinite(pose.railY);
         const terrainY = hasProfiledRailY
             ? null
-            : terrainEvidenceSceneYAt(pose.x, pose.z);
+            : sessionTerrainEvidenceSceneYAt(pose.x, pose.z);
         if (!hasProfiledRailY && terrainY === null) {
             for (const car of cars) car.visible = false;
             return true;
@@ -789,13 +804,15 @@ export const ambientTrainsLayer = {
         lastFrameS = 0;
         anchorLat = ctx && ctx.anchorLat || 0;
         anchorLon = ctx && ctx.anchorLon || 0;
+        sessionTerrain = ctx?.terrain || null;
         if (!enabled) return;
         preparedProjectPaths = prepareProjectPaths(ctx);
         preparedProjectServices = prepareProjectServices(ctx, preparedProjectPaths);
-        // Proposal alignments ride the roaming spawner: kind 'project' keeps the
-        // formation-profiled railY (the bay bridge deck) and the per-direction
-        // track-centre offset, so double track runs right-handed by itself.
-        preparedPaths = prepareProjectPaths(ctx, ROAMING_TRACK_SOURCES);
+        // In baked-city sessions, existing city trains/trams are handled by
+        // baked-city-life; only run project services here.
+        preparedPaths = ctx?.useBakedCity
+            ? []
+            : prepareProjectPaths(ctx, ROAMING_TRACK_SOURCES);
         servicePreparationDebug = {
             definitionCount: Array.isArray(ctx?.ambientTrainServices)
                 ? ctx.ambientTrainServices.length
@@ -852,6 +869,7 @@ export const ambientTrainsLayer = {
         preparedPaths = [];
         preparedProjectPaths = [];
         preparedProjectServices = [];
+        sessionTerrain = null;
         enabled = false;
         lastFrameS = 0;
         if (sessionGroup) {

@@ -70,7 +70,6 @@ import {
 } from '../ui/pedestrian-conversation-sfx.js';
 import { preloadSirens, updateSirens } from '../ui/siren-sfx.js';
 import { playDoorClose, playDoorOpen, playTramBell, startTramSounds } from '../ui/tram-sounds.js';
-import { TMK_2400_FLEET_GEOMETRY } from '../models/vehicles/tmk-2400-fleet-geometry.js';
 import { createBoatMesh } from '../models/vehicles/boat-airplane.js';
 import {
     createHz7022Mesh,
@@ -114,8 +113,6 @@ const MAX_BENCH_SITTERS = 24;
 const MAX_TRAINS = 6;
 const MAX_PARKED_CARS = 56;
 const SIGNAL_CYCLE_S = 35.0; // 0..15 green, 15..17.5 yellow, 17.5..35 red
-
-const FALLBACK_TRAM_BLUE_LINEAR = [0.0018, 0.0595, 0.2747];
 
 const ROAD_FLEET_SPECS = [
     { id: 'sedan', study: 'sedan', lengthM: 4.65, widthM: 1.84, weight: 0.26, isBus: false, wheelBaseM: 2.85, maxYawRate: 1.85, roofH: 1.44 },
@@ -563,53 +560,7 @@ function buildCompactSubsetGeometry(posArray, triIndices, offX, offY, offZ) {
     return g;
 }
 
-const FALLBACK_TRAM_SECTIONS = [{ lengthM: TMK_2400_FLEET_GEOMETRY.length }];
-
-function buildFallbackTramGeometries() {
-    const src = TMK_2400_FLEET_GEOMETRY;
-    const opaqueParts = [];
-    const glassParts = [];
-    const lightParts = [];
-
-    for (const grp of src.groups) {
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.Float32BufferAttribute(grp.positions, 3));
-        g.setIndex(grp.indices);
-        g.computeVertexNormals();
-        const rgb = grp.material.startsWith('Paint_')
-            ? FALLBACK_TRAM_BLUE_LINEAR
-            : (src.materials[grp.material]?.color || [0.5, 0.5, 0.5]);
-        if (grp.material === 'Glass') glassParts.push([g, [0.10, 0.16, 0.22]]);
-        else if (grp.material === 'Lamp') lightParts.push([g, [1.0, 0.96, 0.84]]);
-        else if (grp.material === 'TailLamp') lightParts.push([g, [0.95, 0.12, 0.10]]);
-        else opaqueParts.push([g, rgb]);
-    }
-
-    const doorBottom = Number(src.doorBottom) || 0.45;
-    const doorTop = Number(src.doorTop) || 3.16;
-    const doorH = doorTop - doorBottom;
-    const doorMidY = doorBottom + doorH * 0.5;
-    const doorX = (Number(src.width) || 2.4) * 0.5 - 0.03;
-    for (const dz of src.doorCenters || []) {
-        const leaf = new THREE.BoxGeometry(0.06, doorH, 1.36);
-        leaf.translate(doorX, doorMidY, dz);
-        opaqueParts.push([leaf, [0.05, 0.06, 0.07]]);
-        const win = new THREE.BoxGeometry(0.08, doorH * 0.56, 1.14);
-        win.translate(doorX + 0.01, doorBottom + doorH * 0.64, dz);
-        glassParts.push([win, [0.10, 0.16, 0.22]]);
-    }
-
-    const tramBodyGeo = mergeLinearColoredParts(opaqueParts);
-    const tramGlassGeo = mergeLinearColoredParts(glassParts);
-    const tramLightsGeo = mergeLinearColoredParts(lightParts);
-    tramBodyGeo.rotateY(-Math.PI / 2);
-    tramGlassGeo.rotateY(-Math.PI / 2);
-    tramLightsGeo.rotateY(-Math.PI / 2);
-    return { tramBodyGeo, tramGlassGeo, tramLightsGeo };
-}
-
-function createFarCarGeometries(includeFallbackTram) {
-    const fallbackTram = includeFallbackTram ? buildFallbackTramGeometries() : null;
+function createFarCarGeometries() {
     const carBodyGeo = mergeColoredParts([
         createColoredBox(4.25, 0.64, 1.82, 0, 0.62, 0, 0xffffff),
         createColoredBox(2.25, 0.56, 1.56, -0.22, 1.18, 0, 0xf2f4f6),
@@ -627,18 +578,12 @@ function createFarCarGeometries(includeFallbackTram) {
         createColoredBox(0.08, 0.15, 0.28, -2.14, 0.68, 0.62, 0xe82820),
     ]);
     return {
-        tramBodyGeo: fallbackTram?.tramBodyGeo || null,
-        tramGlassGeo: fallbackTram?.tramGlassGeo || null,
-        tramLightsGeo: fallbackTram?.tramLightsGeo || null,
         carBodyGeo,
         carLightsGeo,
         isLoading() {
             return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
         },
         dispose() {
-            fallbackTram?.tramBodyGeo.dispose();
-            fallbackTram?.tramGlassGeo.dispose();
-            fallbackTram?.tramLightsGeo.dispose();
             carBodyGeo.dispose();
             carLightsGeo.dispose();
         },
@@ -1001,8 +946,7 @@ export function createBakedCityLife({
     const decodedTrams = validTramIndices.length
         ? decodeArticulatedTramModels(tramModels, resolvedTramGaugeM)
         : [];
-    const useArticulatedTrams = decodedTrams.length > 0;
-    const geos = createFarCarGeometries(!useArticulatedTrams);
+    const geos = createFarCarGeometries();
     const pedDogAssets = walkPaths.length ? createPedestrianAndDogAssets() : null;
     const rng = mulberry32(20261223);
 
@@ -1058,22 +1002,6 @@ export function createBakedCityLife({
     };
     tramArticMat.customProgramCacheKey = () => 'baked-artic-tram-v1';
 
-    const tramBodyMat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.42,
-        metalness: 0.16,
-        side: THREE.DoubleSide,
-    });
-    tramBodyMat.name = 'BakedTramBody';
-
-    const tramGlassMat = new THREE.MeshStandardMaterial({
-        color: 0x1c2f3f,
-        roughness: 0.16,
-        metalness: 0.36,
-        side: THREE.DoubleSide,
-    });
-    tramGlassMat.name = 'BakedTramGlass';
-
     const fleetBodyMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
         roughness: 0.28,
@@ -1102,41 +1030,32 @@ export function createBakedCityLife({
     group.name = 'BakedCityLife';
     root.add(group);
 
-    // 1. Articulated tram InstancedMeshes (1 per model section) OR single-body fallback
+    // 1. Articulated tram InstancedMeshes (1 per model section)
     const articTramPools = [];
-    if (useArticulatedTrams) {
-        for (const model of decodedTrams) {
-            const sectionMeshes = model.sections.map((sec, sIdx) => {
-                sec.geometry.computeBoundingBox();
-                const bb = sec.geometry.boundingBox;
-                sec.roofH = bb ? Math.max(2.6, Math.min(3.8, bb.max.y)) : 3.25;
-                sec.halfW = bb ? Math.max(1.05, Math.min(1.35, Math.max(Math.abs(bb.min.z), Math.abs(bb.max.z)))) : 1.16;
-                const m = new THREE.InstancedMesh(sec.geometry, tramArticMat, MAX_TRAMS);
-                m.name = `BakedTram:${model.id}:s${sIdx}`;
-                m.frustumCulled = false;
-                m.castShadow = false;
-                m.receiveShadow = true;
-                m.count = 0;
-                group.add(m);
-                return m;
-            });
-            articTramPools.push({
-                id: model.id,
-                sections: model.sections,
-                couplingGapM: model.couplingGapM,
-                totalLength: model.totalLength,
-                meshes: sectionMeshes,
-                drawn: 0,
-            });
-        }
+    for (const model of decodedTrams) {
+        const sectionMeshes = model.sections.map((sec, sIdx) => {
+            sec.geometry.computeBoundingBox();
+            const bb = sec.geometry.boundingBox;
+            sec.roofH = bb ? Math.max(2.6, Math.min(3.8, bb.max.y)) : 3.25;
+            sec.halfW = bb ? Math.max(1.05, Math.min(1.35, Math.max(Math.abs(bb.min.z), Math.abs(bb.max.z)))) : 1.16;
+            const m = new THREE.InstancedMesh(sec.geometry, tramArticMat, MAX_TRAMS);
+            m.name = `BakedTram:${model.id}:s${sIdx}`;
+            m.frustumCulled = false;
+            m.castShadow = false;
+            m.receiveShadow = true;
+            m.count = 0;
+            group.add(m);
+            return m;
+        });
+        articTramPools.push({
+            id: model.id,
+            sections: model.sections,
+            couplingGapM: model.couplingGapM,
+            totalLength: model.totalLength,
+            meshes: sectionMeshes,
+            drawn: 0,
+        });
     }
-
-    const tramMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramBodyGeo)
-        ? new THREE.InstancedMesh(geos.tramBodyGeo, tramBodyMat, MAX_TRAMS) : null;
-    const tramGlassMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramGlassGeo)
-        ? new THREE.InstancedMesh(geos.tramGlassGeo, tramGlassMat, MAX_TRAMS) : null;
-    const tramLightsMesh = (!useArticulatedTrams && validTramIndices.length && geos.tramLightsGeo)
-        ? new THREE.InstancedMesh(geos.tramLightsGeo, lightsMat, MAX_TRAMS) : null;
 
     const carMesh = validRoadIndices.length
         ? new THREE.InstancedMesh(geos.carBodyGeo, opaqueMat, MAX_CARS + MAX_PARKED_CARS) : null;
@@ -1171,16 +1090,13 @@ export function createBakedCityLife({
         }
     }
 
-    for (const m of [tramMesh, tramGlassMesh, tramLightsMesh, carMesh, carLightsMesh].filter(Boolean)) {
+    for (const m of [carMesh, carLightsMesh].filter(Boolean)) {
         m.frustumCulled = false;
         m.castShadow = false;
         m.receiveShadow = true;
         m.count = 0;
         group.add(m);
     }
-    if (tramMesh) tramMesh.name = 'BakedTrams';
-    if (tramGlassMesh) tramGlassMesh.name = 'BakedTramGlass';
-    if (tramLightsMesh) tramLightsMesh.name = 'BakedTramLights';
     if (carMesh) carMesh.name = 'BakedCarsFar';
     if (carLightsMesh) carLightsMesh.name = 'BakedCarLightsFar';
 
@@ -1586,14 +1502,11 @@ export function createBakedCityLife({
     // 5. Initialize agent pools
     const tramSeedPool = connectedTramIndices.length ? connectedTramIndices : validTramIndices;
     const trams = [];
-    if (tramSeedPool.length) {
+    if (tramSeedPool.length && articTramPools.length) {
         for (let i = 0; i < MAX_TRAMS; i += 1) {
             const edgeIdx = tramSeedPool[i % tramSeedPool.length];
-            const modelIdx = useArticulatedTrams
-                ? pickWeightedTramModelIndex(articTramPools.length, rng()) : 0;
-            const totalLength = useArticulatedTrams
-                ? articTramPools[modelIdx].totalLength
-                : TMK_2400_FLEET_GEOMETRY.length;
+            const modelIdx = pickWeightedTramModelIndex(articTramPools.length, rng());
+            const totalLength = articTramPools[modelIdx].totalLength;
             trams.push({
                 id: i,
                 edgeIdx,
@@ -2371,11 +2284,8 @@ export function createBakedCityLife({
 
         // ─── 1. Directed Switch-Respecting Articulated Trams ────────────────
         drawnTramTotal = 0;
-        if (validTramIndices.length && (useArticulatedTrams || tramMesh)) {
-            if (useArticulatedTrams) {
-                for (const pool of articTramPools) pool.drawn = 0;
-            }
-            let drawnFallback = 0;
+        if (trams.length) {
+            for (const pool of articTramPools) pool.drawn = 0;
             const rSq = TRAM_ACTIVE_RADIUS_M * TRAM_ACTIVE_RADIUS_M;
 
             for (let i = 0; i < trams.length; i += 1) {
@@ -2602,14 +2512,12 @@ export function createBakedCityLife({
                 t.heading = Math.atan2(sample.tx, -sample.tz);
                 t.active = true;
 
-                const pool = useArticulatedTrams ? articTramPools[t.modelIdx] : null;
-                const sections = pool ? pool.sections : FALLBACK_TRAM_SECTIONS;
-                const drawIdx = pool ? pool.drawn : drawnFallback;
+                const pool = articTramPools[t.modelIdx];
                 let cursor = t.dist;
                 t.roofSections ||= [];
                 t.roofSections.length = 0;
-                for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
-                    const sec = sections[sIdx];
+                for (let sIdx = 0; sIdx < pool.sections.length; sIdx += 1) {
+                    const sec = pool.sections[sIdx];
                     const at = placeOnBogies(
                         sec.lengthM,
                         cursor - sec.lengthM * 0.5,
@@ -2617,10 +2525,10 @@ export function createBakedCityLife({
                     );
                     const gy = sampleRoadSurfaceY(at.x, at.z, edge.isBridge, t.lastGroundY);
                     const y = (Number.isFinite(gy) ? gy : t.lastGroundY) + TRAM_RAIL_TOP_LIFT_M;
-                    const hideSection = isDriven && (pool
-                        ? (tramInput.cameraMode === 'front' && sIdx === 0)
-                            || (tramInput.cameraMode === 'rear' && sIdx === sections.length - 1)
-                        : tramInput.cameraMode !== 'third');
+                    const hideSection = isDriven && (
+                        (tramInput.cameraMode === 'front' && sIdx === 0)
+                        || (tramInput.cameraMode === 'rear' && sIdx === pool.sections.length - 1)
+                    );
                     if (hideSection) {
                         mat4.makeScale(0, 0, 0);
                     } else {
@@ -2629,9 +2537,7 @@ export function createBakedCityLife({
                         scaleVec.set(1, 1, 1);
                         mat4.compose(pos, quat, scaleVec);
                     }
-                    for (const mesh of pool ? [pool.meshes[sIdx]] : [tramMesh, tramGlassMesh, tramLightsMesh]) {
-                        mesh.setMatrixAt(drawIdx, mat4);
-                    }
+                    pool.meshes[sIdx].setMatrixAt(pool.drawn, mat4);
                     t.roofSections.push({
                         cx: at.x, cz: at.z,
                         roofY: y + (sec.roofH || 3.25),
@@ -2641,28 +2547,16 @@ export function createBakedCityLife({
                     });
                     t.tailX = at.x - at.fwdX * sec.lengthM * 0.5;
                     t.tailZ = at.z - at.fwdZ * sec.lengthM * 0.5;
-                    cursor -= sec.lengthM + (pool ? pool.couplingGapM : 0);
+                    cursor -= sec.lengthM + pool.couplingGapM;
                 }
-                if (pool) pool.drawn += 1;
-                else drawnFallback += 1;
+                pool.drawn += 1;
                 drawnTramTotal += 1;
             }
 
-            if (useArticulatedTrams) {
-                for (const pool of articTramPools) {
-                    for (const m of pool.meshes) {
-                        m.count = pool.drawn;
-                        if (pool.drawn > 0) m.instanceMatrix.needsUpdate = true;
-                    }
-                }
-            } else if (tramMesh) {
-                tramMesh.count = drawnFallback;
-                tramGlassMesh.count = drawnFallback;
-                tramLightsMesh.count = drawnFallback;
-                if (drawnFallback > 0) {
-                    tramMesh.instanceMatrix.needsUpdate = true;
-                    tramGlassMesh.instanceMatrix.needsUpdate = true;
-                    tramLightsMesh.instanceMatrix.needsUpdate = true;
+            for (const pool of articTramPools) {
+                for (const m of pool.meshes) {
+                    m.count = pool.drawn;
+                    if (pool.drawn > 0) m.instanceMatrix.needsUpdate = true;
                 }
             }
         }
@@ -4171,11 +4065,17 @@ export function createBakedCityLife({
         }
     };
 
-    function getNearbyBoat(x, z, maxDistM = 11.5) {
+    // Whether something stands on another level than whoever asks: under the roof or the bridge they are on.
+    function outOfReach(itsY, y, reachM = 2.5) {
+        return Number.isFinite(y) && Number.isFinite(itsY) && Math.abs(itsY - y) > reachM;
+    }
+
+    function getNearbyBoat(x, z, maxDistM = 11.5, y = null) {
         let best = null;
         let bestD2 = maxDistM * maxDistM;
         for (let i = 0; i < waterBoats.length; i += 1) {
             const b = waterBoats[i];
+            if (outOfReach(b.y, y, 6)) continue;
             const d2 = (b.x - x) ** 2 + (b.z - z) ** 2;
             if (d2 < bestD2) {
                 bestD2 = d2;
@@ -4367,7 +4267,7 @@ export function createBakedCityLife({
         return false;
     }
 
-    function getNearbyCar(x, z, maxDistM = 5.4) {
+    function getNearbyCar(x, z, maxDistM = 5.4, y = null) {
         const gtaTypeMap = {
             sedan: 'sedan', hatchback: 'compact', suv: 'suv', van: 'van',
             taxi: 'sedan', boxtruck: 'truck', citybus: 'bus',
@@ -4377,7 +4277,7 @@ export function createBakedCityLife({
         let bestDist = maxDistM;
         for (let i = 0; i < cars.length; i += 1) {
             const c = cars[i];
-            if (!c.active || c.hijacked) continue;
+            if (!c.active || c.hijacked || outOfReach(c.y, y)) continue;
             const d = Math.hypot(c.x - x, c.z - z) - Math.min(2.0, c.lengthM * 0.25);
             if (d < bestDist) {
                 bestDist = d;
@@ -4397,7 +4297,7 @@ export function createBakedCityLife({
         }
         for (let i = 0; i < parkedCurbCars.length; i += 1) {
             const pc = parkedCurbCars[i];
-            if (pc.hijacked || !Number.isFinite(pc.lastGroundY)) continue;
+            if (pc.hijacked || !Number.isFinite(pc.lastGroundY) || outOfReach(pc.lastGroundY, y)) continue;
             const d = Math.hypot(pc.x - x, pc.z - z) - 1.0;
             if (d < bestDist) {
                 bestDist = d;
@@ -4433,12 +4333,12 @@ export function createBakedCityLife({
         return false;
     }
 
-    function getNearbyTram(x, z, maxDistM = 6.2) {
+    function getNearbyTram(x, z, maxDistM = 6.2, y = null) {
         let best = null;
         let bestDistSq = maxDistM * maxDistM;
         for (let i = 0; i < trams.length; i += 1) {
             const t = trams[i];
-            if (!t.active) continue;
+            if (!t.active || outOfReach(t.lastGroundY, y)) continue;
             const dSq = pointToSegmentDistSqXZ(x, z, t.tailX, t.tailZ, t.headX, t.headZ);
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;
@@ -4456,7 +4356,7 @@ export function createBakedCityLife({
         const trainMaxSq = Math.max(bestDistSq, (maxDistM + 2.2) ** 2);
         for (let i = 0; i < trains.length; i += 1) {
             const tr = trains[i];
-            if (!tr.active) continue;
+            if (!tr.active || outOfReach(tr.y, y)) continue;
             const dSq = pointToSegmentDistSqXZ(x, z, tr.tailX, tr.tailZ, tr.headX, tr.headZ);
             if (dSq < trainMaxSq && (!best || dSq < bestDistSq)) {
                 bestDistSq = dSq;
@@ -5105,8 +5005,6 @@ export function createBakedCityLife({
             dogCoatMat.dispose();
             leashMat.dispose();
             tramArticMat.dispose();
-            tramBodyMat.dispose();
-            tramGlassMat.dispose();
             fleetBodyMat.dispose();
             fleetDetailsMat.dispose();
             lightsMat.dispose();

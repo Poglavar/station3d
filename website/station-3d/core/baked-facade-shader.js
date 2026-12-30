@@ -9,6 +9,8 @@
 //
 // Everything is a pure function of the tile's existing attributes, so tiles need no new data.
 
+import { ROOF_COVER } from './baked-roof-cover.js';
+
 // Plaster colours by building tradition. A colour that is listed twice is twice as common.
 export const FACADE_PALETTES = Object.freeze({
     continental: Object.freeze({
@@ -307,6 +309,7 @@ vec3 bakedWindow(BakedOpening o, vec2 p, vec2 k, vec2 pixel, float detail, float
     return color;
 }
 
+${ROOF_COVER}
 vec3 bakedRoof(vec3 n, vec2 ground, float seed, float buildingHeight, float height) {
     vec2 rp = ground + vec2(seed * 0.145, seed * 0.286);
     float px = max(length(fwidth(ground)), 0.05);
@@ -332,11 +335,7 @@ vec3 bakedRoof(vec3 n, vec2 ground, float seed, float buildingHeight, float heig
     }
     // Sloping steps and plinths near the ground are stone, not a roof.
     if (height < 1.9) return uBakedWalls[2] * 0.72;
-    float course = height / max(sqrt(max(0.0, 1.0 - n.y * n.y)), 0.2) / 0.36;
-    float joint = smoothstep(0.36, 0.5, abs(fract(course) - 0.5));
-    float ribCoord = (abs(n.x) > abs(n.z) ? ground.y : ground.x) / 0.24;
-    float rib = smoothstep(0.32, 0.5, abs(fract(ribCoord) - 0.5)) * (1.0 - smoothstep(0.25, 0.9, fwidth(ribCoord)));
-    return aged * (1.0 - 0.20 * joint * (1.0 - smoothstep(0.3, 1.0, fwidth(course))) - mix(0.10, 0.20, uBakedStoneMix) * rib);
+    return bakedRoofCover(aged, uBakedRoofTile * 1.05, n, ground, height, bakedHash(vec2(seed, 3.7)));
 }
 
 vec3 bakedMasonry(vec3 wall, float along, float height, float seed) {

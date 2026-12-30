@@ -4,7 +4,7 @@
 // conversion are provable under node; world/proposals.js fetches and ingests the result as an
 // ordinary building proposal (same substitution mask, same N display cycle).
 
-import { distanceToRing, insideRing } from './plan-ring.js';
+import { distanceToRing } from './plan-ring.js';
 
 const DEFAULT_RADIUS_M = 1500;
 const METRES_PER_DEGREE_LAT = 111320;
@@ -145,7 +145,7 @@ export function nearestPlannedBuilding(candidates, x, z, reachM) {
     for (const building of candidates || []) {
         if (!building?.buildingId || !Array.isArray(building.sceneRing) || building.sceneRing.length < 3) continue;
         if (x < building.minX - reachM || x > building.maxX + reachM || z < building.minZ - reachM || z > building.maxZ + reachM) continue;
-        const distanceM = insideRing(building.sceneRing, x, z) ? 0 : distanceToRing(building.sceneRing, x, z);
+        const distanceM = distanceToRing(building.sceneRing, x, z);
         if (distanceM <= reachM && (!best || distanceM < best.distanceM)) best = { building, distanceM };
     }
     return best;

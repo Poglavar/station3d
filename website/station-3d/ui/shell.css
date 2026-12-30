@@ -766,7 +766,8 @@
     font-weight: 600;
     line-height: 1.35;
     text-align: left;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: copy;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
@@ -791,7 +792,8 @@
     border-radius: 999px;
     font: 700 0.95rem/1 ui-sans-serif, system-ui, sans-serif;
     text-align: center;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: copy;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.30);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
@@ -1376,6 +1378,9 @@
     transform: translateY(0);
     transition: transform 70ms ease, filter 90ms ease, border-color 90ms ease, box-shadow 70ms ease;
 }
+/* The host page's own button margin must not push the second row off screen. */
+.station-3d-dash-btn,
+.station-3d-console-button { margin: 0; }
 .station-3d-console-button:hover { filter: brightness(1.12); }
 .station-3d-console-button svg {
     display: block;
@@ -1546,16 +1551,36 @@
     background: rgba(15, 23, 42, 0.9);
     color: #f8fafc;
     padding: 10px 16px;
+    border: 1px solid transparent;
     border-radius: 999px;
     font-size: 0.92rem;
     font-weight: 700;
     line-height: 1;
     text-align: center;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: copy;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     z-index: 7;
+}
+[data-copyable="true"] { cursor: copy; }
+[data-copyable="true"]:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+}
+[data-copyable="true"][data-copied="true"]::after {
+    content: " ✓";
+    color: #38bdf8;
+    font-weight: 700;
+}
+[data-copyable="true"][data-copy-failed="true"]::after {
+    content: " !";
+    color: #f87171;
+    font-weight: 700;
+}
+.station-3d-toast[data-copied="true"] {
+    border-color: rgba(56, 189, 248, 0.65);
 }
 .station-3d-toast.hidden,
 .station-3d-route-overlay.hidden { display: none; }
@@ -3157,3 +3182,158 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 .s3d-world-menu button { display: block; width: 100%; margin-top: 10px; padding: 10px 14px;
     border: 1px solid #a5bed477; border-radius: 8px; background: #324b65; color: white; cursor: pointer; font: inherit; }
 .s3d-world-menu button:focus-visible { outline: 3px solid #f4cd72; }
+
+/* Replaced-corridor / demolished-building HUD toggle & persistent co-bored siding notice */
+.station-3d-modal button.station-3d-ghost-toggle {
+    position: static;
+    width: auto;
+    margin: 0;
+    padding: 7px 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 154, 114, 0.48);
+    background: rgba(15, 23, 42, 0.86);
+    color: #f8fafc;
+    font: 600 0.82rem/1.1 ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    z-index: 6;
+}
+.station-3d-modal button.station-3d-ghost-toggle::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #ff7a45;
+    box-shadow: 0 0 6px rgba(255, 122, 69, 0.75);
+    flex: 0 0 auto;
+}
+.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"] {
+    border-color: rgba(148, 163, 184, 0.42);
+    color: #cbd5e1;
+}
+.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"]::before {
+    background: #64748b;
+    box-shadow: none;
+}
+.station-3d-modal button.station-3d-ghost-toggle:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.94);
+}
+.station-3d-modal button.station-3d-ghost-toggle:focus-visible {
+    outline: 2px solid #93c5fd;
+    outline-offset: 2px;
+}
+
+.station-3d-replacement-notice {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(620px, calc(100% - 24px));
+    z-index: 38;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 178, 120, 0.52);
+    background: rgba(58, 30, 12, 0.92);
+    color: #fff7ed;
+    font: 600 0.83rem/1.35 ui-sans-serif, system-ui, sans-serif;
+    pointer-events: auto;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+.station-3d-replacement-notice-text {
+    flex: 1 1 220px;
+    text-align: left;
+}
+.station-3d-modal button.station-3d-replacement-notice-action {
+    width: auto;
+    margin: 0;
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 200, 155, 0.55);
+    background: rgba(234, 88, 12, 0.85);
+    color: #ffffff;
+    font: 600 0.78rem/1.2 ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+}
+.station-3d-modal button.station-3d-replacement-notice-action:hover:not(:disabled) {
+    background: rgba(194, 65, 12, 0.96);
+}
+.station-3d-modal button.station-3d-replacement-notice-dismiss {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: transparent;
+    color: #fed7aa;
+    font: 700 1rem/1 ui-sans-serif, system-ui, sans-serif;
+}
+.station-3d-modal button.station-3d-replacement-notice-dismiss:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+}
+@media (max-width: 768px) {
+    .station-3d-modal button.station-3d-ghost-toggle {
+        padding: 6px 10px;
+        font-size: 0.76rem;
+    }
+    .station-3d-replacement-notice {
+        top: 64px;
+        font-size: 0.78rem;
+    }
+}
+
+/* ─── Driving from a cab ─────────────────────────────────────────────────
+   The vehicle's own display shows every reading, so the console drops its
+   panel, gauges and station line and leaves just the buttons in the corners. */
+.station-3d-cab-view .station-3d-dashboard {
+    height: auto;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding: 0 16px 16px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: none;
+}
+.station-3d-cab-view .station-3d-dash-center,
+.station-3d-cab-view .station-3d-dash-statusline { display: none; }
+.station-3d-cab-view .station-3d-dash-slot { pointer-events: auto; }
+.station-3d-cab-view .station-3d-dash-left { gap: 8px; }
+.station-3d-cab-view .station-3d-console-button,
+.station-3d-cab-view .station-3d-dash-btn {
+    height: 46px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 12px;
+    background: rgba(17, 21, 26, 0.66);
+    box-shadow: none;
+}
+.station-3d-cab-view .station-3d-console-button { width: 46px; }
+.station-3d-cab-view .station-3d-console-button.is-on { background: rgba(35, 122, 70, 0.85); }
+/* Hints stand against the sky, clear of the track, the desk and each other. */
+.station-3d-cab-view .station-3d-toast { top: 172px; bottom: auto; }
+.station-3d-cab-view .station-3d-sound-prompt { top: 220px; bottom: auto; }
+.station-3d-cab-view .station-3d-night-notice { top: 270px; bottom: auto; }
+@media (max-height: 520px) {
+    .station-3d-cab-view .station-3d-toast { top: 106px; }
+    .station-3d-cab-view :is(.station-3d-sound-prompt, .station-3d-night-notice) { top: 166px; }
+}

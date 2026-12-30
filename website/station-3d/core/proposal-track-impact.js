@@ -495,6 +495,149 @@ export class ProposalTrackImpactIndex {
         return false;
     }
 
+    // Tests a baked-tile building represented by its local-scene AABB and
+    // per-building wall segments against the indexed project tracks, reusing
+    // the exact open-cut, cover, viaduct, and overhead-soffit clearance rules.
+    intersectsLocalBuilding({
+        minX,
+        minY,
+        minZ,
+        maxX,
+        maxY,
+        maxZ,
+        wallSegments = [],
+        buildingId = null,
+        roofYAt = null,
+    }) {
+        if (this.segments.length === 0) return false;
+        if (!Number.isFinite(minX) || !Number.isFinite(maxX)
+            || !Number.isFinite(minZ) || !Number.isFinite(maxZ)) return false;
+
+        const minCellX = Math.floor(minX / this.cellM);
+        const maxCellX = Math.floor(maxX / this.cellM);
+        const minCellZ = Math.floor(minZ / this.cellM);
+        const maxCellZ = Math.floor(maxZ / this.cellM);
+        const candidates = new Set();
+        for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
+            for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+                for (const seg of this.index.get(`${cellX}_${cellZ}`) || []) {
+                    candidates.add(seg);
+                }
+            }
+        }
+        if (candidates.size === 0) return false;
+
+        const centreX = (minX + maxX) * 0.5;
+        const centreZ = (minZ + maxZ) * 0.5;
+        const hasWalls = Array.isArray(wallSegments) && wallSegments.length > 0;
+
+        let overExcavationMemo = null;
+        const overExcavation = () => {
+            if (overExcavationMemo !== null) return overExcavationMemo;
+            const formation = this.railFormation ? this.railFormation() : null;
+            if (!formation || typeof formation.isOpenCutAtLocal !== 'function') {
+                overExcavationMemo = false;
+                return false;
+            }
+            const open = (x, z) => formation.isOpenCutAtLocal(x, z);
+            if (open(centreX, centreZ)) {
+                overExcavationMemo = true;
+                return true;
+            }
+            if (hasWalls) {
+                let perim = 0;
+                for (const w of wallSegments) perim += Math.hypot(w.bx - w.ax, w.bz - w.az);
+                const stepM = Math.max(
+                    OPEN_CUT_FOOTPRINT_MIN_STEP_M,
+                    perim / OPEN_CUT_FOOTPRINT_SAMPLES,
+                );
+                for (const w of wallSegments) {
+                    const edge = Math.hypot(w.bx - w.ax, w.bz - w.az);
+                    const steps = Math.max(1, Math.ceil(edge / stepM));
+                    for (let s = 0; s <= steps; s += 1) {
+                        const t = s / steps;
+                        if (open(w.ax + (w.bx - w.ax) * t, w.az + (w.bz - w.az) * t)) {
+                            overExcavationMemo = true;
+                            return true;
+                        }
+                    }
+                }
+            } else {
+                const corners = [
+                    [minX, minZ], [maxX, minZ], [maxX, maxZ], [minX, maxZ],
+                ];
+                for (const [cx, cz] of corners) {
+                    if (open(cx, cz)) {
+                        overExcavationMemo = true;
+                        return true;
+                    }
+                }
+            }
+            overExcavationMemo = false;
+            return false;
+        };
+
+        const pointInsideBuilding = (pt) => {
+            if (pt.x < minX || pt.x > maxX || pt.z < minZ || pt.z > maxZ) return false;
+            if (typeof roofYAt === 'function') {
+                const ry = roofYAt(pt.x, pt.z);
+                if (Number.isFinite(ry) && ry > minY + 0.5) return true;
+            }
+            if (!hasWalls) return true;
+            let crossings = 0;
+            for (const w of wallSegments) {
+                if ((w.az > pt.z) !== (w.bz > pt.z)) {
+                    const xHit = ((w.bx - w.ax) * (pt.z - w.az)) / ((w.bz - w.az) || 1e-12) + w.ax;
+                    if (pt.x < xHit) crossings += 1;
+                }
+            }
+            return (crossings % 2) === 1;
+        };
+
+        for (const track of candidates) {
+            const radiusSquared = track.halfWidthM ** 2;
+            const cutReachSquared = (track.halfWidthM + FORMATION_MAX_CUTOUT_REACH_M) ** 2;
+            let nearestSquared = Infinity;
+            if (pointInsideBuilding(track.a) || pointInsideBuilding(track.b)) {
+                nearestSquared = 0;
+            } else if (hasWalls) {
+                for (const w of wallSegments) {
+                    const d = segmentDistanceSquared(
+                        track.a,
+                        track.b,
+                        { x: w.ax, z: w.az },
+                        { x: w.bx, z: w.bz },
+                    );
+                    if (d < nearestSquared) nearestSquared = d;
+                    if (nearestSquared === 0) break;
+                }
+            } else {
+                const boxSegs = [
+                    [{ x: minX, z: minZ }, { x: maxX, z: minZ }],
+                    [{ x: maxX, z: minZ }, { x: maxX, z: maxZ }],
+                    [{ x: maxX, z: maxZ }, { x: minX, z: maxZ }],
+                    [{ x: minX, z: maxZ }, { x: minX, z: minZ }],
+                ];
+                for (const [sa, sb] of boxSegs) {
+                    const d = segmentDistanceSquared(track.a, track.b, sa, sb);
+                    if (d < nearestSquared) nearestSquared = d;
+                    if (nearestSquared === 0) break;
+                }
+            }
+            const hit = nearestSquared <= radiusSquared
+                || (nearestSquared <= cutReachSquared && overExcavation());
+            if (hit && !this._hitSpared(
+                track,
+                centreX,
+                centreZ,
+                minY,
+                buildingId,
+                overExcavation(),
+            )) return true;
+        }
+        return false;
+    }
+
     // Buildings the corridor passes under, where the deck is too low for the
     // railway. Each carries the metres the alignment must drop to fit. Empty
     // when every crossing clears — nothing here is a demolition, only a

@@ -62,6 +62,43 @@ function normalizeElevationPin(raw) {
     return { osmId, lon, lat, y, sigmaM, layer, regime, datum };
 }
 
+// A piece of ground: from beforeM behind to afterM ahead of its place, in the direction of the bearing (degrees
+// clockwise from north), halfWidthM to each side. heights: the names of the heights that belong to it.
+function normalizeGroundBox(raw, heights) {
+    const read = name => Number(raw?.[name] ?? raw?.[name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`)] ?? NaN);
+    const box = Object.fromEntries(['lon', 'lat', 'bearingDeg', 'beforeM', 'afterM', 'halfWidthM', ...heights].map(name => [name, read(name)]));
+    return Object.values(box).every(FINITE) && box.halfWidthM > 0 && box.beforeM + box.afterM > 0 ? box : null;
+}
+
+function normalizeGroundBoxes(raw, heights) {
+    return Array.isArray(raw) ? raw.map(box => normalizeGroundBox(box, heights)).filter(Boolean) : [];
+}
+
+const LEVEL_FADE_M = 3;
+
+// The ground a structure is built into, levelled to what it meets there: (x, z, y) => y in the local metres that
+// toLocal(lon, lat) gives as { x, z }. The survey's grid is too coarse for the foot of a flight of stairs. Null without any.
+export function createStructureGround(models, toLocal) {
+    const boxes = (models || []).flatMap(m => normalizeCivilContract(m)?.groundLevels || []).map((box) => {
+        const turn = box.bearingDeg * Math.PI / 180;
+        return { ...box, at: toLocal(box.lon, box.lat), sin: Math.sin(turn), cos: Math.cos(turn) };
+    });
+    if (!boxes.length) return null;
+    return (x, z, y) => {
+        let nearest = null;
+        let nearestM = LEVEL_FADE_M;
+        for (const box of boxes) {
+            const dx = x - box.at.x;
+            const dz = z - box.at.z;
+            const along = dx * box.sin - dz * box.cos;
+            const across = Math.abs(dx * box.cos + dz * box.sin);
+            const away = Math.max(0, -box.beforeM - along, along - box.afterM, across - box.halfWidthM);
+            if (away < nearestM) { nearest = box; nearestM = away; }
+        }
+        return nearest ? nearest.y + (y - nearest.y) * nearestM / LEVEL_FADE_M : y;
+    };
+}
+
 // Normalizes a landmark catalog entry's civil metadata (if any).
 export function normalizeCivilContract(model) {
     const raw = model?.civil && typeof model.civil === 'object'
@@ -81,6 +118,9 @@ export function normalizeCivilContract(model) {
     const deckRecessM = FINITE(Number(raw.deckRecessM ?? raw.deck_recess_m ?? raw.solver_deck_recess_m))
         ? clamp(Number(raw.deckRecessM ?? raw.deck_recess_m ?? raw.solver_deck_recess_m), 0, 0.5)
         : 0.08;
+    // Where the ground is taken out while the structure is drawn, and where it is levelled round it.
+    const groundOpenings = normalizeGroundBoxes(raw.groundOpenings ?? raw.ground_openings, ['minY', 'maxY']).filter(box => box.maxY > box.minY);
+    const groundLevels = normalizeGroundBoxes(raw.groundLevels ?? raw.ground_levels, ['y']);
     const stripPaintColors = normalizeHexList(
         raw.stripPaintColors ?? raw.strip_paint_colors,
         DEFAULT_PAINT_COLORS,
@@ -94,6 +134,8 @@ export function normalizeCivilContract(model) {
         role,
         structureWays,
         elevationPins,
+        groundOpenings,
+        groundLevels,
         deckRecessM,
         stripPaintColors,
         recessAsphaltColors,

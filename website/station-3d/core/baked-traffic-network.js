@@ -579,7 +579,15 @@ export function stitchRailRoutes(segments, { minCosAngle = 0.55 } = {}) {
             const lengthM = polylineLengthM(coords);
             if (!(lengthM > 0.01)) continue;
             const id = edges.length;
-            edges.push({ coords, lengthM, tunnel: Boolean(s.tunnel), bridge: Boolean(s.bridge), used: false });
+            edges.push({
+                coords,
+                lengthM,
+                tunnel: Boolean(s.tunnel),
+                bridge: Boolean(s.bridge),
+                osmId: s.osmId != null ? String(s.osmId) : '',
+                ref: s.ref != null ? String(s.ref) : '',
+                used: false,
+            });
             for (const [pt, reversed] of [[coords[0], false], [coords[coords.length - 1], true]]) {
                 const k = key(pt);
                 if (!atNode.has(k)) atNode.set(k, []);
@@ -625,8 +633,10 @@ export function stitchRailRoutes(segments, { minCosAngle = 0.55 } = {}) {
         const coords = [];
         const tunnelFlags = [];
         const bridgeFlags = [];
+        const segOsmIds = [];
+        const segRefs = [];
         for (const e of [...backward, ...forward]) {
-            const { tunnel, bridge } = edges[e.id];
+            const { tunnel, bridge, osmId, ref } = edges[e.id];
             oriented(e).forEach((pt, i) => {
                 if (i === 0 && coords.length) {
                     // A shared vertex belongs to both sides; a stretch counts when both its ends do.
@@ -634,14 +644,101 @@ export function stitchRailRoutes(segments, { minCosAngle = 0.55 } = {}) {
                     if (bridge) bridgeFlags[bridgeFlags.length - 1] = 1;
                     return;
                 }
+                if (coords.length > 0) {
+                    segOsmIds.push(osmId);
+                    segRefs.push(ref);
+                }
                 coords.push(pt);
                 tunnelFlags.push(tunnel ? 1 : 0);
                 bridgeFlags.push(bridge ? 1 : 0);
             });
         }
-        routes.push({ coords, tunnelFlags, bridgeFlags, lengthM: polylineLengthM(coords) });
+        routes.push({ coords, tunnelFlags, bridgeFlags, segOsmIds, segRefs, lengthM: polylineLengthM(coords) });
     }
     return routes.sort((a, b) => b.lengthM - a.lengthM);
+}
+
+// Post-stitch interval subtraction for ambient train routes. Cuts out any route
+// sub-segments matched by `isSegmentReplaced(aLonLat, bLonLat, segMeta)` and emits
+// the surviving contiguous runs (>= minRemainingLengthM), preserving tunnelFlags,
+// bridgeFlags, oneway, and per-segment osmId/ref metadata.
+export function subtractReplacedRailRoutes(trains, {
+    isSegmentReplaced,
+    minRemainingLengthM = 45,
+} = {}) {
+    if (!Array.isArray(trains) || typeof isSegmentReplaced !== 'function') {
+        return Array.isArray(trains) ? trains : [];
+    }
+    const out = [];
+    for (const route of trains) {
+        const coords = route?.coords;
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const hasTunnel = Array.isArray(route.tunnelFlags) && route.tunnelFlags.length === coords.length;
+        const hasBridge = Array.isArray(route.bridgeFlags) && route.bridgeFlags.length === coords.length;
+        const hasOsmIds = Array.isArray(route.segOsmIds) && route.segOsmIds.length === coords.length - 1;
+        const hasRefs = Array.isArray(route.segRefs) && route.segRefs.length === coords.length - 1;
+
+        let runStart = -1;
+        const flushRun = (startIdx, endIdx) => {
+            if (startIdx < 0 || endIdx <= startIdx) return;
+            const subCoords = coords.slice(startIdx, endIdx + 1);
+            const lenM = polylineLengthM(subCoords);
+            if (lenM < minRemainingLengthM) return;
+            const nextRoute = {
+                ...route,
+                coords: subCoords,
+                lengthM: Math.round(lenM * 10) / 10,
+            };
+            if (hasTunnel) {
+                const subT = route.tunnelFlags.slice(startIdx, endIdx + 1);
+                // Clear shared portal vertex flags when their only remaining neighbor is open-air.
+                const cleanT = new Array(subT.length).fill(0);
+                for (let k = 0; k < subT.length - 1; k += 1) {
+                    if (subT[k] && subT[k + 1]) {
+                        cleanT[k] = 1;
+                        cleanT[k + 1] = 1;
+                    }
+                }
+                nextRoute.tunnelFlags = cleanT;
+            }
+            if (hasBridge) {
+                const subB = route.bridgeFlags.slice(startIdx, endIdx + 1);
+                const cleanB = new Array(subB.length).fill(0);
+                for (let k = 0; k < subB.length - 1; k += 1) {
+                    if (subB[k] && subB[k + 1]) {
+                        cleanB[k] = 1;
+                        cleanB[k + 1] = 1;
+                    }
+                }
+                nextRoute.bridgeFlags = cleanB;
+            }
+            if (hasOsmIds) nextRoute.segOsmIds = route.segOsmIds.slice(startIdx, endIdx);
+            if (hasRefs) nextRoute.segRefs = route.segRefs.slice(startIdx, endIdx);
+            out.push(nextRoute);
+        };
+
+        for (let i = 0; i < coords.length - 1; i += 1) {
+            const replaced = Boolean(isSegmentReplaced(coords[i], coords[i + 1], {
+                segIndex: i,
+                osmId: hasOsmIds ? route.segOsmIds[i] : '',
+                ref: hasRefs ? route.segRefs[i] : '',
+                tunnel: hasTunnel ? Boolean(route.tunnelFlags[i] && route.tunnelFlags[i + 1]) : false,
+                bridge: hasBridge ? Boolean(route.bridgeFlags[i] && route.bridgeFlags[i + 1]) : false,
+            }));
+            if (replaced) {
+                if (runStart >= 0) {
+                    flushRun(runStart, i);
+                    runStart = -1;
+                }
+            } else if (runStart < 0) {
+                runStart = i;
+            }
+        }
+        if (runStart >= 0) {
+            flushRun(runStart, coords.length - 1);
+        }
+    }
+    return out;
 }
 
 // Extracts directed tram graph, directed road graph, and stitched pedestrian
@@ -1084,19 +1181,23 @@ export function smoothRailPolyline(pts, {
     minAdjLenM = 2.0,
     sampleSpacingM = 1.6,
     flags = null,
+    segMeta = null,
 } = {}) {
     if (!Array.isArray(pts) || pts.length < 3) {
         return {
             pts: Array.isArray(pts) ? pts.slice() : [],
             flags: Array.isArray(flags) ? flags.map(f => (f ? Array.from(f) : null)) : null,
+            segMeta: Array.isArray(segMeta) ? segMeta.slice(0, Math.max(0, (pts?.length || 1) - 1)) : null,
         };
     }
     const n = pts.length;
+    const hasSegMeta = Array.isArray(segMeta) && segMeta.length >= n - 1;
     const isJunction = (idx) => Boolean(nodeUseCount && (nodeUseCount.get(railNodeKey(pts[idx])) || 0) > 1);
     const out = [pts[0]];
     const outFlags = Array.isArray(flags) ? flags.map(f => (f ? [f[0] || 0] : null)) : null;
+    const outSegMeta = hasSegMeta ? [] : null;
 
-    const pushPt = (x, z, flagIdx) => {
+    const pushPt = (x, z, flagIdx, segIdx = 0) => {
         const prev = out[out.length - 1];
         if (Math.hypot(x - prev[0], z - prev[1]) < 0.05) return;
         out.push([x, z]);
@@ -1105,12 +1206,15 @@ export function smoothRailPolyline(pts, {
                 if (outFlags[fi]) outFlags[fi].push(flags[fi][flagIdx] || 0);
             }
         }
+        if (outSegMeta) {
+            outSegMeta.push(segMeta[Math.max(0, Math.min(n - 2, segIdx))]);
+        }
     };
 
     for (let i = 1; i < n - 1; i += 1) {
         const b = pts[i];
         if (isJunction(i)) {
-            pushPt(b[0], b[1], i);
+            pushPt(b[0], b[1], i, i - 1);
             continue;
         }
         const a = pts[i - 1];
@@ -1122,13 +1226,13 @@ export function smoothRailPolyline(pts, {
         const lin = Math.hypot(inx, inz);
         const lout = Math.hypot(outx, outz);
         if (lin < minAdjLenM || lout < minAdjLenM) {
-            pushPt(b[0], b[1], i);
+            pushPt(b[0], b[1], i, i - 1);
             continue;
         }
         const dot = Math.max(-1, Math.min(1, (inx * outx + inz * outz) / (lin * lout)));
         const turnDeg = Math.acos(dot) * (180 / Math.PI);
         if (turnDeg < minTurnDeg || turnDeg > maxTurnDeg) {
-            pushPt(b[0], b[1], i);
+            pushPt(b[0], b[1], i, i - 1);
             continue;
         }
         // Leave a short tangent lead-out from any adjacent switch/junction vertex
@@ -1136,7 +1240,7 @@ export function smoothRailPolyline(pts, {
         const maxOut = isJunction(i + 1) ? Math.max(0, lout * 0.35) : lout * adjFraction;
         const d = Math.min(maxFilletM, maxIn, maxOut);
         if (d < 0.6) {
-            pushPt(b[0], b[1], i);
+            pushPt(b[0], b[1], i, i - 1);
             continue;
         }
         const px = b[0] - (inx / lin) * d;
@@ -1149,16 +1253,40 @@ export function smoothRailPolyline(pts, {
             const omt = 1 - t;
             const fx = omt * omt * px + 2 * omt * t * b[0] + t * t * qx;
             const fz = omt * omt * pz + 2 * omt * t * b[1] + t * t * qz;
-            pushPt(fx, fz, i);
+            const segOwner = s === 0 || (s - 0.5) / samples <= 0.5 ? (i - 1) : i;
+            pushPt(fx, fz, i, segOwner);
         }
     }
-    pushPt(pts[n - 1][0], pts[n - 1][1], n - 1);
-    return { pts: out, flags: outFlags };
+    pushPt(pts[n - 1][0], pts[n - 1][1], n - 1, n - 2);
+    return { pts: out, flags: outFlags, segMeta: outSegMeta };
+}
+
+export function groupContiguousWayPieces(pts, segMeta) {
+    if (!Array.isArray(pts) || pts.length < 2) return [];
+    if (!Array.isArray(segMeta) || segMeta.length !== pts.length - 1) {
+        return [{ osmId: '', ref: '', startIdx: 0, endIdx: pts.length - 1, line: pts.slice() }];
+    }
+    const pieces = [];
+    let start = 0;
+    const keyOf = (m) => `${m?.osmId ?? ''}\0${m?.ref ?? ''}`;
+    for (let i = 1; i <= segMeta.length; i += 1) {
+        if (i < segMeta.length && keyOf(segMeta[i]) === keyOf(segMeta[start])) continue;
+        const meta = segMeta[start] || {};
+        pieces.push({
+            osmId: meta.osmId != null ? String(meta.osmId) : '',
+            ref: meta.ref != null ? String(meta.ref) : '',
+            startIdx: start,
+            endIdx: i,
+            line: pts.slice(start, i + 1),
+        });
+        start = i;
+    }
+    return pieces;
 }
 
 // Stitches degree-2 split heavy-rail OSM ways, locks turnout/crossing nodes,
 // and applies smooth quadratic Bézier curve fillets so ballast, sleepers, and
-// steel rails never kink at sparse OSM vertices.
+// steel rails never kink at sparse OSM vertices while retaining source-way pieces.
 export function prepareSmoothedHeavyRailTracks(rawEntries, {
     maxFilletM = 14.0,
     minTurnDeg = 2.0,
@@ -1174,7 +1302,17 @@ export function prepareSmoothedHeavyRailTracks(rawEntries, {
             const prev = pts[pts.length - 1];
             if (Math.hypot(src[i][0] - prev[0], src[i][1] - prev[1]) >= 0.1) pts.push(src[i]);
         }
-        if (pts.length >= 2) cleaned.push({ ...entry, line: pts });
+        if (pts.length >= 2) {
+            const meta = {
+                osmId: entry.osmId != null ? String(entry.osmId) : '',
+                ref: entry.ref != null ? String(entry.ref) : '',
+            };
+            cleaned.push({
+                ...entry,
+                line: pts,
+                segMeta: new Array(pts.length - 1).fill(meta),
+            });
+        }
     }
     if (!cleaned.length) return [];
 
@@ -1190,7 +1328,7 @@ export function prepareSmoothedHeavyRailTracks(rawEntries, {
             endpointCount.set(ki, (endpointCount.get(ki) || 0) + 2);
         }
     }
-    const merged = cleaned.map(e => ({ ...e, line: e.line.slice(), alive: true }));
+    const merged = cleaned.map(e => ({ ...e, line: e.line.slice(), segMeta: e.segMeta.slice(), alive: true }));
     let didMerge = true;
     while (didMerge) {
         didMerge = false;
@@ -1211,14 +1349,23 @@ export function prepareSmoothedHeavyRailTracks(rawEntries, {
                 const bStartKey = railNodeKey(b.line[0]);
                 const bEndKey = railNodeKey(b.line[b.line.length - 1]);
                 let cand = null;
-                if (bStartKey === endKey) cand = b.line;
-                else if (bEndKey === endKey) cand = b.line.slice().reverse();
+                let candMeta = null;
+                if (bStartKey === endKey) {
+                    cand = b.line;
+                    candMeta = b.segMeta;
+                } else if (bEndKey === endKey) {
+                    cand = b.line.slice().reverse();
+                    candMeta = b.segMeta.slice().reverse();
+                }
                 if (!cand) continue;
                 const bdx = cand[1][0] - cand[0][0];
                 const bdz = cand[1][1] - cand[0][1];
                 const bLen = Math.hypot(bdx, bdz) || 1;
                 if ((adx * bdx + adz * bdz) / (aLen * bLen) < 0.55) continue;
-                for (let k = 1; k < cand.length; k += 1) a.line.push(cand[k]);
+                for (let k = 1; k < cand.length; k += 1) {
+                    a.line.push(cand[k]);
+                    a.segMeta.push(candMeta[k - 1]);
+                }
                 b.alive = false;
                 didMerge = true;
                 break;
@@ -1234,12 +1381,18 @@ export function prepareSmoothedHeavyRailTracks(rawEntries, {
         }
     }
     return stitched.map((e) => {
-        const { pts } = smoothRailPolyline(e.line, {
+        const { pts, segMeta } = smoothRailPolyline(e.line, {
             nodeUseCount,
             maxFilletM,
             minTurnDeg,
             sampleSpacingM,
+            segMeta: e.segMeta,
         });
-        return { ...e, line: pts };
+        return {
+            ...e,
+            line: pts,
+            segMeta,
+            pieces: groupContiguousWayPieces(pts, segMeta),
+        };
     });
 }

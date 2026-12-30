@@ -87,6 +87,7 @@ import {
     updateRoadStructureDebug,
 } from './ui/road-structure-debug.js';
 import { state } from './state.js';
+import { bakedTilesConfigOf } from './core/baked-availability.js';
 import { bindGlobalAudioUnlock, isAudioMuted, setAudioMuted } from './core/audio-unlock.js';
 import { sampleCinematic } from './core/campaign-cinematics.js';
 import { flightCameraFromPose, normalizeFlightTrack, normalizeFollowProfile } from './core/flight.js';
@@ -499,11 +500,16 @@ function setQuality(name) {
 function modelTerrainActive() {
     const location = getLocation();
     const params = new URLSearchParams(window.location.search || '');
-    return terrainRequested(params, {
+    if (terrainRequested(params, {
         locationHasTerrain: !!location?.terrain,
         locationOptIn: location?.terrainOptIn === true,
         sessionPolicy: state.cabState?.terrainPolicy || null,
-    });
+    })) {
+        return true;
+    }
+    if (params.has('rw') || params.has('photo') || params.get('world') === 'photo') return false;
+    if (params.get('elevation') === '0') return false;
+    return Boolean(bakedTilesConfigOf(getWorldProvider()));
 }
 
 // Stable, cheap run dimensions for the external performance harness. Keeping
