@@ -340,6 +340,7 @@ import {
     cycleProposalBuildingDisplay, setLivePlannedBuildings,
     getProposalsBuildingsGroup,
     getProposalsWalkableGroup,
+    getUploadedModelFloorY,
     isPointInProposalLake,
     markTrackDemolitionPassed,
     plannedBuildingNear,
@@ -3699,6 +3700,8 @@ function getGtaPhysicsGroundY(localX, localZ, hintY = null) {
     return finiteOrNull(terrainY);
 }
 
+const highestOf = (y, floorY) => (floorY !== null && floorY > y ? floorY : y);
+
 export function getWalkGroundY(localX, localZ, walkerY = 999) {
     const liftY = liftFloorYAt(localX, localZ, walkerY);
     if (liftY !== null) return liftY;
@@ -3732,7 +3735,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
         const interiorY = state.cabState?.buildingInterior?.supportYAt?.(localX, localZ, rayTopY);
         if (Number.isFinite(interiorY)) return interiorY;
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
-        if (Number.isFinite(bakedY)) return bakedY;
+        if (Number.isFinite(bakedY)) return highestOf(bakedY, getUploadedModelFloorY(localX, localZ, rayTopY));
     }
     if (_walkGroundPositionCache.has(positionKey)) {
         return _walkGroundPositionCache.get(positionKey);
@@ -3765,8 +3768,9 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     if (isBakedCityActive() && !state.cabState?.hasProjectRailOverlays) {
         const bakedY = bakedCitySupportYAtLocal(localX, localZ, { maxY: rayTopY, walkerY });
         if (Number.isFinite(bakedY)) {
-            _walkGroundPositionCache.set(positionKey, bakedY);
-            return bakedY;
+            const supportY = highestOf(bakedY, getUploadedModelFloorY(localX, localZ, rayTopY));
+            _walkGroundPositionCache.set(positionKey, supportY);
+            return supportY;
         }
     }
     const campaignPackY = campaignWorldPackSupportYAtLocal(localX, localZ, {
@@ -4167,6 +4171,7 @@ export function getWalkGroundY(localX, localZ, walkerY = 999) {
     // a roof overhead is never taken for the ground under it.
     const landmarkFloorY = getLandmarkSupportYNear(localX, localZ, rayTopY);
     if (landmarkFloorY !== null && landmarkFloorY > bestY) bestY = landmarkFloorY;
+    bestY = highestOf(bestY, getUploadedModelFloorY(localX, localZ, rayTopY));
     // Photo mode: the fixed track deck / trench floor is firm ground. Inside a
     // cut the carve rejects the Google terrain as ghost (isPhotorealGhostGround),
     // the rails trackbed is not a raycast target, and the dressing floor-slab
@@ -4441,7 +4446,7 @@ function getBuildingRoofY(localX, localZ) {
     // floors have separate step-capped support. Water and demolished
     // silhouettes let the ray through to the next physical roof.
     function supportsRoof(object) {
-        if (object?.userData?.proposalTrackDemolitionGhost) return false;
+        if (object?.userData?.proposalTrackDemolitionGhost || object?.userData?.standsOnFloors) return false;
         const material = object?.material;
         return Array.isArray(material) || (material?.userData?.walkSupport !== false
             && !material?.userData?.landmarkSurface);

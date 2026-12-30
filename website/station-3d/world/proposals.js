@@ -134,6 +134,7 @@ import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
 import { applyGroundOwnership } from './terrain.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
 import { applyUploadedModelMaterials } from '../core/uploaded-model-materials.js';
+import { buildModelFloors, modelFloorY } from '../core/uploaded-model-floors.js';
 import { packTrees, readTree } from '../core/tree-description.js';
 import { TREE_LIGHT_UNIFORMS } from '../core/baked-facade-material.js';
 import { acquireTreeKit, buildTreeInstances, drawTreesAtDistance, releaseTreeKit } from './trees.js';
@@ -281,6 +282,7 @@ let registeredProposalRoadFormationIds = [];
 let proposalsGroup = null;
 let planTrees = [];           // Array<{ near, far, bounds, isNear }>
 let treeKit = null;
+let uploadedModels = [];      // Array<{ root, floors }>
 // Proposal road, park, square, and path tops are included in the walk support raycast. Water and
 // vertical furniture stay outside this group so the player cannot land on a pond or tree crown.
 let proposalsWalkableGroup = null;
@@ -690,6 +692,11 @@ export function captureProposalMaskSnapshot() {
 // rendered.
 export function getProposalsBuildingsGroup() {
     return proposalsBuildingsGroup;
+}
+
+// The floor of an uploaded building under (x, z) that is no higher than maxY, or null.
+export function getUploadedModelFloorY(localX, localZ, maxY) {
+    return modelFloorY(uploadedModels, localX, localZ, maxY);
 }
 
 export function getProposalsWalkableGroup() {
@@ -2131,6 +2138,12 @@ function emitBuildingModel(b, anchorLat, anchorLon) {
         wrapper.userData.proposalBuildingModel = true;
         wrapper.visible = proposalBuildingDisplayPolicy(buildingDisplayState).models;
         proposalsBuildingsGroup.add(wrapper);
+        wrapper.updateMatrixWorld(true);
+        buildModelFloors(wrapper).then((floors) => {
+            if (proposalsBuildingsGroup !== targetGroup) return;
+            uploadedModels.push({ root: wrapper, floors });
+            wrapper.traverse((o) => { o.userData.standsOnFloors = true; });
+        }).catch(err => console.error('[proposals] no floors for', b.modelUrl, err));
     }).catch((err) => {
         // Fall back to the extruded box so the building is still visible/standable.
         if (proposalsBuildingsGroup !== targetGroup) return;
@@ -3807,6 +3820,7 @@ export const proposalsLayer = {
             proposalsGroup = null;
         }
         planTrees = [];
+        uploadedModels = [];
         if (treeKit) releaseTreeKit();
         treeKit = null;
         proposalsBuildingsGroup = null;
