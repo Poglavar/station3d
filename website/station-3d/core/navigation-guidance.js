@@ -131,11 +131,10 @@ export function formatGuidanceDistance(distanceM) {
     return `${(distanceM / 1000).toFixed(distanceM < 9950 ? 1 : 0)} km`;
 }
 
-// The three centred desktop pills form one stable column:
+// The two centred desktop pills form one stable column:
 //   1. Instrument readouts (speed / altitude / station) — fixed at top
-//   2. Bearing guide (city centre / objective) — directly below readouts
-//   3. Interaction / vehicle status prompt (e.g. "E · Enter vehicle") — below both,
-//      so prompts appearing or disappearing never jump the speed or bearing pills.
+//   2. Interaction / vehicle status prompt (e.g. "E · Enter vehicle") — below them,
+//      so prompts appearing or disappearing never jump the readouts.
 export function routeOverlayTopPx({
     statusTopPx = 12,
     basePx = 14,
@@ -154,9 +153,6 @@ export function statusOverlayTopPx({
     routeVisible = false,
     routeTopPx = 14,
     routeHeightPx = 40,
-    guideVisible = false,
-    guideTopPx = 62,
-    guideHeightPx = 32,
     baseTopPx = 12,
     gapPx = 8,
 } = {}) {
@@ -168,33 +164,7 @@ export function statusOverlayTopPx({
         const rHeight = Number.isFinite(routeHeightPx) ? Math.max(0, routeHeightPx) : 40;
         bottom = Math.max(bottom, rTop + rHeight + gap);
     }
-    if (guideVisible) {
-        const gTop = Number.isFinite(guideTopPx) ? Math.max(0, guideTopPx) : 62;
-        const gHeight = Number.isFinite(guideHeightPx) ? Math.max(0, guideHeightPx) : 32;
-        bottom = Math.max(bottom, gTop + gHeight + gap);
-    }
     return bottom;
-}
-
-export function cityCentreGuideTopPx({
-    walkMode = false,
-    // The route overlay carries the vehicle line (health, exit prompt) once the
-    // player is driving; the guide must stack under it there too, or the bearing
-    // lands on top of the exit prompt the moment the player boards.
-    routeVisible = false,
-    baseTopPx = 12,
-    routeTopPx = 14,
-    routeHeightPx = 40,
-    gapPx = 8,
-} = {}) {
-    const base = Number.isFinite(baseTopPx) ? Math.max(0, baseTopPx) : 12;
-    if (!walkMode && !routeVisible) return base;
-    const routeTop = Number.isFinite(routeTopPx) ? Math.max(0, routeTopPx) : 14;
-    const routeHeight = Number.isFinite(routeHeightPx)
-        ? Math.max(0, routeHeightPx)
-        : 40;
-    const gap = Number.isFinite(gapPx) ? Math.max(0, gapPx) : 8;
-    return Math.max(base, routeTop + routeHeight + gap);
 }
 
 // Reaching a waypoint advances the cue monotonically. The swept segment also

@@ -921,8 +921,10 @@ function otherTramBodies(mesh, headingRad) {
     return size.sections ? tramSectionBodies(body, headingRad, size.sections.bend, body) : [body];
 }
 
-// The project's trams as they stand, for the trams of the city to wait for: these run to
-// a timetable and wait for nobody.
+// The project's trams as they stand, for the trams of the city to wait for.
+// Whether the player has shot this one of the host's trams to pieces.
+export const isOtherTramDestroyed = id => destroyedTramIds.has(id);
+
 export function getScheduledRailVehicles() {
     const vehicles = [];
     for (const mesh of instances?.values() || []) {
@@ -1045,7 +1047,7 @@ function updateOtherTrams(ridePose, local, dt) {
 
         // A host's tram comes with a point on its track; it stands there on its bogies.
         const placed = placeTram && !pose.ownershipState && rollingStock !== ROLLING_STOCK_HZ_7022
-            ? placeTram(pose) : pose;
+            ? pose.onBogies || placeTram(pose) : pose;
         const body = placed === pose ? local : geoToLocal(placed.lon, placed.lat, anchorLon, anchorLat);
         const headingRad = placed.headingDeg * Math.PI / 180;
         // pose.y carries the planner track elevation (viaduct/tunnel level)

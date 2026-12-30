@@ -66,12 +66,17 @@ const TRAIN_HORN_MAX_GAIN = 0.92;
 const TRAIN_HORN_CHECK_INTERVAL_S = 30;
 const TRAIN_HORN_CHANCE = 0.5;
 const PROJECT_TRAIN_RENDER_RADIUS_M = 1100;
+const PATH_RETRY_S = 2;
 const PROJECT_TRAIN_INITIAL_POSITION_RATIOS = [0.18, 0.82];
 
 let sessionGroup = null;
 let preparedPaths = [];
 let activeTrain = null;
 let preparedProjectPaths = [];
+let terrainUnsubscribe = null;
+let groundArrived = false;
+let sessionCtx = null;
+let nextPathRetryAtS = 0;
 let preparedProjectServices = [];
 let activeProjectTrains = [];
 let anchorLat = 0;
@@ -294,8 +299,12 @@ function buildTrainMesh() {
 
 function sessionTerrainEvidenceSceneYAt(x, z, ctx = null) {
     const t = ctx?.terrain || sessionTerrain;
-    const bakedY = t?.evidenceSceneYAtLocal?.(x, z);
-    if (Number.isFinite(bakedY)) return bakedY;
+    // A terrain that answers for itself also says where it has no ground yet. The world's
+    // own sampler would answer 0 there, and put the line at sea level.
+    if (typeof t?.evidenceSceneYAtLocal === 'function') {
+        const y = t.evidenceSceneYAtLocal(x, z);
+        return Number.isFinite(y) ? y : null;
+    }
     return terrainEvidenceSceneYAt(x, z);
 }
 
@@ -793,6 +802,29 @@ function createProjectServiceTrains(path) {
     });
 }
 
+function prepareProjectTrains(ctx) {
+    preparedProjectPaths = prepareProjectPaths(ctx);
+    preparedProjectServices = prepareProjectServices(ctx, preparedProjectPaths);
+    activeProjectTrains = preparedProjectServices.flatMap(createProjectServiceTrains);
+}
+
+function stopWaitingForGround() {
+    terrainUnsubscribe?.();
+    terrainUnsubscribe = null;
+    groundArrived = false;
+    sessionCtx = null;
+    nextPathRetryAtS = 0;
+}
+
+// Trains already running keep running, so only a session that has none is prepared again.
+function retryProjectTrains(nowS) {
+    if (!groundArrived || nowS < nextPathRetryAtS) return;
+    groundArrived = false;
+    nextPathRetryAtS = nowS + PATH_RETRY_S;
+    prepareProjectTrains(sessionCtx);
+    if (preparedProjectPaths.length > 0) stopWaitingForGround();
+}
+
 export const ambientTrainsLayer = {
     beginSession(ctx) {
         enabled = !!(ctx && typeof ctx.isWalkMode === 'function' && ctx.isWalkMode());
@@ -806,8 +838,14 @@ export const ambientTrainsLayer = {
         anchorLon = ctx && ctx.anchorLon || 0;
         sessionTerrain = ctx?.terrain || null;
         if (!enabled) return;
-        preparedProjectPaths = prepareProjectPaths(ctx);
-        preparedProjectServices = prepareProjectServices(ctx, preparedProjectPaths);
+        prepareProjectTrains(ctx);
+        // Where the ground was not loaded yet a line has no height, and so no trains; it is
+        // tried again as ground arrives.
+        const wanted = selectAmbientTrainTrackFeatures(ctx?.otherTracks, PROJECT_TRACK_SOURCES).length;
+        if (activeProjectTrains.length === 0 && preparedProjectPaths.length < wanted) {
+            sessionCtx = ctx;
+            terrainUnsubscribe = sessionTerrain?.onChange?.(() => { groundArrived = true; }) || null;
+        }
         // In baked-city sessions, existing city trains/trams are handled by
         // baked-city-life; only run project services here.
         preparedPaths = ctx?.useBakedCity
@@ -838,7 +876,6 @@ export const ambientTrainsLayer = {
                 totalLengthM: path.totalLength,
             })),
         };
-        activeProjectTrains = preparedProjectServices.flatMap(createProjectServiceTrains);
         sessionGroup = new THREE.Group();
         sessionGroup.name = 'AmbientTrains';
         scene.add(sessionGroup);
@@ -861,9 +898,11 @@ export const ambientTrainsLayer = {
             if (trySpawnTrain(observerLocal)) setNextSpawn(TRAIN_SPAWN_MIN_S, TRAIN_SPAWN_MAX_S);
             else setNextSpawn(TRAIN_RETRY_MIN_S, TRAIN_RETRY_MAX_S);
         }
+        retryProjectTrains(nowS);
         updateProjectTrains(dt, observerLocal, nowS);
     },
     endSession() {
+        stopWaitingForGround();
         removeActiveTrain();
         removeProjectTrains();
         preparedPaths = [];
@@ -881,6 +920,13 @@ export const ambientTrainsLayer = {
 
 export function getAmbientTrainAppearanceDebug() {
     return getHz7022AppearanceDebug();
+}
+
+export function getAmbientTrainPathDebug() {
+    return preparedProjectPaths.map(path => ({
+        trackId: path.feature?.properties?.trackId ?? null,
+        railY: path.points.map(point => point.railY),
+    }));
 }
 
 export function getAmbientTrainServiceDebug() {

@@ -10,8 +10,7 @@
 // CSS forces `canvas { width:100% !important }` — 100% then resolves to the
 // panel's size instead of the whole viewport.
 
-import { containerEl, titleEl } from './modal.js';
-import { setHudCityCentreGuideLayout } from './hud.js';
+import { containerEl, infoEl, titleEl } from './modal.js';
 import { getWorldStatusDotEl, stopWorldStatusDot } from './world-status-dot.js';
 import { getSoundToggleEl, setSoundToggleVisible } from './sound-toggle.js';
 import { getRadioToggleEl, setRadioToggleVisible } from './radio.js';
@@ -28,7 +27,6 @@ import {
     CITY_CENTRE_POINTER_PATH,
     advanceNavigationWaypoint,
     rejoinNavigationRoute,
-    cityCentreGuideTopPx,
     cityCentreGuidance,
     formatGuidanceDistance,
     minimapMarkerPlacement,
@@ -54,6 +52,7 @@ let panelEl = null;
 let canvasEl = null;
 let ctx = null;
 let centreGuideEl = null;
+let centreNameEl = null;
 let centreArrowEl = null;
 let centreTextEl = null;
 // Current ride's projected geometry + world→screen transform, or null when
@@ -74,91 +73,32 @@ const GUIDE_UPDATE_INTERVAL_MS = 100;
 let lastGuideUpdateMs = -Infinity;
 let lastGuideRotation = null;
 let lastGuideText = '';
-let lastGuideTopPx = null;
 let guideHostEl = null;
 let guideVisible = false;
 
-// The guide floats over the map by default. The campaign HUD hands it a host
-// instead — its one-line instruction band — where it becomes a chip in that
-// line: a centred pill between two full-width bands reads as a third shape,
-// and the band already names the target, so the chip keeps only the arrow and
-// the distance.
-const GUIDE_FLOATING_CSS = [
-    'position:absolute',
-    'top:12px',
-    'left:50%',
-    'z-index:6',
-    'display:none',
-    'align-items:center',
-    'gap:7px',
-    'padding:6px 10px',
-    'pointer-events:none',
-    'transform:translateX(-50%)',
-    'border-radius:999px',
-    'border:1px solid rgba(255,255,255,0.18)',
-    'background:rgba(16,18,22,0.72)',
-    'box-shadow:0 2px 12px rgba(0,0,0,0.35)',
-    'color:#fff',
-    'font:600 12px/1 system-ui,sans-serif',
-    'white-space:nowrap',
-].join(';');
-
-const GUIDE_HOSTED_CSS = [
-    'position:static',
-    'display:none',
-    'align-items:center',
-    'gap:4px',
-    'flex:0 0 auto',
-    'min-height:30px',
-    'padding:0',
-    'pointer-events:none',
-    'transform:none',
-    'border:0',
-    'background:transparent',
-    'box-shadow:none',
-    'color:inherit',
-    'font-weight:700',
-    'font-size:0.82rem',
-    'font-variant-numeric:tabular-nums',
-    'white-space:nowrap',
-].join(';');
-
-function syncGuideHudLayout() {
-    const floatingVisible = Boolean(centreGuideEl && guideVisible && !guideHostEl);
-    const topPx = Number.isFinite(lastGuideTopPx) ? lastGuideTopPx : 62;
-    const heightPx = floatingVisible && Number.isFinite(centreGuideEl.offsetHeight) && centreGuideEl.offsetHeight > 0
-        ? centreGuideEl.offsetHeight
-        : 32;
-    setHudCityCentreGuideLayout({ visible: floatingVisible, topPx, heightPx });
-}
-
+// The guide sits in the header bar. The campaign HUD hands it another host, its
+// one-line instruction band, which already names the target, so there the chip
+// keeps only the arrow and the distance (styles in shell.css).
 function applyGuideVisibility() {
     if (!centreGuideEl) return;
-    const display = guideVisible ? (guideHostEl ? 'inline-flex' : 'flex') : 'none';
-    if (centreGuideEl.style.display !== display) centreGuideEl.style.display = display;
-    syncGuideHudLayout();
+    centreGuideEl.classList.toggle('hidden', !guideVisible);
 }
 
 function applyGuidePlacement() {
     if (!centreGuideEl) return;
-    const host = guideHostEl || containerEl;
-    if (!host || centreGuideEl.parentNode === host) {
-        applyGuideVisibility();
-        return;
+    centreGuideEl.classList.toggle('is-hosted', !!guideHostEl);
+    if (guideHostEl) {
+        if (centreGuideEl.parentNode !== guideHostEl) guideHostEl.appendChild(centreGuideEl);
+    } else if (infoEl?.parentElement) {
+        if (centreGuideEl.nextSibling !== infoEl) infoEl.insertAdjacentElement('beforebegin', centreGuideEl);
+    } else {
+        containerEl?.appendChild(centreGuideEl);
     }
-    host.appendChild(centreGuideEl);
-    centreGuideEl.style.cssText = guideHostEl ? GUIDE_HOSTED_CSS : GUIDE_FLOATING_CSS;
-    // The hosted chip writes a different string and never takes a floating
-    // `top`, so the other placement's cached values must not suppress the
-    // first write after a switch.
-    lastGuideTopPx = null;
-    lastGuideRotation = null;
-    lastGuideText = '';
     applyGuideVisibility();
 }
 
 // Folds the guide into another element (the campaign instruction line); pass
-// null to return it to floating over the minimap.
+// null to return it to the header bar.
 export function setGuideHost(element) {
     guideHostEl = element || null;
     applyGuidePlacement();
@@ -290,7 +230,7 @@ function ensureMinimap() {
     // WebGL draw calls. Updates are throttled below and unchanged DOM values
     // are not written again.
     centreGuideEl = document.createElement('div');
-    centreGuideEl.className = 'station-3d-city-centre-guide';
+    centreGuideEl.className = 'station-3d-city-centre-guide hidden';
     const initialCentre = freeRoamCentre();
     if (initialCentre) {
         centreGuideEl.title = initialCentre.title;
@@ -298,15 +238,7 @@ function ensureMinimap() {
     }
 
     centreArrowEl = document.createElement('span');
-    centreArrowEl.style.cssText = [
-        'display:inline-flex',
-        'width:20px',
-        'height:22px',
-        'align-items:center',
-        'justify-content:center',
-        'flex:0 0 20px',
-        'transform-origin:50% 50%',
-    ].join(';');
+    centreArrowEl.className = 'station-3d-city-centre-arrow';
     const pointerSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     pointerSvg.setAttribute('viewBox', '0 0 20 24');
     pointerSvg.setAttribute('width', '20');
@@ -324,8 +256,11 @@ function ensureMinimap() {
     centreArrowEl.appendChild(pointerSvg);
     centreGuideEl.appendChild(centreArrowEl);
 
+    // On a phone, and in the campaign's line, the arrow and the distance have to do.
+    centreNameEl = document.createElement('span');
+    centreNameEl.className = 'station-3d-city-centre-name';
     centreTextEl = document.createElement('span');
-    centreGuideEl.appendChild(centreTextEl);
+    centreGuideEl.append(centreNameEl, centreTextEl);
     applyGuidePlacement();
 
     placeToggle();
@@ -636,7 +571,6 @@ export function beginMinimapSession(opts) {
     lastGuideUpdateMs = -Infinity;
     lastGuideRotation = null;
     lastGuideText = '';
-    lastGuideTopPx = null;
     session.routeBackground = renderSessionBackground(session);
     session.background = session.routeBackground;
     showMinimap();
@@ -686,30 +620,6 @@ export function updateMinimap(pose, viewHeadingDeg = pose?.headingDeg) {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (now - lastGuideUpdateMs >= GUIDE_UPDATE_INTERVAL_MS) {
             lastGuideUpdateMs = now;
-            // A hosted chip sits in its line's flow, so it neither needs the
-            // route measurement nor may be moved by it.
-            if (!guideHostEl) {
-                const routeOverlay = containerEl?.querySelector(
-                    '.station-3d-route-overlay:not(.hidden)',
-                );
-                const routeTopPx = Number(routeOverlay?.offsetTop);
-                const routeHeightPx = Number(routeOverlay?.offsetHeight);
-                const guideTopPx = cityCentreGuideTopPx({
-                    walkMode: !!pose?.status?.walkMode,
-                    routeVisible: !!routeOverlay && Number.isFinite(routeHeightPx) && routeHeightPx > 0,
-                    routeTopPx: Number.isFinite(routeTopPx) && routeTopPx > 0
-                        ? routeTopPx
-                        : 14,
-                    routeHeightPx: Number.isFinite(routeHeightPx) && routeHeightPx > 0
-                        ? routeHeightPx
-                        : 40,
-                });
-                if (guideTopPx !== lastGuideTopPx) {
-                    centreGuideEl.style.top = `${guideTopPx}px`;
-                    lastGuideTopPx = guideTopPx;
-                    syncGuideHudLayout();
-                }
-            }
             const guide = cityCentreGuidance({
                 x: playerLocal.x,
                 z: playerLocal.z,
@@ -719,13 +629,14 @@ export function updateMinimap(pose, viewHeadingDeg = pose?.headingDeg) {
             });
             const rotation = Math.round(guide.relativeBearingDeg);
             const distance = formatGuidanceDistance(guide.distanceM);
-            const text = guideHostEl ? distance : `${session.guideTarget.label} · ${distance}`;
             if (rotation !== lastGuideRotation) {
                 centreArrowEl.style.transform = `rotate(${rotation}deg)`;
                 lastGuideRotation = rotation;
             }
+            const text = `${session.guideTarget.label} · ${distance}`;
             if (text !== lastGuideText) {
-                centreTextEl.textContent = text;
+                centreNameEl.textContent = `${session.guideTarget.label} ·`;
+                centreTextEl.textContent = distance;
                 lastGuideText = text;
             }
         }
@@ -866,7 +777,6 @@ export function hideMinimap() {
 
 export function destroyMinimap() {
     session = null;
-    lastGuideTopPx = null;
     placeToggle();
     hideMinimap();
 }

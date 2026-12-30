@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import {
     CITY_CENTRE_POINTER_PATH,
-    cityCentreGuideTopPx,
     routeOverlayTopPx,
     statusOverlayTopPx,
     cityCentreGuidance,
@@ -112,37 +111,13 @@ test('guidance distance stays compact', () => {
     assert.equal(formatGuidanceDistance(12825), '13 km');
 });
 
-test('walk guidance stacks below the complete speed and altitude row', () => {
-    assert.equal(cityCentreGuideTopPx({ walkMode: false }), 12);
-    assert.equal(cityCentreGuideTopPx({
-        walkMode: true,
-        routeTopPx: 14,
-        routeHeightPx: 40,
-        gapPx: 8,
-    }), 62);
-    assert.equal(cityCentreGuideTopPx({
-        walkMode: true,
-        routeTopPx: 14,
-        routeHeightPx: 88,
-        gapPx: 8,
-    }), 110, 'a wrapped route row must push the guide down with it');
-});
-
 test('city-centre guide uses a directional pointer with a long shaft', () => {
     assert.equal(CITY_CENTRE_POINTER_PATH, 'M10 1 L18 10 H13 V23 H7 V10 H2 Z');
 });
 
-// Boarding a vehicle drops walkMode, but the route overlay then carries the
-// vehicle line, and the bearing pill used to jump onto it.
-test('the guide pill stacks under a visible route overlay in a vehicle, not only on foot', () => {
-    assert.equal(cityCentreGuideTopPx({ walkMode: false, routeVisible: true, routeTopPx: 14, routeHeightPx: 64 }), 86);
-    assert.equal(cityCentreGuideTopPx({ walkMode: false, routeVisible: false }), 12);
-    assert.equal(cityCentreGuideTopPx({ walkMode: true, routeVisible: false, routeTopPx: 14, routeHeightPx: 40 }), 62);
-});
-
-// The three centred desktop pills form one non-jumping column:
-// speed/readouts at top, bearing guide below them, and interaction/status prompt below both.
-test('the readouts and bearing stay fixed while the interaction prompt stacks below both', () => {
+// The two centred desktop pills form one non-jumping column: speed/readouts at top and
+// the interaction/status prompt below. (The bearing is in the header bar.)
+test('the readouts stay fixed while the interaction prompt stacks below them', () => {
     assert.equal(routeOverlayTopPx({ statusVisible: false }), 14);
     assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32 }), 14);
     assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 22, statusHeightPx: 48 }), 14);
@@ -151,20 +126,12 @@ test('the readouts and bearing stay fixed while the interaction prompt stacks be
     assert.equal(routeOverlayTopPx({ statusVisible: false, statusTopPx: 22, stackedBandPx: 38 }), 60);
     assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 22, statusHeightPx: 48, stackedBandPx: 38 }), 60);
     assert.equal(routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32, stackedBandPx: 0 }), 14);
-    const routeTop = routeOverlayTopPx({ statusVisible: true, statusTopPx: 12, statusHeightPx: 32 });
-    const guideTop = cityCentreGuideTopPx({ routeVisible: true, routeTopPx: routeTop, routeHeightPx: 40 });
-    assert.ok(guideTop > routeTop + 40);
-    const statusTop = statusOverlayTopPx({
-        routeVisible: true, routeTopPx: routeTop, routeHeightPx: 40,
-        guideVisible: true, guideTopPx: guideTop, guideHeightPx: 32,
-    });
-    assert.equal(statusTop, guideTop + 32 + 8, 'E prompt sits cleanly below both readouts and bearing guide');
     assert.equal(statusOverlayTopPx({
-        routeVisible: true, routeTopPx: 14, routeHeightPx: 40, guideVisible: false,
-    }), 62, 'without a bearing guide, prompt sits below the readout pill');
+        routeVisible: true, routeTopPx: 14, routeHeightPx: 40,
+    }), 62, 'the prompt sits below the readout pill');
     assert.equal(statusOverlayTopPx({
-        routeVisible: false, guideVisible: false, baseTopPx: 12,
-    }), 12, 'with neither above it, prompt uses the base row top');
+        routeVisible: false, baseTopPx: 12,
+    }), 12, 'with nothing above it, prompt uses the base row top');
 });
 
 

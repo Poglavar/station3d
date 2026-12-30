@@ -98,6 +98,7 @@ const METAL_IMPACT_AUDIBLE_M = 170;
 // only made it harder to see.
 const MOUNT_CLEARANCE_M = 0.62;
 const MOUNT_SCALE = 1;
+const DESK_LIFT_M = 0.36;
 // Pintle: the post that visibly bolts the gun to the roof. Without it the gun
 // reads as hovering rather than mounted.
 const MOUNT_POST_RADIUS_M = 0.075;
@@ -1118,7 +1119,9 @@ export function detachWeapon() {
     cameraShakeAmp = 0;
 }
 
-export function tickWeapon(dt) {
+// `overDesk`: the first-person gun is seen from a driver's cab, whose desk would hide it
+// at its ordinary height; there it stands on the desk's far edge.
+export function tickWeapon(dt, { overDesk = false } = {}) {
     updateCameraShake(dt);
     if (weaponGroup) {
         const mount = weaponMountFn ? weaponMountFn() : null;
@@ -1145,6 +1148,7 @@ export function tickWeapon(dt) {
             // it were a camera child, but actually rendered via the scene.
             weaponGroup.position.copy(camera.position);
             weaponGroup.quaternion.copy(camera.quaternion);
+            gunRig.position.y = overDesk ? DESK_LIFT_M : 0;
             camera.getWorldDirection(_aimDir);
             hideMountPost();
         }

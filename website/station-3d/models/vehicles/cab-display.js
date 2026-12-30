@@ -1,10 +1,14 @@
-// What the tram cab's one display shows, drawn on a 2D canvas.
+// What the tram cab's displays show, drawn on 2D canvases: the readings on the desk, and
+// the next stop on a sign of its own above them.
 //
 // Each fact appears once. The panel is about 400 screen pixels wide in the
 // driver's view, so nothing is written smaller than MIN_TEXT_PX canvas pixels:
 // below that it can no longer be read.
+import { formatCurrencyEur } from '../../core/text.js';
+
 export const CAB_DISPLAY_WIDTH = 1408;
 export const CAB_DISPLAY_HEIGHT = 560;
+export const CAB_SIGN_HEIGHT = 178;
 export const MIN_TEXT_PX = 40;
 
 const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -53,14 +57,32 @@ export function cabDisplayModel(data = {}, label = (key) => key) {
         doors: label(data.doorsOpen ? 'hud.doorsOpen' : 'cab.doorsClosed'),
         lightsOn: Boolean(data.night || data.inTunnel),
         lights: label(data.night || data.inTunnel ? 'cab.lightsOn' : 'cab.lightsOff'),
-        message: String(data.message || ''),
+        // Whom it carries and what they have paid, where the city keeps count.
+        account: [
+            ...(data.capacity ? [[label('cab.passengers'), `${Math.round(finite(data.passengers, 0))} / ${data.capacity}`]] : []),
+            ...(Number.isFinite(data.balanceEur) ? [[label('cab.revenue'), formatCurrencyEur(data.balanceEur)]] : []),
+        ],
     };
 }
 
-export function drawCabDisplay(ctx, data, label, { scale = 1, compact = false } = {}) {
-    const m = cabDisplayModel(data, label);
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    const text = (value, x, y, size, color, align = 'left', weight = 500, maxWidth = Infinity) => {
+// The stop line of the console, '➡ Kamenarka · 305 m', as the sign shows it: the stop, and
+// how far it is or when the tram leaves it.
+export function cabSignModel(message) {
+    const text = String(message || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+    const standing = String(message || '').startsWith('🛑');
+    const cut = text.lastIndexOf(' · ');
+    const stop = cut < 0 ? text : text.slice(0, cut);
+    return {
+        // 'At station: Murati': the amber colour already says that the tram stands there.
+        stop: standing ? stop.replace(/^[^:]*: /, '') : stop,
+        detail: cut < 0 ? '' : text.slice(cut + 3),
+        standing,
+    };
+}
+
+// Draws text on a middle line, smaller where it would not fit.
+function writer(ctx) {
+    return (value, x, y, size, color, align = 'left', weight = 500, maxWidth = Infinity) => {
         let px = Math.max(MIN_TEXT_PX, size);
         ctx.font = `${weight} ${px}px ${FONT}`;
         const wide = ctx.measureText(value).width;
@@ -73,6 +95,32 @@ export function drawCabDisplay(ctx, data, label, { scale = 1, compact = false } 
         ctx.textBaseline = 'middle';
         ctx.fillText(value, x, y, Number.isFinite(maxWidth) ? maxWidth : undefined);
     };
+}
+
+export function drawCabSign(ctx, message, { scale = 1 } = {}) {
+    const m = cabSignModel(message);
+    const text = writer(ctx);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = COLORS.back;
+    ctx.fillRect(0, 0, CAB_DISPLAY_WIDTH, CAB_SIGN_HEIGHT);
+    const y = CAB_SIGN_HEIGHT / 2 + 4;
+    const color = m.standing ? COLORS.brake : COLORS.text;
+    if (!m.detail) {
+        text(m.stop, CAB_DISPLAY_WIDTH / 2, y, 112, color, 'center', 700, CAB_DISPLAY_WIDTH - 100);
+        return m;
+    }
+    // The distance takes the room it needs, up to two fifths; the stop has the rest.
+    ctx.font = `600 112px ${FONT}`;
+    const detailW = Math.min((CAB_DISPLAY_WIDTH - 150) * 0.4, Math.ceil(ctx.measureText(m.detail).width));
+    text(m.stop, 50, y, 112, color, 'left', 700, CAB_DISPLAY_WIDTH - 150 - detailW);
+    text(m.detail, CAB_DISPLAY_WIDTH - 50, y, 112, m.standing ? COLORS.text : COLORS.speed, 'right', 600, detailW);
+    return m;
+}
+
+export function drawCabDisplay(ctx, data, label, { scale = 1, compact = false } = {}) {
+    const m = cabDisplayModel(data, label);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    const text = writer(ctx);
     const arc = (r, a, b, width, color, cap = 'butt') => {
         ctx.beginPath();
         ctx.arc(DIAL.x, DIAL.y, r, a, b);
@@ -146,7 +194,7 @@ export function drawCabDisplay(ctx, data, label, { scale = 1, compact = false } 
         text(value, L.x + L.w, y, 54, COLORS.text, 'right', 600, 200);
     });
 
-    // Right: the limit as its road sign, the clock, then doors and lights.
+    // Right: the limit as its road sign, the clock, doors and lights, then the account.
     const R = { x: 1006, w: 350 };
     limitSign(R.x + 66, 112, 58, m.limit);
     text(m.clock, R.x + R.w, 112, 76, COLORS.text, 'right', 500);
@@ -154,13 +202,17 @@ export function drawCabDisplay(ctx, data, label, { scale = 1, compact = false } 
         [m.doors, m.doorsOpen ? COLORS.brake : COLORS.drive, m.doorsOpen ? COLORS.brake : COLORS.text],
         [m.lights, m.lightsOn ? COLORS.speed : COLORS.track, m.lightsOn ? COLORS.text : COLORS.soft],
     ].forEach(([value, dot, color], i) => {
-        const y = 262 + i * 100;
+        const y = 236 + i * 82;
         ctx.beginPath();
         ctx.arc(R.x + 12, y, 12, 0, Math.PI * 2);
         ctx.fillStyle = dot;
         ctx.fill();
         text(value, R.x + 44, y, 48, color, 'left', 500, R.w - 44);
     });
-    if (m.message) text(m.message, R.x, 462, 44, COLORS.speed, 'left', 500, R.w);
+    m.account.forEach(([name, value], i) => {
+        const y = 400 + i * 82;
+        text(name, R.x, y, 48, COLORS.soft, 'left', 500, 170);
+        text(value, R.x + R.w, y, 48, COLORS.text, 'right', 600, 176);
+    });
     return m;
 }

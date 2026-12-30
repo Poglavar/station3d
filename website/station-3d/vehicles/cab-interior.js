@@ -6,7 +6,7 @@ import {
     CAB_DISPLAY_DISTANCE_M, CAB_DISPLAY_SIZE_M, CAB_WIPER_PARKED, CAB_WIPER_SWEPT, createCabInterior,
 } from '../models/vehicles/cab-interior.js';
 import {
-    CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH, cabDisplayScale, drawCabDisplay,
+    CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH, CAB_SIGN_HEIGHT, cabDisplayScale, drawCabDisplay, drawCabSign,
 } from '../models/vehicles/cab-display.js';
 import { getLang, t } from '../core/i18n.js';
 import { getCurrentHour } from '../scene/sky.js';
@@ -16,6 +16,7 @@ let group = null;
 let prewarmed = false;
 let leverAngle = 0;
 let lastDrawKey = '';
+let lastSignKey = '';
 let lastDrawMs = 0;
 let wiperPhase = 0;
 let lastFrameMs = 0;
@@ -23,6 +24,16 @@ let lastFrameMs = 0;
 const DISPLAY_REDRAW_MS = 90;
 // In a view this low (a phone on its side) the display shows less, larger.
 const COMPACT_VIEW_PX = 520;
+
+const isCompactView = () => renderer?.domElement?.clientHeight < COMPACT_VIEW_PX;
+
+function fitCanvas(canvas, texture, height, scale) {
+    const width = Math.round(CAB_DISPLAY_WIDTH * scale);
+    if (canvas.width === width) return;
+    canvas.width = width;
+    canvas.height = Math.round(height * scale);
+    texture.dispose();
+}
 
 // Compiles the cab's shaders ahead of boarding.
 export function prewarmCabInterior() {
@@ -66,6 +77,9 @@ export function updateCabInterior({
     inTunnel = false,
     isTrain = false,
     message = '',
+    passengers = 0,
+    capacity = 0,
+    balanceEur = null,
 } = {}) {
     if (!visible) {
         if (group) group.visible = false;
@@ -106,29 +120,32 @@ export function updateCabInterior({
     for (const mat of group.userData.glowMaterials) mat.emissiveIntensity = dark ? 0.34 : 0.2;
     group.userData.buttonMaterial.emissiveIntensity = dark ? 0.85 : 0.35;
 
-    const { displayCanvas, displayTexture } = group.userData;
+    const { displayCanvas, displayTexture, sign, signCanvas, signTexture } = group.userData;
+    sign.visible = Boolean(message);
     if (!displayCanvas || (lastDrawKey && nowMs - lastDrawMs < DISPLAY_REDRAW_MS)) return;
     const shown = {
-        speedKmh, speedLimitKmh, throttle, altitudeM, gradePct, tripM, doorsOpen, inTunnel, night, isTrain, message,
-        hour: getCurrentHour(),
+        speedKmh, speedLimitKmh, throttle, altitudeM, gradePct, tripM, doorsOpen, inTunnel, night, isTrain,
+        passengers, capacity, balanceEur, hour: getCurrentHour(),
     };
     const scale = cabDisplayScale({
         viewHeightPx: renderer?.domElement?.height, widthM: CAB_DISPLAY_SIZE_M.width, distanceM: CAB_DISPLAY_DISTANCE_M,
     });
-    const compact = renderer?.domElement?.clientHeight < COMPACT_VIEW_PX;
+    const signKey = `${scale}|${message}`;
+    if (message && signKey !== lastSignKey) {
+        lastSignKey = signKey;
+        fitCanvas(signCanvas, signTexture, CAB_SIGN_HEIGHT, scale);
+        drawCabSign(signCanvas.getContext('2d'), message, { scale });
+        signTexture.needsUpdate = true;
+    }
+    const compact = isCompactView();
     const drawKey = [
         scale, compact, Math.round(speedKmh), speedLimitKmh, Math.round(throttle * 20), Math.round(altitudeM), Math.round(gradePct * 10),
-        Math.round(tripM / 10), doorsOpen, dark, isTrain, message, Math.floor(shown.hour * 60), getLang(),
+        Math.round(tripM / 10), doorsOpen, dark, isTrain, passengers, capacity, balanceEur, Math.floor(shown.hour * 60), getLang(),
     ].join('|');
     if (drawKey === lastDrawKey) return;
     lastDrawKey = drawKey;
     lastDrawMs = nowMs;
-    const width = Math.round(CAB_DISPLAY_WIDTH * scale);
-    if (displayCanvas.width !== width) {
-        displayCanvas.width = width;
-        displayCanvas.height = Math.round(CAB_DISPLAY_HEIGHT * scale);
-        displayTexture.dispose();
-    }
+    fitCanvas(displayCanvas, displayTexture, CAB_DISPLAY_HEIGHT, scale);
     drawCabDisplay(displayCanvas.getContext('2d'), shown, t, { scale, compact });
     displayTexture.needsUpdate = true;
 }
@@ -137,6 +154,9 @@ export function updateCabInterior({
 export function isCabInteriorVisible() {
     return Boolean(group?.visible);
 }
+
+// Whether that display has room for the passengers and the money too.
+export const cabDisplayShowsAccount = () => isCabInteriorVisible() && !isCompactView();
 
 export function disposeCabInterior() {
     if (!group) return;
@@ -149,6 +169,7 @@ export function disposeCabInterior() {
     group = null;
     prewarmed = false;
     lastDrawKey = '';
+    lastSignKey = '';
     lastDrawMs = 0;
     leverAngle = 0;
     wiperPhase = 0;

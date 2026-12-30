@@ -4,7 +4,8 @@ import * as THREE from 'three';
 
 import { CAB_DISPLAY_SIZE_M, createCabInterior, deskMount } from '../models/vehicles/cab-interior.js';
 import {
-    CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH, MIN_TEXT_PX, cabDisplayModel, cabDisplayScale, drawCabDisplay,
+    CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH, CAB_SIGN_HEIGHT, MIN_TEXT_PX,
+    cabDisplayModel, cabDisplayScale, cabSignModel, drawCabDisplay, drawCabSign,
 } from '../models/vehicles/cab-display.js';
 import { setLang, t } from '../core/i18n.js';
 
@@ -66,7 +67,7 @@ test('the display is on the desk ahead, facing the driver', () => {
 
 const driving = {
     speedKmh: 47.6, speedLimitKmh: 50, throttle: -0.5, altitudeM: 121.6, gradePct: -1.24, tripM: 12345, hour: 13.5,
-    doorsOpen: false, night: true, message: '➡ Trg bana Josipa Jelačića · 315 m',
+    doorsOpen: false, night: true, passengers: 187, capacity: 200, balanceEur: 1234,
 };
 
 test('the display says what the tram does', () => {
@@ -102,6 +103,44 @@ for (const lang of ['hr', 'en']) {
         }
     });
 }
+
+for (const [line, stop, detail] of [
+    ['➡ Kamenarka · 305 m', 'Kamenarka', '305 m'],
+    ['➡ Trg bana Josipa Jelačića · 1.3 km', 'Trg bana Josipa Jelačića', '1.3 km'],
+    ['🛑 Na stanici: Murati · Polazak za 6 s', 'Murati', 'Polazak za 6 s'],
+    ['🛑 At station: Trg bana Josipa Jelačića · Departs in 12 s', 'Trg bana Josipa Jelačića', 'Departs in 12 s'],
+    ['Kamenarka', 'Kamenarka', ''],
+]) {
+    test(`the sign above the desk shows "${stop}" large and whole`, () => {
+        const model = cabSignModel(line);
+        assert.deepEqual([model.stop, model.detail], [stop, detail]);
+        const { ctx, written } = recorder();
+        drawCabSign(ctx, line);
+        assert.deepEqual(written.map(w => w.s), detail ? [stop, detail] : [stop]);
+        for (const w of written) {
+            assert.ok(w.px >= 54, `"${w.s}" is only ${w.px} px`);
+            assert.ok(w.left >= 0 && w.right <= CAB_DISPLAY_WIDTH && w.top >= 0 && w.bottom <= CAB_SIGN_HEIGHT, `"${w.s}" runs off`);
+        }
+        if (written[1]) assert.ok(written[0].right <= written[1].left, 'the stop and the distance are apart');
+    });
+}
+
+test('a tram without passengers of its own shows no account', () => {
+    assert.deepEqual(cabDisplayModel({ speedKmh: 10 }).account, []);
+    assert.deepEqual(cabDisplayModel(driving).account.map(([name]) => name), ['cab.passengers', 'cab.revenue']);
+});
+
+test('the sign stands above the display and below the track ahead', () => {
+    const cab = createCabInterior();
+    const { sign } = cab.userData;
+    assert.equal(sign.visible, false, 'nothing to say, nothing there');
+    cab.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(sign);
+    const below = (y, z) => Math.atan2(-y, -z) * 180 / Math.PI;
+    const display = deskMount(0, 1).position;
+    assert.ok(below(box.min.y, box.max.z) < below(display.y, display.z), 'it does not cover the display');
+    assert.ok(below(box.max.y, box.min.z) > 6, `its top is ${below(box.max.y, box.min.z).toFixed(1)}° below level`);
+});
 
 test('the display is drawn at about the size it is seen', () => {
     const at = (viewHeightPx) => cabDisplayScale({ viewHeightPx, widthM: 0.436, distanceM: 0.91 });

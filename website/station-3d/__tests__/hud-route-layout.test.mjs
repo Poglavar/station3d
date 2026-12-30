@@ -58,13 +58,14 @@ function fixture() {
         t: key => key, onLangChange: fn => languageListeners.push(fn),
         setShareToastHandler() {}, ensureDashboard() {}, adoptIntoDashboardLeft() {},
         setDashboardSpeed() {}, setDashboardInfo() {}, setDashboardMetrics() {}, setDashboardStation() {},
-        isDashboardVisible: () => false, formatRailChainage: () => '', formatSignedGradePercent: () => '',
+        isDashboardVisible: () => false, isAccountInCab: () => accountInCab, formatRailChainage: () => '', formatSignedGradePercent: () => '',
         formatAircraftInstruments,
     };
+    let accountInCab = false;
     const code = readFileSync(new URL('../ui/hud.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
         .replace(/^export /gm, '');
-    vm.runInNewContext(code + '\nthis.api = { ensureHud, renderStatusOverlay, setHudCityCentreGuideLayout };', scope);
+    vm.runInNewContext(code + '\nthis.api = { ensureHud, renderStatusOverlay };', scope);
     scope.api.ensureHud();
     const route = container.children.find(el => el.classList.contains('station-3d-route-overlay'));
     return { ...scope.api, status, route, observers, topWrites: () => topWrites,
@@ -91,7 +92,7 @@ test('unchanged and changing per-frame status does not synchronously read layout
     assert.equal(hud.route.classList.contains('hidden'), true);
 });
 
-test('visible vehicle prompts appear below the speed and bearing pills without moving them', () => {
+test('visible vehicle prompts appear below the speed pill without moving them', () => {
     const hud = fixture();
     hud.renderStatusOverlay({ speedKmh: 18, gtaMode: true, driving: true, vehicleHealth: 92,
         gtaInteractionKey: 'gta.exit' });
@@ -101,9 +102,6 @@ test('visible vehicle prompts appear below the speed and bearing pills without m
     assert.match(hud.status.innerHTML, /gta.exit/);
     assert.equal(hud.route.style.top, '14px', 'readouts stay fixed when prompt appears');
     assert.equal(hud.status.style.top, '50px', 'prompt sits below readout pill (62 - rowTop 12)');
-    hud.setHudCityCentreGuideLayout({ visible: true, topPx: 62, heightPx: 32 });
-    assert.equal(hud.route.style.top, '14px', 'readouts stay fixed with bearing guide');
-    assert.equal(hud.status.style.top, '90px', 'prompt sits below bearing guide (102 - rowTop 12)');
     const writes = hud.topWrites();
     hud.resize(48);
     assert.equal(hud.topWrites(), writes);

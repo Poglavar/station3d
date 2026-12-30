@@ -18,7 +18,7 @@ import {
     getAudioDestination,
     resumeUnlockedAudioContext,
 } from '../core/audio-unlock.js';
-import { ensureDashboard, adoptIntoDashboardLeft, setDashboardSpeed, setDashboardInfo, setDashboardMetrics, setDashboardStation, isDashboardVisible } from './dashboard.js';
+import { ensureDashboard, adoptIntoDashboardLeft, setDashboardSpeed, setDashboardInfo, setDashboardMetrics, setDashboardStation, isDashboardVisible, isAccountInCab } from './dashboard.js';
 import { formatRailChainage, formatSignedGradePercent } from '../core/rail-readout.js';
 import { formatAircraftInstruments } from '../core/aircraft-readout.js';
 import { stationDeparturePresentation } from '../core/station-departure.js';
@@ -31,14 +31,11 @@ let combatHudRowEl = null;
 let combatHudCountersEl = null;
 let killCounterEl = null;
 let lastKillCount = -1;
-let demolishedCounterEl = null;
+let demolishedEl = null;
+let renderDemolished = null;
 let lastDemolishedCount = -1;
-let ghostToggleBtnEl = null;
-let ghostToggleHandler = null;
-let ghostToggleMode = 'orange';
 let ammoCounterEl = null;
 let lastAmmoCount = -1;
-let gunHintEl = null;
 let tramHealthEl = null;
 let tramHealthFillEl = null;
 let lastTramHealthKey = '';
@@ -52,7 +49,6 @@ let lastStatusHTML = '';
 let lastRouteOverlayHTML = '';
 let statusOverlayHeightPx;
 let routeMeasuredHeightPx = 40;
-let cityCentreGuideLayout = { visible: false, topPx: 62, heightPx: 32 };
 let statusSizeObserver = null;
 
 // Force a re-render of the status + route overlays the next time they
@@ -95,7 +91,6 @@ export function ensureHud() {
     ensureDriverHud();
     ensureKillCounter();
     ensureAmmoCounter();
-    ensureGunHint();
     ensureTramHealthBar();
     ensureFireButton();
     ensureViewButton();
@@ -126,19 +121,6 @@ export function setHudTopClearance(heightPx, routeHeightPx = routeOverlayHeightP
     hudTopClearancePx = next;
     routeOverlayHeightPx = nextRoute;
     syncCombatHudRowTop();
-}
-
-export function setHudCityCentreGuideLayout({ visible = false, topPx = 62, heightPx = 32 } = {}) {
-    const nextVisible = !!visible;
-    const nextTop = Number.isFinite(topPx) ? Math.max(0, topPx) : 62;
-    const nextHeight = Number.isFinite(heightPx) && heightPx > 0 ? heightPx : 32;
-    if (cityCentreGuideLayout.visible === nextVisible
-        && cityCentreGuideLayout.topPx === nextTop
-        && cityCentreGuideLayout.heightPx === nextHeight) {
-        return;
-    }
-    cityCentreGuideLayout = { visible: nextVisible, topPx: nextTop, heightPx: nextHeight };
-    syncRouteOverlayTop();
 }
 
 function getCombatHudRowTopPx() {
@@ -335,93 +317,59 @@ export function hideKillCounter() {
 
 // 🏚️ counter: how many existing buildings the drawn track passes through and
 // demolishes (rendered as transparent ghosts). Works in every city — it counts
-// the client-side track-impact demolitions, not the Zagreb-only GDI carve. Sits
-// beside the 💥 wrecked-cars counter; same round-pill look; hidden at zero.
+// the client-side track-impact demolitions, not the Zagreb-only GDI carve. Hidden at
+// zero. The number alone does not say what it counts, so a click tells: what it is, and
+// that those houses are the orange ones.
 function ensureDemolishedCounter() {
-    if (demolishedCounterEl || !containerEl) return;
+    if (demolishedEl || !containerEl) return;
     ensureCombatHudRow();
-    demolishedCounterEl = document.createElement('div');
-    demolishedCounterEl.className = 'station-3d-demolished-counter';
-    // The count alone does not say what it counts. It needs pointer events for
-    // the browser to show a title at all — the pill was inert, so the tooltip
-    // it already carried could never appear.
-    demolishedCounterEl.title = t('hud.demolishedHint');
-    onLangChange(() => {
-        if (demolishedCounterEl) demolishedCounterEl.title = t('hud.demolishedHint');
+    demolishedEl = document.createElement('div');
+    demolishedEl.className = 'station-3d-demolished hidden';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'station-3d-demolished-counter';
+    button.setAttribute('aria-expanded', 'false');
+    const note = document.createElement('ul');
+    note.className = 'station-3d-demolished-note hidden';
+    const [countLine, colourLine] = [document.createElement('li'), document.createElement('li')];
+    colourLine.className = 'station-3d-demolished-colour';
+    note.append(countLine, colourLine);
+    demolishedEl.append(button, note);
+    const open = (shown) => {
+        note.classList.toggle('hidden', !shown);
+        button.setAttribute('aria-expanded', String(shown));
+    };
+    button.addEventListener('click', () => {
+        open(note.classList.contains('hidden'));
+        // Space and Enter drive the tram, not this button again.
+        button.blur();
     });
-    demolishedCounterEl.style.cssText = [
-        'position:static',
-        'background:rgba(15,23,42,0.85)',
-        'color:#f8fafc',
-        'padding:8px 14px',
-        'border-radius:999px',
-        'font:700 0.95rem/1 ui-sans-serif,system-ui,sans-serif',
-        'pointer-events:auto',
-        'cursor:help',
-        'box-shadow:0 4px 14px rgba(0,0,0,0.30)',
-        'backdrop-filter:blur(6px)',
-        '-webkit-backdrop-filter:blur(6px)',
-        'z-index:6',
-        'display:none',
-    ].join(';');
-    (combatHudCountersEl || combatHudRowEl || containerEl).appendChild(demolishedCounterEl);
+    document.addEventListener('pointerdown', (event) => {
+        if (!demolishedEl.contains(event.target)) open(false);
+    });
+    renderDemolished = () => {
+        const n = Math.max(0, lastDemolishedCount);
+        button.textContent = `🏚️ ${n}`;
+        button.setAttribute('aria-label', t('hud.demolishedCount', { n }));
+        countLine.textContent = t('hud.demolishedCount', { n });
+        colourLine.textContent = t('hud.demolishedColour');
+        demolishedEl.classList.toggle('hidden', n === 0);
+        if (n === 0) open(false);
+    };
+    onLangChange(renderDemolished);
+    (combatHudCountersEl || combatHudRowEl || containerEl).appendChild(demolishedEl);
 }
 
 export function updateDemolishedCounter(count) {
-    if (!demolishedCounterEl) ensureDemolishedCounter();
-    if (!demolishedCounterEl) return;
-    if (count === lastDemolishedCount) return;
+    ensureDemolishedCounter();
+    if (!demolishedEl || count === lastDemolishedCount) return;
     lastDemolishedCount = count;
-    if (count > 0) {
-        demolishedCounterEl.textContent = `🏚️ ${count}`;
-        demolishedCounterEl.style.display = '';
-    } else {
-        demolishedCounterEl.style.display = 'none';
-    }
+    renderDemolished();
 }
 
 export function hideDemolishedCounter() {
-    if (demolishedCounterEl) demolishedCounterEl.style.display = 'none';
     lastDemolishedCount = -1;
-}
-
-function renderGhostToggle() {
-    if (!ghostToggleBtnEl) return;
-    const isOrange = ghostToggleMode === 'orange';
-    ghostToggleBtnEl.setAttribute('aria-pressed', isOrange ? 'true' : 'false');
-    ghostToggleBtnEl.textContent = t(isOrange ? 'hud.ghosts.orange' : 'hud.ghosts.hidden');
-    ghostToggleBtnEl.title = t('hud.ghosts.title');
-}
-
-function ensureGhostToggle() {
-    if (ghostToggleBtnEl || !containerEl) return;
-    ensureCombatHudRow();
-    ghostToggleBtnEl = document.createElement('button');
-    ghostToggleBtnEl.type = 'button';
-    ghostToggleBtnEl.className = 'station-3d-ghost-toggle hidden';
-    ghostToggleBtnEl.addEventListener('click', () => {
-        ghostToggleHandler?.();
-    });
-    onLangChange(renderGhostToggle);
-    (combatHudCountersEl || combatHudRowEl || containerEl).appendChild(ghostToggleBtnEl);
-}
-
-export function updateGhostVisibilityToggle({ visible = false, mode = 'orange', onToggle = null } = {}) {
-    if (!visible) {
-        hideGhostVisibilityToggle();
-        return;
-    }
-    if (!ghostToggleBtnEl) ensureGhostToggle();
-    if (!ghostToggleBtnEl) return;
-    ghostToggleMode = mode === 'hidden' ? 'hidden' : 'orange';
-    if (typeof onToggle === 'function') ghostToggleHandler = onToggle;
-    renderGhostToggle();
-    ghostToggleBtnEl.classList.remove('hidden');
-}
-
-export function hideGhostVisibilityToggle() {
-    if (ghostToggleBtnEl) ghostToggleBtnEl.classList.add('hidden');
-    ghostToggleHandler = null;
+    renderDemolished?.();
 }
 
 // Ammo counter (gamification): pill below the kill counter, shown only
@@ -450,18 +398,15 @@ function ensureAmmoCounter() {
 }
 
 // Update the ammo pill. Pass `visible=false` to hide it (e.g. when the
-// machine gun isn't out). Empty (ammo=0) shows a red label. The optional
-// hint flag uses the same HUD slot while ammo is hidden.
-export function updateAmmoCounter(count, visible = true, hintVisible = false) {
+// machine gun isn't out). Empty (ammo=0) shows a red label.
+export function updateAmmoCounter(count, visible = true) {
     if (!ammoCounterEl) ensureAmmoCounter();
     if (!ammoCounterEl) return;
     if (!visible) {
         if (ammoCounterEl.style.display !== 'none') ammoCounterEl.style.display = 'none';
         lastAmmoCount = -1;
-        updateGunHint(hintVisible);
         return;
     }
-    hideGunHint();
     if (count === lastAmmoCount) {
         if (ammoCounterEl.style.display === 'none') ammoCounterEl.style.display = '';
         return;
@@ -474,48 +419,7 @@ export function updateAmmoCounter(count, visible = true, hintVisible = false) {
 
 export function hideAmmoCounter() {
     if (ammoCounterEl) ammoCounterEl.style.display = 'none';
-    hideGunHint();
     lastAmmoCount = -1;
-}
-
-// Gun hint: shown in game mode while the weapon is still stowed. It uses
-// the ammo-counter slot because those two states are mutually exclusive.
-function ensureGunHint() {
-    if (gunHintEl || !containerEl) return;
-    ensureCombatHudRow();
-    gunHintEl = document.createElement('div');
-    gunHintEl.className = 'station-3d-gun-hint';
-    gunHintEl.textContent = t('hud.gunHint');
-    onLangChange(() => { if (gunHintEl) gunHintEl.textContent = t('hud.gunHint'); });
-    gunHintEl.style.cssText = [
-        'position:static',
-        'max-width:min(210px,calc(100% - 24px))',
-        'background:rgba(15,23,42,0.85)',
-        'color:#f8fafc',
-        'padding:8px 14px',
-        'border-radius:999px',
-        'font:700 0.88rem/1.1 ui-sans-serif,system-ui,sans-serif',
-        'text-align:center',
-        'white-space:normal',
-        'pointer-events:none',
-        'box-shadow:0 4px 14px rgba(0,0,0,0.30)',
-        'backdrop-filter:blur(6px)',
-        '-webkit-backdrop-filter:blur(6px)',
-        'z-index:6',
-        'display:none',
-    ].join(';');
-    (combatHudCountersEl || combatHudRowEl || containerEl).appendChild(gunHintEl);
-}
-
-function updateGunHint(visible) {
-    if (!gunHintEl) ensureGunHint();
-    if (!gunHintEl) return;
-    const next = visible ? '' : 'none';
-    if (gunHintEl.style.display !== next) gunHintEl.style.display = next;
-}
-
-function hideGunHint() {
-    if (gunHintEl) gunHintEl.style.display = 'none';
 }
 
 // Mobile hold-to-fire button. Lives at bottom-LEFT (driver controls live
@@ -535,47 +439,21 @@ function ensureFireButton() {
         fireBtnEl.title = t('hud.fireBtnTitle');
     });
     fireBtnEl.textContent = '🔫';
-    fireBtnEl.style.cssText = [
-        'position:absolute',
-        'left:18px',
-        'bottom:18px',
-        'width:84px',
-        'height:84px',
-        'border-radius:50%',
-        'border:2px solid rgba(255,255,255,0.32)',
-        'background:rgba(220,38,38,0.78)',
-        'color:#fff',
-        'font-size:36px',
-        'line-height:1',
-        'display:none',
-        'align-items:center',
-        'justify-content:center',
-        'box-shadow:0 12px 28px rgba(0,0,0,0.4)',
-        'backdrop-filter:blur(6px)',
-        '-webkit-backdrop-filter:blur(6px)',
-        'touch-action:none',
-        'user-select:none',
-        '-webkit-user-select:none',
-        '-webkit-touch-callout:none',
-        'z-index:7',
-        'pointer-events:auto',
-        'transition:transform 90ms ease, background 90ms ease',
-    ].join(';');
+    fireBtnEl.className = 'station-3d-fire-button';
+    fireBtnEl.style.display = 'none';
     containerEl.appendChild(fireBtnEl);
 
     const press = (e) => {
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
-        fireBtnEl.style.transform = 'scale(0.92)';
-        fireBtnEl.style.background = 'rgba(185,28,28,0.92)';
+        fireBtnEl.classList.add('is-pressed');
         fireBtnEl.setPointerCapture?.(e.pointerId);
         fireBtnHandlers.onStart?.();
     };
     const release = (e) => {
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
-        fireBtnEl.style.transform = '';
-        fireBtnEl.style.background = 'rgba(220,38,38,0.78)';
+        fireBtnEl.classList.remove('is-pressed');
         fireBtnHandlers.onEnd?.();
     };
     fireBtnEl.addEventListener('pointerdown', press);
@@ -764,7 +642,7 @@ export function renderRouteOverlay(html) {
 
 // Keeps the speed/route readout at a stable top position on desktop while
 // placing the interaction/status pill (e.g. "E · Enter vehicle") cleanly
-// underneath both the readout and the bearing guide so prompts never shift them.
+// underneath the readout so prompts never shift it.
 function syncRouteOverlayTop() {
     if (!routeOverlayEl) return;
     const rowTopPx = getCombatHudRowTopPx();
@@ -785,9 +663,6 @@ function syncRouteOverlayTop() {
                 routeVisible,
                 routeTopPx: topPx,
                 routeHeightPx: routeMeasuredHeightPx,
-                guideVisible: cityCentreGuideLayout.visible,
-                guideTopPx: cityCentreGuideLayout.topPx,
-                guideHeightPx: cityCentreGuideLayout.heightPx,
                 baseTopPx: rowTopPx,
             });
             const relTop = `${Math.max(0, Math.round(targetTopPx - rowTopPx))}px`;
@@ -982,10 +857,11 @@ export function renderStatusOverlay(status) {
     // of showing "0 / 0". Locations without boarding demand + fares (everywhere
     // but Zagreb) hide the passenger/revenue counters entirely rather than show
     // a static "8 / 200 · 0 EUR".
-    if (status.passengersSupported && !status.driverMode && status.capacity) {
+    const accountShown = isAccountInCab();
+    if (status.passengersSupported && !status.driverMode && status.capacity && !accountShown) {
         lines.push(`<span class="station-3d-status-line">👥 ${status.totalPassengers} / ${status.capacity}</span>`);
     }
-    if (status.passengersSupported && status.balanceEur != null && isFinite(status.balanceEur)) {
+    if (status.passengersSupported && status.balanceEur != null && isFinite(status.balanceEur) && !accountShown) {
         lines.push(`<span class="station-3d-status-line">💶 ${formatCurrencyEur(status.balanceEur)}</span>`);
     }
     const vehicleHealth = finiteOrNull(status.vehicleHealth);

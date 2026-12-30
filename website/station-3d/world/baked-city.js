@@ -86,7 +86,6 @@ import { finiteOrNull, geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
-import { hideGhostVisibilityToggle, updateGhostVisibilityToggle } from '../ui/hud.js';
 import { hideCoBoredReplacementNotice, showCoBoredReplacementNotice } from '../ui/replacement-notice.js';
 
 const DEFAULT_STREAM_RADIUS = 2; // 5x5 z16 tiles (~2.1 km x 2.1 km)
@@ -1287,13 +1286,11 @@ function applyReplacementsToTile(state, entry) {
 function syncReplacementUiAndDemolitions(state, { resetDemolitions = false } = {}) {
     if (!state) return;
     if (resetDemolitions) resetTrackDemolitions();
-    let anyGhosts = false;
     const coBoredIds = new Set();
     let ghostedBuildingCount = 0;
     let activeCapCount = 0;
 
     for (const entry of state.resident.values()) {
-        if (entry.ghostGroup) anyGhosts = true;
         const res = entry.replacementResult;
         if (!res) continue;
         for (const b of res.ghostedBuildings || []) {
@@ -1314,11 +1311,6 @@ function syncReplacementUiAndDemolitions(state, { resetDemolitions = false } = {
     state.ghostedBuildingCount = ghostedBuildingCount;
     state.activePortalCapCount = activeCapCount;
 
-    updateGhostVisibilityToggle({
-        visible: anyGhosts,
-        mode: state.ghostVisibility,
-        onToggle: () => toggleBakedCityGhostVisibility(),
-    });
     if (coBoredIds.size > 0) {
         showCoBoredReplacementNotice({
             count: coBoredIds.size,
@@ -1609,6 +1601,10 @@ export function bakedCitySyncPromotedTrafficCar(id, pose) {
 
 export function bakedCityReleaseTrafficCarFromPhysics(id, pose) {
     return active?.cityLife?.releaseTrafficCarFromPhysics?.(id, pose) || false;
+}
+
+export function bakedCityTramTraffic() {
+    return active?.cityLife?.getTramTraffic?.() || [];
 }
 
 export function bakedCityNearbyTram(x, z, maxDistM = 5.6, y = null) {
@@ -2200,10 +2196,21 @@ function createTerrainReferenceAdapter(state, ctx) {
         const sup = bakedCitySupportYAtLocal(x, z, { drivableOnly: true });
         return Number.isFinite(sup) ? sup : null;
     };
-    const evidenceSceneYAt = (lat, lon) => {
+    const evidenceSceneYAt = (lon, lat) => {
         if (!active || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
         const p = geoToLocal(lon, lat, active.anchorLon, active.anchorLat);
         return sampleGround(p.x, p.z);
+    };
+    const evidenceSlopeAlongHeadingDeg = (lon, lat, headingDeg, distanceM = 20) => {
+        if (!active || ![lon, lat, headingDeg].every(Number.isFinite)) return null;
+        const p = geoToLocal(lon, lat, active.anchorLon, active.anchorLat);
+        const heading = headingDeg * Math.PI / 180;
+        const dx = Math.sin(heading) * distanceM / 2;
+        const dz = -Math.cos(heading) * distanceM / 2;
+        const behindY = sampleGround(p.x - dx, p.z - dz);
+        const aheadY = sampleGround(p.x + dx, p.z + dz);
+        return behindY === null || aheadY === null
+            ? null : Math.atan2(aheadY - behindY, distanceM) * 180 / Math.PI;
     };
     const captureReadSnapshot = () => {
         // Freeze the currently resident tile list so Rapier collider sampling
@@ -2289,6 +2296,7 @@ function createTerrainReferenceAdapter(state, ctx) {
         sceneYAtLocal: sampleGround,
         evidenceSceneYAtLocal: sampleGround,
         evidenceSceneYAt,
+        evidenceSlopeAlongHeadingDeg,
         heightAtLocal: sampleGround,
         absoluteToSceneY: (absY) => absY,
         sampleStepMAtLocal: () => 2,
@@ -3692,7 +3700,6 @@ export const bakedCityLayer = {
         }
         clearBakedProjectCutouts();
         resetTrackDemolitions();
-        hideGhostVisibilityToggle();
         hideCoBoredReplacementNotice({ resetDismissed: true });
         ctx.terrain = createTerrainReferenceAdapter(state, ctx);
         ctx.terrainSource = ctx.terrain;
@@ -4194,6 +4201,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                     state.compiledTopology = network.topology || null;
                     state.cityLife = createBakedCityLife({
                         network: activeNetwork,
+                        projectTracks,
                         tramModels,
                         tramGaugeM: manifest.tramGaugeM,
                         anchorLon: state.anchorLon,
@@ -4360,7 +4368,6 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         setBakedStructureOpenings([]);
         clearBakedProjectCutouts();
         resetTrackDemolitions();
-        hideGhostVisibilityToggle();
         hideCoBoredReplacementNotice({ resetDismissed: true });
         state.terrainListeners?.clear();
         state.railFormation = null;

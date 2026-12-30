@@ -2942,9 +2942,8 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 }
 .station-3d-modal.has-campaign-hud [data-cab-walk-mode],
 .station-3d-modal.has-campaign-hud:not(.has-campaign-encounter) [data-cab-weapon-toggle],
-.station-3d-modal.has-campaign-hud:not(.has-campaign-encounter) .station-3d-gun-hint,
 .station-3d-modal.has-campaign-hud:not(.has-campaign-encounter) .station-3d-kill-counter,
-.station-3d-modal.has-campaign-hud:not(.has-campaign-encounter) .station-3d-demolished-counter {
+.station-3d-modal.has-campaign-hud:not(.has-campaign-encounter) .station-3d-demolished {
     display: none;
 }
 /* A sidearm in the inventory brings the weapon button back: it draws and
@@ -3183,52 +3182,126 @@ body.station3d-dialogue-active .station3d-dev-overlay {
     border: 1px solid #a5bed477; border-radius: 8px; background: #324b65; color: white; cursor: pointer; font: inherit; }
 .s3d-world-menu button:focus-visible { outline: 3px solid #f4cd72; }
 
-/* Replaced-corridor / demolished-building HUD toggle & persistent co-bored siding notice */
-.station-3d-modal button.station-3d-ghost-toggle {
+/* Houses the track demolishes: a counter, and what it counts when clicked. */
+.station-3d-demolished { position: relative; pointer-events: auto; }
+.station-3d-demolished.hidden, .station-3d-demolished-note.hidden { display: none; }
+.station-3d-modal button.station-3d-demolished-counter {
     position: static;
     width: auto;
     margin: 0;
-    padding: 7px 13px;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
+    padding: 8px 14px;
+    border: 0;
     border-radius: 999px;
-    border: 1px solid rgba(255, 154, 114, 0.48);
-    background: rgba(15, 23, 42, 0.86);
+    background: rgba(15, 23, 42, 0.85);
     color: #f8fafc;
-    font: 600 0.82rem/1.1 ui-sans-serif, system-ui, sans-serif;
+    font: 700 0.95rem/1 ui-sans-serif, system-ui, sans-serif;
     white-space: nowrap;
     cursor: pointer;
-    pointer-events: auto;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
-    z-index: 6;
 }
-.station-3d-modal button.station-3d-ghost-toggle::before {
+.station-3d-modal button.station-3d-demolished-counter:hover { background: rgba(30, 41, 59, 0.94); }
+.station-3d-modal button.station-3d-demolished-counter:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.station-3d-demolished-note {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 8;
+    width: max-content;
+    max-width: min(280px, 80vw);
+    margin: 0;
+    padding: 10px 14px;
+    list-style: none;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    font: 500 0.9rem/1.5 ui-sans-serif, system-ui, sans-serif;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+}
+.station-3d-demolished-colour::before {
     content: "";
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 7px;
+    border-radius: 3px;
     background: #ff7a45;
-    box-shadow: 0 0 6px rgba(255, 122, 69, 0.75);
+}
+
+/* Direction and distance to the city centre or the objective, in the header bar. */
+.station-3d-city-centre-guide {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     flex: 0 0 auto;
+    color: #f8fafc;
+    font: 600 0.82rem/1 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
 }
-.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"] {
-    border-color: rgba(148, 163, 184, 0.42);
-    color: #cbd5e1;
+.station-3d-city-centre-guide.hidden { display: none; }
+.station-3d-city-centre-arrow {
+    display: inline-flex;
+    width: 20px;
+    height: 22px;
+    flex: 0 0 20px;
+    align-items: center;
+    justify-content: center;
 }
-.station-3d-modal button.station-3d-ghost-toggle[aria-pressed="false"]::before {
-    background: #64748b;
-    box-shadow: none;
+.station-3d-city-centre-guide.is-hosted {
+    gap: 4px;
+    min-height: 30px;
+    color: inherit;
+    font-weight: 700;
 }
-.station-3d-modal button.station-3d-ghost-toggle:hover:not(:disabled) {
-    background: rgba(30, 41, 59, 0.94);
+.station-3d-city-centre-guide.is-hosted .station-3d-city-centre-name { display: none; }
+@media (max-width: 640px) {
+    .station-3d-city-centre-name { display: none; }
 }
-.station-3d-modal button.station-3d-ghost-toggle:focus-visible {
-    outline: 2px solid #93c5fd;
-    outline-offset: 2px;
+/* A phone's bar is full of buttons: the distance goes under the arrow, and the loading
+   light takes no more than its dot. */
+@media (max-width: 480px) {
+    .station-3d-city-centre-guide:not(.is-hosted) { flex-direction: column; gap: 1px; font-size: 10px; }
+    .station-3d-city-centre-guide:not(.is-hosted) .station-3d-city-centre-arrow { height: 18px; flex-basis: 18px; }
+    .station-3d-city-centre-guide:not(.is-hosted) svg { height: 18px; }
+    .station-3d-header .station-3d-world-status { width: 14px; min-width: 14px; flex-basis: 14px; }
 }
+@media (max-width: 359px) {
+    .station-3d-city-centre-guide:not(.is-hosted) { display: none; }
+}
+
+/* Hold to fire. It stands clear of the row of driving buttons in the same corner. */
+.station-3d-modal button.station-3d-fire-button {
+    position: absolute;
+    left: 18px;
+    bottom: 18px;
+    z-index: 7;
+    width: 84px;
+    height: 84px;
+    margin: 0;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid rgba(255, 255, 255, 0.32);
+    border-radius: 50%;
+    background: rgba(220, 38, 38, 0.78);
+    color: #fff;
+    font-size: 36px;
+    line-height: 1;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    pointer-events: auto;
+    transition: transform 90ms ease, background 90ms ease;
+}
+.station-3d-modal button.station-3d-fire-button.is-pressed { transform: scale(0.92); background: rgba(185, 28, 28, 0.92); }
+.station-3d-has-dashboard button.station-3d-fire-button { bottom: 144px; }
 
 .station-3d-replacement-notice {
     position: absolute;
@@ -3289,10 +3362,6 @@ body.station3d-dialogue-active .station3d-dev-overlay {
     background: rgba(255, 255, 255, 0.14);
 }
 @media (max-width: 768px) {
-    .station-3d-modal button.station-3d-ghost-toggle {
-        padding: 6px 10px;
-        font-size: 0.76rem;
-    }
     .station-3d-replacement-notice {
         top: 64px;
         font-size: 0.78rem;

@@ -108,6 +108,7 @@ import {
     bakedCitySupportYAtLocal,
     bakedCitySyncPromotedTrafficCar,
     bakedCityTrafficObstaclesNear,
+    bakedCityTramTraffic,
     bakedCityVehicleRoofAtLocal,
     bakedCityWaterYAtLocal,
     getBakedTilesConfig,
@@ -548,7 +549,8 @@ const PLAYER_STOP_MAX_BOARD = 4;
 const PLAYER_STOP_MIN_ALIGHT = 1;
 const PLAYER_STOP_MAX_ALIGHT = 3;
 const PLAYER_FARE_EUR = 1;
-import { otherTramsLayer, getGtaAmbientTramProvider, getScheduledRailVehicles } from '../vehicles/tram.js';
+import { otherTramsLayer, getGtaAmbientTramProvider, getScheduledRailVehicles, isOtherTramDestroyed } from '../vehicles/tram.js';
+import { HostTramTraffic } from '../core/host-tram-traffic.js';
 import { isAmbientTrainFeature } from '../core/gta-ambient-trams.js';
 import { createTramMesh, setTramBend, setTramDoorsOpen, TRAM_BOGIE_BASE_M, TRAM_HALF_WIDTH_M } from '../models/vehicles/tram.js';
 import { createHz7022Mesh, HZ_7022_CAR_SPACING_M } from '../models/vehicles/hz-7022.js';
@@ -560,7 +562,7 @@ const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
 import { ROLLING_STOCK_HZ_7022, selectRollingStock } from '../core/rolling-stock.js';
 import { disposeGroup } from '../core/dispose.js';
 import { smoothRailTrackFeatures } from '../world/rail-track-smoothing.js';
-import { updateCabInterior, prewarmCabInterior, disposeCabInterior, isCabInteriorVisible } from '../vehicles/cab-interior.js';
+import { updateCabInterior, prewarmCabInterior, disposeCabInterior, isCabInteriorVisible, cabDisplayShowsAccount } from '../vehicles/cab-interior.js';
 import { updateCarCabInterior, disposeCarCabInterior } from '../vehicles/car-cab-interior.js';
 
 const carCabQuatScratch = new THREE.Quaternion();
@@ -1582,15 +1584,14 @@ function toggleWeapon() {
             syncHeaderActionButtons(cabState);
             showCabToast(t('weapon.ready'), 2000);
         };
-        armVehicleWeapon();
-        if (!isWeaponAttached() && !cabState.vehicleWeaponPending) {
-            cabState.vehicleWeaponPending = true;
-            preloadWeaponRuntime().then(() => {
-                if (state.cabState !== cabState || isPlayerOnFoot(cabState) || isWeaponAttached()) return;
-                armVehicleWeapon();
-            }).catch(error => console.warn('[cab] vehicle weapon load failed', error))
-                .finally(() => { cabState.vehicleWeaponPending = false; });
-        }
+        // The gun's code may still have to be fetched. Nothing says "armed" before it is
+        // here: a fire button without a gun is what a failed fetch used to leave behind.
+        if (cabState.vehicleWeaponPending) return;
+        cabState.vehicleWeaponPending = true;
+        preloadWeaponRuntime().then(armVehicleWeapon).catch((error) => {
+            console.warn('[cab] vehicle weapon load failed', error);
+            if (state.cabState === cabState) showCabToast(t('weapon.unavailable'), 4000);
+        }).finally(() => { cabState.vehicleWeaponPending = false; });
     }
 }
 
@@ -2203,6 +2204,70 @@ function besideTrack({ axis, rightM }) {
 function placePlannerTram(cabState, pose) {
     const track = plannerTrackPose(cabState, pose, false);
     return track ? { ...pose, ...besideTrack(track) } : pose;
+}
+
+// Where the planner's track leads from one of its trams, for that tram to look ahead.
+function plannerTrackAhead(cabState, pose, distanceM, stepM) {
+    const graph = cabState.plannerDriverGraph;
+    const track = plannerTrackPose(cabState, pose, false);
+    let at = track && snapPoseToGraph(graph, pose.lat, pose.lon, pose.headingDeg, PLANNER_HEADING_SNAP_M);
+    const points = [];
+    for (let doneM = 0; at && doneM < distanceM; doneM += stepM) {
+        at = sampleDriverStateAtOffset(at, graph, stepM, cabState.switchRules);
+        const edge = at && graph.edges[at.edgeId];
+        if (!edge || at.shortM) break;
+        const beside = offsetGeo(
+            edge.lat1 + (edge.lat2 - edge.lat1) * at.t,
+            edge.lng1 + (edge.lng2 - edge.lng1) * at.t,
+            (at.direction === 1 ? edge.bearing : edge.bearing + 180) + 90,
+            track.rightM,
+        );
+        points.push(geoToLocal(beside.lon, beside.lat, cabState.anchorLon, cabState.anchorLat));
+    }
+    return points;
+}
+
+// Scene height of a pose the host gives in metres above sea level; null for any other.
+function absolutePoseSceneY(cabState, pose) {
+    return authoredAbsoluteRailSceneY({
+        elevationM: pose.y,
+        elevationMode: pose.elevationMode,
+        elevationDatum: pose.elevationDatum,
+        absoluteToSceneY: heightM => finiteOrNull(cabState.railFormation?.absoluteSceneYAtHeight?.(heightM))
+            ?? cabState.terrain?.absoluteToSceneY?.(heightM),
+    });
+}
+
+// How far above the street a pose is. Where the ground is not loaded it is taken to be on it.
+function poseLevelM(cabState, pose) {
+    const sceneY = absolutePoseSceneY(cabState, pose);
+    if (sceneY === null) return finiteOrNull(pose.y) ?? 0;
+    const groundY = finiteOrNull(cabState.terrain?.evidenceSceneYAt?.(pose.lon, pose.lat));
+    return groundY === null ? 0 : sceneY - groundY;
+}
+
+// The host's trams obey the simulation (core/host-tram-traffic.js): the drawing, the
+// boarding and the city's own trams all see them where they really are.
+function createHostTrams(cabState, otherTrainsFn, isTrainSession) {
+    const traffic = new HostTramTraffic({
+        toLocal: (lon, lat) => geoToLocal(lon, lat, cabState.anchorLon, cabState.anchorLat),
+        toGeo: (x, z) => localToGeo(x, z, cabState.anchorLon, cabState.anchorLat),
+        place: pose => placePlannerTram(cabState, pose),
+        trackAhead: (pose, distanceM, stepM) => plannerTrackAhead(cabState, pose, distanceM, stepM),
+        levelOf: pose => poseLevelM(cabState, pose),
+        followsRules: pose => selectRollingStock({ isTrainSession, trackType: pose.trackType }) !== ROLLING_STOCK_HZ_7022,
+    });
+    return {
+        poses: () => traffic.shown.map((pose) => {
+            const absoluteSceneY = absolutePoseSceneY(cabState, pose);
+            return absoluteSceneY === null ? pose : { ...pose, absoluteSceneY };
+        }),
+        step(dt, local, ridden) {
+            traffic.step((otherTrainsFn() || []).filter(({ id }) => !isOtherTramDestroyed(id)), {
+                dt, playerX: local.x, playerZ: local.z, cityTrams: bakedCityTramTraffic(), ridden,
+            });
+        },
+    };
 }
 
 function withPlannerChordHeading(cabState, pose) {
@@ -5191,19 +5256,7 @@ function cabStep() {
             headingDeg: pose.headingDeg,
             profilePitchDeg: pose.pitchDeg,
         }) : null;
-    const authoredAbsolutePoseY = authoredAbsoluteRailSceneY({
-        elevationM: pose.y,
-        elevationMode: pose.elevationMode,
-        elevationDatum: pose.elevationDatum,
-        absoluteToSceneY: heightM => {
-            const formationY = finiteOrNull(
-                cabState.railFormation?.absoluteSceneYAtHeight?.(heightM),
-            );
-            return formationY !== null
-                ? formationY
-                : cabState.terrain?.absoluteToSceneY?.(heightM);
-        },
-    });
+    const authoredAbsolutePoseY = absolutePoseSceneY(cabState, pose);
     let rawGroundY;
     let railGroundAuthoritative = false;
     if (cabState.walkMode || gtaDriving) {
@@ -5443,8 +5496,6 @@ function cabStep() {
     updateAmmoCounter(
         getAmmo(),
         isGameMode() && isWeaponAttached(),
-        // Only promise the G key where G is accepted — on foot it is not.
-        isGameMode() && !isWeaponAttached() && !isPlayerOnFoot(cabState),
     );
     updateDriverControls();
     if (!cabState.walkMode) {
@@ -5900,11 +5951,16 @@ function cabStep() {
             throttle: cabState.driver?.throttleTarget || 0,
             altitudeM: Number.isFinite(pose?.altitudeM) ? pose.altitudeM : (trackBaseY + railVisualPoseY),
             gradePct: Number.isFinite(signedGrade) ? signedGrade * 100 : 0,
-            tripM: Number(pose?.chainageM) || 0,
+            tripM: Number(pose?.status?.chainageM) || 0,
             doorsOpen: Boolean(cabState.doors?.open),
             inTunnel: Boolean(cabState.insideTunnelSpan),
             isTrain: Boolean(cabState.isTrainSession),
             message: dashboardStationText(),
+            ...(pose?.status?.passengersSupported ? {
+                passengers: Number(pose.status.totalPassengers) || 0,
+                capacity: Number(pose.status.capacity) || 0,
+                balanceEur: finiteOrNull(pose.status.balanceEur),
+            } : {}),
         });
         updateCarCabInterior({ visible: false });
     }
@@ -6116,6 +6172,10 @@ function cabStep() {
         bodies: riddenMesh.userData.sections
             ? tramSectionBodies(riddenBody, h, cabState.smoothedBend, riddenBody) : [riddenBody],
     };
+    cabState.hostTrams?.step(dt, local, pose.riddenRailVehicle && {
+        ...pose.riddenRailVehicle,
+        levelM: poseLevelM(cabState, pose),
+    });
     const activeLayers = cabState.activeLayers || [];
     cabState.bakedWorldShadow?.updatePose(pose);
     const outsideSuspended = updateTunnelSurfaceSuspension(cabState, pose, local);
@@ -6336,7 +6396,7 @@ function cabStep() {
             }
         }
     }
-    setDashboardInCab(isCabInteriorVisible());
+    setDashboardInCab(isCabInteriorVisible(), { showsAccount: cabDisplayShowsAccount() });
     // Update the shared 3D spatial-audio listener every frame (true 3D camera
     // position in absolute session metres, stereo right vector, 3D velocity for
     // acoustic Doppler, and closed-cabin / high-AGL aircraft isolation).
@@ -6568,7 +6628,7 @@ function cabStep() {
     }
     {
         syncWeaponForCameraMode(cabState);
-        tickWeapon(dt);
+        tickWeapon(dt, { overDesk: isCabInteriorVisible() });
     }
     tickEnemyMusic(dt);
     // Rendering alone uses a floating XZ origin. Streaming, tile caches,
@@ -7114,6 +7174,8 @@ export function openCab(train, line, poseFn, options) {
     cabState.unregisterSurfacePublicationActivity = registerBackgroundActivityReader(
         () => surfacePublications.backgroundActivity(),
     );
+    cabState.hostTrams = typeof options?.otherTrainsFn === 'function'
+        ? createHostTrams(cabState, options.otherTrainsFn, isTrainSession) : null;
     const ctx = {
         anchorLat: sceneAnchorLat,
         anchorLon: sceneAnchorLon,
@@ -7159,7 +7221,7 @@ export function openCab(train, line, poseFn, options) {
         // the planner can overlay the real photo surface on the elevation strip.
         onPhotoGroundSamples: (options && options.onPhotoGroundSamples) || null,
         routedSegments: (options && options.routedSegments) || null,
-        otherTrainsFn: (options && options.otherTrainsFn) || null,
+        otherTrainsFn: cabState.hostTrams?.poses || null,
         placeTram: pose => placePlannerTram(cabState, pose),
         initialPose,
         driverGraph: cabState.driverGraph || null,
@@ -9071,6 +9133,8 @@ export function closeCab() {
 if (typeof window !== 'undefined'
     && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
     window.__st3dDebug = {
+        // Where the other trams stand now: the city's (scene metres) and the host's (degrees).
+        otherTrams: () => ({ city: bakedCityTramTraffic(), host: state.cabState?.hostTrams?.poses() || [] }),
         // Getters: scene/camera/renderer are assigned during setup, after this
         // module evaluates — a plain object literal would snapshot undefined.
         get state() { return state; },

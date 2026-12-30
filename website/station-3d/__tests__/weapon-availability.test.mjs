@@ -87,9 +87,10 @@ test('entering or leaving a vehicle re-syncs the header', () => {
     assert.match(closeCab.slice(0, closeCab.indexOf('\n}\n')), /headerSyncedOnFoot = null;/);
 });
 
-test('the gun hint only promises a key that will be accepted', () => {
-    assert.match(
-        source,
-        /isGameMode\(\) && !isWeaponAttached\(\) && !isPlayerOnFoot\(cabState\),/,
-    );
+// A fetch that failed used to leave a fire button and game mode with no gun.
+test('a vehicle is armed only once the gun has loaded, and a failed load says so', () => {
+    const body = source.slice(source.indexOf('const armVehicleWeapon = () => {'), source.indexOf('function isGameMode()'));
+    assert.match(body, /preloadWeaponRuntime\(\)\.then\(armVehicleWeapon\)\.catch\(/);
+    assert.equal(body.match(/armVehicleWeapon\(\)/g), null, 'it is not armed before that');
+    assert.match(body, /showCabToast\(t\('weapon\.unavailable'\)/);
 });

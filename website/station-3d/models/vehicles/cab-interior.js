@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { registerShared } from '../../core/dispose.js';
-import { CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH } from './cab-display.js';
+import { CAB_DISPLAY_HEIGHT, CAB_DISPLAY_WIDTH, CAB_SIGN_HEIGHT } from './cab-display.js';
 
 const DESK_LIGHT = 0xa9adae;
 const DESK_ACCENT = 0x1d4f94;
@@ -297,6 +297,30 @@ function buttonAtlas() {
 
 export const CAB_DISPLAY_SIZE_M = Object.freeze({ width: 0.436, height: 0.436 * CAB_DISPLAY_HEIGHT / CAB_DISPLAY_WIDTH });
 
+// The sign stands on the lip of the instrument hood, so it hides the hood and not the track.
+const SIGN_HEIGHT_M = CAB_DISPLAY_SIZE_M.width * CAB_SIGN_HEIGHT / CAB_DISPLAY_WIDTH;
+const SIGN_FOOT = { y: -0.214, z: DESK_EDGE_Z - 0.212 };
+const SIGN_LEAN = 0.2;          // rad, back toward the eye's line
+
+// A canvas shown on the desk at the size it is drawn.
+function canvasScreen(width, height) {
+    if (typeof document === 'undefined') return { canvas: null, texture: null };
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 16;
+    // Drawn at the size it is seen, so it needs no smaller copies.
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+    return { canvas, texture };
+}
+
+const screenMaterial = texture => new THREE.MeshBasicMaterial({
+    color: texture ? 0xffffff : 0x0a0d11, map: texture, toneMapped: false,
+});
+
 export function createCabInterior() {
     const g = new THREE.Group();
     g.name = 'CabInterior';
@@ -335,23 +359,28 @@ export function createCabInterior() {
         depth: 0.004, curveSegments: 8, bevelEnabled: true, bevelSize: 0.003, bevelThickness: 0.003, bevelSegments: 3,
     }), SEAL).applyMatrix4(mount));
 
-    let displayCanvas = null;
-    let displayTexture = null;
-    if (typeof document !== 'undefined') {
-        displayCanvas = document.createElement('canvas');
-        displayCanvas.width = CAB_DISPLAY_WIDTH;
-        displayCanvas.height = CAB_DISPLAY_HEIGHT;
-        displayTexture = new THREE.CanvasTexture(displayCanvas);
-        displayTexture.colorSpace = THREE.SRGBColorSpace;
-        displayTexture.anisotropy = 16;
-        // Drawn at the size it is seen, so it needs no smaller copies.
-        displayTexture.generateMipmaps = false;
-        displayTexture.minFilter = THREE.LinearFilter;
-    }
-    const displayMat = new THREE.MeshBasicMaterial({ color: displayTexture ? 0xffffff : 0x0a0d11, map: displayTexture, toneMapped: false });
+    const { canvas: displayCanvas, texture: displayTexture } = canvasScreen(CAB_DISPLAY_WIDTH, CAB_DISPLAY_HEIGHT);
+    const displayMat = screenMaterial(displayTexture);
     const display = new THREE.Mesh(new THREE.PlaneGeometry(dw, dh).translate(0, 0, 0.0085).applyMatrix4(mount), displayMat);
     display.name = 'CabDisplay';
     g.add(display);
+
+    // ─── The next stop, on a sign of its own above it ──────────────────────
+    const { canvas: signCanvas, texture: signTexture } = canvasScreen(CAB_DISPLAY_WIDTH, CAB_SIGN_HEIGHT);
+    const signMat = screenMaterial(signTexture);
+    const sign = new THREE.Group();
+    sign.name = 'CabStopSign';
+    sign.position.set(0, SIGN_FOOT.y, SIGN_FOOT.z);
+    sign.rotation.x = -SIGN_LEAN;
+    const signShape = roundedRect(new THREE.Shape(), -dw / 2 - 0.007, -0.004, dw / 2 + 0.007, SIGN_HEIGHT_M + 0.007, 0.008);
+    sign.add(
+        merged([tint(new THREE.ExtrudeGeometry(signShape, {
+            depth: 0.012, curveSegments: 6, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 2,
+        }).translate(0, 0, -0.014), SEAL)], trimMat, 'CabStopSignCase'),
+        new THREE.Mesh(new THREE.PlaneGeometry(dw, SIGN_HEIGHT_M).translate(0, SIGN_HEIGHT_M / 2 + 0.0015, 0.0012), signMat),
+    );
+    sign.visible = false;
+    g.add(sign);
 
     // ─── Left hand: drive and brake lever ──────────────────────────────────
     const metal = [];
@@ -446,11 +475,11 @@ export function createCabInterior() {
     // the scene. A little self-light on the trim keeps it readable at night.
     g.visible = false;
     Object.assign(g.userData, {
-        displayCanvas, displayTexture, leverPivot, wiperPivot,
+        displayCanvas, displayTexture, sign, signCanvas, signTexture, leverPivot, wiperPivot,
         glowMaterials: [trimMat, metalMat],
         buttonMaterial: capMat,
-        ownedMaterials: [displayMat, capMat],
-        ownedTextures: [displayTexture, atlas].filter(Boolean),
+        ownedMaterials: [displayMat, signMat, capMat],
+        ownedTextures: [displayTexture, signTexture, atlas].filter(Boolean),
     });
     return g;
 }

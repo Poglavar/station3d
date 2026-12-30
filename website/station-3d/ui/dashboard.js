@@ -767,9 +767,14 @@ export function dashboardStationText() {
 
 // Inside a cab the vehicle's display is the dashboard: this console then keeps
 // only its buttons, so no reading is shown twice and the desk stays in sight.
-export function setDashboardInCab(inCab) {
+let accountInCab = false;
+export function setDashboardInCab(inCab, { showsAccount = false } = {}) {
+    accountInCab = Boolean(inCab && showsAccount);
     modalEl?.classList.toggle('station-3d-cab-view', Boolean(inCab) && isDashboardVisible());
 }
+
+// Whether the cab's own display shows the passengers and the money.
+export const isAccountInCab = () => accountInCab;
 
 export function isDashboardVisible() {
     return !!(consoleEl && !consoleEl.classList.contains('hidden'));

@@ -31,6 +31,7 @@ import {
     stopLineSpeedLimitMps,
 } from '../core/junction-flow.js';
 import { TramCrossings, tramStopSpeedLimitMps } from '../core/tram-crossings.js';
+import { alignTramPaths } from '../core/tram-edge-alignment.js';
 import { placeOnBogies, vehicleSweptByTram } from '../core/tram-placement.js';
 import { tramAsVehicles, tramGround, tramInFrontOfCar, pointToSegmentDistSqXZ, tramLookAheadM, tramOnRoute, tramSpotTaken } from '../core/tram-yield.js';
 import { promotedTrafficRouteStepM } from '../core/gta-traffic-promotion.js';
@@ -830,6 +831,7 @@ const trainDistWithin = (path, dist) => (path.total <= HZ_7022_HALF_LENGTH_M * 2
 
 export function createBakedCityLife({
     network,
+    projectTracks = [],
     tramModels = null,
     tramGaugeM = null,
     anchorLon,
@@ -881,7 +883,11 @@ export function createBakedCityLife({
     // Prefer v2 directed tramGraph / roadGraph; fall back gracefully to v1 polylines.
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
-    const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
+    const tramEdges = alignTramPaths(
+        projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 }),
+        projectTracks,
+        { anchorLon, anchorLat, gaugeM: Number(tramGaugeM) || Number(network.tramGaugeM) || 1 },
+    );
     const tramEdgesInto = incomingEdges(tramEdges);
     const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: HZ_7022_HALF_LENGTH_M * 2 + 10 }).filter(Boolean);
     // Smooth live train trajectories with the exact same quadratic Bézier curve fillets as the baked rails!
@@ -5129,6 +5135,20 @@ export function createBakedCityLife({
         releaseTrafficCarFromPhysics,
         getActiveSignals() {
             return cachedSignals;
+        },
+        // The trams as they stand, with the ground they are about to take.
+        getTramTraffic() {
+            return trams.filter(t => t.active && t.placed).map(t => ({
+                id: `city:${t.id}`,
+                headX: t.headX,
+                headZ: t.headZ,
+                fwdX: t.fwdX,
+                fwdZ: t.fwdZ,
+                curSpeed: t.curSpeed,
+                roofSections: tramGround(t).map(body => ({
+                    cx: body.x, cz: body.z, fx: body.fwdX, fz: body.fwdZ, halfLen: body.lengthM * 0.5,
+                })),
+            }));
         },
         stats() {
             return {
