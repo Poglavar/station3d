@@ -132,6 +132,7 @@ import {
 import { applyPlannerSurfaceCutout } from './planner-surface-cutout.js';
 import { applyGroundOwnership } from './terrain.js';
 import { applySurfaceStencil } from './surface-material-authority.js';
+import { applyUploadedModelMaterials } from '../core/uploaded-model-materials.js';
 import { WATER_LEVELS } from './ground-surface-levels.js';
 import {
     SURFACE_CLASS,
@@ -2119,6 +2120,7 @@ function emitBuildingModel(b, anchorLat, anchorLon) {
         wrapper.traverse((o) => {
             if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
         });
+        applyUploadedModelMaterials(model);
         // Models hide only in the `off` display state — consulted here because
         // the load is async and can resolve after a toggle.
         wrapper.userData.proposalBuildingModel = true;

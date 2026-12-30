@@ -31,6 +31,7 @@
     "__tests__/baked-building-fabric.test.mjs",
     "__tests__/baked-city-tile.test.mjs",
     "__tests__/baked-design-clearance.test.mjs",
+    "__tests__/uploaded-model-materials.test.mjs",
     "__tests__/baked-civil-structures.test.mjs",
     "__tests__/baked-tile-order.test.mjs",
     "__tests__/baked-tile-provenance.test.mjs",
