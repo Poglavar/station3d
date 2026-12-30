@@ -2368,3 +2368,26 @@ test('decodeBakedCityTile rescales XZ to session anchor projection so east-west 
     const asphaltGapM = Math.abs(minXOf(eastDec, eastOffset.x) - maxXOf(westDec, westOffset.x));
     assert.ok(asphaltGapM < 0.01, `expected asphalt seam gap < 1 cm, got ${(asphaltGapM * 100).toFixed(2)} cm`);
 });
+
+test('the slope a flight of stairs stands on stays under the stairs: the ground is level before them and behind them', () => {
+    const tile = lonLatToTile(15.977, 45.8139, 16);
+    const bounds = tileBoundsGeo(tile.z, tile.x, tile.y);
+    const [lon, lat] = [(bounds.west + bounds.east) / 2, (bounds.south + bounds.north) / 2];
+    // The survey: 125 m in the south, 131 m in the north, a slope 20 m long between them.
+    const [width, height] = [128, 128];
+    const heights = new Float32Array(width * height);
+    const metresNorth = row => ((height - 1) / 2 - row) * (bounds.north - bounds.south) / height * 111320;
+    for (let i = 0; i < heights.length; i += 1) heights[i] = 125 + 6 * Math.max(0, Math.min(1, metresNorth(Math.floor(i / width)) / 20 + 0.5));
+    const box = { lon, lat, bearing_deg: 0, half_width_m: 12 };
+    const stairs = { id: 'stairs', lon, lat, civil: { role: 'bespoke-civil', ground_levels: [
+        { ...box, before_m: 20, after_m: 0, y: 125 }, { ...box, before_m: 0, after_m: 20, y: 131 },
+    ] } };
+    const groundAt = (customModels, north) => {
+        const decoded = decodeBakedCityTile(compileBakedCityTile({ tile, elevationGrid: { width, height, bounds, heights }, customModels }).bytes);
+        return sampleTileHeightGrid(decoded, decoded.spanX / 2, decoded.spanZ / 2 - north);
+    };
+    assert.ok(groundAt([], -8) > 125.3, 'the coarse ground rises before the foot');
+    assert.ok(Math.abs(groundAt([stairs], -9) - 125) < 0.05, `the foot: ${groundAt([stairs], -9)}`);
+    assert.ok(Math.abs(groundAt([stairs], 9) - 131) < 0.05, `the top: ${groundAt([stairs], 9)}`);
+    assert.ok(Math.abs(groundAt([stairs], -60) - 125) < 0.05 && Math.abs(groundAt([stairs], 60) - 131) < 0.05, 'the survey elsewhere');
+});

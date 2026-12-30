@@ -1017,6 +1017,12 @@ export function createCityTileBaker({
         return false;
     }
 
+    // What a viewer needs of a structure's civil contract: its role, and the ground it opens.
+    function manifestCivil(model) {
+        const { groundOpenings = [] } = normalizeCivilContract(model) || {};
+        return { role: model.civil.role, ...(groundOpenings.length ? { groundOpenings } : {}) };
+    }
+
     function getManifestModels() {
         return catalogModels.map(m => ({
             id: m.id,
@@ -1028,7 +1034,7 @@ export function createCityTileBaker({
             triangles: Number(m.triangles) || 1000,
             levelTriangles: m.level_triangles || m.levelTriangles || {},
             levelBytes: m.level_bytes || m.levelBytes || {},
-            ...(m.civil?.role ? { civil: { role: m.civil.role } } : {}),
+            ...(m.civil?.role ? { civil: manifestCivil(m) } : {}),
         }));
     }
 

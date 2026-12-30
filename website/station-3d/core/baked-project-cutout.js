@@ -43,6 +43,8 @@ let activeRailCutRegions = [];
 // Drawn over by a design's own ground: hidden, but still what one stands on.
 let designGroundRegions = [];
 let activePortalBoxes = [];
+// What drawn structures open under themselves (stairs built into a slope, a sunken fountain).
+let structureOpenings = [];
 
 function pointInRing(x, z, ring) {
     if (!Array.isArray(ring) || ring.length < 3) return false;
@@ -196,9 +198,14 @@ export function setBakedDesignGround(regions) {
     designGroundRegions = regions || [];
 }
 
+// boxes: as an active portal's, in scene metres; takes effect with the next update from the rail formation.
+export function setBakedStructureOpenings(boxes) {
+    structureOpenings = boxes || [];
+}
+
 export function updateBakedProjectCutoutsFromRailFormation(formation, options = {}) {
     clearBakedProjectCutouts();
-    if (!formation && !designGroundRegions.length) return { cutRegions: 0, portals: 0 };
+    if (!formation && !designGroundRegions.length && !structureOpenings.length) return { cutRegions: 0, portals: 0 };
 
     const cutRegions = [];
     for (const profile of formation?.profiles || []) {
@@ -240,12 +247,14 @@ export function updateBakedProjectCutoutsFromRailFormation(formation, options = 
             maxY: range.maxY,
         };
         if (![box.x, box.z, box.tangentX, box.tangentZ].every(Number.isFinite)) continue;
-        const i = portals.length;
+        portals.push(box);
+    }
+    portals.push(...structureOpenings.slice(0, BAKED_PORTAL_CUT_MAX - portals.length));
+    portals.forEach((box, i) => {
         portalCutUniforms.uBakedPortalA.value[i].set(box.x, box.z, box.tangentX, box.tangentZ);
         portalCutUniforms.uBakedPortalB.value[i].set(box.beforeM, box.afterM, box.halfWidthM, box.minY);
         portalCutUniforms.uBakedPortalMaxY.value[i] = box.maxY;
-        portals.push(box);
-    }
+    });
     portalCutUniforms.uBakedPortalCount.value = portals.length;
     activePortalBoxes = portals;
     return { cutRegions: cutRegions.length, portals: portals.length };

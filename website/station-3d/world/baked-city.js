@@ -37,9 +37,11 @@ import {
     applyBakedProjectSurfaceCutout,
     clearBakedProjectCutouts,
     setBakedDesignGround,
+    setBakedStructureOpenings,
     isPointInsideBakedProjectCutout,
     updateBakedProjectCutoutsFromRailFormation,
 } from '../core/baked-project-cutout.js';
+import { normalizeCivilContract } from '../core/baked-civil-structures.js';
 import { getLocation, LOCATIONS, resolveRegionalLocation } from '../core/locations.js';
 import { pedestrianConversationCity } from '../core/pedestrian-conversations.js';
 import {
@@ -2606,6 +2608,19 @@ function setModelDrawnLevel(record, level) {
     if (level && record.levels[level]?.mesh) {
         record.levels[level].mesh.visible = true;
     }
+    if (record.groundOpenings.length) openStructureGround(active);
+}
+
+// The ground under the drawn structures that open it, once what replaces it can be stood on.
+function openStructureGround(state) {
+    if (!state) return;
+    const open = state.models.filter(m => m.groundOpenings.length && m.drawn && m.collision);
+    const key = open.map(m => m.id).join();
+    if (key === state.openedGround) return;
+    state.openedGround = key;
+    setBakedStructureOpenings(open.flatMap(m => m.groundOpenings));
+    updateBakedProjectCutoutsFromRailFormation(state.railFormation || null);
+    state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
 }
 
 function publishDecodedModel(state, record, level, decoded) {
@@ -3329,6 +3344,11 @@ export const bakedCityLayer = {
                 triangles: Number(m.triangles) || 1000,
                 levelTriangles: m.levelTriangles || {},
                 civil: m.civil || null,
+                groundOpenings: (normalizeCivilContract(m)?.groundOpenings || []).map((box) => {
+                    const at = geoToLocal(box.lon, box.lat, ctx.anchorLon, ctx.anchorLat);
+                    const turn = box.bearingDeg * Math.PI / 180;
+                    return { ...box, x: at.x, z: at.z, tangentX: Math.sin(turn), tangentZ: -Math.cos(turn) };
+                }),
                 levels: { far: null, coarse: null, fine: null },
                 drawn: null,
                 wanted: null,
@@ -4102,6 +4122,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         if (!state) return;
         active = null;
         setBakedDesignGround([]);
+        setBakedStructureOpenings([]);
         clearBakedProjectCutouts();
         resetTrackDemolitions();
         hideGhostVisibilityToggle();

@@ -33,6 +33,7 @@ import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separa
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
 import {
+    createStructureGround,
     collectBespokeStructureWayIds,
     collectCivilElevationPins,
     filterStation3DCatalogModels,
@@ -3344,10 +3345,13 @@ export function compileBakedCityTile({
         solvedDeckY: solved.queryBridgeY,
         bridgeEnds: formations.bridgeEnds,
     });
+    const structureGround = createStructureGround(activeCustomModels, (lon, lat) => geoToTileLocal(lon, lat, frame));
     // Ground never rises into a deck, and falls away beside it.
     const gradeAt = (x, z, natural) => {
         const base = region.hasSea ? Math.max(natural, 0.35) : natural;
-        const y = formations.gradeGround(x, z, base);
+        const graded = formations.gradeGround(x, z, base);
+        // Last: the mapped path over a flight of stairs has a graded slope of its own.
+        const y = structureGround ? structureGround(x, z, graded) : graded;
         return bridgePlan.groundUnderDecks(x, z, y);
     };
 
