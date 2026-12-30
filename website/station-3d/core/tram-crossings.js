@@ -89,6 +89,11 @@ export class TramCrossings {
         this.waiting.delete(id);
     }
 
+    // How far ahead the tram has the right of way over crossings, standing or not.
+    claimedAheadM(tram) {
+        return Math.max(0, (this.claims.get(tram.id)?.untilM ?? 0) - (tram.travelledM || 0));
+    }
+
     // How far the tram may travel before it must stand still: Infinity when its way
     // is clear. route lists the edges it will follow, starting with the present one.
     distanceToHold(tram, route, trams, nowS) {

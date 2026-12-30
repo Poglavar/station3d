@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { placeOnBogies } from '../core/tram-placement.js';
+import { placeOnBogies, vehicleSweptByTram } from '../core/tram-placement.js';
 
 const LENGTH_M = 20.8;
 
@@ -43,4 +43,18 @@ test('in a curve no part of a tram leaves the track by more than about a metre',
 test('a tram whose track behind is unknown keeps its length and its nose in place', () => {
     const at = placeOnBogies(LENGTH_M, 0, (distM, out) => track(Math.max(-3, distM), out));
     assert.ok(Math.abs(ends(at)[0].x - LENGTH_M * 0.5) < 1e-9);
+});
+
+test('a tram sees a vehicle that a section behind its nose would hit in a curve', () => {
+    // The nose is well into the curve; the last section is still on the straight.
+    const tram = {
+        noseM: 62, aheadM: 9.6, widthM: 2.42, couplingGapM: 0.4, y: 0, sampleTrack: track,
+        sections: [{ lengthM: 7.5 }, { lengthM: 9 }, { lengthM: 7.5 }],
+    };
+    const at = (id, x, z) => ({ id, x, y: 0, z, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.8, heightM: 1.5 });
+    const swept = vehicles => vehicleSweptByTram(tram, vehicles)?.id ?? null;
+    assert.equal(swept([at('inside', 44, 4.2)]), 'inside', 'its nose reaches over the inner edge of the curve');
+    assert.equal(swept([at('clear', 46, 7)]), null);
+    assert.equal(swept([at('behind', 20, 0)]), null, 'the tail has passed it');
+    assert.equal(swept([at('touching', 46, 1)]), null, 'standing still would not undo a touch');
 });

@@ -589,7 +589,7 @@ export function planReverseSetback({
 } = {}) {
     if (!egoPose || !obbIndex) return null;
     const dims = vehicleDimensions(egoPose);
-    for (const distanceM of [1.8, 2.8]) {
+    for (const distanceM of [1.8, 2.8, 0.9]) {
         for (const steerUnit of [0, 0.7, -0.7]) {
             const poses = buildBicyclePrimitive(egoPose, -1, steerUnit, vehicleSpec, distanceM);
             let clear = true;

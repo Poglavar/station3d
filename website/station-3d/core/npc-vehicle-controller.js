@@ -15,6 +15,10 @@ import {
     updateDriverDelayState,
 } from './npc-obstacle-avoidance.js';
 import { coordinatedSignalBrakeFactor } from './traffic-signal-controller.js';
+import { vehicleObbOverlaps } from './vehicle-obb-collision.js';
+
+// Time after which a car boxed in from both ends pulls out without room to steer.
+const SQUEEZE_OUT_AFTER_S = 6;
 
 export const DEFAULT_NPC_ROAD_POLICY_ID = 'simulacija-intersection-turn';
 export const WAYPOINT_NPC_ROAD_POLICY_ID = 'waypoint-destination';
@@ -232,24 +236,22 @@ function computeSimulacijaRoadMotion(ctx, dt) {
             obstacleGapM: forwardConflict?.gapM,
             obstacleId: forwardConflict?.id,
         });
-        if (bypass) {
+        // A real body has to steer out, so it needs room ahead of it to do so. It backs
+        // up to get that room, and squeezes out only when a queue behind leaves none.
+        const gapM = forwardConflict.gapM;
+        const roomToSteerM = bodyPose ? 2 : 0;
+        const setback = !(bypass && gapM >= roomToSteerM) && gapM < Math.max(1.15, roomToSteerM)
+            && driver.stuckForS >= driver.reactionS + 1.2
+            ? planReverseSetback({ egoId: vehicleId, egoPose: pose, obbIndex, roadbedSpace })
+            : null;
+        if (setback) {
+            driver.reverseDistanceLeftM = setback.distanceM;
+            driver.reverseSteerUnit = setback.steerUnit;
+            driver.nextTryAtS = nowS + 2.0;
+        } else if (bypass && (gapM >= roomToSteerM || driver.stuckForS >= driver.reactionS + SQUEEZE_OUT_AFTER_S)) {
             driver.bypassTargetM = bypass.offsetM;
             driver.bypassHoldUntilS = nowS + 4.2;
             driver.nextTryAtS = nowS + 2.5;
-        } else if (forwardConflict && forwardConflict.gapM < 1.15 && driver.stuckForS >= driver.reactionS + 1.2) {
-            const setback = planReverseSetback({
-                egoId: vehicleId,
-                egoPose: pose,
-                obbIndex,
-                roadbedSpace,
-            });
-            if (setback) {
-                driver.reverseDistanceLeftM = setback.distanceM;
-                driver.reverseSteerUnit = setback.steerUnit;
-                driver.nextTryAtS = nowS + 2.0;
-            } else {
-                driver.nextTryAtS = nowS + 2.2;
-            }
         } else {
             driver.nextTryAtS = nowS + 1.6;
         }
@@ -414,6 +416,8 @@ export const TramTransitSignalPolicy = Object.freeze({
         elapsedSeconds = 0,
         obbIndex = null,
         pathSamples = null,
+        sectionLengthM = 0, // of the section the path samples describe, nose at tramX/Z
+        headSection = null, // where the first section stands: { x, z, fwdX, fwdZ, lengthM }
         selfId = 'tram',
         tramWidthM = 2.4,
         tramFrontOffsetM = 0,
@@ -443,19 +447,23 @@ export const TramTransitSignalPolicy = Object.freeze({
 
         if (obbIndex) {
             const nose = {
-                x: noseX,
+                x: noseX - Number(fwdX) * sectionLengthM * 0.5,
                 y: tramY,
-                z: noseZ,
+                z: noseZ - Number(fwdZ) * sectionLengthM * 0.5,
                 fwdX,
                 fwdZ,
                 // Probe from front bogie/bumper forward along the rail corridor
-                lengthM: 2.0,
+                lengthM: sectionLengthM || 2.0,
                 widthM: tramWidthM,
                 heightM: 3.3,
             };
+            // Waiting would not undo contact with a vehicle that is against its side.
+            const besideHead = (id, other) => Boolean(headSection)
+                && (Number(other.x) - noseX) * fwdX + (Number(other.z) - noseZ) * fwdZ < -1
+                && vehicleObbOverlaps({ ...headSection, y: tramY, widthM: tramWidthM, heightM: 3.3 }, other, 0);
             // The rails say where the tram goes; its heading only does on a straight.
             const conflict = pathSamples?.length
-                ? obbIndex.nearestPathConflict(nose, pathSamples, { selfId, lateralMarginM: 0.32 })
+                ? obbIndex.nearestPathConflict(nose, pathSamples, { selfId, lateralMarginM: 0.32, ignore: besideHead })
                 : obbIndex.nearestForwardConflict(nose, { selfId, lookaheadM: 16.5, lateralMarginM: 0.32 });
             if (conflict) {
                 blockedByObstacle = true;

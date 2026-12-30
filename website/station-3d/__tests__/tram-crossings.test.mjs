@@ -84,3 +84,17 @@ test('a tram that has waited long goes before a newcomer', () => {
     assert.ok(crossings.distanceToHold(newcomer, [0], [patient, newcomer], 30) < 8);
     assert.equal(crossings.distanceToHold(patient, [1], [patient, newcomer], 30), Infinity);
 });
+
+test('a tram that has been given a crossing has it while it stands, and not before', () => {
+    const edges = [line(0, 0, 0), line(0, 0, 90)];
+    const crossings = new TramCrossings(edges, at);
+    const tram = makeTram(0, 0, 60, edges, 0);
+    crossings.distanceToHold(tram, [0], [tram], 0);
+    assert.equal(crossings.claimedAheadM(tram), 0, 'still far from the crossing');
+    tram.dist = 92;
+    crossings.distanceToHold(tram, [0], [tram], 0);
+    const aheadM = crossings.claimedAheadM(tram);
+    assert.ok(aheadM > 5 && aheadM < 20, `${aheadM} m`);
+    tram.travelledM += aheadM + 1;
+    assert.equal(crossings.claimedAheadM(tram), 0, 'the nose is past it');
+});

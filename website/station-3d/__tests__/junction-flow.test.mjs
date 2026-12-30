@@ -7,6 +7,7 @@ import {
     crossingMeetsApproach,
     exitHasRoom,
     isHeldUpBy,
+    leadsOutOfJunction,
     junctionQueueHops,
     laneHoldsVehicle,
     aheadOnRoute,
@@ -193,4 +194,23 @@ test('a car further along the same lanes is a queue to join, also round a bend',
     assert.equal(aheadOnRoute(turning, lanes, { ...turning, turnDist: 9 }), true);
     assert.equal(aheadOnRoute(turning, lanes, { ...turning, turnDist: 2 }), false);
     assert.equal(aheadOnRoute(turning, lanes, { edgeIdx: 1, dist: 30 }), false);
+});
+
+test('a route through short lanes leaves the junction instead of going round in it', () => {
+    // 1 → 2 → 3 → 1 is a ring of short lanes, 3 → 9 leaves it, 5 only leads back in.
+    const next = { 1: [2], 2: [3], 3: [1, 9], 5: [1], 9: [] };
+    const out = (lane, used, maxLanes) => leadsOutOfJunction(lane, {
+        nextOf: id => next[id], holdsCar: id => id === 9, used: new Set(used), maxLanes,
+    });
+    assert.equal(out(2, [1]), true);
+    assert.equal(out(1, [2, 3]), false, 'the ring has been driven already');
+    assert.equal(out(9, [1, 2, 3]), true);
+    assert.equal(out(5, [], 2), false, 'too many lanes');
+});
+
+test('a knot that runs through trams is recognised too', () => {
+    // Car 31 stands behind tram 3, which waits for car 102, and so on back to car 99.
+    const blockers = { 31: 'tram:3', 'tram:3': 102, 102: 'tram:14', 'tram:14': 99 };
+    assert.equal(isHeldUpBy(31, 99, id => blockers[id]), true);
+    assert.equal(isHeldUpBy('tram:3', 7, id => blockers[id]), false);
 });

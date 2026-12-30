@@ -362,3 +362,58 @@ test('a car goes round an obstacle only with the borrowed lane free and room to 
     assert.equal(plan(car(0, 16, 0, 0)), null, 'no room to return behind the next car');
     assert.ok(plan(car(0, 40, 0, 0)));
 });
+
+test('a tram stops for a vehicle that only the corner of its section would hit in a bend', () => {
+    // The nose follows the rails, the 9 m section turns across a car beside them.
+    const obbIndex = new VehicleSpatialIndex();
+    obbIndex.set('ext:bus', { x: 3.5, y: 0, z: 9, heading: 0, lengthM: 4.6, widthM: 1.8, heightM: 1.5 });
+    const poses = Array.from({ length: 10 }, (_, i) => {
+        const arcM = (i + 1) * 1.2;
+        const heading = -0.05 * arcM;
+        return { arcM, x: 0, z: arcM - 4.5, heading, fwdX: Math.sin(heading), fwdZ: Math.cos(heading) };
+    });
+    const target = sectionLengthM => TramTransitSignalPolicy.decideTramMotion({
+        tramX: 0, tramY: 0, tramZ: 0, fwdX: 0, fwdZ: 1, cruiseSpeedMps: 9, obbIndex, sectionLengthM,
+        pathSamples: poses, tramWidthM: 2.4,
+    }).targetSpeedMps;
+    assert.equal(target(0), 9);
+    assert.ok(target(9) < 9);
+});
+
+test('a car with a body pulls out only with room to steer', () => {
+    const policy = getNpcDriverPolicy(null, { domain: 'road' });
+    const pulledOut = (gapM, { stuckForS = 9, queueBehind = false } = {}) => {
+        const pose = { x: 0, y: 0, z: 0, heading: 0, fwdX: 0, fwdZ: 1, lengthM: 4.5, widthM: 1.8, heightM: 1.5 };
+        const obbIndex = new VehicleSpatialIndex();
+        obbIndex.set('ext:player', { ...pose, z: 4.5 + gapM });
+        if (queueBehind) obbIndex.set('car:2', { ...pose, z: -5 });
+        const driver = Object.assign(policy.createDriverState({}, () => 0.5, 0), { stuckForS });
+        policy.decideMotion({
+            vehicleId: 'car:1', pose, bodyPose: pose, cruiseSpeedMps: 10, currentSpeedMps: 0, obbIndex, driver,
+            forwardConflict: { id: 'ext:player', gapM, otherSpeedMps: 0, headDot: 1, isStalledBypassable: true },
+            rng: () => 0.5, nowS: 20,
+        }, 0.05);
+        return Math.abs(driver.bypassTargetM) > 0;
+    };
+    assert.equal(pulledOut(0.9), false);
+    assert.equal(pulledOut(3), true);
+    assert.equal(pulledOut(1.6, { stuckForS: 4, queueBehind: true }), false);
+    assert.equal(pulledOut(1.6, { queueBehind: true }), true, 'boxed in, it does not wait for ever');
+});
+
+test('a tram drives on past a car that is already against its side, not one before its nose', () => {
+    const pathSamples = Array.from({ length: 10 }, (_, i) => ({
+        arcM: (i + 1) * 1.2, x: 0, z: (i + 1) * 1.2 - 7, heading: 0, fwdX: 0, fwdZ: 1,
+    }));
+    const decide = car => {
+        const obbIndex = new VehicleSpatialIndex();
+        obbIndex.set('car:1', { y: 0, heading: 0, lengthM: 4.6, widthM: 1.8, heightM: 1.5, ...car });
+        return TramTransitSignalPolicy.decideTramMotion({
+            tramX: 0, tramY: 0, tramZ: 0, fwdX: 0, fwdZ: 1, cruiseSpeedMps: 9, obbIndex, pathSamples,
+            sectionLengthM: 14, tramWidthM: 2.4, headSection: { x: 0, z: -7, fwdX: 0, fwdZ: 1, lengthM: 14 },
+        }).obstacleId;
+    };
+    assert.equal(decide({ x: 2, z: -5 }), null, 'against its side');
+    assert.equal(decide({ x: 0, z: 2 }), 'car:1', 'touching its nose');
+    assert.equal(decide({ x: 0, z: 8 }), 'car:1', 'ahead');
+});

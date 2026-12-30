@@ -196,6 +196,16 @@ export function laneHoldsVehicle(laneLengthM, vehicleLengthM) {
     return laneLengthM >= vehicleLengthM + EXIT_GAP_M;
 }
 
+// True when a car that drives on from this lane gets to a lane it can stop in, without
+// using a lane twice. Short lanes can form a ring, and a car going round in one would
+// end up standing inside the junction.
+export function leadsOutOfJunction(lane, { nextOf, holdsCar, used, maxLanes = 12 }) {
+    if (used.has(lane) || maxLanes <= 0) return false;
+    if (holdsCar(lane)) return true;
+    const now = new Set(used).add(lane);
+    return nextOf(lane).some(next => leadsOutOfJunction(next, { nextOf, holdsCar, used: now, maxLanes: maxLanes - 1 }));
+}
+
 // tail is the rearmost car on the exit lane: { rearM, speedMps, queueM }, or null.
 // queueM is the length all cars bound to stop on that lane take up. A rolling tail
 // makes room only if the lane still holds one more car once they have stopped.
@@ -218,8 +228,8 @@ export function junctionQueueHops({ first, leader }) {
     return ahead + 1;
 }
 
-// True when the car cannot move before the given one does: it stands behind it, or
-// waits for a car that does. blockerOf(id) names the car it waits for, or null.
+// True when the car or tram cannot move before the given one does: it stands behind it,
+// or waits for one that does. blockerOf(id) names the one it waits for, or null.
 export function isHeldUpBy(id, holderId, blockerOf) {
     let at = id;
     for (let hop = 0; hop < MAX_QUEUE_HOPS; hop += 1) {
