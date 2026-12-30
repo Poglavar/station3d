@@ -16,6 +16,7 @@ import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
 import { promotedTrafficRouteMayAdvance } from '../core/gta-traffic-promotion.js';
 import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
 import { isPassingThrough } from '../core/rail-pass-through.js';
+import { followTramTrail, incomingEdges, sampleTramTrail } from '../core/tram-trail.js';
 import { passThroughSilhouetteMaterial } from '../scene/pass-through-silhouette.js';
 import { RoadbedSpace } from '../core/npc-obstacle-avoidance.js';
 import {
@@ -850,6 +851,7 @@ export function createBakedCityLife({
     const rawTramEdges = network.tramGraph?.edges?.length ? network.tramGraph.edges : (network.trams || []);
     const rawRoadEdges = network.roadGraph?.edges?.length ? network.roadGraph.edges : (network.roads || []);
     const tramEdges = projectNetworkPaths(rawTramEdges, anchorLon, anchorLat, { minLenM: 2 });
+    const tramEdgesInto = incomingEdges(tramEdges);
     const trainPaths = projectNetworkPaths(network.trains, anchorLon, anchorLat, { minLenM: HZ_7022_HALF_LENGTH_M * 2 + 10 }).filter(Boolean);
     // Smooth live train trajectories with the exact same quadratic Bézier curve fillets as the baked rails!
     for (const tp of trainPaths) {
@@ -2249,6 +2251,10 @@ export function createBakedCityLife({
                     && isPassingThrough(riddenBodies, tramBodies(t), t.passedThrough);
                 const sectionMeshes = t.passedThrough ? pool.silhouettes : pool.meshes;
                 const idx = t.passedThrough ? pool.silhouettesDrawn : pool.drawn;
+                t.trail = followTramTrail(t.trail, {
+                    edges: tramEdges, incoming: tramEdgesInto,
+                    edgeIdx: t.edgeIdx, prevEdgeIdx: t.prevEdgeIdx, distM: t.dist, lengthM: pool.totalLength,
+                });
                 let cursor = t.dist;
                 let tailX = sample.x;
                 let tailZ = sample.z;
@@ -2261,15 +2267,15 @@ export function createBakedCityLife({
                     const secLen = sec.lengthM;
                     const secCenter = cursor - secLen * 0.5;
                     const halfBogie = secLen * 0.34;
-                    sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter + halfBogie, bogieFront);
-                    sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter - halfBogie, bogieRear);
+                    sampleTramTrail(tramEdges, t.trail, secCenter + halfBogie, bogieFront);
+                    sampleTramTrail(tramEdges, t.trail, secCenter - halfBogie, bogieRear);
                     let cx = (bogieFront.x + bogieRear.x) * 0.5;
                     let cz = (bogieFront.z + bogieRear.z) * 0.5;
                     let fx = bogieFront.x - bogieRear.x;
                     let fz = bogieFront.z - bogieRear.z;
                     const fLen = Math.hypot(fx, fz);
                     if (fLen < 0.05) {
-                        sampleTramChain(tramEdges, t.prevEdgeIdx, t.edgeIdx, t.nextEdgeIdx, secCenter, probePt);
+                        sampleTramTrail(tramEdges, t.trail, secCenter, probePt);
                         cx = probePt.x; cz = probePt.z;
                         fx = probePt.tx; fz = probePt.tz;
                     } else {

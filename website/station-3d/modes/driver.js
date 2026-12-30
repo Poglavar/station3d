@@ -523,6 +523,7 @@ export function sampleDriverStateAtOffset(ds, graph, offsetM, switchRules = null
         );
         if (!next) {
             sampled.t = physicalDirection === 1 ? 1 : 0;
+            sampled.shortM = advance; // the track ends this much earlier
             break;
         }
         sampled.edgeId = next.edgeId;
@@ -541,26 +542,42 @@ export function sampleDriverStateAtOffset(ds, graph, offsetM, switchRules = null
 // running track lies from this graph's line. A planner line is the AXIS of its
 // tracks, so a cab driven along it stands between them. The offset is set along
 // the chord heading, so it does not zigzag at the vertices either.
+//
+// `bogieBaseM`, when given, stands a rigid vehicle on two bogies that far apart, both on
+// the track: the heading runs from one to the other and the position is half-way between
+// them, which in a curve lies a little inside the track.
 export function computeDriverPose(ds, graph, {
     articulatedCarOffsetsM = null,
     switchRules = null,
     chordHeadingM = 0,
+    bogieBaseM = 0,
     ridingOffsetM = null,
 } = {}) {
     const e = graph.edges[ds.edgeId];
     let lat = e.lat1 + (e.lat2 - e.lat1) * ds.t;
     let lng = e.lng1 + (e.lng2 - e.lng1) * ds.t;
     let headingDeg = ds.direction === 1 ? e.bearing : (e.bearing + 180) % 360;
-    if (Number(chordHeadingM) > 0) {
+    const chordM = Number(bogieBaseM) > 0 ? Number(bogieBaseM) : Number(chordHeadingM);
+    if (chordM > 0) {
         const at = (state) => {
             const edge = state && graph.edges[state.edgeId];
-            return edge ? { lat: edge.lat1 + (edge.lat2 - edge.lat1) * state.t,
-                lng: edge.lng1 + (edge.lng2 - edge.lng1) * state.t } : null;
+            if (!edge) return null;
+            const point = { lat: edge.lat1 + (edge.lat2 - edge.lat1) * state.t,
+                lng: edge.lng1 + (edge.lng2 - edge.lng1) * state.t };
+            if (!(bogieBaseM > 0) || !state.shortM) return point;
+            // Past the end of the track the vehicle stands on, straight on.
+            const travelDeg = state.direction === 1 ? edge.bearing : edge.bearing + 180;
+            const beyond = offsetGeo(point.lat, point.lng, travelDeg, state.shortM);
+            return { lat: beyond.lat, lng: beyond.lon };
         };
-        const ahead = at(sampleDriverStateAtOffset(ds, graph, chordHeadingM / 2, switchRules));
-        const behind = at(sampleDriverStateAtOffset(ds, graph, -chordHeadingM / 2, switchRules));
+        const ahead = at(sampleDriverStateAtOffset(ds, graph, chordM / 2, switchRules));
+        const behind = at(sampleDriverStateAtOffset(ds, graph, -chordM / 2, switchRules));
         if (ahead && behind && (ahead.lat !== behind.lat || ahead.lng !== behind.lng)) {
             headingDeg = bearingDeg(behind.lat, behind.lng, ahead.lat, ahead.lng);
+            if (bogieBaseM > 0) {
+                lat = (ahead.lat + behind.lat) / 2;
+                lng = (ahead.lng + behind.lng) / 2;
+            }
         }
     }
     const offsetM = ridingOffsetM ? Number(ridingOffsetM(e, lat, lng)) : 0;

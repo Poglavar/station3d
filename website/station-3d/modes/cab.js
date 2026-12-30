@@ -549,7 +549,7 @@ const PLAYER_STOP_MAX_ALIGHT = 3;
 const PLAYER_FARE_EUR = 1;
 import { otherTramsLayer, getGtaAmbientTramProvider } from '../vehicles/tram.js';
 import { isAmbientTrainFeature } from '../core/gta-ambient-trams.js';
-import { createTramMesh, setTramDoorsOpen, TRAM_HALF_WIDTH_M } from '../models/vehicles/tram.js';
+import { createTramMesh, setTramDoorsOpen, TRAM_BOGIE_BASE_M, TRAM_HALF_WIDTH_M } from '../models/vehicles/tram.js';
 import { createHz7022Mesh, HZ_7022_CAR_SPACING_M } from '../models/vehicles/hz-7022.js';
 const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
     HZ_7022_CAR_SPACING_M,
@@ -2125,9 +2125,10 @@ function computeControlledRailPose(cabState) {
             ? TRAIN_CAR_CENTER_OFFSETS_M
             : null,
         switchRules: cabState.switchRules,
-        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph
-            ? (cabState.isTrainSession ? PLANNER_TRAIN_HEADING_CHORD_M : PLANNER_HEADING_CHORD_M)
-            : 0,
+        chordHeadingM: cabState.driverGraph === cabState.plannerDriverGraph && cabState.isTrainSession
+            ? PLANNER_TRAIN_HEADING_CHORD_M : 0,
+        bogieBaseM: cabState.isTrainSession || cabState.ambientTramClaim?.kind === 'train'
+            ? 0 : TRAM_BOGIE_BASE_M,
         ridingOffsetM: plannerRidingOffset(cabState),
     });
 }
@@ -2151,9 +2152,8 @@ function plannerRidingOffset(cabState) {
 // The heading a planner ride looks along: the track across this chord, centred
 // on the cab (modes/driver.js chordHeadingM), so the view turns smoothly through
 // a densely noded curve instead of stepping at every vertex. Heavy-rail lines
-// carry ~20 m survey chords, so trains use a 28 m bogie-span chord while tight
-// city tram curves keep the 8 m chord.
-const PLANNER_HEADING_CHORD_M = 8;
+// carry ~20 m survey chords, so trains use a 28 m bogie-span chord; a tram looks
+// along its body, which stands on its two bogies.
 const PLANNER_TRAIN_HEADING_CHORD_M = 28;
 const HEADING_SMOOTH_TAU_S = 0.09;
 const TRAIN_HEADING_SMOOTH_TAU_S = 0.28;
@@ -2167,34 +2167,50 @@ const PLANNER_RIGHT_OFFSET_TAU_S = 0.35;
 // distance along the chord heading of the planner line under it.
 // The snap radius covers the offset (6.6 m at an island station).
 const PLANNER_HEADING_SNAP_M = 10;
+
+// Where the track under a host pose puts the vehicle, before the offset right of the
+// line (`rightM`) that the host gave it; null away from the planner's lines.
+function plannerTrackPose(cabState, pose, train) {
+    const graph = cabState.plannerDriverGraph;
+    const snap = graph && snapPoseToGraph(graph, pose.lat, pose.lon, pose.headingDeg, PLANNER_HEADING_SNAP_M);
+    if (!snap) return null;
+    const axis = computeDriverPose({ ...snap, speed: 0 }, graph, {
+        switchRules: cabState.switchRules,
+        ...(train ? { chordHeadingM: PLANNER_TRAIN_HEADING_CHORD_M } : { bogieBaseM: TRAM_BOGIE_BASE_M }),
+    });
+    if (!Number.isFinite(axis.headingDeg)) return null;
+    // Signed distance of the host pose right of the line (scene x east, z south),
+    // measured across the segment the planner offset it from, so it is exactly
+    // the planner's offset rather than that offset seen through the chord.
+    const edge = graph.edges[snap.edgeId];
+    const a = geoToLocal(edge.lng1, edge.lat1, cabState.anchorLon, cabState.anchorLat);
+    const p = geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat);
+    const bearing = (snap.direction === 1 ? edge.bearing : edge.bearing + 180) * DEG_TO_RAD;
+    return { axis, rightM: (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing) };
+}
+
+function besideTrack({ axis, rightM }) {
+    return { ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM), headingDeg: axis.headingDeg };
+}
+
+// The project's other trams come from the host like the scripted ride does.
+function placePlannerTram(cabState, pose) {
+    const track = plannerTrackPose(cabState, pose, false);
+    return track ? { ...pose, ...besideTrack(track) } : pose;
+}
+
 function withPlannerChordHeading(cabState, pose) {
     // Only the planner's own ride: a walk swaps in its own poseFn.
     if (cabState.walkMode || !cabState.plannerDriverGraph
         || cabState.poseFn !== cabState.plannerRidePoseFn) return pose;
     if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lon)
         || !Number.isFinite(pose.headingDeg)) return pose;
-    const graph = cabState.plannerDriverGraph;
-    const snap = snapPoseToGraph(graph, pose.lat, pose.lon, pose.headingDeg, PLANNER_HEADING_SNAP_M);
-    if (!snap) return pose;
-    const chordHeadingM = cabState.isTrainSession
-        ? PLANNER_TRAIN_HEADING_CHORD_M
-        : PLANNER_HEADING_CHORD_M;
-    const axis = computeDriverPose({ ...snap, speed: 0 }, graph, {
-        switchRules: cabState.switchRules,
-        chordHeadingM,
-    });
-    if (!Number.isFinite(axis.headingDeg)) return pose;
-    // Signed distance of the host pose right of the line (scene x east, z south),
-    // measured across the segment the planner offset it from, so it is exactly
-    // the planner's offset rather than that offset seen through the chord.
+    const track = plannerTrackPose(cabState, pose, cabState.isTrainSession);
+    if (!track) return pose;
     // Filter out high-frequency polygonal sagitta jitter (unsmoothed host chord
     // vs smoothed graph arc) with a wall-clock EMA so the cab does not weave
     // sideways at every curve vertex while still tracking island-platform flares.
-    const edge = graph.edges[snap.edgeId];
-    const a = geoToLocal(axis.lon, axis.lat, cabState.anchorLon, cabState.anchorLat);
-    const p = geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat);
-    const bearing = (snap.direction === 1 ? edge.bearing : edge.bearing + 180) * DEG_TO_RAD;
-    const rawRightM = (p.x - a.x) * Math.cos(bearing) + (p.z - a.z) * Math.sin(bearing);
+    const rawRightM = track.rightM;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let rightM = rawRightM;
     if (Number.isFinite(cabState.smoothedPlannerRightM)
@@ -2211,7 +2227,7 @@ function withPlannerChordHeading(cabState, pose) {
         cabState.smoothedPlannerRightM = rawRightM;
     }
     cabState.smoothedPlannerRightAtMs = nowMs;
-    return { ...pose, ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM), headingDeg: axis.headingDeg };
+    return { ...pose, ...besideTrack({ axis: track.axis, rightM }) };
 }
 
 function railSurfaceStreamingFocus(cabState, local, pose) {
@@ -7106,6 +7122,7 @@ export function openCab(train, line, poseFn, options) {
         onPhotoGroundSamples: (options && options.onPhotoGroundSamples) || null,
         routedSegments: (options && options.routedSegments) || null,
         otherTrainsFn: (options && options.otherTrainsFn) || null,
+        placeTram: pose => placePlannerTram(cabState, pose),
         initialPose,
         driverGraph: cabState.driverGraph || null,
         switchRules: cabState.switchRules || null,

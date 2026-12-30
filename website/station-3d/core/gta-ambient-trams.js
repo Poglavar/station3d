@@ -285,7 +285,9 @@ export function buildGtaAmbientTramPaths(features, options = {}) {
     }
 }
 
-export function sampleGtaAmbientTramPath(path, distanceM) {
+// `bogieBaseM`, when given, stands a rigid tram on two bogies that far apart, both on the
+// rails; past the end of the path they stand straight on.
+export function sampleGtaAmbientTramPath(path, distanceM, bogieBaseM = 0) {
     if (!path || !Array.isArray(path.points) || path.points.length < 2) return null;
     const distance = Math.max(0, Math.min(path.lengthM, Number(distanceM) || 0));
     let upper = 1;
@@ -297,18 +299,35 @@ export function sampleGtaAmbientTramPath(path, distanceM) {
     const startM = path.cumulativeM[lower];
     const spanM = Math.max(0.001, path.cumulativeM[upper] - startM);
     const t = Math.max(0, Math.min(1, (distance - startM) / spanM));
-    const x = from.x + (to.x - from.x) * t;
-    const z = from.z + (to.z - from.z) * t;
-    return {
-        x,
-        z,
-        lon: from.lon + (to.lon - from.lon) * t,
-        lat: from.lat + (to.lat - from.lat) * t,
+    const at = f => ({
+        x: from.x + (to.x - from.x) * f,
+        z: from.z + (to.z - from.z) * f,
+        lon: from.lon + (to.lon - from.lon) * f,
+        lat: from.lat + (to.lat - from.lat) * f,
+    });
+    const sample = {
+        ...at(t),
         headingDeg: Math.atan2(to.x - from.x, -(to.z - from.z)) * 180 / Math.PI,
         // The rail this point of the run belongs to, for trackbed support and
         // for resuming on the right way after the player steps off.
         osmId: from.osmId ?? path.osmId ?? null,
     };
+    if (!(bogieBaseM > 0)) return sample;
+    const bogie = (distM) => {
+        const onPath = Math.max(0, Math.min(path.lengthM, distM));
+        const point = sampleGtaAmbientTramPath(path, onPath);
+        const beyondM = Math.abs(distM - onPath);
+        if (!beyondM) return point;
+        const inside = sampleGtaAmbientTramPath(path, onPath + (distM < onPath ? 1 : -1));
+        for (const key of ['x', 'z', 'lon', 'lat']) point[key] += (point[key] - inside[key]) * beyondM;
+        return point;
+    };
+    const ahead = bogie(distance + bogieBaseM / 2);
+    const behind = bogie(distance - bogieBaseM / 2);
+    if (ahead.x === behind.x && ahead.z === behind.z) return sample;
+    for (const key of ['x', 'z', 'lon', 'lat']) sample[key] = (ahead[key] + behind[key]) / 2;
+    sample.headingDeg = Math.atan2(ahead.x - behind.x, -(ahead.z - behind.z)) * 180 / Math.PI;
+    return sample;
 }
 
 export function reconcileGtaAmbientTramFleet(paths, fleet = [], {

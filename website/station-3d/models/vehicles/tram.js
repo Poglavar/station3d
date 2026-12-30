@@ -1231,6 +1231,8 @@ export const TRAM_HALF_LENGTH_M = 9.0;
 export const TRAM_HALF_WIDTH_M  = 1.2;
 export const TRAM_FRONT_EXTENT_M = 10.5;
 export const TRAM_REAR_EXTENT_M  = 10.5;
+// Between the centres of the model's two bogies.
+export const TRAM_BOGIE_BASE_M = 14.6;
 export const TRAM_COLLISION_HALF_WIDTH_M = 1.3;
 export const ENEMY_TRAM_FRONT_EXTENT_M = 11.8;
 export const ENEMY_TRAM_REAR_EXTENT_M  = 9.1;

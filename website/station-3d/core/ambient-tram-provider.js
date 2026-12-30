@@ -123,6 +123,7 @@ export function createAmbientTramProvider({
     cruiseMinMps = 8.5,
     cruiseStepMps = 0.1,
     stationService = null,
+    bogieBaseM = 0,
     random = Math.random,
 } = {}) {
     let paths = [];
@@ -286,7 +287,7 @@ export function createAmbientTramProvider({
         );
         record.distanceM = advanced.distanceM;
         record.direction = advanced.direction;
-        const sample = sampleGtaAmbientTramPath(path, record.distanceM);
+        const sample = sampleGtaAmbientTramPath(path, record.distanceM, bogieBaseM);
         if (!sample) return record.lastPose;
         record.lastPose = {
             ...sample,
@@ -300,7 +301,7 @@ export function createAmbientTramProvider({
 
     function setPoseFromCurrentPath(record) {
         const path = pathById.get(record.pathId);
-        const sample = path && sampleGtaAmbientTramPath(path, record.distanceM);
+        const sample = path && sampleGtaAmbientTramPath(path, record.distanceM, bogieBaseM);
         if (!sample) return record.lastPose;
         record.lastPose = {
             ...sample,

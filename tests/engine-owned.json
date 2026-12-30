@@ -731,6 +731,7 @@
     "__tests__/tram-cab-profile.test.mjs",
     "__tests__/tram-draw-batching.test.mjs",
     "__tests__/tram-fleet.test.mjs",
+    "__tests__/tram-on-bogies.test.mjs",
     "__tests__/tram-trackbed-dimensions.test.mjs",
     "__tests__/tree-description.test.mjs",
     "__tests__/tree-shape.test.mjs",

@@ -52,12 +52,13 @@ import {
     getEnemyTramBulletGeometry, getEnemyTramBulletMaterial,
     getEnemyTramImpactGeometry, getEnemyTramImpactMaterial,
     TRAM_MAX_HEALTH, TRAM_HALF_LENGTH_M, TRAM_HALF_WIDTH_M,
-    TRAM_FRONT_EXTENT_M, TRAM_REAR_EXTENT_M, TRAM_COLLISION_HALF_WIDTH_M,
+    TRAM_FRONT_EXTENT_M, TRAM_REAR_EXTENT_M, TRAM_COLLISION_HALF_WIDTH_M, TRAM_BOGIE_BASE_M,
     ENEMY_TRAM_FRONT_EXTENT_M, ENEMY_TRAM_REAR_EXTENT_M,
 } from '../models/vehicles/tram.js';
 
 let otherTramsGroup = null;
 let otherTrainsFn = null;
+let placeTram = null;
 let anchorLat = 0, anchorLon = 0;
 let terrainReference = null;
 let instances = new Map();   // trainId → THREE.Group
@@ -1018,14 +1019,18 @@ function updateOtherTrams(ridePose, local, dt) {
             setTramDoorsOpen(mesh, Number(pose.doorRatio) || 0);
         }
 
-        const headingRad = pose.headingDeg * Math.PI / 180;
+        // A host's tram comes with a point on its track; the rigid body stands on its bogies.
+        const placed = placeTram && !pose.ownershipState && rollingStock !== ROLLING_STOCK_HZ_7022
+            ? placeTram(pose) : pose;
+        const body = placed === pose ? local : geoToLocal(placed.lon, placed.lat, anchorLon, anchorLat);
+        const headingRad = placed.headingDeg * Math.PI / 180;
         // pose.y carries the planner track elevation (viaduct/tunnel level)
         mesh.position.set(
-            local.x,
+            body.x,
             groundY + (absoluteSceneY !== null
                 ? 0
                 : Number.isFinite(pose.y) ? pose.y : 0),
-            local.z,
+            body.z,
         );
         // headingDeg: 0=N, 90=E. Scene has -Z=north, so heading maps to -heading radians.
         mesh.rotation.order = 'YXZ';
@@ -1304,6 +1309,7 @@ export const otherTramsLayer = {
         anchorLat: lat,
         anchorLon: lon,
         otherTrainsFn: fn,
+        placeTram: placeTramFn,
         onPlayerTramDamage: damageFn,
         isAmbientHostileMode,
         isTrainSession: trainSession,
@@ -1315,6 +1321,7 @@ export const otherTramsLayer = {
         anchorLon = lon;
         terrainReference = terrain || null;
         otherTrainsFn = fn || null;
+        placeTram = placeTramFn || null;
         onPlayerTramDamage = typeof damageFn === 'function' ? damageFn : null;
         ambientHostilesFn = typeof isAmbientHostileMode === 'function' ? isAmbientHostileMode : (() => false);
         isTrainSession = !!trainSession;
@@ -1326,7 +1333,7 @@ export const otherTramsLayer = {
         gtaAmbientPaths = [];
         resetGtaAmbientPathBuild();
         gtaAmbientProvider = gtaAmbientTramsEnabled
-            ? createAmbientTramProvider()
+            ? createAmbientTramProvider({ bogieBaseM: TRAM_BOGIE_BASE_M })
             : null;
         gtaAmbientTrainRailRevision = -1;
         gtaAmbientTrainPaths = [];
@@ -1378,6 +1385,7 @@ export const otherTramsLayer = {
             otherTramsGroup = null;
         }
         otherTrainsFn = null;
+        placeTram = null;
         terrainReference = null;
         onPlayerTramDamage = null;
         ambientHostilesFn = () => false;
