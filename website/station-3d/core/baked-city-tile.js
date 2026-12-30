@@ -1596,10 +1596,10 @@ export function buildTileMinimapPixels(decoded, { mapSize = 128 } = {}) {
 }
 
 // Pure session policy deciding when Station3D activates the baked S3T1 city
-// engine versus specialized classic modes (?photo Google 3D Tiles, Consensus
-// Builder building-demolition proposals, authored Sloboda campaign packs, and
-// legacy underground-only sessions). User-drawn Prijevoz transit projects
-// (customTrackCorridors) run as dynamic overlays on top of baked city tiles.
+// engine versus specialized classic modes (?photo Google 3D Tiles, authored
+// Sloboda campaign packs, and legacy underground-only sessions). User-drawn
+// Prijevoz transit projects (customTrackCorridors) and applied designs
+// (?proposals=, ?plan=) are drawn over the baked city tiles.
 // Note: ?elevation=1 is Sloboda's default terrain flag and baked S3T1 tiles
 // already carry full LiDAR/DTM elevation, so elevationMode stays on bakedCity.
 export function shouldUseBakedCitySession({
@@ -1607,15 +1607,11 @@ export function shouldUseBakedCitySession({
     isPhotoWorld = false,
     isUndergroundSession = false,
     campaignWorldPack = null,
-    proposalIds = null,
-    hasNamedPlan = false,
 } = {}) {
     if (!bakedTilesConfig) return false;
     if (isPhotoWorld) return false;
     if (isUndergroundSession) return false;
     if (campaignWorldPack) return false;
-    if (Array.isArray(proposalIds) && proposalIds.length > 0) return false;
-    if (hasNamedPlan) return false;
     return true;
 }
 

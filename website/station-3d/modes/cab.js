@@ -857,14 +857,21 @@ export function bakedCityLayerEntries(entries = surfaceLayerEntries, {
     includePlannedBuildings = false,
     includeProjectRail = false,
     includeProjectOtherTrains = false,
+    includeDesigns = false,
 } = {}) {
-    return entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
-        || (includePlannedBuildings && entry?.name === 'proposals')
+    const kept = entries.filter(entry => (!campaignPackReplacesLayer(entry?.name)
+        || ((includePlannedBuildings || includeDesigns) && entry?.name === 'proposals')
         || (includeProjectRail && BAKED_CITY_PROJECT_RAIL_LAYERS.has(entry?.name)))
         && (!BAKED_CITY_SKIPPED_LAYERS.has(entry?.name)
             || (includeGtaCars && entry?.name === 'cars')
             || (includeProjectRail && entry?.name === 'ambientTrains')
             || (includeProjectOtherTrains && entry?.name === 'otherTrams')));
+    if (!includeDesigns) return kept;
+    // The designs start loading before the tiles, which wait for them (settleDesigns in baked-city.js).
+    return [
+        ...kept.filter(entry => entry.name === 'proposals').map(entry => ({ ...entry, blocking: true })),
+        ...kept.filter(entry => entry.name !== 'proposals'),
+    ];
 }
 
 function getSessionLayerEntries(
@@ -875,6 +882,7 @@ function getSessionLayerEntries(
     includePlannedBuildings = false,
     includeProjectRail = false,
     includeProjectOtherTrains = false,
+    includeDesigns = false,
 ) {
     if (isUndergroundSession) return undergroundLayerEntries;
     const entries = useCampaignWorldPack
@@ -885,6 +893,7 @@ function getSessionLayerEntries(
                 includePlannedBuildings,
                 includeProjectRail,
                 includeProjectOtherTrains,
+                includeDesigns,
             })
             : surfaceLayerEntries.filter(entry => entry?.name !== 'bakedCity');
     if (!isElevationMode() || useBakedCity) return entries;
@@ -6864,9 +6873,9 @@ export function openCab(train, line, poseFn, options) {
             isPhotoWorld: isPhotoWorld(),
             isUndergroundSession,
             campaignWorldPack: (options && options.campaignWorldPack) || null,
-            proposalIds: (options && options.proposalIds) || null,
-            hasNamedPlan: !!parseEnsPlanParam(),
         }),
+        // Designs named by the link (?proposals=, ?plan=), which a baked world waits for.
+        hasDesigns: !!options?.proposalIds?.length || !!parseEnsPlanParam(),
         onRailFormationPublished: (model) => {
             if (state.cabState === cabState) cabState.railFormation = model || null;
         },
@@ -6942,6 +6951,7 @@ export function openCab(train, line, poseFn, options) {
         !!getWorldProvider()?.worldProfile?.plannedBuildings?.endpoint,
         hasProjectRailOverlays,
         hasProjectRailOverlays && typeof ctx.otherTrainsFn === 'function',
+        ctx.hasDesigns,
     );
     applySessionSceneMode(cabState, {
         isUndergroundSession,

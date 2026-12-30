@@ -1439,7 +1439,8 @@ function deriveKioskPlacementFromRing(ring, sampleLocal, frame) {
     return { x: cx, y: Number.isFinite(y) ? y : 0, z: cz, yaw, widthScale };
 }
 
-function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, outKiosks = null } = {}) {
+// Also compiles applied designs' buildings into a tile already baked (baked-design-clearance.js).
+export function buildBuildingsFromGeoJson(buildingFeatures, frame, sampleLocal, { colorPolys = null, passages = null, tunnelClearanceBoxes = null, tunnelCeilingAt = null, outKiosks = null } = {}) {
     const collector = createMeshCollector();
     const features = [];
     const seen = new Set();

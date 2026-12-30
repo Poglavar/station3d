@@ -3,6 +3,7 @@
 //   1. Open-cut rail trenches (from RailFormationModel.profiles terrain excavations)
 //   2. Oriented 3D tunnel portal mouths (keeping the hillside above the crown intact)
 //   3. Planner ramp trenches and underground station stairwells (at any ASL height)
+//   4. The ground applied designs lay themselves (parks, squares, lakes, streets)
 
 import * as THREE from 'three';
 import { bindRenderOriginShader } from './render-origin.js';
@@ -39,6 +40,8 @@ const portalCutUniforms = {
 
 let activeRailCutTexture = null;
 let activeRailCutRegions = [];
+// Drawn over by a design's own ground: hidden, but still what one stands on.
+let designGroundRegions = [];
 let activePortalBoxes = [];
 
 function pointInRing(x, z, ring) {
@@ -156,7 +159,9 @@ function rasterizeCutoutRegions(regions, {
         }
         ctx2d.beginPath();
         traceRing(region.ring);
-        ctx2d.fill();
+        const holes = (region.holes || []).filter(hole => hole.length >= 3);
+        holes.forEach(traceRing);
+        ctx2d.fill(holes.length ? 'evenodd' : 'nonzero');
         ctx2d.restore();
     }
 
@@ -186,12 +191,17 @@ export function clearBakedProjectCutouts() {
     activePortalBoxes = [];
 }
 
+// regions: [{ ring, holes }] in scene metres; takes effect with the next update from the rail formation.
+export function setBakedDesignGround(regions) {
+    designGroundRegions = regions || [];
+}
+
 export function updateBakedProjectCutoutsFromRailFormation(formation, options = {}) {
     clearBakedProjectCutouts();
-    if (!formation) return { cutRegions: 0, portals: 0 };
+    if (!formation && !designGroundRegions.length) return { cutRegions: 0, portals: 0 };
 
     const cutRegions = [];
-    for (const profile of formation.profiles || []) {
+    for (const profile of formation?.profiles || []) {
         const regions = formationTerrainCutoutMaskRegions(profile);
         for (const r of regions) {
             if (Array.isArray(r?.ring) && r.ring.length >= 3) cutRegions.push(r);
@@ -199,8 +209,9 @@ export function updateBakedProjectCutoutsFromRailFormation(formation, options = 
     }
     activeRailCutRegions = cutRegions;
 
-    if (cutRegions.length > 0) {
-        const raster = rasterizeCutoutRegions(cutRegions, options);
+    const hidden = [...cutRegions, ...designGroundRegions];
+    if (hidden.length > 0) {
+        const raster = rasterizeCutoutRegions(hidden, designGroundRegions.length ? { metresPerPixel: 0.2, ...options } : options);
         if (raster) {
             activeRailCutTexture = raster.texture;
             railCutUniforms.uBakedRailCutMask.value = raster.texture;
@@ -210,8 +221,8 @@ export function updateBakedProjectCutoutsFromRailFormation(formation, options = 
         }
     }
 
-    const openings = formation.getTunnelPortalTerrainOpenings?.() || [];
-    const tunnelRuns = formation.getTunnelRuns?.() || [];
+    const openings = formation?.getTunnelPortalTerrainOpenings?.() || [];
+    const tunnelRuns = formation?.getTunnelRuns?.() || [];
     const portals = [];
     for (const opening of openings) {
         if (portals.length >= BAKED_PORTAL_CUT_MAX) break;

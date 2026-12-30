@@ -706,7 +706,7 @@ test('unified ground partition tiles 100% of tile with zero overlap, preserves c
     assert.ok(Math.abs((walkHit.y - roadHit.y) - 0.12) < 0.025, `curb step should be ~0.12 m (got ${(walkHit.y - roadHit.y).toFixed(3)} m)`);
 });
 
-test('shouldUseBakedCitySession activates for free-roam and user project tracks (including ?elevation=1) and yields to photo, proposals, campaigns, and underground', () => {
+test('shouldUseBakedCitySession activates for free-roam, user project tracks (including ?elevation=1) and applied designs, and yields to photo, campaigns, and underground', () => {
     const cfg = { manifestUrl: '/baked/manifest.json' };
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg }), true);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, elevationMode: true }), true);
@@ -715,8 +715,7 @@ test('shouldUseBakedCitySession activates for free-roam and user project tracks 
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, isPhotoWorld: true }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, isUndergroundSession: true }), false);
     assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, campaignWorldPack: { id: 'c1' } }), false);
-    assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, proposalIds: ['42'] }), false);
-    assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, hasNamedPlan: true }), false);
+    assert.equal(shouldUseBakedCitySession({ bakedTilesConfig: cfg, proposalIds: ['42'], hasNamedPlan: true }), true);
 });
 
 test('baked project cutouts open tunnel portal archways below crown and cut trenches while keeping hillside above portal intact', () => {

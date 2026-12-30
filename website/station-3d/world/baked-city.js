@@ -13,6 +13,7 @@ import {
     PROP_KINDS,
     sampleTileHeightGrid,
     tileBoundsGeo,
+    tileLocalFrame,
 } from '../core/baked-city-tile.js';
 import { bakedTilesConfigOf, settledBakedTiles } from '../core/baked-availability.js';
 import { SLOW_TILE_MS, fractionalTile, modelFetchLimit, orderBakedTiles, tileFetchLimit } from '../core/baked-tile-order.js';
@@ -27,6 +28,7 @@ import { ownReadSnapshot } from '../core/read-snapshot-lifetime.js';
 import {
     applyBakedProjectSurfaceCutout,
     clearBakedProjectCutouts,
+    setBakedDesignGround,
     isPointInsideBakedProjectCutout,
     updateBakedProjectCutoutsFromRailFormation,
 } from '../core/baked-project-cutout.js';
@@ -50,7 +52,8 @@ import {
 import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
 import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
 import { createBakedCityLife } from './baked-city-life.js';
-import { recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
+import { getDesignBuildings, getDesignClearance, onDesignGroundDrawn, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
+import { addDesignBuildings, clearDesignLand, compileDesignClearance, insideRegions } from '../core/baked-design-clearance.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
@@ -2473,6 +2476,35 @@ function updateTileLods(state, px, pz, camFwd = null) {
     }
 }
 
+// Once the link's designs are known: their land is cleared and their buildings are added in every tile
+// as it arrives, a modelled building they take is not drawn, and today's ground is hidden where their
+// own is drawn.
+async function applyDesigns(state) {
+    await proposalsReady();
+    const clearance = active === state ? getDesignClearance() : null;
+    if (clearance) {
+        state.designClearance = compileDesignClearance(clearance, state.anchorLon, state.anchorLat);
+        state.models = state.models.filter(model => model.civil || !insideRegions(state.designClearance.buildings, model.sceneX, model.sceneZ));
+        onDesignGroundDrawn((drawn) => {
+            if (active !== state) return;
+            setBakedDesignGround(state.designClearance.ground.filter((_, i) => drawn(clearance.ground[i].outer)));
+            updateBakedProjectCutoutsFromRailFormation(state.railFormation);
+        });
+        const features = getDesignBuildings();
+        if (features.length) {
+            const { buildBuildingsFromGeoJson } = await import('../core/baked-city-builder.js');
+            state.designBuildings = { features, compile: buildBuildingsFromGeoJson };
+        }
+    }
+}
+
+// Designs that cannot be applied cost the designs, never the city.
+function settleDesigns(state) {
+    return applyDesigns(state)
+        .catch(error => console.error('[baked-city] the designs could not be applied', error))
+        .finally(() => { state.designsReady = null; });
+}
+
 function publishDecodedTile(state, key, decoded) {
     if (active !== state) return;
     const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
@@ -2570,7 +2602,19 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
         const decoded = await state.decoder.decode(buffer, controller.signal);
+        if (state.designsReady) await state.designsReady;
         if (active !== state || controller.signal.aborted) return;
+        if (state.designClearance) {
+            const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
+            clearDesignLand(decoded, state.designClearance, offset.x, offset.z);
+            if (state.designBuildings) {
+                addDesignBuildings(decoded, state.designBuildings.compile(
+                    state.designBuildings.features,
+                    tileLocalFrame(tile.z, tile.x, tile.y),
+                    (x, z) => sampleTileHeightGrid(decoded, x, z) ?? decoded.baseY,
+                ));
+            }
+        }
         if (immediate) {
             publishDecodedTile(state, key, decoded);
         } else {
@@ -2712,7 +2756,7 @@ function trimKeptModels(state) {
 }
 
 function pumpModels(state, playerX, playerZ, camFwd = null) {
-    if (!state.models.length || !state.modelUrlTemplate) {
+    if (state.designsReady || !state.models.length || !state.modelUrlTemplate) {
         state.pendingModelCount = 0;
         state.loadedModelCount = 0;
         return;
@@ -3409,8 +3453,12 @@ export const bakedCityLayer = {
             pendingTerrainBounds: [],
             lastTerrainNotifyMs: 0,
             railFormation: null,
+            designClearance: null,
+            designBuildings: null,
+            designsReady: null,
         };
         active = state;
+        if (ctx.hasDesigns) state.designsReady = settleDesigns(state);
         if (projectTracks.length > 0) {
             state.proposalImpactIndex = new ProposalTrackImpactIndex({
                 anchorLat: ctx.anchorLat,
@@ -3951,6 +3999,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const state = active;
         if (!state) return;
         active = null;
+        setBakedDesignGround([]);
         clearBakedProjectCutouts();
         resetTrackDemolitions();
         hideGhostVisibilityToggle();

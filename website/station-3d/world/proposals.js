@@ -165,6 +165,7 @@ import {
 } from '../core/prefetched-records.js';
 
 let maskPolygons = [];      // Array<{ ring, holes, aabb }>  — union across all kinds
+const authoredRings = new WeakMap(); // a mask's own copy of an outline → that outline
 let maskRevision = 0;
 let maskReadSnapshot = null;
 // The subset contributed by proposal BUILDINGS only. A proposed building substitutes for whatever
@@ -300,6 +301,13 @@ let livePlanPlots = [];
 let livePlanVisible = false;
 let liveSolidsEnqueued = false;
 let ghostBuildingsEmitted = false;
+// A baked world has no road model and draws the designs' buildings itself. Its tiles come and go, so a
+// surface waits here until there is ground under all of it.
+let bakedSession = null;       // the session context, where that world publishes its ground
+let waitingForGround = [];
+let groundWaitUnsubscribe = null;
+let drawnGround = new Set();   // outlines whose surface stands
+let designGroundListener = null;
 let buildingsEmitAnchor = null;   // { anchorLat, anchorLon } captured at emitAll
 
 function consensusApiBase() {
@@ -335,10 +343,16 @@ function consensusApiBase() {
     return 'https://api.urbangametheory.xyz';
 }
 
+// An uploaded model is stored as a path on the server that keeps the design.
+function modelAddress(url) {
+    const base = consensusApiBase();
+    return url.startsWith('/') && base !== '__fixture__' ? `${base}${url}` : url;
+}
+
 function proposalUrl(id) {
     const base = consensusApiBase();
     if (base === '__fixture__') return `/dev-proposal-fixtures/${encodeURIComponent(id)}.json`;
-    return `${base}/proposals/${encodeURIComponent(id)}`;
+    return `${base}/designs/${encodeURIComponent(id)}?format=drawing`;
 }
 
 // Resolve a NAMED plan (?plan=<slug|ENS name>, normalized upstream) to its
@@ -377,7 +391,9 @@ function addMaskPolygon(ring, aabb = null, holes = [], target = maskPolygons) {
     // Mask readers can outlive a proposal edit while their road/rail builders
     // yield. Own the coordinates once here; never freeze the author's arrays.
     const ownRing = value => Object.freeze(value.map(point => Object.freeze([...point])));
+    const authored = ring;
     ring = ownRing(ring);
+    authoredRings.set(ring, authored);
     const validHoles = Array.isArray(holes)
         ? holes.filter((hole) => Array.isArray(hole) && hole.length >= 3).map(ownRing)
         : [];
@@ -717,6 +733,44 @@ export function getLegacyBuildingCarve(objectId) {
     return legacyCarves.get(objectId) || null;
 }
 
+// What the applied designs clear in a baked world, as { outer, holes } rings of [lon, lat], or null
+// without designs: the ground they lay themselves, and the buildings they take. A cut building goes
+// whole; its remainder comes with the designs' buildings (getDesignBuildings). Where no survey says
+// what they take, that is what stands on the plots of their own buildings.
+export function getDesignClearance() {
+    const plots = new Set(buildingMaskPolygons);
+    const ground = maskPolygons.filter(poly => !plots.has(poly)).map(poly => ({ outer: poly.ring, holes: poly.holes }));
+    const carves = [...(legacyCarves?.values() || [])];
+    const buildings = carves.length
+        ? carves.flatMap(carve => [carve.demolished, carve.remainder].flatMap(extractRingsWithHoles))
+        : buildingMaskPolygons.map(poly => ({ outer: poly.ring, holes: poly.holes }));
+    return ground.length || buildings.length ? { ground, buildings } : null;
+}
+
+// What stands in a baked world because of the designs: their own buildings without a model, and what is
+// left of each surveyed building they cut, as features for the tile compiler.
+export function getDesignBuildings() {
+    const own = activeBuildings.filter(b => !b.live && !b.modelUrl && !b.meshUrl).map((b, index) => ({
+        type: 'Feature',
+        properties: { source: 'design', object_id: `${b.proposalId}:${index}`, height: b.heightM, num_floors: b.storeys },
+        geometry: { type: 'Polygon', coordinates: [b.ring, ...(b.holes || [])] },
+    }));
+    const cut = [...(legacyCarves?.values() || [])].filter(carve => carve.verdict === 'cut' && carve.faces?.length).map(carve => ({
+        type: 'Feature',
+        properties: { source: 'cut', object_id: carve.object_id, geometry_kind: 'mesh', footprint: carve.remainder },
+        geometry: { type: 'MultiPolygon', coordinates: carve.faces.map(face => face.coordinates) },
+    }));
+    return [...own, ...cut];
+}
+
+const isGroundDrawn = maskRing => drawnGround.has(authoredRings.get(maskRing));
+
+// Calls back whenever more of the designs' ground has been drawn, with a test of a ground's outline.
+export function onDesignGroundDrawn(listener) {
+    designGroundListener = listener;
+    if (drawnGround.size) listener(isGroundDrawn);
+}
+
 export function isFeatureDemolishedByProposalTrack(feature) {
     return proposalTrackImpactIndex?.intersectsFeature(feature) || false;
 }
@@ -783,7 +837,9 @@ function ingestBuildings(proposal, live = false) {
         // extruded footprint. Attach it to the first piece only so a split feature doesn't
         // spawn the model multiple times.
         const modelUrl = (f.properties && typeof f.properties.modelUrl === 'string' && f.properties.modelUrl)
-            ? f.properties.modelUrl : null;
+            ? modelAddress(f.properties.modelUrl) : null;
+        const modelOrigin = Array.isArray(f.properties?.modelOrigin) && f.properties.modelOrigin.every(Number.isFinite)
+            ? f.properties.modelOrigin : null;
         // A planned building's modelled mesh (core/planned-buildings.js) replaces the solid
         // extrusion of every piece that names it; it is drawn once per URL, not per piece.
         const meshUrl = (f.properties && typeof f.properties.meshUrl === 'string' && f.properties.meshUrl)
@@ -810,6 +866,8 @@ function ingestBuildings(proposal, live = false) {
                 storeys: f.properties?.storeys,
                 colorHex,
                 modelUrl: firstPiece ? modelUrl : null,
+                modelOrigin,
+                modelRotationDeg: Number(f.properties?.rotation) || 0,
                 meshUrl,
                 proposalId: proposal.id ?? proposal.proposalId ?? null,
                 buildingId: typeof f.properties?.buildingId === 'string' ? f.properties.buildingId : null,
@@ -913,7 +971,7 @@ function ingestRoads(proposal) {
         // Track proposals retain Station3D's canonical double-rail bed. Their planning
         // right-of-way/profile is not a second grey slab outside those rails.
         widthM: isTrack ? TRAM_TRACKBED_WIDTH_M : entry.widthM,
-        formationId: isTrack
+        formationId: isTrack || bakedSession
             ? null
             : proposalRoadFormationId(proposalId, entry.id, index),
         topologyId: isTrack
@@ -1099,7 +1157,7 @@ async function loadLegacyCarves(ids, cityId, sessionToken) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'omit',
-            body: JSON.stringify({ proposals: ids.map(String), city: cityId }),
+            body: JSON.stringify({ designs: ids.map(String), source: 'gdi-3d' }),
         });
         if (!r.ok) {
             console.warn(`[proposals] carve fetch failed: HTTP ${r.status} — existing buildings will render uncarved`);
@@ -1549,7 +1607,7 @@ function ringToPath(ring, anchorLat, anchorLon, opts) {
 const PROPOSAL_DRAPE_MAX_TRIANGLES = 1200;
 
 function proposalTerrain() {
-    const terrain = getTerrainReference();
+    const terrain = bakedSession ? bakedSession.terrain : getTerrainReference();
     return terrain && typeof terrain.evidenceSceneYAtLocal === 'function'
         ? terrain
         : null;
@@ -1964,12 +2022,12 @@ function createProposalGlassMaterials(building) {
 
 // ─── Per-kind emitters ─────────────────────────────────────────────────────
 
-// Uploaded glTF models are emitted once, whatever the display state: they ARE
-// the bespoke look. They hide only in `off` (see applyBuildingDisplayState).
-function emitBuildingModels(anchorLat, anchorLon) {
-    for (const b of activeBuildings) {
-        if (b.modelUrl) emitBuildingModel(b, anchorLat, anchorLon);
-    }
+// A building stands on the lowest ground of its outline.
+function buildingBaseY(ring, anchorLat, anchorLon) {
+    return sampleGroundRange(
+        ring.map(([lon, lat]) => latLonToLocal(lat, lon, anchorLat, anchorLon)),
+        (x, z) => proposalTerrain()?.evidenceSceneYAtLocal(x, z),
+    )?.min ?? 0;
 }
 
 // The `ghost` display state: every extrude-path building as a glass prism.
@@ -1999,6 +2057,7 @@ function emitBuildingExtrude(b, anchorLat, anchorLon, { asModelFallback = false 
     geo.rotateX(-Math.PI / 2);
     const materials = createProposalGlassMaterials(b);
     const mesh = new THREE.Mesh(geo, materials);
+    mesh.position.y = buildingBaseY(b.ring, anchorLat, anchorLon);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.userData.disposables = materials;
@@ -2041,15 +2100,22 @@ function emitBuildingModel(b, anchorLat, anchorLon) {
         if (box.isEmpty()) return;
         const center = new THREE.Vector3();
         box.getCenter(center);
-        // Centre the footprint over the origin and sit the base on the ground (y=0),
-        // matching the extrude base datum.
-        model.position.x -= center.x;
-        model.position.z -= center.z;
-        model.position.y -= box.min.y;
-
         const wrapper = new THREE.Group();
         wrapper.add(model);
-        wrapper.position.set(x, 0, z);
+        if (b.modelOrigin) {
+            // A georeferenced model has its own origin on the ground at that point, and keeps
+            // its rotation and any storeys below ground.
+            const at = latLonToLocal(b.modelOrigin[1], b.modelOrigin[0], anchorLat, anchorLon);
+            const groundY = proposalGroundYAtLocal(at.x, at.z);
+            wrapper.position.set(at.x, Number.isFinite(groundY) ? groundY : buildingBaseY(b.ring, anchorLat, anchorLon), at.z);
+            wrapper.rotation.y = THREE.MathUtils.degToRad(b.modelRotationDeg);
+        } else {
+            // Any other stands with the middle of its base on the middle of the footprint.
+            model.position.x -= center.x;
+            model.position.z -= center.z;
+            model.position.y -= box.min.y;
+            wrapper.position.set(x, buildingBaseY(b.ring, anchorLat, anchorLon), z);
+        }
         wrapper.traverse((o) => {
             if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
         });
@@ -3235,6 +3301,21 @@ const activeProposalRoadBuildTasks = new Set();
 const pendingProposalRoadRefreshes = new Set();
 const pendingProposalRoadJunctionRefreshes = new Set();
 
+// Tries the waiting surfaces again once the baked tiles near the walker have changed.
+function drawWhenGroundArrives(group, enqueue) {
+    if (groundWaitUnsubscribe) return;
+    const again = () => {
+        if (emitJob || !waitingForGround.length || proposalsGroup !== group) return;
+        emitJob = enqueue(waitingForGround.splice(0));
+    };
+    groundWaitUnsubscribe = proposalTerrain()?.onChange?.(again) || null;
+    if (!groundWaitUnsubscribe) setTimeout(() => {
+        if (proposalsGroup !== group) return;
+        if (proposalTerrain()) again();
+        else drawWhenGroundArrives(group, enqueue);
+    }, 100);
+}
+
 function stepProposalOverlayItem(item, group, anchorLat, anchorLon) {
     if (proposalsGroup !== group) {
         item.dispose?.();
@@ -3266,13 +3347,22 @@ function stepProposalOverlayItem(item, group, anchorLat, anchorLon) {
             item.dispose?.();
             return undefined;
         }
+    } else if (bakedSession && (!proposalTerrain()
+        || (item.afterRoads && waitingForGround.some(waiting => waiting.terrainInput?.line)))) {
+        waitingForGround.push(item);
+        return undefined;
     } else if (!proposalTerrainEvidenceReady(
         item.terrainInput,
         anchorLat,
         anchorLon,
-    )) return undefined;
+    )) {
+        if (bakedSession) waitingForGround.push(item);
+        return undefined;
+    }
     try {
-        return item.run();
+        const result = item.run();
+        if (result !== FRAME_CHUNK_REPEAT_ITEM && item.terrainInput?.ring) drawnGround.add(item.terrainInput.ring);
+        return result;
     } catch (err) {
         // A proposal that fails to draw costs that proposal, never the rest of
         // the overlay (same rule as the data gate).
@@ -3299,14 +3389,17 @@ function emitAll(anchorLat, anchorLon) {
         requiresRoadFormation = false,
         formationIds = [],
         dispose = null,
+        afterRoads = false,
     } = {}) => {
-        items.push({ terrainInput, run, requiresRoadFormation, formationIds, dispose });
+        items.push({ terrainInput, run, requiresRoadFormation, formationIds, dispose, afterRoads });
     };
     for (const lake of activeLakes) {
         addItem(lake, () => emitLake(lake, anchorLat, anchorLon));
     }
     for (const r of activeRoads) {
         if (r.isTrack) continue;
+        // Only the outline: a drawn road also holds its meshes, and through them the whole scene.
+        const ground = { ring: r.ring, line: r.line };
         const roadTask = createProposalRoadBuildTask(
             r,
             anchorLat,
@@ -3314,7 +3407,7 @@ function emitAll(anchorLat, anchorLon) {
             landscapedTrees,
         );
         addItem(
-            r,
+            ground,
             () => {
                 const published = roadTask.step();
                 if (published === true && r.formationId != null) {
@@ -3329,7 +3422,7 @@ function emitAll(anchorLat, anchorLon) {
             },
         );
         addItem(
-            r,
+            ground,
             () => {
                 if (r.surfaceGroup) {
                     accumulateRoadLaneMarkings(r, anchorLat, anchorLon, laneOut);
@@ -3341,7 +3434,7 @@ function emitAll(anchorLat, anchorLon) {
             },
         );
         addItem(
-            r,
+            ground,
             () => {
                 if (r.surfaceGroup) {
                     accumulateRoadParkingMarkings(r, anchorLat, anchorLon, parkingPositions);
@@ -3358,13 +3451,13 @@ function emitAll(anchorLat, anchorLon) {
             junction,
             () => publishRoadJunction(junction, anchorLat, anchorLon),
             {
-                requiresRoadFormation: true,
+                requiresRoadFormation: !bakedSession,
                 formationIds: junction.formationIds || [],
             },
         );
     }
-    addItem(null, () => finalizeLaneMarkings(laneOut));
-    addItem(null, () => finalizeParkingMarkings(parkingPositions));
+    addItem(null, () => finalizeLaneMarkings(laneOut), { afterRoads: true });
+    addItem(null, () => finalizeParkingMarkings(parkingPositions), { afterRoads: true });
     addItem(
         landscapedTrees,
         () => emitTreeInstancesAtCoordinates(
@@ -3375,13 +3468,18 @@ function emitAll(anchorLat, anchorLon) {
             'ProposalRoadTrees',
             (x, z, source) => proposalRoadYAtLocal(source, x, z),
         ),
-        { requiresRoadFormation: activeRoads.some(road => road.formationId != null) },
+        { requiresRoadFormation: activeRoads.some(road => road.formationId != null), afterRoads: true },
     );
     for (const p of activeParks) {
         addItem(p, () => emitPark(p, anchorLat, anchorLon));
     }
     for (const s of activeSquares) {
         addItem(s, () => emitSquare(s, anchorLat, anchorLon));
+    }
+    // Uploaded glTF models are emitted once, whatever the display state: they ARE
+    // the bespoke look. They hide only in `off` (see applyBuildingDisplayState).
+    for (const b of activeBuildings) {
+        if (b.modelUrl) addItem(b, () => emitBuildingModel(b, anchorLat, anchorLon));
     }
     if (items.length > 0) {
         // Enqueued only once the load hold has lifted: the overlay shares the
@@ -3400,12 +3498,14 @@ function emitAll(anchorLat, anchorLon) {
             // evidence checks cooperative inside the queue: preflighting the
             // whole plan synchronously would merely turn the void into a long
             // reveal-frame stall.
-            emitJob = emitQueue.enqueue(
-                items,
+            const enqueue = list => emitQueue.enqueue(
+                list,
                 item => stepProposalOverlayItem(item, group, anchorLat, anchorLon),
                 {
                     onComplete: () => {
                         emitJob = null;
+                        designGroundListener?.(isGroundDrawn);
+                        if (waitingForGround.length) drawWhenGroundArrives(group, enqueue);
                         if (proposalsGroup !== group || !proposalRoadFormationModel) return;
                         // The complete supported overlay is visible first; only
                         // then may its successfully published roads own civil ground
@@ -3421,6 +3521,7 @@ function emitAll(anchorLat, anchorLon) {
                     onCancel: () => { emitJob = null; },
                 },
             );
+            emitJob = enqueue(items);
         });
     }
     // Buildings go through the display-state machine: solid routes them into
@@ -3428,7 +3529,6 @@ function emitAll(anchorLat, anchorLon) {
     // ghost emits the glass prisms, off shows the cleared plots. The old
     // unconditional emit built 860 prisms synchronously in this frame.
     buildingsEmitAnchor = { anchorLat, anchorLon };
-    emitBuildingModels(anchorLat, anchorLon);
     applyBuildingDisplayState();
 }
 
@@ -3539,6 +3639,7 @@ function updateProposalRoadFormationRefresh() {
 export const proposalsLayer = {
     beginSession(ctx) {
         const sessionToken = ++proposalSessionToken;
+        bakedSession = ctx?.useBakedCity ? ctx : null;
         proposalRoadFormationModel = ctx?.roadFormation || null;
         proposalRoadObservedFormationRevision = proposalRoadFormationModel?.revision ?? null;
         proposalRoadAnchorLat = Number(ctx?.anchorLat);
@@ -3695,6 +3796,12 @@ export const proposalsLayer = {
             emitQueue.cancel(proposalRoadRefreshJob);
             proposalRoadRefreshJob = null;
         }
+        groundWaitUnsubscribe?.();
+        groundWaitUnsubscribe = null;
+        bakedSession = null;
+        waitingForGround = [];
+        drawnGround = new Set();
+        designGroundListener = null;
         for (const task of Array.from(activeProposalRoadBuildTasks)) task.dispose();
         pendingProposalRoadRefreshes.clear();
         pendingProposalRoadJunctionRefreshes.clear();
