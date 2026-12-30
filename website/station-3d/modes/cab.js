@@ -548,9 +548,9 @@ const PLAYER_STOP_MAX_BOARD = 4;
 const PLAYER_STOP_MIN_ALIGHT = 1;
 const PLAYER_STOP_MAX_ALIGHT = 3;
 const PLAYER_FARE_EUR = 1;
-import { otherTramsLayer, getGtaAmbientTramProvider } from '../vehicles/tram.js';
+import { otherTramsLayer, getGtaAmbientTramProvider, getScheduledRailVehicles } from '../vehicles/tram.js';
 import { isAmbientTrainFeature } from '../core/gta-ambient-trams.js';
-import { createTramMesh, setTramDoorsOpen, TRAM_BOGIE_BASE_M, TRAM_HALF_WIDTH_M } from '../models/vehicles/tram.js';
+import { createTramMesh, setTramBend, setTramDoorsOpen, TRAM_BOGIE_BASE_M, TRAM_HALF_WIDTH_M } from '../models/vehicles/tram.js';
 import { createHz7022Mesh, HZ_7022_CAR_SPACING_M } from '../models/vehicles/hz-7022.js';
 const TRAIN_CAR_CENTER_OFFSETS_M = Object.freeze([
     HZ_7022_CAR_SPACING_M,
@@ -598,6 +598,7 @@ import {
     setLoadingCurtainDetails,
 } from '../ui/loading-curtain.js';
 import { cabViewHeadingDeg } from '../core/compass.js';
+import { pointOnSection, STRAIGHT, tramSectionBodies, tramSections } from '../core/tram-bend.js';
 import { createAutoBoard } from '../core/auto-board.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
@@ -2191,7 +2192,11 @@ function plannerTrackPose(cabState, pose, train) {
 }
 
 function besideTrack({ axis, rightM }) {
-    return { ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM), headingDeg: axis.headingDeg };
+    return {
+        ...offsetGeo(axis.lat, axis.lon, axis.headingDeg + 90, rightM),
+        headingDeg: axis.headingDeg,
+        ...(axis.bend ? { bend: axis.bend } : {}),
+    };
 }
 
 // The project's other trams come from the host like the scripted ride does.
@@ -5513,6 +5518,7 @@ function cabStep() {
         : HEADING_SMOOTH;
     if (cabState.smoothedHeading == null) {
         cabState.smoothedHeading = targetHeading;
+        cabState.smoothedBend = null;
     } else if (!cabState.simPaused && !status.paused) {
         // Hold heading while stopped at a platform (status.paused) so the view
         // doesn't drift or turn during the dwell. Frame-rate-independent EMA
@@ -5520,6 +5526,16 @@ function cabStep() {
         cabState.smoothedHeading = lerpAngle(cabState.smoothedHeading, targetHeading, headingAlpha);
     }
     const h = cabState.smoothedHeading;
+    // The end sections of a tram turn into a curve before the whole of it does.
+    const targetBend = pose.bend || STRAIGHT;
+    if (!cabState.smoothedBend || !pose.bend) {
+        cabState.smoothedBend = { ...targetBend };
+    } else if (!cabState.simPaused && !status.paused) {
+        for (const end of ['frontDeg', 'rearDeg']) {
+            cabState.smoothedBend[end] += (targetBend[end] - cabState.smoothedBend[end]) * headingAlpha;
+        }
+    }
+    const [frontSection, , rearSection] = tramSections(cabState.smoothedBend);
 
     // Track elevation + slope from the pose (planner tracks with levels).
     // Walk mode manages its own pose.y; tram/train poses carry the track's
@@ -5571,7 +5587,9 @@ function cabStep() {
 
     updateCameraLook();
     const look = getCameraLook();
-    const viewHeadingDeg = cabViewHeadingDeg(h, look.yaw, cabState.cameraMode);
+    const cabSection = cabState.cameraMode === 'rear' ? rearSection : frontSection;
+    const cabHeading = cabState.cameraMode === 'third' ? h : h + cabSection.rad;
+    const viewHeadingDeg = cabViewHeadingDeg(cabHeading, look.yaw, cabState.cameraMode);
     if (!cabState.walkMode) {
         setDashboardHeading(viewHeadingDeg);
     }
@@ -5675,6 +5693,7 @@ function cabStep() {
             cabState.playerTramMesh.rotation.y = -h;
             cabState.playerTramMesh.rotation.x = posePitch;
             cabState.playerTramMesh.rotation.z = derailFrame?.rollRad || 0;
+            setTramBend(cabState.playerTramMesh, cabState.smoothedBend);
         }
         cabState.playerTramMesh.visible = terrainPlacementReady
             && cabState.cameraMode === 'third';
@@ -5852,12 +5871,13 @@ function cabStep() {
         // rear gun.
         const rear = cabState.cameraMode === 'rear';
         const seatSign = rear ? -1 : 1;
-        const viewHeading = rear ? h + Math.PI : h;
+        const viewHeading = rear ? cabHeading + Math.PI : cabHeading;
         const viewYaw = viewHeading + look.yaw;
         const viewFx = Math.sin(viewYaw);
         const viewFz = -Math.cos(viewYaw);
-        const camX = railVisualX + tramFx * CAB_FORWARD_OFFSET * seatSign;
-        const camZ = railVisualZ + tramFz * CAB_FORWARD_OFFSET * seatSign;
+        const seat = pointOnSection(cabSection, -CAB_FORWARD_OFFSET * seatSign);
+        const camX = railVisualX - tramFz * seat.x - tramFx * seat.z;
+        const camZ = railVisualZ + tramFx * seat.x - tramFz * seat.z;
         const cabEyeY = trackBaseY + railVisualPoseY + CAB_HEIGHT;
         // Track grade tilts the default gaze: climbing raises the horizon,
         // and the rear cab sees the slope inverted.
@@ -6079,7 +6099,7 @@ function cabStep() {
     });
     // The body city traffic must yield to while a tram or train is being ridden.
     const riddenMesh = activeControllerId === 'rail' ? cabState.playerTramMesh : null;
-    pose.riddenRailVehicle = riddenMesh ? {
+    const riddenBody = riddenMesh && {
         x: railVisualX,
         y: trackBaseY + railVisualPoseY,
         z: railVisualZ,
@@ -6089,7 +6109,13 @@ function cabStep() {
         widthM: 2 * TRAM_HALF_WIDTH_M,
         heightM: 3.3,
         speedMps: Math.abs(Number(status.speedKmh) || 0) / 3.6,
-    } : null;
+    };
+    pose.scheduledRailVehicles = getScheduledRailVehicles();
+    pose.riddenRailVehicle = riddenBody && {
+        ...riddenBody,
+        bodies: riddenMesh.userData.sections
+            ? tramSectionBodies(riddenBody, h, cabState.smoothedBend, riddenBody) : [riddenBody],
+    };
     const activeLayers = cabState.activeLayers || [];
     cabState.bakedWorldShadow?.updatePose(pose);
     const outsideSuspended = updateTunnelSurfaceSuspension(cabState, pose, local);

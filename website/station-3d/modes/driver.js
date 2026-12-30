@@ -6,6 +6,7 @@
 
 import { bearingDeg, haversineMeters, signedAngleDiffDeg } from '../core/math.js';
 import { offsetGeo } from '../core/flight.js';
+import { BOGIE_HEADING_BASE_M, tramBend } from '../core/tram-bend.js';
 // The rail driver owns this prerequisite in every host, including Sloboda's
 // campaign scenes, which do not load the planner's classic script tags.
 import '../../tram-switch-utils.js';
@@ -543,9 +544,10 @@ export function sampleDriverStateAtOffset(ds, graph, offsetM, switchRules = null
 // tracks, so a cab driven along it stands between them. The offset is set along
 // the chord heading, so it does not zigzag at the vertices either.
 //
-// `bogieBaseM`, when given, stands a rigid vehicle on two bogies that far apart, both on
-// the track: the heading runs from one to the other and the position is half-way between
-// them, which in a curve lies a little inside the track.
+// `bogieBaseM`, when given, stands a tram on two bogies that far apart, both on the track:
+// the heading runs from one to the other and the position is half-way between them, which
+// in a curve lies inside the track. The pose then also has the `bend` of its sections
+// (core/tram-bend.js).
 export function computeDriverPose(ds, graph, {
     articulatedCarOffsetsM = null,
     switchRules = null,
@@ -557,6 +559,7 @@ export function computeDriverPose(ds, graph, {
     let lat = e.lat1 + (e.lat2 - e.lat1) * ds.t;
     let lng = e.lng1 + (e.lng2 - e.lng1) * ds.t;
     let headingDeg = ds.direction === 1 ? e.bearing : (e.bearing + 180) % 360;
+    let bend = null;
     const chordM = Number(bogieBaseM) > 0 ? Number(bogieBaseM) : Number(chordHeadingM);
     if (chordM > 0) {
         const at = (state) => {
@@ -570,13 +573,20 @@ export function computeDriverPose(ds, graph, {
             const beyond = offsetGeo(point.lat, point.lng, travelDeg, state.shortM);
             return { lat: beyond.lat, lng: beyond.lon };
         };
-        const ahead = at(sampleDriverStateAtOffset(ds, graph, chordM / 2, switchRules));
-        const behind = at(sampleDriverStateAtOffset(ds, graph, -chordM / 2, switchRules));
+        const trackAt = offsetM => at(sampleDriverStateAtOffset(ds, graph, offsetM, switchRules));
+        const ahead = trackAt(chordM / 2);
+        const behind = trackAt(-chordM / 2);
         if (ahead && behind && (ahead.lat !== behind.lat || ahead.lng !== behind.lng)) {
             headingDeg = bearingDeg(behind.lat, behind.lng, ahead.lat, ahead.lng);
             if (bogieBaseM > 0) {
                 lat = (ahead.lat + behind.lat) / 2;
                 lng = (ahead.lng + behind.lng) / 2;
+                const trackHeadingAt = (offsetM) => {
+                    const from = trackAt(offsetM - BOGIE_HEADING_BASE_M / 2);
+                    const to = trackAt(offsetM + BOGIE_HEADING_BASE_M / 2);
+                    return bearingDeg(from.lat, from.lng, to.lat, to.lng);
+                };
+                bend = tramBend(headingDeg, trackHeadingAt(chordM / 2), trackHeadingAt(-chordM / 2));
             }
         }
     }
@@ -590,6 +600,7 @@ export function computeDriverPose(ds, graph, {
         lat,
         lon: lng,
         headingDeg,
+        ...(bend ? { bend } : {}),
         status: {
             paused: false,
             driverMode: true,

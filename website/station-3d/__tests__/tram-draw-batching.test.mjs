@@ -21,7 +21,7 @@ test('door leaves use two dynamic instances and keep per-instance hit anchors', 
     assert.match(tram, /new THREE\.InstancedMesh\([\s\S]*a\.fleetDoorGeom, a\.doorMat, doorCount/);
     assert.match(tram, /new THREE\.InstancedMesh\([\s\S]*a\.doorWindowGeom/);
     assert.match(tram, /userData\.instanceAnchors\[doorInstanceId\] = doorAnchor/);
-    assert.match(tram, /setMatrixAt\(p\.instanceId, p\.anchor\.matrix\)/);
+    assert.match(tram, /part\.mesh\.setMatrixAt\(part\.instanceId, move/);
     assert.match(bulletMarks, /hit\.object\.userData\?\.instanceAnchors\?\.\[hit\.instanceId\]/);
     assert.match(bulletMarks, /const parentMesh = instanceAnchor \|\| hit\.object/);
 });

@@ -126,3 +126,16 @@ test('trams on tracks that join take turns, and the length of the first decides 
     assert.ok(long >= short + 12, `a longer one holds it longer: ${short} and ${long}`);
     assert.ok(long < 80);
 });
+
+test('a tram stays before a crossing that one on a timetable is about to take', () => {
+    const edges = [line(0, 0, 0), line(0, 0, 90)];
+    const holdM = (noseM, curSpeed) => {
+        const crossings = new TramCrossings(edges, at);
+        const ego = makeTram(0, 0, 92, edges);
+        const scheduled = { ...makeTram('scheduled', 1, noseM, edges, curSpeed), takesNoTurns: true };
+        return crossings.distanceToHold(ego, [0], [ego, scheduled], 0);
+    };
+    assert.ok(holdM(70, 9) < 8, 'it comes');
+    assert.equal(holdM(70, 0), Infinity, 'it stands well before the crossing');
+    assert.equal(holdM(145, 9), Infinity, 'it has passed');
+});

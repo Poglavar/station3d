@@ -4,6 +4,7 @@
 // to make, not one short way to shuttle on.
 
 import { isSolvedRailFeature } from './rail-profile-source.js';
+import { BOGIE_HEADING_BASE_M, tramBend } from './tram-bend.js';
 
 export const TRAM_RAILWAYS = new Set(['tram', 'light_rail']);
 export const HEAVY_RAILWAYS = new Set(['rail']);
@@ -285,8 +286,8 @@ export function buildGtaAmbientTramPaths(features, options = {}) {
     }
 }
 
-// `bogieBaseM`, when given, stands a rigid tram on two bogies that far apart, both on the
-// rails; past the end of the path they stand straight on.
+// `bogieBaseM`, when given, stands a tram on two bogies that far apart, both on the rails,
+// with the `bend` of its sections (tram-bend.js); past the end of the path it is straight on.
 export function sampleGtaAmbientTramPath(path, distanceM, bogieBaseM = 0) {
     if (!path || !Array.isArray(path.points) || path.points.length < 2) return null;
     const distance = Math.max(0, Math.min(path.lengthM, Number(distanceM) || 0));
@@ -326,7 +327,14 @@ export function sampleGtaAmbientTramPath(path, distanceM, bogieBaseM = 0) {
     const behind = bogie(distance - bogieBaseM / 2);
     if (ahead.x === behind.x && ahead.z === behind.z) return sample;
     for (const key of ['x', 'z', 'lon', 'lat']) sample[key] = (ahead[key] + behind[key]) / 2;
-    sample.headingDeg = Math.atan2(ahead.x - behind.x, -(ahead.z - behind.z)) * 180 / Math.PI;
+    const headingFrom = (from, to) => Math.atan2(to.x - from.x, -(to.z - from.z)) * 180 / Math.PI;
+    const trackHeadingAt = distM => headingFrom(
+        bogie(distM - BOGIE_HEADING_BASE_M / 2), bogie(distM + BOGIE_HEADING_BASE_M / 2),
+    );
+    sample.headingDeg = headingFrom(behind, ahead);
+    sample.bend = tramBend(
+        sample.headingDeg, trackHeadingAt(distance + bogieBaseM / 2), trackHeadingAt(distance - bogieBaseM / 2),
+    );
     return sample;
 }
 

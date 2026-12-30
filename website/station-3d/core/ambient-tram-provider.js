@@ -3,6 +3,7 @@
 // and pace. Motion is pure bounded path following; rendered meshes remain
 // owned by vehicles/tram.js.
 
+import { reversedBend } from './tram-bend.js';
 import {
     advanceGtaAmbientTramPath,
     reconcileGtaAmbientTramFleet,
@@ -294,6 +295,7 @@ export function createAmbientTramProvider({
             id: record.id,
             osmId: path.osmId,
             headingDeg: sample.headingDeg + (record.direction < 0 ? 180 : 0),
+            ...(sample.bend && record.direction < 0 ? { bend: reversedBend(sample.bend) } : {}),
             speedMps: record.currentSpeedMps,
         };
         return record.lastPose;
@@ -308,6 +310,7 @@ export function createAmbientTramProvider({
             id: record.id,
             osmId: path.osmId,
             headingDeg: sample.headingDeg + (record.direction < 0 ? 180 : 0),
+            ...(sample.bend && record.direction < 0 ? { bend: reversedBend(sample.bend) } : {}),
             speedMps: record.currentSpeedMps,
         };
         return record.lastPose;

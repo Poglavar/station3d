@@ -14,6 +14,7 @@ import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { disposeGroup } from '../core/dispose.js';
 import { prepareOnApproach } from '../core/loading-render-policy.js';
 import { isPassingThrough } from '../core/rail-pass-through.js';
+import { tramSectionBodies } from '../core/tram-bend.js';
 import {
     buildGtaAmbientTramPathSteps,
     isAmbientTrainFeature,
@@ -48,7 +49,7 @@ import { tryStampHole, hasLineOfSight } from '../world/bullet-marks.js';
 
 // Session state
 import {
-    createTramMesh, setTramDoorsOpen, updateTramRenderLod, disposeTramSessionCaches,
+    createTramMesh, setTramBend, setTramDoorsOpen, updateTramRenderLod, disposeTramSessionCaches,
     getEnemyTramBulletGeometry, getEnemyTramBulletMaterial,
     getEnemyTramImpactGeometry, getEnemyTramImpactMaterial,
     TRAM_MAX_HEALTH, TRAM_HALF_LENGTH_M, TRAM_HALF_WIDTH_M,
@@ -905,9 +906,9 @@ function disposeOtherTram(mesh) {
     disposeGroup(mesh);
 }
 
-function otherTramBody(mesh, headingRad) {
+function otherTramBodies(mesh, headingRad) {
     const size = mesh.userData;
-    return {
+    const body = {
         x: mesh.position.x,
         y: mesh.position.y,
         z: mesh.position.z,
@@ -917,6 +918,29 @@ function otherTramBody(mesh, headingRad) {
         widthM: 2 * (size.collisionHalfWidthM ?? TRAM_HALF_WIDTH_M),
         heightM: 3.3,
     };
+    return size.sections ? tramSectionBodies(body, headingRad, size.sections.bend, body) : [body];
+}
+
+// The project's trams as they stand, for the trams of the city to wait for: these run to
+// a timetable and wait for nobody.
+export function getScheduledRailVehicles() {
+    const vehicles = [];
+    for (const mesh of instances?.values() || []) {
+        if (!mesh || mesh.userData.terrainReady === false || mesh.userData.controlledTram) continue;
+        const headingRad = -mesh.rotation.y;
+        const bodies = otherTramBodies(mesh, headingRad);
+        vehicles.push({
+            id: `scheduled:${mesh.userData.tramId}`,
+            x: mesh.position.x,
+            z: mesh.position.z,
+            fwdX: Math.sin(headingRad),
+            fwdZ: -Math.cos(headingRad),
+            lengthM: bodies.reduce((sum, body) => sum + body.lengthM, 0),
+            speedMps: mesh.userData.speedMps || 0,
+            bodies,
+        });
+    }
+    return vehicles;
 }
 
 function updateOtherTrams(ridePose, local, dt) {
@@ -1019,7 +1043,7 @@ function updateOtherTrams(ridePose, local, dt) {
             setTramDoorsOpen(mesh, Number(pose.doorRatio) || 0);
         }
 
-        // A host's tram comes with a point on its track; the rigid body stands on its bogies.
+        // A host's tram comes with a point on its track; it stands there on its bogies.
         const placed = placeTram && !pose.ownershipState && rollingStock !== ROLLING_STOCK_HZ_7022
             ? placeTram(pose) : pose;
         const body = placed === pose ? local : geoToLocal(placed.lon, placed.lat, anchorLon, anchorLat);
@@ -1037,6 +1061,8 @@ function updateOtherTrams(ridePose, local, dt) {
         mesh.rotation.y = -headingRad;
         mesh.rotation.x = (terrainPitchDeg + (Number.isFinite(pose.pitchDeg) ? pose.pitchDeg : 0)) * Math.PI / 180;
 
+        setTramBend(mesh, placed.bend);
+
         const hideRadiusM = rollingStock === ROLLING_STOCK_HZ_7022
             ? mesh.userData.collisionHalfLengthM + 2
             : HIDE_RADIUS_M;
@@ -1046,8 +1072,8 @@ function updateOtherTrams(ridePose, local, dt) {
             || (dx * dx + dz * dz) > (hideRadiusM * hideRadiusM);
         const controlled = pose.ownershipState === AMBIENT_TRAM_STATES.CONTROLLING;
         setPassThroughSilhouette(mesh, riddenRail !== null && !controlled && isPassingThrough(
-            [riddenRail],
-            [otherTramBody(mesh, headingRad)],
+            riddenRail.bodies,
+            otherTramBodies(mesh, headingRad),
             Boolean(mesh.userData.passThroughMaterials),
         ));
         updateTramRenderLod(

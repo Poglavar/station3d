@@ -99,6 +99,7 @@ const TRAM_ACTIVE_RADIUS_M = 480;
 const TRAM_SPAWN_MIN_M = 210;
 const TRAM_SPOT_STEP_M = 10;
 const TRAM_LOOK_M = 16.5; // for road vehicles; other trams are looked for as far as it takes to stop
+const STREET_LEVEL_M = 3;
 const TRAM_LEAVES_MIN_M = 40;
 const OVER_STOP_LINE_M = 5;
 const TRAM_WIDTH_M = 2.42;
@@ -1816,7 +1817,7 @@ export function createBakedCityLife({
     // outside close view.
     function respawnTram(t, playerX, playerZ, minM = TRAM_SPAWN_MIN_M) {
         const others = trams.filter(o => o !== t && o.placed);
-        if (riddenTram) others.push(riddenTram);
+        others.push(...heedlessTrams);
         const maxM = TRAM_ACTIVE_RADIUS_M * 0.9;
         const pool = tramSpotsFor(t.modelIdx).filter(({ nose }) => {
             const distSq = (nose.x - playerX) ** 2 + (nose.z - playerZ) ** 2;
@@ -2193,30 +2194,45 @@ export function createBakedCityLife({
 
     let simTimeAccumSec = 0;
     let playerStoppedS = 0;
-    let riddenTram = null; // the same body, as a tram to the other trams
-    // `riddenRail` is the body of the tram or train the player rides, when they do:
+    // Rail vehicles that wait for no city tram: the player's and those of a timetable.
+    let heedlessTrams = [];
+    const heedlessTram = (id, { x, z, fwdX, fwdZ, lengthM, speedMps, bodies }) => ({
+        id,
+        placed: true,
+        takesNoTurns: true,
+        y: bodies[0].y,
+        headX: x + fwdX * lengthM * 0.5,
+        headZ: z + fwdZ * lengthM * 0.5,
+        fwdX,
+        fwdZ,
+        totalLength: lengthM,
+        curSpeed: speedMps || 0,
+        roofSections: bodies.map(body => ({
+            cx: body.x, cz: body.z, fx: body.fwdX, fz: body.fwdZ, halfLen: body.lengthM * 0.5,
+        })),
+    });
+
+    // Not in a tunnel under the city's tracks nor on a viaduct over them.
+    const onTheStreet = ({ headX, headZ, y }, playerX, playerZ) => {
+        if (Math.hypot(headX - playerX, headZ - playerZ) > TRAM_ACTIVE_RADIUS_M + 2 * TRAM_LOOK_M) return false;
+        const groundY = sampleGroundY(headX, headZ);
+        return !Number.isFinite(y) || !Number.isFinite(groundY) || Math.abs(y - groundY) < STREET_LEVEL_M;
+    };
+
+    // `riddenRail` is the tram or train the player rides, when they do, with its `bodies`,
+    // and `scheduledRail` those of the project's timetable:
     // traffic yields to it like to any other vehicle.
-    function update(playerX, playerZ, simDt = null, playerY = null, riddenRail = null) {
+    function update(playerX, playerZ, simDt = null, playerY = null, riddenRail = null, scheduledRail = []) {
         const now = performance.now();
         const wallDt = Math.min(0.05, Math.max(0.001, (now - lastTimeMs) * 0.001));
         lastTimeMs = now;
         const dt = Number.isFinite(simDt) ? Math.max(0, Math.min(0.05, simDt)) : wallDt;
         simTimeAccumSec += dt;
-        riddenTram = riddenRail && {
-            id: 'ridden',
-            placed: true,
-            headX: riddenRail.x + riddenRail.fwdX * riddenRail.lengthM * 0.5,
-            headZ: riddenRail.z + riddenRail.fwdZ * riddenRail.lengthM * 0.5,
-            fwdX: riddenRail.fwdX,
-            fwdZ: riddenRail.fwdZ,
-            totalLength: riddenRail.lengthM,
-            curSpeed: riddenRail.speedMps || 0,
-            roofSections: [{
-                cx: riddenRail.x, cz: riddenRail.z, fx: riddenRail.fwdX, fz: riddenRail.fwdZ,
-                halfLen: riddenRail.lengthM * 0.5,
-            }],
-        };
-        const tramsAndRidden = riddenTram ? [...trams, riddenTram] : trams;
+        heedlessTrams = [
+            ...(riddenRail ? [heedlessTram('ridden', riddenRail)] : []),
+            ...scheduledRail.map(vehicle => heedlessTram(vehicle.id, vehicle)),
+        ].filter(tram => onTheStreet(tram, playerX, playerZ));
+        const allTrams = [...trams, ...heedlessTrams];
 
         // Stagger heavy vehicle-model builds to at most 1 per frame (zero microtask bursts).
         if (trainMeshesPending) {
@@ -2376,7 +2392,9 @@ export function createBakedCityLife({
             }
             roadObbIndex.set(`ext:${ext.id}`, ext);
         }
-        if (riddenRail) roadObbIndex.set('ridden-rail', riddenRail);
+        riddenRail?.bodies.forEach((body, index) => {
+            roadObbIndex.set(`ridden-rail:${index}`, { ...body, speedMps: riddenRail.speedMps });
+        });
 
         // Update active glowing traffic-light lenses (1 shared InstancedMesh)
         if (cachedSignals.length > 0) {
@@ -2415,7 +2433,7 @@ export function createBakedCityLife({
             x: c.cx, y: tr.lastGroundY, z: c.cz, fwdX: c.fx, fwdZ: c.fz,
             lengthM: HZ_7022_CAR_LENGTH_M, widthM: HZ_7022_HALF_WIDTH_M * 2, heightM: 3.85,
         }));
-        const riddenBodies = riddenRail ? [riddenRail]
+        const riddenBodies = riddenRail ? riddenRail.bodies
             : [...tramBodies(trams[controlledTramIdx]), ...trainBodies(trains[controlledTrainIdx])];
 
         // ─── 1. Directed Switch-Respecting Articulated Trams ────────────────
@@ -2446,7 +2464,7 @@ export function createBakedCityLife({
                 let routeSamples = null;
                 if (!isDriven && t.placed) {
                     const lookM = tramLookAheadM(t.curSpeed);
-                    const nearby = tramsAndRidden.filter(o => o !== t && o.placed && (
+                    const nearby = allTrams.filter(o => o !== t && o.placed && (
                         (o.headX - t.headX) ** 2 + (o.headZ - t.headZ) ** 2 < (lookM + longestM + o.totalLength) ** 2
                     ));
                     if (nearby.length) routeSamples = sampleTramRoute(t, Math.max(lookM, TRAM_LOOK_M), longestM);
@@ -2461,7 +2479,7 @@ export function createBakedCityLife({
                 else if (t.placed) {
                     t.travelledM ||= 0;
                     targetSpeed = Math.min(targetSpeed, tramStopSpeedLimitMps(
-                        tramCrossings.distanceToHold(t, tramRouteAhead(t, 260), tramsAndRidden, simSec),
+                        tramCrossings.distanceToHold(t, tramRouteAhead(t, 260), allTrams, simSec),
                     ));
                 }
 

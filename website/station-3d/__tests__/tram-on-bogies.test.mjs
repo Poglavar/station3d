@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { geoToLocal, localToGeo } from '../core/math.js';
 import { followTramTrail, incomingEdges, sampleTramTrail } from '../core/tram-trail.js';
 import { sampleGtaAmbientTramPath } from '../core/gta-ambient-trams.js';
-import { TRAM_BOGIE_BASE_M } from '../models/vehicles/tram.js';
+import { reversedBend, STRAIGHT, tramBend, tramSectionBodies, TRAM_BOGIE_BASE_M } from '../core/tram-bend.js';
 
 globalThis.window ??= globalThis; // buildDriverGraph reads window.TramSwitchUtils
 const { buildDriverGraph, computeDriverPose, driverStep, createDriverState } = await import('../modes/driver.js');
@@ -49,6 +49,37 @@ test('a driven rigid tram keeps both bogies on the track, and stands straight on
     }
     assert.ok(worst < 0.1, `bogies at most ${worst} m off`);
     assert.ok(worstChord > 1, `the old placement was ${worstChord} m off`);
+});
+
+test('the three sections of a driven tram follow the curve where a rigid one cuts it', () => {
+    const graph = buildDriverGraph([{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: geo } }]);
+    const driver = createDriverState({ edgeId: graph.edges[0].id, t: 0, direction: 1 }, 0);
+    let [worst, worstRigid, sharpest] = [0, 0, 0];
+    for (let i = 0; i < 60 * 13; i++) {
+        driver.speed = 8;
+        driverStep(driver, graph, null, 1 / 60);
+        const pose = computeDriverPose(driver, graph, { bogieBaseM: TRAM_BOGIE_BASE_M });
+        const at = geoToLocal(pose.lon, pose.lat, LON, LAT);
+        if (at.x < 12 || at.z > R + 28) continue;
+        const bodies = bend => tramSectionBodies(at, pose.headingDeg * Math.PI / 180, bend, { widthM: 2.4, heightM: 3.3 });
+        const middleOff = bend => Math.max(...bodies(bend).map(body => offTrack([body.x, body.z])));
+        worst = Math.max(worst, middleOff(pose.bend));
+        worstRigid = Math.max(worstRigid, middleOff(STRAIGHT));
+        sharpest = Math.max(sharpest, Math.abs(pose.bend.frontDeg));
+        const [front, middle, rear] = bodies(pose.bend);
+        for (const [a, b] of [[front, middle], [middle, rear]]) {
+            const joint = Math.hypot(a.x - a.fwdX * a.lengthM / 2 - b.x - b.fwdX * b.lengthM / 2, a.z - a.fwdZ * a.lengthM / 2 - b.z - b.fwdZ * b.lengthM / 2);
+            assert.ok(joint < 0.08, `the joint opens ${joint} m`);
+        }
+    }
+    assert.ok(worst < 0.35 && worstRigid > 1.2, `${worst} m off, a rigid one ${worstRigid} m`);
+    assert.ok(sharpest > 18 && sharpest < 25, `${sharpest} degrees`);
+});
+
+test('a bend is measured from the heading of the tram, across north too, and turns round with it', () => {
+    assert.deepEqual(tramBend(355, 10, 340), { frontDeg: 15, rearDeg: -15 });
+    assert.equal(tramBend(0, 90, 0).frontDeg, 26, 'no further than the bellows fold');
+    assert.deepEqual(reversedBend({ frontDeg: 15, rearDeg: -15 }), { frontDeg: -15, rearDeg: 15 });
 });
 
 test('an ambient rigid tram does the same along its path', () => {

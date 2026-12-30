@@ -6,6 +6,9 @@ import { cssColorToHex } from '../../core/math.js';
 import { registerShared, unregisterShared } from '../../core/dispose.js';
 import { CAB_RING_COUNT, CAB_RING_SEGMENTS, cabLightMount, cabLinePlateMount, cabRingPoint, cabTipPoint } from './tram-cab-profile.js';
 import { addTramFleetBody, disposeTramFleetGeometry, tramFleetFarGeometry, tramFleetSurface } from './tmk-2400-detail.js';
+import { STRAIGHT, TRAM_JOINT_M, tramSections } from '../../core/tram-bend.js';
+
+export { TRAM_BOGIE_BASE_M } from '../../core/tram-bend.js';
 
 export const TRAM_MAX_HEALTH = 140;
 let tramAssets = null;
@@ -638,6 +641,73 @@ export function disposeTramSessionCaches() {
     enemyTramSpeakerBracketGeometry = null;
 }
 
+// Bones for the three sections of the detailed tram, front first, and what they carry.
+function addTramSections(group) {
+    const bones = tramSections(STRAIGHT).map(({ restZ }, index) => {
+        const bone = new THREE.Bone();
+        bone.name = `TramSection_${['front', 'middle', 'rear'][index]}`;
+        bone.position.z = restZ;
+        bone.updateMatrix();
+        return bone;
+    });
+    group.add(...bones);
+    const skeleton = new THREE.Skeleton(bones, bones.map(bone => bone.matrix.clone().invert()));
+    group.userData.sections = { bones, skeleton, bend: STRAIGHT, moves: null };
+    return skeleton;
+}
+
+// Puts something that belongs at this place of the straight tram on the section there.
+function addToTramSection(group, object) {
+    const bones = group.userData.sections?.bones;
+    const z = object.position.z;
+    const bone = bones?.[z < -TRAM_JOINT_M ? 0 : z > TRAM_JOINT_M ? 2 : 1];
+    if (!bone) { group.add(object); return; }
+    object.position.z -= bone.position.z;
+    bone.add(object);
+}
+
+const BEND_STEP_DEG = 0.02;
+
+// Bends the tram in a curve: bend is { frontDeg, rearDeg } of core/tram-bend.js. No-op on
+// models of one piece. An armed tram stays straight, for its gun is aimed from the whole.
+export function setTramBend(group, bend) {
+    const sections = group?.userData?.sections;
+    if (!sections || !bend || group.userData.enemyTram) return;
+    if (Math.abs(bend.frontDeg - sections.bend.frontDeg) < BEND_STEP_DEG
+        && Math.abs(bend.rearDeg - sections.bend.rearDeg) < BEND_STEP_DEG) return;
+    sections.bend = { frontDeg: bend.frontDeg, rearDeg: bend.rearDeg };
+    for (const [index, { x, z, rad }] of tramSections(sections.bend).entries()) {
+        const bone = sections.bones[index];
+        bone.position.set(x, 0, z);
+        bone.rotation.y = -rad;
+        bone.updateMatrix();
+    }
+    sections.moves = sections.bones.map((bone, index) => (
+        new THREE.Matrix4().multiplyMatrices(bone.matrix, sections.skeleton.boneInverses[index])));
+    updateDoorInstances(group, group.userData.doorParts);
+}
+
+const doorMatrix = new THREE.Matrix4();
+
+// Writes the places of these door parts, on their sections, to the shared instances.
+function updateDoorInstances(group, parts) {
+    const moves = group.userData.sections?.moves;
+    const meshes = new Set();
+    for (const part of parts) {
+        const move = moves?.[part.closedZ < -TRAM_JOINT_M ? 0 : part.closedZ > TRAM_JOINT_M ? 2 : 1];
+        part.mesh.setMatrixAt(part.instanceId, move
+            ? doorMatrix.multiplyMatrices(move, part.anchor.matrix) : part.anchor.matrix);
+        meshes.add(part.mesh);
+    }
+    for (const mesh of meshes) {
+        mesh.instanceMatrix.needsUpdate = true;
+        // Keep the entire pocketed leaf inside the bounds used by raycasts
+        // and by the next frame's directional shadow pass.
+        if (mesh.boundingBox) mesh.computeBoundingBox();
+        mesh.computeBoundingSphere();
+    }
+}
+
 // Slides a tram's tagged door halves: ratio 0 = closed, 1 = fully open
 // (each half parted DOOR_SLIDE_M from its closed spot, as if pocketed
 // along the body). No-op on meshes without door tags.
@@ -646,7 +716,7 @@ export function setTramDoorsOpen(group, ratio) {
     const parts = group && group.userData && group.userData.doorParts;
     if (!parts) return;
     const r = ratio < 0 ? 0 : ratio > 1 ? 1 : ratio;
-    let updatedInstances;
+    const moved = [];
     for (const p of parts) {
         const z = p.closedZ + p.dir * DOOR_SLIDE_M * r;
         if (Number.isInteger(p.instanceId) && p.anchor) {
@@ -655,20 +725,12 @@ export function setTramDoorsOpen(group, ratio) {
             if (p.anchor.position.z === z) continue;
             p.anchor.position.z = z;
             p.anchor.updateMatrix();
-            p.mesh.setMatrixAt(p.instanceId, p.anchor.matrix);
-            (updatedInstances ??= new Set()).add(p.mesh);
+            moved.push(p);
         } else {
             p.mesh.position.z = z;
         }
     }
-    if (!updatedInstances) return;
-    for (const mesh of updatedInstances) {
-        mesh.instanceMatrix.needsUpdate = true;
-        // Keep the entire pocketed leaf inside the bounds used by raycasts
-        // and by the next frame's directional shadow pass.
-        if (mesh.boundingBox) mesh.computeBoundingBox();
-        mesh.computeBoundingSphere();
-    }
+    if (moved.length) updateDoorInstances(group, moved);
 }
 
 function mergeCompatibleTramGeometry(sourceGeometry, transform) {
@@ -863,7 +925,8 @@ export function createTramMesh(cssColor, lineNumber, options = {}) {
         addTramFleetBody(group, {
             body: bodyMat, details: fleetDetailMaterial, glass: fleetGlassMaterial,
             headlight: a.headlightMat, taillight: a.taillightMat,
-        });
+        }, addTramSections(group));
+        disposables.push(group.userData.sections.skeleton);
     } else {
         // Undercarriage skirt — sits between rail level (y=0) and body bottom.
         const skirt = new THREE.Mesh(a.skirtGeom, a.skirtMat);
@@ -1068,7 +1131,7 @@ export function createTramMesh(cssColor, lineNumber, options = {}) {
             numMesh.position.copy(mount.point).addScaledVector(mount.normal, .018);
             numMesh.lookAt(numMesh.position.clone().add(mount.normal));
         }
-        group.add(numMesh);
+        addToTramSection(group, numMesh);
         disposables.push(tex, lineMat);
     }
 
@@ -1103,7 +1166,7 @@ export function createLegacyTramMesh(cssColor, lineNumber, options = {}) {
 function addEnemyTramEmblems(group, a) {
     const mat = getEnemyTramEmblemMaterial();
     const sideY = a.BODY_Y0 + a.BODY_H * 0.42;
-    const sideZ = a.BODY_L * 0.18;
+    const sideZ = a.BODY_L * 0.22;
     for (const side of [-1, 1]) {
         const emblem = new THREE.Mesh(getEnemyTramSideEmblemGeometry(), mat);
         if (group.userData.fleetStudy) {
@@ -1231,8 +1294,6 @@ export const TRAM_HALF_LENGTH_M = 9.0;
 export const TRAM_HALF_WIDTH_M  = 1.2;
 export const TRAM_FRONT_EXTENT_M = 10.5;
 export const TRAM_REAR_EXTENT_M  = 10.5;
-// Between the centres of the model's two bogies.
-export const TRAM_BOGIE_BASE_M = 14.6;
 export const TRAM_COLLISION_HALF_WIDTH_M = 1.3;
 export const ENEMY_TRAM_FRONT_EXTENT_M = 11.8;
 export const ENEMY_TRAM_REAR_EXTENT_M  = 9.1;

@@ -18,6 +18,7 @@ const BRAKE_MPS2 = 1.3;
 const MAX_STRETCH_M = 220;
 const STANDING_MPS = 1.5;
 const OVERDUE_WAIT_S = 20;
+const HEEDLESS_LEAD_S = 5;
 
 const crosses = (a, b) => Math.abs(a.tx * b.tx + a.tz * b.tz) < PARALLEL_DOT;
 const near = (a, b, distanceM) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2 < distanceM * distanceM;
@@ -40,6 +41,13 @@ function bodyPoints(tram) {
     for (const { x, z, fwdX, fwdZ, lengthM } of tramAsVehicles(tram).reverse()) {
         for (let s = -lengthM / 2; s <= lengthM / 2; s += STEP_M) {
             points.push({ x: x + fwdX * s, z: z + fwdZ * s, tx: fwdX, tz: fwdZ });
+        }
+    }
+    // One that takes no turns has the way before it as good as taken.
+    if (tram.takesNoTurns) {
+        const nose = points.at(-1);
+        for (let s = STEP_M; s < tram.curSpeed * HEEDLESS_LEAD_S; s += STEP_M) {
+            points.push({ ...nose, x: nose.x + nose.tx * s, z: nose.z + nose.tz * s });
         }
     }
     return points;

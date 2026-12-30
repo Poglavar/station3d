@@ -75,3 +75,31 @@ test('city trams of every length wait for each other and none of them gets stuck
     }
     assert.ok(last.size > 8 && lengths.size > 2, `${last.size} trams of ${lengths.size} lengths`);
 });
+
+test('city trams wait for a timetable tram on the street, not for one in a tunnel below', () => {
+    const touchedS = (y) => {
+        const life = createBakedCityLife({
+            network: junctionNetwork(), tramModels, anchorLon: LON, anchorLat: LAT,
+            root: new THREE.Group(), facadeUniforms: {}, sampleGroundY: () => 0,
+        });
+        const body = { x: 100, y, z: 1.6, fwdX: 1, fwdZ: 0, lengthM: 20.8, widthM: 2.4, heightM: 3.3 };
+        const standing = { ...body, id: 'scheduled:1', speedMps: 0, bodies: [body] };
+        const realNow = performance.now;
+        let nowMs = 0, touched = 0;
+        performance.now = () => nowMs;
+        try {
+            for (let step = 0; step < 90 * 20; step += 1) {
+                nowMs += 50;
+                life.update(0, 0, 0.05, 0, null, [standing]);
+                if (step % 10) continue;
+                if (life.getTrafficObstaclesNear(0, 0, 2000).some(other => /^baked:tram:/.test(other.id)
+                    && Math.abs(other.z - body.z) < 1 && Math.abs(other.x - body.x) < (body.lengthM + other.lengthM) / 2)) touched += 0.5;
+            }
+        } finally {
+            performance.now = realNow;
+        }
+        return touched;
+    };
+    assert.equal(touchedS(0), 0);
+    assert.ok(touchedS(-9) > 2, 'they run on over the tunnel');
+});

@@ -15,11 +15,13 @@ function preview(object, controls = [], apply = () => {}, extra = {}) {
 const TRAM_PREVIEW_COLOR = '#06458f';
 
 async function tramPreview(enemy = false, legacy = false) {
-    const { createTramMesh, createLegacyTramMesh, setTramDoorsOpen, updateTramRenderLod } = await import('../models/vehicles/tram.js');
+    const { createTramMesh, createLegacyTramMesh, setTramBend, setTramDoorsOpen, updateTramRenderLod } = await import('../models/vehicles/tram.js');
     const create = legacy ? createLegacyTramMesh : createTramMesh;
     const object = create(enemy ? '#4b5138' : TRAM_PREVIEW_COLOR, enemy ? 'X' : '12', { enemy });
-    return preview(object, [range('doors', 'Doors'), ...(object.userData.farMesh ? [select('lod', 'Detail', ['near', 'far'])] : [])], (_time, state) => {
+    const bends = object.userData.sections && !enemy;
+    return preview(object, [range('doors', 'Doors'), ...(bends ? [range('bend', 'Articulation', 0, -26, 26, 1)] : []), ...(object.userData.farMesh ? [select('lod', 'Detail', ['near', 'far'])] : [])], (_time, state) => {
         setTramDoorsOpen(object, state.doors || 0);
+        setTramBend(object, { frontDeg: state.bend || 0, rearDeg: -(state.bend || 0) });
         updateTramRenderLod(object, state.lod === 'far' ? 1e8 : 0);
     });
 }

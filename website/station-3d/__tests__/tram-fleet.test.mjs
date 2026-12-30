@@ -18,6 +18,7 @@ globalThis.document = {
 globalThis.performance ||= { now: () => 0 };
 
 const tram = await import('../models/vehicles/tram.js');
+const { TRAM_JOINT_M } = await import('../core/tram-bend.js');
 const { tramFleetSurface } = await import('../models/vehicles/tmk-2400-detail.js');
 const { TMK_2400_FLEET_GEOMETRY: source } = await import('../models/vehicles/tmk-2400-fleet-geometry.js');
 
@@ -233,7 +234,7 @@ test('line plate and enemy front decal are mounted against the fleet shell', () 
     const plate = group.getObjectByName('TramLinePlate');
     assert.ok(plate, 'line plate is named for inspection');
     const front = tramFleetSurface(new THREE.Vector3(0, 2.75, -20), new THREE.Vector3(0, 0, 1));
-    assert.ok(plate.position.distanceTo(front.point) < 0.05, 'line plate is within 5cm of shell sample');
+    assert.ok(plate.getWorldPosition(new THREE.Vector3()).distanceTo(front.point) < 0.05, 'line plate is within 5cm of shell sample');
     assert.ok(plate.getWorldDirection(new THREE.Vector3()).z < -0.5, 'line plate faces outward');
     const decals = meshes(group).filter(mesh => mesh.geometry?.type === 'PlaneGeometry' && mesh !== plate);
     assert.ok(decals.length >= 1, 'enemy front decal plane exists');
@@ -251,6 +252,64 @@ test('detail and far LOD keep bounded draw and triangle counts', () => {
     assert.ok(far);
     const triangles = far.geometry.index ? far.geometry.index.count / 3 : far.geometry.attributes.position.count / 3;
     assert.ok(triangles <= 200, `far LOD has ${triangles} triangles`);
+});
+
+const vertex = new THREE.Vector3();
+const onSection = (group, name, index, [x, y, z]) => (
+    vertex.set(x, y, z).applyMatrix4(group.getObjectByName(name).skeleton.boneInverses[index])
+        .applyMatrix4(group.userData.sections.bones[index].matrixWorld).clone());
+
+test('in a curve each section turns on its own and the bellows stay attached to both', () => {
+    const group = make();
+    tram.setTramBend(group, { frontDeg: 21, rearDeg: -21 });
+    group.updateMatrixWorld(true);
+    const [front, middle, rear] = [[0, 0, -7.3], [0, 0, 0], [0, 0, 7.3]].map((at, i) => onSection(group, 'TramFleet_body', i, at));
+    assert.ok(Math.abs(front.x) < 1e-6 && Math.abs(rear.x) < 1e-6, 'the bogies stay on the line between them');
+    // On a 20 m curve they stand 14.1 to 14.3 m apart, not the 14.6 m along the track.
+    assert.ok(Math.abs(rear.z - front.z - 14.1) < 0.1, `they are ${rear.z - front.z} m apart`);
+    assert.ok(middle.x < -1.3 && Math.abs(middle.z) < 1e-6, `the middle hangs outside the line between them: ${middle.x}`);
+    for (const [end, z] of [[0, -TRAM_JOINT_M], [2, TRAM_JOINT_M]]) {
+        const gapM = onSection(group, 'TramFleet_body', end, [0, 0, z]).distanceTo(onSection(group, 'TramFleet_body', 1, [0, 0, z]));
+        assert.ok(gapM < 0.02, `the joint at ${z} opens ${gapM} m`);
+    }
+    // No drawn triangle may be torn: the skin only stretches within the gap.
+    for (const mesh of meshes(group).filter(item => item.isSkinnedMesh)) {
+        const { position } = mesh.geometry.attributes;
+        const { index } = mesh.geometry;
+        const bent = i => mesh.getVertexPosition(i, new THREE.Vector3());
+        const straight = i => new THREE.Vector3().fromBufferAttribute(position, i);
+        for (let i = 0; i < index.count; i += 1) {
+            const a = index.getX(i), b = index.getX(i % 3 === 2 ? i - 2 : i + 1);
+            const stretchM = Math.abs(bent(a).distanceTo(bent(b)) - straight(a).distanceTo(straight(b)));
+            assert.ok(stretchM < 0.65, `${mesh.name} stretches ${stretchM} m`);
+        }
+    }
+    tram.setTramBend(group, { frontDeg: 0, rearDeg: 0 });
+    group.updateMatrixWorld(true);
+    assert.ok(onSection(group, 'TramFleet_body', 1, [0, 0, 0]).length() < 1e-6, 'and it straightens again');
+});
+
+test('doors and the line plate go with their section, and doors still slide in a curve', () => {
+    const group = make();
+    const leaves = group.getObjectByName('TramDoorLeaves');
+    const at = index => {
+        const matrix = new THREE.Matrix4();
+        leaves.getMatrixAt(index, matrix);
+        return new THREE.Vector3().setFromMatrixPosition(matrix);
+    };
+    const closed = [0, 7].map(at);
+    const plate = group.getObjectByName('TramLinePlate').getWorldPosition(new THREE.Vector3());
+    tram.setTramBend(group, { frontDeg: 20, rearDeg: -20 });
+    group.updateMatrixWorld(true);
+    for (const [i, end] of [[0, 0], [1, 2]]) {
+        const { x, y, z } = closed[i];
+        assert.ok(at([0, 7][i]).distanceTo(onSection(group, 'TramFleet_body', end, [x, y, z])) < 1e-4);
+    }
+    const moved = group.getObjectByName('TramLinePlate').getWorldPosition(new THREE.Vector3());
+    assert.ok(moved.distanceTo(onSection(group, 'TramFleet_body', 0, plate.toArray())) < 1e-4);
+    const before = at(0);
+    tram.setTramDoorsOpen(group, 1);
+    assert.ok(Math.abs(at(0).distanceTo(before) - 0.78) < 1e-3);
 });
 
 after(() => tram.disposeTramSessionCaches());

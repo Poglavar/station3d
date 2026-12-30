@@ -4349,7 +4349,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
         state.debris?.update(simDt !== null ? simDt : 0.016, (dx, dz, dy) => bakedCitySupportYAtLocal(dx, dz, { maxY: dy + 1.5 }));
-        state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY, pose?.riddenRailVehicle);
+        state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY, pose?.riddenRailVehicle, pose?.scheduledRailVehicles);
     },
 
     endSession() {
