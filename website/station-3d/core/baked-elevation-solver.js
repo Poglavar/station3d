@@ -30,6 +30,8 @@ const CELL_M = 24.0;
 const SETTLED_M = 0.0008;
 const MAX_NEWTON_STEPS = 60;
 const GROUND_REWEIGHTS = 10;
+// Solved heights are formation tops, level with the kerbs: a road's wearing surface lies this far below.
+export const ROAD_SURFACE_BELOW_FORMATION_M = 0.12;
 
 export const SOLVER_LIMITS = Object.freeze({
     heavyRailMaxGrade: 0.025,
@@ -896,7 +898,7 @@ export function solveRegionalElevations({
             // Convert wearing-surface height to solver formation-top height (elevated/tunnel
             // road decks sit 0.12 m below formation top, matching at-grade kerbs).
             const formationOffset = (pin.datum !== 'formation' && bestWay.category === 'road' && bestWay.regime !== 'at-grade')
-                ? 0.12
+                ? ROAD_SURFACE_BELOW_FORMATION_M
                 : 0;
             const sigma = Number.isFinite(pin.sigmaM) ? clamp(pin.sigmaM, 0.03, 4.0) : 0.06;
             squares.push({
@@ -1061,6 +1063,43 @@ function createSolvedRegion({ frame, prior, ways, portals, openedTunnels, stats 
         };
     }
 
+    // The solved ways as plain data, for a consumer that draws a city of its own on these heights (a
+    // map's streets, bridges and embankments): where each way runs, how high it is and how high the
+    // ground model is beneath it. `box` ([west, south, east, north]) keeps the stretches inside it,
+    // with one point beyond each end so that neighbouring boxes join; `minDepartureM` leaves out
+    // ways that stay on the ground everywhere. Heights are metres in the ground model's datum, and `ys`
+    // are formation tops: a road's wearing surface lies ROAD_SURFACE_BELOW_FORMATION_M below them.
+    // `from` and `of` say which of the way's points a stretch is, so that stretches can be put together.
+    function exportWays({ box = null, minDepartureM = 0 } = {}) {
+        const out = [];
+        const inside = ([lon, lat]) => !box || (lon >= box[0] && lon <= box[2] && lat >= box[1] && lat <= box[3]);
+        for (const w of ways) {
+            const ground = w.pts.map(p => prior.sample(p[0], p[1]).y);
+            if (w.regime === 'at-grade' && !w.ys.some((y, i) => Math.abs(y - ground[i]) >= minDepartureM)) continue;
+            const coords = w.pts.map(p => frame.toGeo(p[0], p[1]));
+            const [id, part] = w.key.split('#');
+            let from = -1;
+            const flush = (end) => {
+                if (from < 0) return;
+                const a = Math.max(0, from - 1);
+                const b = Math.min(coords.length, end + 1);
+                if (b - a >= 2) {
+                    out.push({
+                        id, part: Number(part), from: a, of: coords.length,
+                        category: w.category, kind: w.kind, regime: w.regime, layer: w.layer, halfW: w.halfW,
+                        coords: coords.slice(a, b), ys: Array.from(w.ys.slice(a, b)), ground: ground.slice(a, b),
+                    });
+                }
+                from = -1;
+            };
+            for (let i = 0; i < coords.length; i += 1) {
+                if (inside(coords[i])) { if (from < 0) from = i; } else flush(i);
+            }
+            flush(coords.length);
+        }
+        return out;
+    }
+
     // Heights averaged with neighbouring blocks. `weightOf(block, lon, lat)` fades each
     // block out towards its own padded edge, so tiles agree whatever was solved first.
     function blendWith(others, weightOf) {
@@ -1106,6 +1145,7 @@ function createSolvedRegion({ frame, prior, ways, portals, openedTunnels, stats 
         hasSea: prior.hasSea,
         voidY: prior.fallback,
         projectSolvedForTile,
+        exportWays,
         blendWith,
         fadeBox: null,
         setPortals(list) { portals = list; },

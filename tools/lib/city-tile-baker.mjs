@@ -23,7 +23,7 @@ import {
     normalizeCivilContract,
 } from '../../website/station-3d/core/baked-civil-structures.js';
 import { compileBakedCityTile } from '../../website/station-3d/core/baked-city-builder.js';
-import { solveRegionalElevations } from '../../website/station-3d/core/baked-elevation-solver.js';
+import { ROAD_SURFACE_BELOW_FORMATION_M, solveRegionalElevations } from '../../website/station-3d/core/baked-elevation-solver.js';
 import { classifyWayRegime } from '../../website/station-3d/core/baked-way-regime.js';
 import { terrainGridApiUrl } from '../../website/station-3d/core/terrain-api-grid.js';
 
@@ -52,6 +52,9 @@ export const BAKER_VERSION = (() => {
     }
     return hash.digest('hex').slice(0, 10);
 })();
+
+// A way is in a block's solved ways if it leaves the ground model somewhere by this much.
+const SOLVED_WAYS_DEPARTURE_M = 0.15;
 
 export function sha256(bytes) {
     return createHash('sha256').update(bytes).digest('hex');
@@ -922,6 +925,71 @@ export function createCityTileBaker({
         return job;
     }
 
+    // The solved heights of the ways of one z=14 block, for a consumer that draws a city of its own on
+    // them (a map's decks, ramps and embankments): the very solve the tiles are baked from, blended with
+    // the neighbouring blocks'. Only ways that leave the ground model somewhere by SOLVED_WAYS_DEPARTURE_M:
+    // decks, bores, and stretches on fill or in a cut. Stored like a tile, as JSON (exportWays in
+    // baked-elevation-solver.js says what a way carries).
+    const solvedWaysInFlight = new Map();
+    async function bakeSolvedWays({ x, y, force = false }) {
+        await ensureInitialized();
+        const key = `14/${x}/${y}`;
+        const relPath = `solved-ways/${key}.json`;
+        const filePath = join(cacheDir, relPath);
+        const brPath = `${filePath}.br`;
+        const metaPath = `${filePath}.json`;
+        const stored = () => {
+            if (force || !existsSync(brPath) || (keepRaw && !existsSync(filePath)) || !existsSync(metaPath)) return null;
+            try {
+                const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+                return meta.bakerVersion === BAKER_VERSION ? { filePath, brPath, meta, cached: true, elapsedMs: 0 } : null;
+            } catch { return null; }
+        };
+        const ready = stored();
+        if (ready) return ready;
+        if (solvedWaysInFlight.has(key)) return solvedWaysInFlight.get(key);
+
+        const job = sem.run(async () => {
+            const done = stored();
+            if (done) return done;
+            const startedAt = Date.now();
+            const bounds = tileBoundsGeo(14, x, y);
+            const { regionalSolve } = await fetchTileElevationSolve(14, x, y);
+            const ways = regionalSolve.exportWays({
+                box: [bounds.west, bounds.south, bounds.east, bounds.north],
+                minDepartureM: SOLVED_WAYS_DEPARTURE_M,
+            }).map(way => ({
+                ...way,
+                coords: way.coords.map(([lon, lat]) => [Number(lon.toFixed(7)), Number(lat.toFixed(7))]),
+                ys: way.ys.map(height => Number(height.toFixed(2))),
+                ground: way.ground.map(height => Number(height.toFixed(2))),
+            }));
+            const bytes = Buffer.from(JSON.stringify({
+                block: [14, x, y],
+                bounds: [bounds.west, bounds.south, bounds.east, bounds.north],
+                bakerVersion: BAKER_VERSION,
+                roadSurfaceBelowFormationM: ROAD_SURFACE_BELOW_FORMATION_M,
+                ways,
+            }));
+            const brBytes = brotliCompressSync(bytes, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 } });
+            const meta = {
+                key, path: relPath, bakerVersion: BAKER_VERSION, sha256: sha256(bytes),
+                rawBytes: bytes.byteLength, brBytes: brBytes.byteLength, ways: ways.length,
+            };
+            if (keepRaw) atomicWrite(filePath, bytes);
+            else rmSync(filePath, { force: true });
+            atomicWrite(brPath, brBytes);
+            atomicWrite(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+            const elapsedMs = Date.now() - startedAt;
+            logger(`[on-demand] solved ways ${key} in ${(elapsedMs / 1000).toFixed(2)}s · ${ways.length} ways · ${(meta.brBytes / 1024).toFixed(0)} KB br`);
+            return { filePath, brPath, meta, cached: false, elapsedMs };
+        }).finally(() => {
+            solvedWaysInFlight.delete(key);
+        });
+        solvedWaysInFlight.set(key, job);
+        return job;
+    }
+
     async function bakeModelLevel(id, level) {
         if (!MODEL_LEVELS.includes(level)) return null;
         if (!/^[a-zA-Z0-9._-]+$/.test(id)) return null;
@@ -1103,6 +1171,7 @@ export function createCityTileBaker({
         ensureInitialized,
         refreshCatalog: loadLandmarkCatalog,
         bakeTile,
+        bakeSolvedWays,
         bakeModelLevel,
         getManifestModels,
         getTileHashes,
