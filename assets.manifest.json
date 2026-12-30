@@ -101,7 +101,8 @@
         "models/vehicles/fleet/taxi.json",
         "models/vehicles/fleet/boxtruck.json",
         "models/vehicles/fleet/citybus.json",
-        "models/vehicles/fleet/pickup.json"
+        "models/vehicles/fleet/pickup.json",
+        "models/vehicles/trams.json"
       ],
       "author": "Poglavar Svemira",
       "license": "MIT",

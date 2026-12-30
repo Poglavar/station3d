@@ -58,6 +58,7 @@ import {
     resolveBakedTileReplacements,
 } from '../core/baked-world-replacement.js';
 import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
+import { station3dAssetUrl } from '../core/asset-url.js';
 import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
 import { getDesignBuildings, getDesignClearance, onDesignGroundDrawn, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
 import { addDesignBuildings, clearDesignLand, compileDesignClearance, insideRegions } from '../core/baked-design-clearance.js';
@@ -3903,14 +3904,17 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             const netUrl = manifest.networkUrl ? new URL(manifest.networkUrl, state.manifestBaseUrl).href : null;
             const tramModelsUrl = manifest.tramModelsUrl
                 ? new URL(manifest.tramModelsUrl, state.manifestBaseUrl).href
-                : null;
+                : station3dAssetUrl('models/vehicles/trams.json');
             Promise.all([
                 netUrl
                     ? fetch(netUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
                     : Promise.resolve(null),
-                tramModelsUrl
-                    ? fetch(tramModelsUrl, { signal: state.lifeAbort.signal }).then(r => (r.ok ? r.json() : null)).catch(() => null)
-                    : Promise.resolve(null),
+                fetch(tramModelsUrl, { signal: state.lifeAbort.signal })
+                    .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+                    .catch((err) => {
+                        if (active === state) console.warn('[baked-city] no trams, their models did not load:', err?.message || err);
+                        return null;
+                    }),
             ])
                 .then(async ([prebakedNetwork, tramModels]) => {
                     if (active !== state) return;
