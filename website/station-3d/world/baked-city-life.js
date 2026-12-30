@@ -15,6 +15,8 @@ import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { GTA_TRAFFIC_TUNING } from '../core/gta-config.js';
 import { promotedTrafficRouteMayAdvance } from '../core/gta-traffic-promotion.js';
 import { VehicleSpatialIndex } from '../core/vehicle-obb-collision.js';
+import { isPassingThrough } from '../core/rail-pass-through.js';
+import { passThroughSilhouetteMaterial } from '../scene/pass-through-silhouette.js';
 import { RoadbedSpace } from '../core/npc-obstacle-avoidance.js';
 import {
     coordinateSignalProps,
@@ -1008,6 +1010,16 @@ export function createBakedCityLife({
     group.name = 'BakedCityLife';
     root.add(group);
 
+    // Rail vehicles the player's own passes through are drawn by a twin of each of their meshes.
+    const createSilhouetteTwin = (source, maxCount) => {
+        const twin = new THREE.InstancedMesh(source.geometry, passThroughSilhouetteMaterial(), maxCount);
+        twin.name = `${source.name}:pass-through`;
+        twin.frustumCulled = false;
+        twin.count = 0;
+        group.add(twin);
+        return twin;
+    };
+
     // 1. Articulated tram InstancedMeshes (1 per model section)
     const articTramPools = [];
     for (const model of decodedTrams) {
@@ -1032,6 +1044,8 @@ export function createBakedCityLife({
             totalLength: model.totalLength,
             meshes: sectionMeshes,
             drawn: 0,
+            silhouettes: sectionMeshes.map(m => createSilhouetteTwin(m, MAX_TRAMS)),
+            silhouettesDrawn: 0,
         });
     }
 
@@ -1044,6 +1058,7 @@ export function createBakedCityLife({
     // rear cab, middle coach, lead cab — built lazily on the next frame so startup never
     // stacks pedestrian, tram, and heavy-rail geometry generation into a single tick).
     const trainCarMeshes = [];
+    const trainCarSilhouettes = [];
     let trainMeshesPending = trainPaths.length > 0 && typeof document !== 'undefined';
     function ensureTrainCarMeshes() {
         if (!trainMeshesPending) return;
@@ -1062,6 +1077,7 @@ export function createBakedCityLife({
                 inst.count = 0;
                 group.add(inst);
                 trainCarMeshes.push(inst);
+                trainCarSilhouettes.push(createSilhouetteTwin(inst, MAX_TRAINS));
             }
         } catch (err) {
             console.warn('[baked-city-life] failed to build elaborated train instancing:', err?.message || err);
@@ -1974,10 +1990,22 @@ export function createBakedCityLife({
             signalLensMesh.count = 0;
         }
 
+        // Bodies are those of the last frame, which is one frame behind at most.
+        const tramBodies = t => (t?.active ? t.roofSections || [] : []).map(s => ({
+            x: s.cx, y: t.lastGroundY, z: s.cz, fwdX: s.fx, fwdZ: s.fz,
+            lengthM: s.halfLen * 2, widthM: s.halfW * 2, heightM: 3.3,
+        }));
+        const trainBodies = tr => (tr?.active ? tr.carBoxes : []).map(c => ({
+            x: c.cx, y: tr.lastGroundY, z: c.cz, fwdX: c.fx, fwdZ: c.fz,
+            lengthM: HZ_7022_CAR_LENGTH_M, widthM: HZ_7022_HALF_WIDTH_M * 2, heightM: 3.85,
+        }));
+        const riddenBodies = riddenRail ? [riddenRail]
+            : [...tramBodies(trams[controlledTramIdx]), ...trainBodies(trains[controlledTrainIdx])];
+
         // ─── 1. Directed Switch-Respecting Articulated Trams ────────────────
         drawnTramTotal = 0;
         if (trams.length) {
-            for (const pool of articTramPools) pool.drawn = 0;
+            for (const pool of articTramPools) { pool.drawn = 0; pool.silhouettesDrawn = 0; }
             const rSq = TRAM_ACTIVE_RADIUS_M * TRAM_ACTIVE_RADIUS_M;
 
             for (let i = 0; i < trams.length; i += 1) {
@@ -2217,7 +2245,10 @@ export function createBakedCityLife({
                 t.active = true;
 
                 const pool = articTramPools[t.modelIdx];
-                const idx = pool.drawn;
+                t.passedThrough = !isDriven && riddenBodies.length > 0
+                    && isPassingThrough(riddenBodies, tramBodies(t), t.passedThrough);
+                const sectionMeshes = t.passedThrough ? pool.silhouettes : pool.meshes;
+                const idx = t.passedThrough ? pool.silhouettesDrawn : pool.drawn;
                 let cursor = t.dist;
                 let tailX = sample.x;
                 let tailZ = sample.z;
@@ -2258,7 +2289,7 @@ export function createBakedCityLife({
                         quat.setFromAxisAngle(UP_AXIS, yaw);
                         mat4.compose(pos, quat, scaleVec);
                     }
-                    pool.meshes[sIdx].setMatrixAt(idx, mat4);
+                    sectionMeshes[sIdx].setMatrixAt(idx, mat4);
                     t.roofSections.push({
                         cx, cz,
                         roofY: y + (sec.roofH || 3.25),
@@ -2272,7 +2303,8 @@ export function createBakedCityLife({
                 }
                 t.tailX = tailX;
                 t.tailZ = tailZ;
-                pool.drawn += 1;
+                if (t.passedThrough) pool.silhouettesDrawn += 1;
+                else pool.drawn += 1;
                 drawnTramTotal += 1;
             }
 
@@ -2280,6 +2312,10 @@ export function createBakedCityLife({
                 for (const m of pool.meshes) {
                     m.count = pool.drawn;
                     if (pool.drawn > 0) m.instanceMatrix.needsUpdate = true;
+                }
+                for (const m of pool.silhouettes) {
+                    m.count = pool.silhouettesDrawn;
+                    if (pool.silhouettesDrawn > 0) m.instanceMatrix.needsUpdate = true;
                 }
             }
         }
@@ -2966,6 +3002,7 @@ export function createBakedCityLife({
                 return ok;
             };
             let drawnTrains = 0;
+            let silhouetteTrains = 0;
             for (let i = 0; i < trains.length; i += 1) {
                 const tr = trains[i];
                 const path = trainPaths[tr.pathIdx];
@@ -3087,6 +3124,8 @@ export function createBakedCityLife({
                 tr.inTunnel = Boolean(sample.tunnel)
                     || (Number.isFinite(surfaceAtTrain) && surfaceAtTrain > tr.y + 3.2);
                 tr.heading = Math.atan2(baseFx, -baseFz);
+                tr.passedThrough = !isDrivenTrain && riddenBodies.length > 0
+                    && isPassingThrough(riddenBodies, trainBodies(tr), tr.passedThrough);
                 tr.active = true;
                 tr.carBoxes.length = 0;
 
@@ -3141,7 +3180,8 @@ export function createBakedCityLife({
                         mat4.makeBasis(basisX, basisY, basisZ);
                         mat4.setPosition(cx, cy, cz);
                     }
-                    trainCarMeshes[ci].setMatrixAt(drawnTrains, mat4);
+                    if (tr.passedThrough) trainCarSilhouettes[ci].setMatrixAt(silhouetteTrains, mat4);
+                    else trainCarMeshes[ci].setMatrixAt(drawnTrains, mat4);
 
                     const horizLen = Math.hypot(fx, fz) || 1;
                     tr.carBoxes.push({
@@ -3151,11 +3191,14 @@ export function createBakedCityLife({
                         roofY: cy + 3.85,
                     });
                 }
-                drawnTrains += 1;
+                if (tr.passedThrough) silhouetteTrains += 1;
+                else drawnTrains += 1;
             }
             for (let ci = 0; ci < trainCarMeshes.length; ci += 1) {
                 trainCarMeshes[ci].count = drawnTrains;
                 if (drawnTrains > 0) trainCarMeshes[ci].instanceMatrix.needsUpdate = true;
+                trainCarSilhouettes[ci].count = silhouetteTrains;
+                if (silhouetteTrains > 0) trainCarSilhouettes[ci].instanceMatrix.needsUpdate = true;
             }
         }
 
@@ -4672,7 +4715,8 @@ export function createBakedCityLife({
                 trams: drawnTramTotal,
                 tramModels: articTramPools.length,
                 tramGaugeM: resolvedTramGaugeM,
-                trains: trainCarMeshes[0]?.count || 0,
+                trains: (trainCarMeshes[0]?.count || 0) + (trainCarSilhouettes[0]?.count || 0),
+                passedThrough: articTramPools.reduce((n, pool) => n + pool.silhouettesDrawn, trainCarSilhouettes[0]?.count || 0),
                 cars: drawnCarTotal,
                 carsDetailed: roadFleetSlots.reduce((s, slot) => s + slot.drawn, 0),
                 parkedCars: parkedCurbCars.filter(p => !p.hijacked).length,

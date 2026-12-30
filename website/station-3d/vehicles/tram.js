@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { finiteOrNull, geoToLocal } from '../core/math.js';
 import { disposeGroup } from '../core/dispose.js';
 import { prepareOnApproach } from '../core/loading-render-policy.js';
+import { isPassingThrough } from '../core/rail-pass-through.js';
 import {
     buildGtaAmbientTramPathSteps,
     isAmbientTrainFeature,
@@ -31,6 +32,7 @@ import {
 } from '../core/session-capabilities.js';
 import { createHz7022Mesh } from '../models/vehicles/hz-7022.js';
 import { scene, camera } from '../scene/setup.js';
+import { setPassThroughSilhouette } from '../scene/pass-through-silhouette.js';
 import { spawnSmokeAt, spawnFireFlashAt } from '../world/cars.js';
 import {
     playEnemyShotSound, playBulletWhizForSegment, playPlayerBulletHitSound,
@@ -272,6 +274,7 @@ function addWreckDetails(mesh) {
 
 function wreckTram(mesh) {
     if (!mesh || mesh.userData.wreckedTram) return;
+    setPassThroughSilhouette(mesh, false);
     mesh.userData.wreckedTram = true;
     mesh.userData.enemyTram = false;
     mesh.userData.enemyTramWeapon = null;
@@ -283,9 +286,8 @@ function wreckTram(mesh) {
     wreckedTrams.push(mesh);
 }
 
-// Meshes within HIDE_RADIUS_M of the cab camera are hidden — at a shared stop
-// or junction, an overlapping tram body would otherwise envelop the camera
-// and block the entire view.
+// Without a ridden tram to pass through them, meshes within HIDE_RADIUS_M of the
+// camera are hidden: a body around the camera would block the entire view.
 const HIDE_RADIUS_M = 15;
 // Fog fully hides geometry after 1,200 m. Avoid constructing the complete tram
 // hierarchy until it is close enough to become visible, then retain it through
@@ -896,7 +898,28 @@ function resetGtaAmbientPathBuild() {
     gtaAmbientTrainPathBuild = null;
 }
 
-function updateOtherTrams(pose, local, dt) {
+function disposeOtherTram(mesh) {
+    // The vehicle's own materials are the ones to dispose.
+    if (mesh) setPassThroughSilhouette(mesh, false);
+    disposeGroup(mesh);
+}
+
+function otherTramBody(mesh, headingRad) {
+    const size = mesh.userData;
+    return {
+        x: mesh.position.x,
+        y: mesh.position.y,
+        z: mesh.position.z,
+        fwdX: Math.sin(headingRad),
+        fwdZ: -Math.cos(headingRad),
+        lengthM: 2 * (size.collisionHalfLengthM ?? size.tramFrontExtentM),
+        widthM: 2 * (size.collisionHalfWidthM ?? TRAM_HALF_WIDTH_M),
+        heightM: 3.3,
+    };
+}
+
+function updateOtherTrams(ridePose, local, dt) {
+    const riddenRail = ridePose?.riddenRailVehicle || null;
     if (!otherTramsGroup) return;
     const scheduledPoses = typeof otherTrainsFn === 'function'
         ? otherTrainsFn() : [];
@@ -958,7 +981,7 @@ function updateOtherTrams(pose, local, dt) {
             !!mesh.userData.enemyTram !== enemy
             || mesh.userData.rollingStock !== rollingStock
         )) {
-            disposeGroup(mesh);
+            disposeOtherTram(mesh);
             instances.delete(pose.id);
             mesh = null;
         }
@@ -1014,8 +1037,14 @@ function updateOtherTrams(pose, local, dt) {
             : HIDE_RADIUS_M;
         mesh.visible = pose.ownershipState === AMBIENT_TRAM_STATES.CONTROLLING
             ? pose.controlledVisible === true
-            : gtaAmbientTramsEnabled
+            : gtaAmbientTramsEnabled || riddenRail !== null
             || (dx * dx + dz * dz) > (hideRadiusM * hideRadiusM);
+        const controlled = pose.ownershipState === AMBIENT_TRAM_STATES.CONTROLLING;
+        setPassThroughSilhouette(mesh, riddenRail !== null && !controlled && isPassingThrough(
+            [riddenRail],
+            [otherTramBody(mesh, headingRad)],
+            Boolean(mesh.userData.passThroughMaterials),
+        ));
         updateTramRenderLod(
             mesh,
             distanceSq,
@@ -1033,14 +1062,14 @@ function updateOtherTrams(pose, local, dt) {
         for (const id of toRemove) {
             const record = ambientProviderFor(id)?.get(id);
             if (record && record.state !== AMBIENT_TRAM_STATES.AUTONOMOUS) continue;
-            disposeGroup(instances.get(id));
+            disposeOtherTram(instances.get(id));
             instances.delete(id);
         }
         otherTramSeenCycle.clear();
     }
     otherTramUpdatePhase = (updatePhase + 1) % OTHER_TRAM_UPDATE_PHASES;
     if (dt && dt > 0) {
-        updateEnemyTramWeapons(pose, local, dt);
+        updateEnemyTramWeapons(ridePose, local, dt);
         // Damage smoke for every live tram whose health has dropped
         // below the threshold, plus continuous smoke for every wreck.
         for (const mesh of instances.values()) {
@@ -1326,7 +1355,7 @@ export const otherTramsLayer = {
         updateOtherTrams(pose, local, dt);
     },
     endSession() {
-        for (const mesh of instances.values()) disposeGroup(mesh);
+        for (const mesh of instances.values()) disposeOtherTram(mesh);
         instances.clear();
         for (const mesh of wreckedTrams) disposeGroup(mesh);
         wreckedTrams.length = 0;

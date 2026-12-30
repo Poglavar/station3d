@@ -515,6 +515,7 @@
     "__tests__/rail-ground-relative-profile.test.mjs",
     "__tests__/rail-head-normal-smoothing.test.mjs",
     "__tests__/rail-managed-readiness.test.mjs",
+    "__tests__/rail-pass-through.test.mjs",
     "__tests__/rail-preparation.test.mjs",
     "__tests__/rail-profile-source.test.mjs",
     "__tests__/rail-render-cell-batches.test.mjs",
