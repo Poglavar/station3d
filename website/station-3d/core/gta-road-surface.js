@@ -287,6 +287,7 @@ export function* buildRenderedRoadSurfaceTrimeshDataSteps({
                 triangleLimitReached = true;
                 break;
             }
+            const preserveWinding = part?.collisionRole === 'obstacle';
             const ax = triangle[0];
             const az = triangle[2];
             const bx = triangle[3];
@@ -296,7 +297,7 @@ export function* buildRenderedRoadSurfaceTrimeshDataSteps({
             const normalY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
             const baseIndex = surfaceVertices.length / 3;
             surfaceVertices.push(...triangle);
-            if (normalY >= 0) surfaceIndices.push(baseIndex, baseIndex + 1, baseIndex + 2);
+            if (preserveWinding || normalY >= 0) surfaceIndices.push(baseIndex, baseIndex + 1, baseIndex + 2);
             else surfaceIndices.push(baseIndex, baseIndex + 2, baseIndex + 1);
             minY = Math.min(minY, triangle[1], triangle[4], triangle[7]);
             maxY = Math.max(maxY, triangle[1], triangle[4], triangle[7]);
@@ -316,6 +317,7 @@ export function* buildRenderedRoadSurfaceTrimeshDataSteps({
         surfaces.push({
             id: String(part?.id || `rendered-road:${processedParts - 1}`),
             osmId: part?.osmId ?? null,
+            collisionRole: part?.collisionRole === 'obstacle' ? 'obstacle' : 'support',
             bounds: part?.bounds ? { ...part.bounds } : null,
             vertices: new Float32Array(surfaceVertices),
             indices: new Uint32Array(surfaceIndices),

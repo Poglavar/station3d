@@ -68,10 +68,10 @@ const DEFAULT_VISUAL_CENTER_Y_M = 0.98;
 const WHEEL_RADIUS_M = 0.34;
 
 const COLLIDER_PROFILES = Object.freeze({
-    default: Object.freeze({ halfWidthScale: 0.45, halfLengthScale: 0.45, roundingRadiusM: 0.10 }),
-    van: Object.freeze({ halfWidthScale: 0.46, halfLengthScale: 0.47, roundingRadiusM: 0.12 }),
-    truck: Object.freeze({ halfWidthScale: 0.46, halfLengthScale: 0.47, roundingRadiusM: 0.14 }),
-    bus: Object.freeze({ halfWidthScale: 0.47, halfLengthScale: 0.49, roundingRadiusM: 0.16 }),
+    default: Object.freeze({ halfWidthScale: 0.475, halfLengthScale: 0.48, roundingRadiusM: 0.10 }),
+    van: Object.freeze({ halfWidthScale: 0.48, halfLengthScale: 0.485, roundingRadiusM: 0.12 }),
+    truck: Object.freeze({ halfWidthScale: 0.48, halfLengthScale: 0.485, roundingRadiusM: 0.14 }),
+    bus: Object.freeze({ halfWidthScale: 0.485, halfLengthScale: 0.495, roundingRadiusM: 0.16 }),
 });
 
 export function gtaRoadVehicleTuning(type = {}) {

@@ -21,6 +21,7 @@ import {
     resizeScene,
     unbindSceneResize,
 } from './scene/setup.js';
+import { finiteOrNull } from './core/math.js';
 import { DRIVER_TUNING } from './modes/driver.js';
 import {
     normalizeQualityMode,
@@ -87,7 +88,7 @@ import {
 } from './ui/road-structure-debug.js';
 import { state } from './state.js';
 import { bakedTilesConfigOf } from './core/baked-availability.js';
-import { bindGlobalAudioUnlock } from './core/audio-unlock.js';
+import { bindGlobalAudioUnlock, isAudioMuted, setAudioMuted } from './core/audio-unlock.js';
 import { sampleCinematic } from './core/campaign-cinematics.js';
 import { flightCameraFromPose, normalizeFlightTrack, normalizeFollowProfile } from './core/flight.js';
 import { isCampaignFeatureEnabled } from './core/campaign-feature.js';
@@ -113,6 +114,26 @@ import {
 } from './core/entity-interaction.js';
 import { installTelemetry } from './core/telemetry.js';
 import { dropLoadingCurtain, raiseLoadingCurtain } from './ui/loading-curtain.js';
+import {
+    getNpcDriverPolicy,
+    listNpcDriverPolicies,
+    registerNpcDriverPolicy,
+    setNpcDriverPolicy,
+} from './core/npc-vehicle-controller.js';
+import {
+    createDrivingExamSession,
+    createDrivingRulesTracker,
+} from './core/driving-rules-tracker.js';
+import {
+    bakedCityActiveSignals,
+    bakedCityDrivenTramPose,
+    bakedCitySetTramInput,
+    bakedCityTopologySnapshot,
+} from './world/baked-city.js';
+import {
+    getCarCabMirrorsEnabled,
+    setCarCabMirrorsEnabled,
+} from './vehicles/car-cab-interior.js';
 
 bindGlobalAudioUnlock();
 // Fire-and-forget funnel telemetry. Subscribes to the station3d:* window events
@@ -295,7 +316,7 @@ function setCampaignFrameHandler(handler) {
 
 function getPose() {
     const pose = state.cabState?.lastRenderedPose || state.cabState?.lastAutoPose;
-    if (!pose || !Number.isFinite(Number(pose.lat)) || !Number.isFinite(Number(pose.lon))) {
+    if (!pose || finiteOrNull(pose.lat) == null || finiteOrNull(pose.lon) == null) {
         return null;
     }
     const look = getCameraLook();
@@ -695,6 +716,120 @@ publicApi.flight = {
     },
     stop: stopFlight,
     active: () => (flightState ? flightState.kind : null),
+};
+publicApi.npc = {
+    registerPolicy: registerNpcDriverPolicy,
+    setPolicy: setNpcDriverPolicy,
+    getPolicy: getNpcDriverPolicy,
+    listPolicies: listNpcDriverPolicies,
+};
+publicApi.driving = {
+    getTelemetry() {
+        const gta = state.cabState?.gtaSession;
+        if (!gta) return null;
+        const cabTel = gta.getCabTelemetry?.();
+        const resume = gta.getVehicleResumeState?.();
+        if (!cabTel && !resume) return null;
+        const impactHist = gta.debugState?.()?.impactHistory || [];
+        const lastImpact = impactHist.length ? impactHist[impactHist.length - 1] : null;
+        return {
+            ...(cabTel || {}),
+            lat: resume?.lat ?? null,
+            lon: resume?.lon ?? null,
+            x: resume?.x ?? null,
+            y: resume?.y ?? null,
+            z: resume?.z ?? null,
+            impactCount: impactHist.length,
+            lastImpactForce: Number(lastImpact?.force) || 0,
+            cameraMode: gta.getCameraMode?.() || 'cab',
+        };
+    },
+    toggleTurnSignal(mode) {
+        return state.cabState?.gtaSession?.toggleTurnSignal?.(mode) ?? 'off';
+    },
+    setTurnSignal(mode) {
+        return state.cabState?.gtaSession?.setTurnSignal?.(mode) ?? 'off';
+    },
+    getTurnSignal() {
+        return state.cabState?.gtaSession?.getTurnSignal?.() ?? 'off';
+    },
+    triggerHorn() {
+        return Boolean(state.cabState?.gtaSession?.triggerHorn?.());
+    },
+    setServiceBrake(active) {
+        return Boolean(state.cabState?.gtaSession?.setServiceBrake?.(active));
+    },
+    setLiveMirrors(enabled) {
+        setCarCabMirrorsEnabled(Boolean(enabled));
+        state.cabState?.gtaSession?.setLiveMirrors?.(Boolean(enabled));
+        return getCarCabMirrorsEnabled();
+    },
+    getLiveMirrors() {
+        return getCarCabMirrorsEnabled();
+    },
+    setAudioMuted(muted) {
+        return setAudioMuted(Boolean(muted));
+    },
+    isAudioMuted() {
+        return isAudioMuted();
+    },
+    getActiveVehicleMode() {
+        const cab = state.cabState;
+        if (!cab) return 'none';
+        if (cab.bakedTramDrive) return 'tram';
+        if (cab.bakedBoatDrive) return 'boat';
+        const gta = cab.gtaSession;
+        if (gta?.isDriving?.()) {
+            const kind = gta.getControllerKind?.() || 'road';
+            return kind === 'aircraft' ? 'aircraft' : kind === 'boat' ? 'boat' : 'road';
+        }
+        return 'foot';
+    },
+    getAircraftTelemetry() {
+        const cab = state.cabState;
+        const gta = cab?.gtaSession;
+        if (!gta?.isDriving?.() || gta.getControllerKind?.() !== 'aircraft') return null;
+        const pose = cab.lastRenderedPose;
+        const ac = pose?.status?.aircraft || null;
+        return {
+            speedKmh: Number(pose?.status?.speedKmh) || 0,
+            altitudeAglM: Number(ac?.altitudeAglM ?? ac?.aglM) || 0,
+            altitudeM: Number(pose?.y) || 0,
+            headingDeg: Number(pose?.headingDeg) || 0,
+            throttle: Number(ac?.throttle) || 0,
+            airborne: pose?.status?.vehicleAirborne === true,
+            engineFailed: pose?.status?.engineFailed === true,
+        };
+    },
+    getTramTelemetry() {
+        const cab = state.cabState;
+        if (!cab?.bakedTramDrive) return null;
+        const pose = bakedCityDrivenTramPose();
+        return {
+            tramId: cab.bakedTramDrive.tramId,
+            isTrain: Boolean(cab.bakedTramDrive.isTrain),
+            camera: cab.bakedTramDrive.camera || 'front',
+            speedKmh: Math.round(Math.abs(Number(pose?.speedMps ?? cab.bakedTramDrive.speedMps) || 0) * 3.6),
+            doorsOpen: Boolean(pose?.doorsOpen),
+        };
+    },
+    boardNearestTram(maxDistM = 350) {
+        return Boolean(cabMode?.boardNearestBakedTram?.(maxDistM));
+    },
+    triggerTramBell() {
+        return Boolean(bakedCitySetTramInput({ bell: true }));
+    },
+    toggleTramDoors() {
+        return bakedCitySetTramInput({ toggleDoors: true }) || null;
+    },
+    getTopology() {
+        return bakedCityTopologySnapshot();
+    },
+    getSignals() {
+        return bakedCityActiveSignals();
+    },
+    createRulesTracker: createDrivingRulesTracker,
+    createExamSession: createDrivingExamSession,
 };
 
 window.Station3D = publicApi;

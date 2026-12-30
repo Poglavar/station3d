@@ -20,7 +20,14 @@ import {
     createCurbProfileRow,
 } from '../core/curb-profile.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull } from '../core/math.js';
-import { getApiBase } from '../core/api.js';
+import { getApiBase, getWorldProvider } from '../core/api.js';
+import {
+    buildTopologyCurbFeatures,
+    buildTopologyRoadSurfaceFeatures,
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
 import {
     CURB_OWNER_SEPARATION_M,
     curbUnionHasSeparatedOwnersAtLocal,
@@ -241,6 +248,8 @@ let terrainSeamMaterial = null;
 let curbTexture = null;
 let tileSource = null;
 let tileSubscription = null;
+let rawCurbCabTiles = new Map();
+let curbLaneTopologyTiles = new Map();
 let anchorLat = 0;
 let anchorLon = 0;
 let tileFeatures = new Map();
@@ -2904,31 +2913,96 @@ export const curbsLayer = {
             },
         });
 
-        tileSource = sharedTileSession.getSource({
-            key: 'roads:curbs',
-            label: 'curbs',
-            url: (bb) => `${getApiBase()}/roads/curbs?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
-            ...NEAR_ROAD_STREAM_OPTIONS,
-        });
-        tileSubscription = tileSource.subscribe({
-            onFetch: (features, tileKey) => {
-                cancelCurbEviction(tileKey);
-                tileFeatures.set(tileKey, Array.isArray(features) ? features : []);
-                return enqueueTileBuildIfReady(tileKey);
-            },
-            onEvict: (tileKey) => {
-                if (groundManaged) {
+        const laneTopologyEndpoint = getLaneTopologyEndpoint(getWorldProvider().worldProfile);
+        const rebuildTopologyCurbTile = (tileKey) => {
+            if (!laneTopologyEndpoint) return enqueueTileBuildIfReady(tileKey);
+            if (!curbLaneTopologyTiles.has(tileKey) || !rawCurbCabTiles.has(tileKey)) {
+                return Promise.resolve();
+            }
+            const topoTile = curbLaneTopologyTiles.get(tileKey);
+            const cabList = rawCurbCabTiles.get(tileKey) || [];
+            const [tx, tz] = String(tileKey).split('_').map(Number);
+            const bb = Number.isFinite(tx) && Number.isFinite(tz)
+                ? tileBbox(tx, tz, anchorLat, anchorLon, ROAD_TILE_M)
+                : null;
+            if (topoTile && (topoTile.surfaceLanes?.length || topoTile.lanes?.length)) {
+                const compiled = compileLaneTopologyGeometry(topoTile, {
+                    centerLon: anchorLon,
+                    centerLat: anchorLat,
+                });
+                const effectiveCab = buildTopologyRoadSurfaceFeatures(compiled, cabList);
+                roadbedTileFeatures.set(tileKey, effectiveCab.filter((f) => {
+                    const props = f && f.properties;
+                    if (!props) return false;
+                    return props.highway_type
+                        && !NON_ROADBED_HIGHWAY_TYPES.has(props.highway_type);
+                }));
+                roadbedCache.delete(tileKey);
+                tileFeatures.set(tileKey, buildTopologyCurbFeatures(compiled, cabList, bb));
+            } else {
+                const fallbackCompiled = compileLaneTopologyGeometry({
+                    coveredWayIds: [], surfaceLanes: [], lanes: [], connections: [], signals: [], nodes: [],
+                }, { centerLon: anchorLon, centerLat: anchorLat });
+                tileFeatures.set(tileKey, buildTopologyCurbFeatures(fallbackCompiled, cabList, bb));
+            }
+            return enqueueTileBuildIfReady(tileKey);
+        };
+
+        if (laneTopologyEndpoint) {
+            tileSource = sharedTileSession.getSource({
+                key: 'roads:lane-topology',
+                label: 'lane-topology',
+                url: (bb) => `${getApiBase()}/${laneTopologyEndpoint}?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
+                decodeBody: decodeLaneTopologyTileBody,
+                ...NEAR_ROAD_STREAM_OPTIONS,
+            });
+            tileSubscription = tileSource.subscribe({
+                onFetch: (items, tileKey) => {
+                    cancelCurbEviction(tileKey);
+                    curbLaneTopologyTiles.set(tileKey, items?.[0] || null);
+                    return rebuildTopologyCurbTile(tileKey);
+                },
+                onEvict: (tileKey) => {
+                    curbLaneTopologyTiles.delete(tileKey);
+                    if (groundManaged) {
+                        tileFeatures.delete(tileKey);
+                        groundCoordinator.invalidate('curbs', { keys: [String(tileKey)], reason: 'source-evicted' });
+                        return;
+                    }
+                    cancelTileBuildJob(tileKey);
+                    curbRebuildLedger.forget(tileKey);
+                    clearRoadSurfaceWaiter(tileKey);
                     tileFeatures.delete(tileKey);
-                    groundCoordinator.invalidate('curbs', { keys: [String(tileKey)], reason: 'source-evicted' });
-                    return;
-                }
-                cancelTileBuildJob(tileKey);
-                curbRebuildLedger.forget(tileKey);
-                clearRoadSurfaceWaiter(tileKey);
-                tileFeatures.delete(tileKey);
-                enqueueCurbEviction(tileKey);
-            },
-        });
+                    enqueueCurbEviction(tileKey);
+                },
+            });
+        } else {
+            tileSource = sharedTileSession.getSource({
+                key: 'roads:curbs',
+                label: 'curbs',
+                url: (bb) => `${getApiBase()}/roads/curbs?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
+                ...NEAR_ROAD_STREAM_OPTIONS,
+            });
+            tileSubscription = tileSource.subscribe({
+                onFetch: (features, tileKey) => {
+                    cancelCurbEviction(tileKey);
+                    tileFeatures.set(tileKey, Array.isArray(features) ? features : []);
+                    return enqueueTileBuildIfReady(tileKey);
+                },
+                onEvict: (tileKey) => {
+                    if (groundManaged) {
+                        tileFeatures.delete(tileKey);
+                        groundCoordinator.invalidate('curbs', { keys: [String(tileKey)], reason: 'source-evicted' });
+                        return;
+                    }
+                    cancelTileBuildJob(tileKey);
+                    curbRebuildLedger.forget(tileKey);
+                    clearRoadSurfaceWaiter(tileKey);
+                    tileFeatures.delete(tileKey);
+                    enqueueCurbEviction(tileKey);
+                },
+            });
+        }
         // Piggyback on the roads layer's tile source (same key → one fetch)
         // for tagged crossing mouths and pedestrian precincts that open curbs.
         maskTileSource = sharedTileSession.getSource({
@@ -2940,6 +3014,7 @@ export const curbsLayer = {
         maskTileSubscription = maskTileSource.subscribe({
             onFetch: (features, tileKey) => {
                 const list = Array.isArray(features) ? features : [];
+                rawCurbCabTiles.set(tileKey, list);
                 maskTileFeatures.set(tileKey, list.filter(f => (
                     curbOpeningMaskReason(f) !== null
                 )));
@@ -2960,9 +3035,10 @@ export const curbsLayer = {
                 maskCache.delete(tileKey);
                 tramCache.delete(tileKey);
                 roadbedCache.delete(tileKey);
-                return enqueueTileBuildIfReady(tileKey);
+                return laneTopologyEndpoint ? rebuildTopologyCurbTile(tileKey) : enqueueTileBuildIfReady(tileKey);
             },
             onEvict: (tileKey) => {
+                rawCurbCabTiles.delete(tileKey);
                 clearRoadSurfaceWaiter(tileKey);
                 maskTileFeatures.delete(tileKey);
                 tramTileFeatures.delete(tileKey);
@@ -3034,6 +3110,8 @@ export const curbsLayer = {
         roadSurfaceWaiters.clear();
         roadSurfaceTiles = null;
         tileFeatures.clear();
+        rawCurbCabTiles.clear();
+        curbLaneTopologyTiles.clear();
         maskTileFeatures.clear();
         maskCache.clear();
         tramTileFeatures.clear();

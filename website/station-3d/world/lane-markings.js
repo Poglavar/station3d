@@ -32,7 +32,12 @@ import {
 import { projectReceiverDetailSteps } from '../core/receiver-detail-projection.js';
 import { registerShared, unregisterShared } from '../core/dispose.js';
 import { noteWorldQueueActive, noteWorldQueueIdle } from '../core/world-ready.js';
-import { getApiBase } from '../core/api.js';
+import { getApiBase, getWorldProvider } from '../core/api.js';
+import {
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
 import { NEAR_ROAD_STREAM_OPTIONS } from '../core/tile-stream.js';
 import { scene } from '../scene/setup.js';
 import { recordLayerFrameMs } from '../scene/animate.js';
@@ -147,6 +152,10 @@ let dashTexture = null;
 let dashMaterial = null;
 let tileSource = null;
 let tileSubscription = null;
+let laneTopologySource = null;
+let laneTopologySubscription = null;
+let laneTopologyTiles = new Map();
+let laneTopologyRevision = 0;
 let anchorLat = 0, anchorLon = 0;
 let terrainReference = null;
 let terrainChangeSubscription = null;
@@ -174,7 +183,7 @@ let worstInvalidationStats = null;
 
 function currentPathTopologyKey() {
     const verticalRevision = finiteOrNull(roadVerticalAlignmentModel?.revision);
-    return `${tileRevision}|${verticalRevision ?? -1}`
+    return `${tileRevision}|${laneTopologyRevision}|${verticalRevision ?? -1}`
         + `|${proposalMaskRevision}`;
 }
 
@@ -464,10 +473,12 @@ function appendStripPath(
         segmentStart = 0,
         segmentEnd = Array.isArray(path) ? path.length - 1 : 0,
         initialCumulativeM = 0,
+        dashed = true,
+        widthM = STRIP_WIDTH,
     } = {},
 ) {
     if (!Array.isArray(path) || path.length < 2) return true;
-    const half = STRIP_WIDTH / 2;
+    const half = Math.max(0.04, Number(widthM) || STRIP_WIDTH) / 2;
     const left = buildOffsetPath(path, half, { densify: false });
     const right = buildOffsetPath(path, -half, { densify: false });
     if (left.length !== path.length || right.length !== path.length) return true;
@@ -483,11 +494,13 @@ function appendStripPath(
             from.x, from.z, to.x, to.z, cuts,
         );
         for (const [t0, t1] of visible) {
+            const u0 = dashed ? (cumulativeM + segmentLength * t0) / DASH_PERIOD_M : 0.25;
+            const u1 = dashed ? (cumulativeM + segmentLength * t1) / DASH_PERIOD_M : 0.25;
             const corners = [
-                { ...interpolatePoint(left[index], left[index + 1], t0), u: (cumulativeM + segmentLength * t0) / DASH_PERIOD_M, v: 0 },
-                { ...interpolatePoint(left[index], left[index + 1], t1), u: (cumulativeM + segmentLength * t1) / DASH_PERIOD_M, v: 0 },
-                { ...interpolatePoint(right[index], right[index + 1], t1), u: (cumulativeM + segmentLength * t1) / DASH_PERIOD_M, v: 1 },
-                { ...interpolatePoint(right[index], right[index + 1], t0), u: (cumulativeM + segmentLength * t0) / DASH_PERIOD_M, v: 1 },
+                { ...interpolatePoint(left[index], left[index + 1], t0), u: u0, v: 0 },
+                { ...interpolatePoint(left[index], left[index + 1], t1), u: u1, v: 0 },
+                { ...interpolatePoint(right[index], right[index + 1], t1), u: u1, v: 1 },
+                { ...interpolatePoint(right[index], right[index + 1], t0), u: u0, v: 1 },
             ];
             const cornerHeights = heightAt
                 ? corners.map(corner => finiteOrNull(heightAt(corner.x, corner.z)))
@@ -664,6 +677,14 @@ function beginRebuild() {
     const features = tileFeatures.features();
     recordLayerFrameMs('laneMk:merge', performance.now() - startedMs);
 
+    const compiledTopology = laneTopologyTiles.size > 0
+        ? compileLaneTopologyGeometry([...laneTopologyTiles.values()].filter(Boolean), {
+            centerLon: anchorLon,
+            centerLat: anchorLat,
+        })
+        : null;
+    const topologyCoveredWays = compiledTopology?.coveredWayIds || new Set();
+
     const paintFeatures = [];
     for (const f of features || []) {
         // Skip OSM lane-marking dashes that fall under any proposal —
@@ -671,6 +692,9 @@ function beginRebuild() {
         // stripes painted across it.
         if (isLineStringMaskedByProposals(f)) continue;
         const props = f.properties || {};
+        if (props.osm_id != null && topologyCoveredWays.has(String(props.osm_id))) {
+            continue;
+        }
         const laneCountOverride = roadVerticalAlignmentModel
             ?.laneCountOverrideForOsmId(props.osm_id);
         if (roadVerticalAlignmentModel?.replacesRoadSurfaceForOsmId(props.osm_id)
@@ -698,11 +722,32 @@ function beginRebuild() {
         x: (lon - anchorLon) * SCALE_LON,
         z: -(lat - anchorLat) * SCALE_LAT,
     });
+    const topologyMarkingEntries = compiledTopology?.markingPaths?.length
+        ? [{
+            feature: {
+                type: 'Feature',
+                properties: { osm_id: null, featureKey: 'lane-topology-markings' },
+            },
+            paths: compiledTopology.markingPaths.filter(item => (
+                !Array.isArray(item.geoPoints) || item.geoPoints.length < 2
+                    || !isLineStringMaskedByProposals({
+                        type: 'Feature',
+                        geometry: { type: 'LineString', coordinates: item.geoPoints },
+                    })
+            )),
+        }]
+        : [];
     // Junction clearances and continuation transitions are cross-feature, so
     // the answer cannot be cached per road. The pure builder yields after each
     // bounded road/topology unit; stepRebuild owns its clock and keeps this
     // formerly 204-295 ms atomic prefix under the same budget as the drape.
-    const pathBuild = buildLaneMarkingPathsResumable(paintFeatures, toLocalPoint);
+    const rawPathBuild = buildLaneMarkingPathsResumable(paintFeatures, toLocalPoint);
+    const pathBuild = (function* combinePathBuild() {
+        const osmEntries = yield* rawPathBuild;
+        return topologyMarkingEntries.length > 0
+            ? [...osmEntries, ...topologyMarkingEntries]
+            : osmEntries;
+    }());
     activeBuild = {
         pathBuild,
         topologyKey,
@@ -770,18 +815,42 @@ function stepRebuild(frameBudgetMs) {
             const projectionStartedMs = performance.now();
             while (activeBuild.receiverProjection) {
                 const job = activeBuild.receiverProjection;
-                const outcome = job.steps.next();
+                let outcome;
+                try {
+                    outcome = job.steps.next();
+                } catch (err) {
+                    if (err?.code === 'ground-generation-stale') {
+                        discardActiveBuild('receiver-generation-stale');
+                        formationRebuildRequested = true;
+                        return;
+                    }
+                    cached.push(stripCache.store(job.cacheKey, job.points, {
+                        positions: [],
+                        uvs: [],
+                        indices: [],
+                    }));
+                    activeBuild.receiverProjection = null;
+                    break;
+                }
                 if (outcome.done) {
                     const projected = outcome.value;
-                    const vertexCount = projected.positions.length / 3;
-                    cached.push(stripCache.store(job.cacheKey, job.points, {
-                        positions: projected.positions,
-                        uvs: projected.attributes.uv,
-                        indices: Uint32Array.from(
-                            { length: vertexCount },
-                            (_value, index) => index,
-                        ),
-                    }));
+                    if (projected?.positions) {
+                        const vertexCount = projected.positions.length / 3;
+                        cached.push(stripCache.store(job.cacheKey, job.points, {
+                            positions: projected.positions,
+                            uvs: projected.attributes.uv,
+                            indices: Uint32Array.from(
+                                { length: vertexCount },
+                                (_value, index) => index,
+                            ),
+                        }));
+                    } else {
+                        cached.push(stripCache.store(job.cacheKey, job.points, {
+                            positions: [],
+                            uvs: [],
+                            indices: [],
+                        }));
+                    }
                     activeBuild.receiverProjection = null;
                     break;
                 }
@@ -808,9 +877,11 @@ function stepRebuild(frameBudgetMs) {
         const props = entry.feature.properties || {};
         // osm_id is the stable identity across rebuilds; the entry index only
         // stands in for features that arrive without one.
-        const featureKey = props.osm_id != null
-            ? `w${props.osm_id}`
-            : `i${activeBuild.entryIndex}`;
+        const featureKey = props.featureKey
+            ? String(props.featureKey)
+            : props.osm_id != null
+                ? `w${props.osm_id}`
+                : `i${activeBuild.entryIndex}`;
         if (activeBuild.pathIndex >= entry.paths.length) {
             activeBuild.entryIndex += 1;
             activeBuild.pathIndex = 0;
@@ -833,7 +904,9 @@ function stepRebuild(frameBudgetMs) {
         }
         const chunkIndex = activeBuild.chunkIndex++;
         const chunk = activeBuild.chunks[chunkIndex];
-        const phaseKey = chunk.initialCumulativeM.toFixed(6);
+        const isDashed = path.dashed !== false;
+        const stripWidthM = Number(path.widthM) || STRIP_WIDTH;
+        const phaseKey = `${isDashed ? 'd' : 's'}:${stripWidthM.toFixed(2)}:${chunk.initialCumulativeM.toFixed(6)}`;
         const receiverRevision = stripChunkReceiverRevision(chunk.points);
         const cacheKey = `${featureKey}:${activeBuild.pathIndex}:${chunkIndex}:${phaseKey}`
             + `:receiver${receiverRevision}`;
@@ -843,7 +916,11 @@ function stepRebuild(frameBudgetMs) {
             continue;
         }
         const out = { positions: [], uvs: [], indices: [], vertBase: 0 };
-        appendStripPath(out, chunk.points, 0, null, plannerCuts, chunk);
+        appendStripPath(out, chunk.points, 0, null, plannerCuts, {
+            ...chunk,
+            dashed: isDashed,
+            widthM: stripWidthM,
+        });
         const source = expandStripTriangles(out);
         if (source.positions.length === 0) {
             cached.push(stripCache.store(cacheKey, chunk.points, {
@@ -1050,6 +1127,31 @@ export const laneMarkingsLayer = {
         initialLanePublicationPending = true;
         noteWorldQueueActive(INITIAL_LANE_READY_LABEL);
 
+        const laneTopologyEndpoint = getLaneTopologyEndpoint(getWorldProvider().worldProfile);
+        if (laneTopologyEndpoint) {
+            laneTopologySource = sharedTileSession.getSource({
+                key: 'roads:lane-topology',
+                label: 'lane-topology',
+                url: (bb) => `${getApiBase()}/${laneTopologyEndpoint}?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
+                decodeBody: decodeLaneTopologyTileBody,
+                ...NEAR_ROAD_STREAM_OPTIONS,
+            });
+            laneTopologySubscription = laneTopologySource.subscribe({
+                onFetch: (items, tileKey) => {
+                    laneTopologyTiles.set(tileKey, items?.[0] || null);
+                    laneTopologyRevision += 1;
+                    tileRevision += 1;
+                },
+                onEvict: (tileKey) => {
+                    if (laneTopologyTiles.delete(tileKey)) {
+                        laneTopologyRevision += 1;
+                        tileRevision += 1;
+                    }
+                },
+            });
+            laneTopologySource.ensureAround(0, 0);
+        }
+
         tileSource = sharedTileSession.getSource({
             // Cars deliberately keep a smaller moving graph. A separate
             // lightweight source lets paint prefetch to the fog horizon
@@ -1110,10 +1212,10 @@ export const laneMarkingsLayer = {
             beginRebuild();
             stepRebuild(LANE_BUILD_FRAME_BUDGET_MS);
         }
+        const streamingFocus = pose?.surfaceStreamingFocus || local;
+        const streamingHeadingDeg = finiteOrNull(streamingFocus?.headingDeg)
+            ?? pose?.headingDeg;
         if (tileSource) {
-            const streamingFocus = pose?.surfaceStreamingFocus || local;
-            const streamingHeadingDeg = finiteOrNull(streamingFocus?.headingDeg)
-                ?? pose?.headingDeg;
             const surfacePreload = pose?.surfaceStreamingPreload;
             if (surfacePreload) {
                 tileSource.ensurePinnedPoints(surfacePreload.points, {
@@ -1134,6 +1236,18 @@ export const laneMarkingsLayer = {
                 },
             );
         }
+        if (laneTopologySource) {
+            laneTopologySource.ensureAround(local.x, local.z);
+            laneTopologySource.ensureAhead(
+                Number.isFinite(streamingFocus?.x) ? streamingFocus.x : local.x,
+                Number.isFinite(streamingFocus?.z) ? streamingFocus.z : local.z,
+                streamingHeadingDeg,
+                {
+                    distanceM: LANE_AHEAD_PREFETCH_M,
+                    halfWidthM: LANE_AHEAD_HALF_WIDTH_M,
+                },
+            );
+        }
     },
     endSession() {
         settleInitialLanePublication();
@@ -1142,6 +1256,11 @@ export const laneMarkingsLayer = {
         if (tileSubscription) tileSubscription();
         tileSubscription = null;
         tileSource = null;
+        if (laneTopologySubscription) laneTopologySubscription();
+        laneTopologySubscription = null;
+        laneTopologySource = null;
+        laneTopologyTiles.clear();
+        laneTopologyRevision = 0;
         if (group) {
             disposeAggregateMesh();
             tileFeatures = createLaneMarkingTileRegistry();

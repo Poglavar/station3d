@@ -20,8 +20,14 @@ import { SLOW_TILE_MS, fractionalTile, modelFetchLimit, orderBakedTiles, tileFet
 import {
     buildLandmarkCollision,
     DEFAULT_MODEL_TRIANGLE_BUDGET,
+    extractCivilLandmarkCollisionParts,
     MODEL_LEVELS,
     planBakedModels,
+    resolveBakedModelUrl,
+    selectBestLoadedModelLevel,
+    selectModelLevelsToEvict,
+    shouldAdoptArrivedModelLevel,
+    shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { ownReadSnapshot } from '../core/read-snapshot-lifetime.js';
@@ -51,11 +57,23 @@ import {
 } from '../core/baked-world-replacement.js';
 import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
 import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
-import { createBakedCityLife } from './baked-city-life.js';
 import { getDesignBuildings, getDesignClearance, onDesignGroundDrawn, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
 import { addDesignBuildings, clearDesignLand, compileDesignClearance, insideRegions } from '../core/baked-design-clearance.js';
+import {
+    checkVehicleBreakableHits,
+    createDebrisPiecesForBreak,
+    stepBreakableDebris,
+} from '../core/breakable-props.js';
+import { playBreakSound } from '../ui/break-sfx.js';
+import {
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
+import { createBakedCityLife } from './baked-city-life.js';
+import { getExternalControlledOrParkedVehiclesNear } from './cars.js';
 import { buildTunnelMarkerPlates } from './tunnel-marker-plates.js';
-import { geoToLocal, localToGeo } from '../core/math.js';
+import { finiteOrNull, geoToLocal, localToGeo } from '../core/math.js';
 import { markInspectionLayer } from '../core/scene-inspection.js';
 import { camera, renderer, scene } from '../scene/setup.js';
 import { getCurrentHour, getSunDirection, isSceneNight } from '../scene/sky.js';
@@ -67,7 +85,20 @@ const DEFAULT_KEEP_RADIUS = 3;
 const MAX_CONCURRENT_MODEL_FETCHES = 6;
 const MAX_UPLOADS_PER_FRAME = 1;
 const MAX_MODEL_UPLOADS_PER_FRAME = 1;
-const MODEL_KEEP_MULTIPLIER = 4;
+const MODEL_KEEP_MULTIPLIER_DESKTOP = 12;
+const MODEL_KEEP_MULTIPLIER_MOBILE = 5;
+
+function resolveModelKeepMultiplier() {
+    if (typeof navigator === 'undefined') return MODEL_KEEP_MULTIPLIER_DESKTOP;
+    const mem = Number(navigator.deviceMemory);
+    const coarsePointer = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(pointer: coarse)').matches;
+    if ((Number.isFinite(mem) && mem > 0 && mem <= 4) || coarsePointer) {
+        return MODEL_KEEP_MULTIPLIER_MOBILE;
+    }
+    return MODEL_KEEP_MULTIPLIER_DESKTOP;
+}
 const TREE_LOD_NEAR_M = 150;
 const TREE_LOD_FAR_M = 185;
 const DETAIL_LOD_NEAR_M = 175;
@@ -829,6 +860,27 @@ function createSharedPropGeometries() {
     const kioskGlassGeo = mergeSimpleGeometries([kioskFrontGlass]);
     kioskFrontGlass.dispose();
 
+    // European urban street trash bin (anthracite cylindrical body + galvanized hood).
+    const trashBinGeo = mergeColoredGeometries([
+        createColoredCyl(0.22, 0.20, 0.78, 8, 0, 0.39, 0, 0x2b323b),
+        createColoredCyl(0.24, 0.24, 0.07, 8, 0, 0.81, 0, 0x7b8591),
+        createColoredBox(0.14, 0.14, 0.22, 0.14, 0.72, 0, 0x171b20),
+        createColoredCyl(0.05, 0.05, 0.22, 6, 0, 0.11, 0, 0x20252b),
+    ]);
+
+    // European circular roadside sign (galvanized 2.35 m pole + red-bordered white disc facing +X).
+    const signDiscOuter = new THREE.CylinderGeometry(0.34, 0.34, 0.035, 12);
+    signDiscOuter.rotateZ(Math.PI * 0.5);
+    signDiscOuter.translate(0.03, 2.25, 0);
+    const signDiscInner = new THREE.CylinderGeometry(0.26, 0.26, 0.042, 12);
+    signDiscInner.rotateZ(Math.PI * 0.5);
+    signDiscInner.translate(0.032, 2.25, 0);
+    const roadSignGeo = mergeColoredGeometries([
+        createColoredCyl(0.034, 0.038, 2.25, 6, 0, 1.125, 0, 0x8c96a0),
+        [signDiscOuter, 0xdc2626],
+        [signDiscInner, 0xf8fafc],
+    ]);
+
     return {
         trunkGeo,
         crownGeoA,
@@ -848,6 +900,8 @@ function createSharedPropGeometries() {
         shelterGlassGeo,
         kioskOpaqueGeo,
         kioskGlassGeo,
+        trashBinGeo,
+        roadSignGeo,
         dispose() {
             trunkGeo.dispose();
             crownGeoA.dispose();
@@ -867,6 +921,8 @@ function createSharedPropGeometries() {
             shelterGlassGeo.dispose();
             kioskOpaqueGeo.dispose();
             kioskGlassGeo.dispose();
+            trashBinGeo.dispose();
+            roadSignGeo.dispose();
         },
     };
 }
@@ -1031,6 +1087,14 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         group.add(buildingMesh);
     }
 
+    const breakables = [];
+    const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+    const hideInstancedSlot = (mesh, index) => {
+        if (!mesh || index < 0) return;
+        mesh.setMatrixAt(index, ZERO_MATRIX);
+        mesh.instanceMatrix.needsUpdate = true;
+    };
+
     const trees = decoded.trees;
     const treeCount = trees ? Math.floor(trees.length / 6) : 0;
     let treeNearGroup = null;
@@ -1051,6 +1115,7 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         const broadleafB = [];
         const broadleafAll = [];
         const conifers = [];
+        const treeBatchSlot = new Array(treeCount);
         const treeHash = (tx, tz) => {
             const h = Math.sin(tx * 12.9898 + tz * 78.233) * 43758.5453;
             return h - Math.floor(h);
@@ -1059,11 +1124,18 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             const off = i * 6;
             const kindAndTone = Math.round(trees[off + 5]);
             if (kindAndTone >= 4) {
+                treeBatchSlot[i] = { kind: 'conifer', idx: conifers.length };
                 conifers.push(i);
             } else {
+                const allIdx = broadleafAll.length;
                 broadleafAll.push(i);
-                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) broadleafA.push(i);
-                else broadleafB.push(i);
+                if (treeHash(trees[off] + 3.1, trees[off + 2] + 7.7) < 0.52) {
+                    treeBatchSlot[i] = { kind: 'broadA', idx: broadleafA.length, allIdx };
+                    broadleafA.push(i);
+                } else {
+                    treeBatchSlot[i] = { kind: 'broadB', idx: broadleafB.length, allIdx };
+                    broadleafB.push(i);
+                }
             }
         }
         const dummy = new THREE.Matrix4();
@@ -1148,13 +1220,16 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             crowns.computeBoundingSphere();
             crowns.updateMatrix();
             targetGroup.add(crowns);
+            return crowns;
         };
-        addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
-        addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
-        addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
+        const crownsMeshA = addBroadleafBatch(broadleafA, propGeos.crownGeoA, materials.treeCrown, 'BakedTreeCrownsA', 0.62, 0.42, treeNearGroup, true);
+        const crownsMeshB = addBroadleafBatch(broadleafB, propGeos.crownGeoB, materials.treeCrown, 'BakedTreeCrownsB', 0.60, 0.44, treeNearGroup, true);
+        const crownsMeshFar = addBroadleafBatch(broadleafAll, propGeos.crownFarGeo, materials.treeCrownFar, 'BakedTreeCrownsFar', 0.61, 0.42, treeFarGroup, false);
 
+        let conesMesh = null;
         if (conifers.length > 0) {
             const cones = new THREE.InstancedMesh(propGeos.coniferGeo, materials.treeConifer, conifers.length);
+            conesMesh = cones;
             cones.name = 'BakedConiferCrowns';
             cones.castShadow = true;
             cones.receiveShadow = true;
@@ -1192,7 +1267,46 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
             conesFar.updateMatrix();
             treeFarGroup.add(conesFar);
         }
+
+        // Register street trees as breakable (snapping at the stump when struck at speed).
+        for (let i = 0; i < treeCount; i += 1) {
+            const off = i * 6;
+            const slot = treeBatchSlot[i];
+            const toneBase = Math.round(trees[off + 5]);
+            const crownColorHex = toneBase >= 4
+                ? CONIFER_TONE_COLORS[Math.max(0, toneBase - 4) % CONIFER_TONE_COLORS.length].getHex()
+                : TREE_TONE_COLORS[(toneBase * 2) % TREE_TONE_COLORS.length].getHex();
+            breakables.push({
+                kind: 'tree',
+                x: offsetX + trees[off],
+                y: trees[off + 1],
+                z: offsetZ + trees[off + 2],
+                yaw: 0,
+                height: trees[off + 3],
+                radius: trees[off + 4],
+                color: crownColorHex,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(trunks, i);
+                    if (slot?.kind === 'conifer') hideInstancedSlot(conesMesh, slot.idx);
+                    else if (slot?.kind === 'broadA') {
+                        hideInstancedSlot(crownsMeshA, slot.idx);
+                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
+                    } else if (slot?.kind === 'broadB') {
+                        hideInstancedSlot(crownsMeshB, slot.idx);
+                        hideInstancedSlot(crownsMeshFar, slot.allIdx);
+                    }
+                },
+            });
+        }
     }
+
+    const extraTrashBins = [];
+    const extraRoadSigns = [];
+    const propHash = (a, b) => {
+        const h = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+        return h - Math.floor(h);
+    };
 
     const lamps = decoded.lamps;
     const lampCount = lamps ? Math.floor(lamps.length / 4) : 0;
@@ -1243,6 +1357,37 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         detailNearGroup.add(poles, bulbs);
         group.add(halos);
         lampHaloMesh = halos;
+
+        for (let i = 0; i < lampCount; i += 1) {
+            const off = i * 4;
+            const lx = lamps[off];
+            const ly = lamps[off + 1];
+            const lz = lamps[off + 2];
+            const lyaw = lamps[off + 3];
+            breakables.push({
+                kind: 'lamp',
+                x: offsetX + lx,
+                y: ly,
+                z: offsetZ + lz,
+                yaw: lyaw,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(poles, i);
+                    hideInstancedSlot(bulbs, i);
+                    hideInstancedSlot(halos, i);
+                },
+            });
+            const h = propHash(offsetX + lx, offsetZ + lz);
+            const cosY = Math.cos(lyaw);
+            const sinY = Math.sin(lyaw);
+            if (h < 0.22 && extraTrashBins.length < 48) {
+                const side = h < 0.11 ? 1.45 : -1.45;
+                extraTrashBins.push([lx - cosY * 0.35 + sinY * side, ly, lz + sinY * 0.35 + cosY * side, lyaw]);
+            } else if (h >= 0.22 && h < 0.50 && extraRoadSigns.length < 56) {
+                const side = h < 0.36 ? 2.1 : -2.1;
+                extraRoadSigns.push([lx - cosY * 0.25 + sinY * side, ly, lz + sinY * 0.25 + cosY * side, lyaw + Math.PI * 0.5]);
+            }
+        }
     }
 
     // Instanced street furniture & transit props (benches, traffic lights, fountains, catenary masts, shelters).
@@ -1316,7 +1461,110 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
                 glassMesh.updateMatrix();
                 propTarget.add(glassMesh);
             }
+            const breakKind = kind === PROP_KINDS.BENCH ? 'bench'
+                : kind === PROP_KINDS.TRAFFIC_LIGHT ? 'traffic-light'
+                : kind === PROP_KINDS.SHELTER ? 'shelter'
+                : null;
+            if (breakKind) {
+                for (let k = 0; k < indices.length; k += 1) {
+                    const off = indices[k] * 6;
+                    const px = props[off + 1];
+                    const py = props[off + 2];
+                    const pz = props[off + 3];
+                    const pyaw = props[off + 4];
+                    breakables.push({
+                        kind: breakKind,
+                        x: offsetX + px,
+                        y: py,
+                        z: offsetZ + pz,
+                        yaw: pyaw,
+                        broken: false,
+                        hideInstance() {
+                            hideInstancedSlot(mesh, k);
+                            if (glassMesh) hideInstancedSlot(glassMesh, k);
+                        },
+                    });
+                    if ((kind === PROP_KINDS.BENCH || kind === PROP_KINDS.SHELTER) && extraTrashBins.length < 64) {
+                        const sinY = Math.sin(pyaw);
+                        const cosY = Math.cos(pyaw);
+                        const along = kind === PROP_KINDS.SHELTER ? 2.65 : 1.32;
+                        extraTrashBins.push([px + sinY * along, py, pz + cosY * along, pyaw]);
+                    }
+                }
+            }
         }
+    }
+
+    // Instanced breakable urban trash bins & roadside European traffic signs
+    if (extraTrashBins.length > 0) {
+        const binMesh = new THREE.InstancedMesh(propGeos.trashBinGeo, materials.propOpaque, extraTrashBins.length);
+        binMesh.name = 'BakedTrashBins';
+        binMesh.castShadow = false;
+        binMesh.receiveShadow = true;
+        binMesh.matrixAutoUpdate = false;
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const unitScale = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < extraTrashBins.length; i += 1) {
+            const [bx, by, bz, byaw] = extraTrashBins[i];
+            pos.set(bx, by, bz);
+            quat.setFromAxisAngle(upAxis, byaw);
+            dummy.compose(pos, quat, unitScale);
+            binMesh.setMatrixAt(i, dummy);
+            breakables.push({
+                kind: 'trash-bin',
+                x: offsetX + bx,
+                y: by,
+                z: offsetZ + bz,
+                yaw: byaw,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(binMesh, i);
+                },
+            });
+        }
+        binMesh.instanceMatrix.needsUpdate = true;
+        binMesh.computeBoundingSphere();
+        binMesh.updateMatrix();
+        detailNearGroup.add(binMesh);
+    }
+
+    if (extraRoadSigns.length > 0) {
+        const signMesh = new THREE.InstancedMesh(propGeos.roadSignGeo, materials.propOpaque, extraRoadSigns.length);
+        signMesh.name = 'BakedRoadSigns';
+        signMesh.castShadow = false;
+        signMesh.receiveShadow = true;
+        signMesh.matrixAutoUpdate = false;
+        const dummy = new THREE.Matrix4();
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const unitScale = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < extraRoadSigns.length; i += 1) {
+            const [sx, sy, sz, syaw] = extraRoadSigns[i];
+            pos.set(sx, sy, sz);
+            quat.setFromAxisAngle(upAxis, syaw);
+            dummy.compose(pos, quat, unitScale);
+            signMesh.setMatrixAt(i, dummy);
+            breakables.push({
+                kind: 'road-sign',
+                x: offsetX + sx,
+                y: sy,
+                z: offsetZ + sz,
+                yaw: syaw,
+                color: 0xdc2626,
+                broken: false,
+                hideInstance() {
+                    hideInstancedSlot(signMesh, i);
+                },
+            });
+        }
+        signMesh.instanceMatrix.needsUpdate = true;
+        signMesh.computeBoundingSphere();
+        signMesh.updateMatrix();
+        detailNearGroup.add(signMesh);
     }
 
     // Classic bidirectional tunnel exit-distance wall markings (batched 1-draw canvas atlas per tile)
@@ -1346,6 +1594,130 @@ function buildTileGroup(decoded, offsetX, offsetZ, materials, propGeos) {
         groundNearGroup,
         groundFarMesh,
         detailNearGroup,
+        breakables,
+    };
+}
+
+// Lightweight shared GPU debris renderer (3 draw calls total for all broken
+// lamp posts, trees, signs, bins, benches, and shelter shards across the city).
+const MAX_DEBRIS_PIECES = 240;
+
+function createBakedDebrisSystem(root) {
+    const pieces = [];
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const cylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 7);
+    const foliageGeo = new THREE.IcosahedronGeometry(0.5, 1);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    mat.name = 'BakedBreakableDebris';
+
+    const makeMesh = (geo, name) => {
+        const mesh = new THREE.InstancedMesh(geo, mat, MAX_DEBRIS_PIECES);
+        mesh.name = name;
+        // Pre-allocate instanceColor before first render so Three.js compiles
+        // USE_INSTANCING_COLOR into the shader from frame 0.
+        mesh.setColorAt(0, new THREE.Color(0xffffff));
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.count = 0;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        root.add(mesh);
+        return mesh;
+    };
+    const boxMesh = makeMesh(boxGeo, 'BakedDebrisBoxes');
+    const cylMesh = makeMesh(cylGeo, 'BakedDebrisCylinders');
+    const foliageMesh = makeMesh(foliageGeo, 'BakedDebrisFoliage');
+
+    const dummy = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scale = new THREE.Vector3();
+    const color = new THREE.Color();
+    let dirty = false;
+
+    function syncMeshes() {
+        let nBox = 0;
+        let nCyl = 0;
+        let nFol = 0;
+        for (let i = 0; i < pieces.length; i += 1) {
+            const p = pieces[i];
+            pos.set(p.x, p.y, p.z);
+            euler.set(p.rx, p.ry, p.rz, 'YXZ');
+            quat.setFromEuler(euler);
+            scale.set(p.sx, p.sy, p.sz);
+            dummy.compose(pos, quat, scale);
+            color.setHex(p.color ?? 0x888888);
+            if (p.shape === 'cyl') {
+                cylMesh.setMatrixAt(nCyl, dummy);
+                cylMesh.setColorAt(nCyl, color);
+                nCyl += 1;
+            } else if (p.shape === 'foliage') {
+                foliageMesh.setMatrixAt(nFol, dummy);
+                foliageMesh.setColorAt(nFol, color);
+                nFol += 1;
+            } else {
+                boxMesh.setMatrixAt(nBox, dummy);
+                boxMesh.setColorAt(nBox, color);
+                nBox += 1;
+            }
+        }
+        boxMesh.count = nBox;
+        cylMesh.count = nCyl;
+        foliageMesh.count = nFol;
+        if (nBox > 0) {
+            boxMesh.instanceMatrix.needsUpdate = true;
+            if (boxMesh.instanceColor) boxMesh.instanceColor.needsUpdate = true;
+        }
+        if (nCyl > 0) {
+            cylMesh.instanceMatrix.needsUpdate = true;
+            if (cylMesh.instanceColor) cylMesh.instanceColor.needsUpdate = true;
+        }
+        if (nFol > 0) {
+            foliageMesh.instanceMatrix.needsUpdate = true;
+            if (foliageMesh.instanceColor) foliageMesh.instanceColor.needsUpdate = true;
+        }
+        dirty = false;
+    }
+
+    return {
+        addPieces(newPieces) {
+            if (!Array.isArray(newPieces) || newPieces.length === 0) return;
+            for (const piece of newPieces) {
+                if (pieces.length >= MAX_DEBRIS_PIECES) {
+                    const restIdx = pieces.findIndex(item => item.resting);
+                    pieces.splice(restIdx >= 0 ? restIdx : 0, 1);
+                }
+                pieces.push(piece);
+            }
+            dirty = true;
+            syncMeshes();
+        },
+        update(dt, groundYAt) {
+            if (pieces.length === 0) return;
+            const moved = stepBreakableDebris(pieces, dt, groundYAt, (piece, speed) => {
+                playBreakSound({
+                    material: piece.bounceSound,
+                    x: piece.x,
+                    y: piece.y,
+                    z: piece.z,
+                    impactSpeedMps: speed * 1.4,
+                    secondary: true,
+                });
+            });
+            if (moved || dirty) syncMeshes();
+        },
+        count: () => pieces.length,
+        dispose() {
+            pieces.length = 0;
+            boxMesh.parent?.remove(boxMesh);
+            cylMesh.parent?.remove(cylMesh);
+            foliageMesh.parent?.remove(foliageMesh);
+            boxGeo.dispose();
+            cylGeo.dispose();
+            foliageGeo.dispose();
+            mat.dispose();
+        },
     };
 }
 
@@ -1746,20 +2118,52 @@ function queryRoofAcrossResident(state, x, z, maxY, opts) {
     return best > -Infinity ? best : null;
 }
 
+function findExactGroundAtLocal(state, x, z) {
+    if (!state) return null;
+    let fallback = null;
+    for (const entry of state.resident.values()) {
+        const { spanX, spanZ } = entry.decoded;
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx < -0.5 || lx > spanX + 0.5 || lz < -0.5 || lz > spanZ + 0.5) continue;
+        const exact = entry.collision.groundAt(x, z);
+        if (!exact) continue;
+        if (lx >= 0 && lx <= spanX && lz >= 0 && lz <= spanZ) return exact;
+        if (!fallback) fallback = exact;
+    }
+    return fallback;
+}
+
+function findExactGroundYAtLocal(state, x, z, maxY = Infinity) {
+    if (!state) return null;
+    let fallback = null;
+    for (const entry of state.resident.values()) {
+        const { spanX, spanZ } = entry.decoded;
+        const lx = x - entry.offsetX;
+        const lz = z - entry.offsetZ;
+        if (lx < -0.5 || lx > spanX + 0.5 || lz < -0.5 || lz > spanZ + 0.5) continue;
+        const y = entry.collision.groundYAt(x, z, maxY);
+        if (!Number.isFinite(y)) continue;
+        if (lx >= 0 && lx <= spanX && lz >= 0 && lz <= spanZ) return y;
+        if (fallback === null) fallback = y;
+    }
+    return fallback;
+}
+
 export function bakedCityGroundAtLocal(x, z) {
+    const exact = findExactGroundAtLocal(active, x, z);
+    if (exact) return exact;
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
-    const exact = hit.entry.collision.groundAt(x, z);
-    if (exact) return exact;
     const gridY = sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
     return Number.isFinite(gridY) ? { y: gridY, kind: 'terrain' } : null;
 }
 
 export function bakedCityTerrainHeightAtLocal(x, z) {
+    const exactY = findExactGroundYAtLocal(active, x, z);
+    if (Number.isFinite(exactY)) return exactY;
     const hit = findEntryAtLocal(active, x, z);
     if (!hit) return null;
-    const exactY = hit.entry.collision.groundYAt(x, z);
-    if (Number.isFinite(exactY)) return exactY;
     return sampleTileHeightGrid(hit.entry.decoded, hit.lx, hit.lz);
 }
 
@@ -1775,16 +2179,17 @@ export function bakedCityVehicleRoofAtLocal(x, z, maxY = Infinity) {
 export function bakedCitySupportYAtLocal(x, z, { maxY = Infinity, walkerY = null, drivableOnly = false } = {}) {
     const insideProjectCut = isPointInsideBakedProjectCutout(x, z, walkerY);
     const hit = findEntryAtLocal(active, x, z);
-    const exactY = !insideProjectCut && hit ? hit.entry.collision.groundYAt(x, z, maxY) : null;
+    const exactY = insideProjectCut ? null : findExactGroundYAtLocal(active, x, z, maxY);
     // When exactY is null, the surface ground was intentionally carved open (a tunnel mouth):
     // check bridge/tunnel floor FIRST and never let the uncarved heightGrid hill slope steal
     // the walker or train upward onto the tunnel roof!
     let best = (Number.isFinite(exactY) && exactY <= maxY) ? exactY : -Infinity;
     const roofY = queryRoofAcrossResident(active, x, z, maxY, { bridgeOnly: drivableOnly });
     if (Number.isFinite(roofY) && roofY > best && roofY <= maxY) best = roofY;
-    if (!drivableOnly && active?.models?.length) {
+    if (active?.models?.length) {
         for (const m of active.models) {
             if (!m.collision) continue;
+            if (drivableOnly && m.civil?.role !== 'bespoke-civil') continue;
             const r = (m.radiusM || 60) + 12;
             if (Math.abs(x - m.sceneX) > r || Math.abs(z - m.sceneZ) > r) continue;
             const lmRoofY = m.collision.roofYAt(x, z, maxY);
@@ -1837,6 +2242,19 @@ export function bakedCityPropsNear(kind, x, z, radiusM = 180) {
     return out;
 }
 
+export function bakedCityTopologySnapshot() {
+    if (!active?.compiledTopology) return null;
+    return active.compiledTopology;
+}
+
+export function bakedCityNotifyPlayerHorn(x, z) {
+    return active?.cityLife?.notifyPlayerHorn?.(x, z) || 0;
+}
+
+export function bakedCityActiveSignals() {
+    return active?.cityLife?.getActiveSignals?.() || [];
+}
+
 export function bakedCityNearbyDog(x, z, y = null) {
     return active?.cityLife?.getNearbyDog?.(x, z, y) || null;
 }
@@ -1857,12 +2275,36 @@ export function bakedCityClaimCar(id) {
     return active?.cityLife?.claimCar?.(id) || false;
 }
 
+export function bakedCityTrafficObstaclesNear(x, z, radiusM = 120, excludeId = null) {
+    return active?.cityLife?.getTrafficObstaclesNear?.(x, z, radiusM, excludeId) || [];
+}
+
+export function bakedCityClaimTrafficCarForPhysics(id) {
+    return active?.cityLife?.claimTrafficCarForPhysics?.(id) || null;
+}
+
+export function bakedCityGetPromotedTrafficTarget(id) {
+    return active?.cityLife?.getPromotedTrafficTarget?.(id) || null;
+}
+
+export function bakedCitySyncPromotedTrafficCar(id, pose) {
+    return active?.cityLife?.syncPromotedTrafficCar?.(id, pose) || false;
+}
+
+export function bakedCityReleaseTrafficCarFromPhysics(id, pose) {
+    return active?.cityLife?.releaseTrafficCarFromPhysics?.(id, pose) || false;
+}
+
 export function bakedCityNearbyTram(x, z, maxDistM = 5.6) {
     return active?.cityLife?.getNearbyTram?.(x, z, maxDistM) || null;
 }
 
 export function bakedCityClaimTram(id) {
     return active?.cityLife?.claimTram?.(id) || false;
+}
+
+export function bakedCitySpawnAndClaimTram(x, z, headingDeg = null, maxDistM = 480) {
+    return active?.cityLife?.spawnAndClaimTramNear?.(x, z, headingDeg, maxDistM) || null;
 }
 
 export function bakedCityReleaseTram() {
@@ -1895,6 +2337,46 @@ export function bakedCitySetBoatInput(input) {
 
 export function bakedCityDrivenBoatPose() {
     return active?.cityLife?.getDrivenBoatPose?.() || null;
+}
+
+export function bakedCityCheckVehicleBreakables(vehiclePose) {
+    const state = active;
+    if (!state || !vehiclePose || !Number.isFinite(vehiclePose.x) || !Number.isFinite(vehiclePose.z)) {
+        return { hitCount: 0, speedRetention: 1.0 };
+    }
+    const candidates = [];
+    for (const entry of state.resident.values()) {
+        if (!entry.breakables?.length) continue;
+        const lx = vehiclePose.x - entry.offsetX;
+        const lz = vehiclePose.z - entry.offsetZ;
+        if (lx < -12 || lx > entry.decoded.spanX + 12 || lz < -12 || lz > entry.decoded.spanZ + 12) continue;
+        for (let i = 0; i < entry.breakables.length; i += 1) {
+            const b = entry.breakables[i];
+            if (!b.broken) candidates.push(b);
+        }
+    }
+    if (candidates.length === 0) return { hitCount: 0, speedRetention: 1.0 };
+
+    const { hits, speedRetention } = checkVehicleBreakableHits(vehiclePose, candidates);
+    if (hits.length === 0) return { hitCount: 0, speedRetention: 1.0 };
+
+    for (const hit of hits) {
+        const prop = hit.prop;
+        if (prop.broken) continue;
+        prop.broken = true;
+        prop.hideInstance?.();
+        const debris = createDebrisPiecesForBreak(prop, hit);
+        state.debris?.addPieces(debris);
+        playBreakSound({
+            material: hit.spec?.soundMaterial || prop.kind,
+            x: prop.x,
+            y: prop.y + 0.8,
+            z: prop.z,
+            impactSpeedMps: hit.impactSpeedMps,
+            secondary: false,
+        });
+    }
+    return { hitCount: hits.length, speedRetention };
 }
 
 // Blits the worker-precomputed 128x128 dark-themed minimap bitmap into a cached
@@ -2103,7 +2585,7 @@ export function bakedCityExteriorSpawnAtLocal(x, z) {
     return null;
 }
 
-export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null) {
+export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = null, { excludeBespokeCivilWithTrimesh = false } = {}) {
     if (!active) return [];
     const out = [];
     for (const entry of active.resident.values()) {
@@ -2114,6 +2596,10 @@ export function bakedCityBuildingFootprintsNear(x, z, radiusM, verticalRange = n
     }
     for (const m of active.models || []) {
         if (!m.collision) continue;
+        // Bespoke civil structures (bridges, interchanges, viaducts) publish true 3D
+        // sloped trimesh barriers via road-surfaces so sloped under-deck girders never
+        // flatten into axis-aligned wall boxes protruding through the carriageway.
+        if (excludeBespokeCivilWithTrimesh && m.civil?.role === 'bespoke-civil' && m.civilColliderParts) continue;
         const reach = (m.radiusM || 60) + radiusM + 10;
         if (Math.abs(x - m.sceneX) > reach || Math.abs(z - m.sceneZ) > reach) continue;
         const res = m.collision.wallsNear(x, z, radiusM, verticalRange, `model:${m.id}`);
@@ -2126,7 +2612,7 @@ export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders =
     const footprints = bakedCityBuildingFootprintsNear(x, z, radiusM, {
         minY: options.minY ?? -Infinity,
         maxY: options.maxY ?? Infinity,
-    });
+    }, { excludeBespokeCivilWithTrimesh: true });
     const specs = [];
     const halfThick = Math.max(0.05, Number(options.wallThicknessM) || 0.45) * 0.5;
     for (const fp of footprints) {
@@ -2193,6 +2679,172 @@ export function bakedCityStats() {
     };
 }
 
+// Exclude vertical curb faces from upward-rewound road support trimeshes; include
+// flat sidewalk slabs so mounting a curb lands on exact triangulated surface heights.
+const BAKED_DRIVABLE_SURFACE_KINDS = new Set(['bridgeDeck', 'asphalt', 'tramBed', 'sidewalk']);
+const BAKED_WALKABLE_EXTRA_SURFACE_KINDS = new Set(['cycleway', 'footpath', 'platform']);
+// Exact non-road ground partition surfaces for the GTA terrain collider (disjoint from
+// BAKED_DRIVABLE_SURFACE_KINDS, so terrain never bridges ramps across depressed roads).
+const BAKED_TERRAIN_SURFACE_KINDS = new Set([
+    'terrain', 'greenery', 'footpath', 'cycleway', 'platform', 'rail', 'passage', 'water',
+]);
+const BAKED_OUTER_ROAD_TERRAIN_KINDS = new Set(['asphalt', 'sidewalk', 'tramBed']);
+const BAKED_OUTER_ROAD_TERRAIN_MIN_RADIUS_M = 106;
+
+function getEntryTerrainColliderParts(entry) {
+    if (entry.terrainColliderParts) return entry.terrainColliderParts;
+    const parts = [];
+    const ox = entry.offsetX;
+    const oz = entry.offsetZ;
+    for (const s of entry.decoded?.surfaces || []) {
+        const kind = s?.kind;
+        const isTerrain = BAKED_TERRAIN_SURFACE_KINDS.has(kind);
+        const isOuterRoad = !isTerrain && BAKED_OUTER_ROAD_TERRAIN_KINDS.has(kind);
+        if ((!isTerrain && !isOuterRoad) || !s.positions?.length || !s.indices?.length) continue;
+        const pos = s.positions;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < pos.length; i += 3) {
+            const wx = ox + pos[i];
+            const wz = oz + pos[i + 2];
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+        }
+        if (!Number.isFinite(minX)) continue;
+        parts.push({
+            kind,
+            offsetX: ox,
+            offsetZ: oz,
+            minRadiusM: isOuterRoad ? BAKED_OUTER_ROAD_TERRAIN_MIN_RADIUS_M : 0,
+            bounds: { minX, maxX, minZ, maxZ },
+            positions: pos,
+            indices: s.indices,
+        });
+    }
+    entry.terrainColliderParts = parts;
+    return parts;
+}
+
+function getEntryRoadColliderParts(entry) {
+    if (entry.roadColliderParts) return entry.roadColliderParts;
+    const drivable = [];
+    const all = [];
+    const ox = entry.offsetX;
+    const oz = entry.offsetZ;
+    // Order bridgeDeck first so elevated spans and tunnel floors always lead local queries.
+    const surfaces = (entry.decoded?.surfaces || []).slice().sort((a, b) => (
+        (a?.kind === 'bridgeDeck' ? 0 : 1) - (b?.kind === 'bridgeDeck' ? 0 : 1)
+    ));
+    for (let sIdx = 0; sIdx < surfaces.length; sIdx += 1) {
+        const s = surfaces[sIdx];
+        const kind = s?.kind;
+        const isDrivable = BAKED_DRIVABLE_SURFACE_KINDS.has(kind);
+        const isWalkableExtra = !isDrivable && BAKED_WALKABLE_EXTRA_SURFACE_KINDS.has(kind);
+        if ((!isDrivable && !isWalkableExtra) || !s.positions?.length || !s.indices?.length) continue;
+        const src = s.positions;
+        const positions = new Float32Array(src.length);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < src.length; i += 3) {
+            const wx = src[i] + ox;
+            const wy = src[i + 1];
+            const wz = src[i + 2] + oz;
+            positions[i] = wx;
+            positions[i + 1] = wy;
+            positions[i + 2] = wz;
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+        }
+        if (!Number.isFinite(minX)) continue;
+        const part = Object.freeze({
+            id: `baked-road:${entry.key}:${kind}:${sIdx}`,
+            osmId: `${entry.key}:${kind}`,
+            kind,
+            bounds: Object.freeze({ minX, minZ, maxX, maxZ }),
+            positions,
+            indices: s.indices,
+        });
+        if (isDrivable) drivable.push(part);
+        all.push(part);
+    }
+    entry.roadColliderParts = { drivable, all };
+    return entry.roadColliderParts;
+}
+
+function isEntryWithinRadius(entry, x, z, radiusM) {
+    return !(x + radiusM < entry.offsetX - 24
+        || x - radiusM > entry.offsetX + entry.decoded.spanX + 24
+        || z + radiusM < entry.offsetZ - 24
+        || z - radiusM > entry.offsetZ + entry.decoded.spanZ + 24);
+}
+
+export function bakedCityRoadSurfaceRevision(x, z, radiusM) {
+    if (!active) return 0;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !(radiusM > 0)) {
+        return active.roadSurfaceRevision || 1;
+    }
+    // Scope revision locally so distant tiles streaming 800 m away never abort an
+    // in-progress local Rapier ground collider preparation.
+    let hash = 2166136261;
+    const mix = (n) => {
+        hash ^= (n | 0);
+        hash = Math.imul(hash, 16777619);
+    };
+    for (const entry of active.resident.values()) {
+        if (!isEntryWithinRadius(entry, x, z, radiusM)) continue;
+        mix(entry.loadSeq || 1);
+    }
+    for (const m of active.models || []) {
+        if (m.civil?.role !== 'bespoke-civil' || !m.civilColliderParts) continue;
+        const reach = (m.radiusM || 60) + radiusM + 24;
+        if (Math.abs(x - m.sceneX) > reach || Math.abs(z - m.sceneZ) > reach) continue;
+        mix(m.civilColliderSeq || 1);
+    }
+    return (hash >>> 0) || 1;
+}
+
+export function bakedCityRoadSurfacePartsNear(x, z, radiusM, { drivableOnly = false } = {}) {
+    if (!active || !Number.isFinite(x) || !Number.isFinite(z) || !(radiusM > 0)) return [];
+    const out = [];
+    for (const entry of active.resident.values()) {
+        if (!isEntryWithinRadius(entry, x, z, radiusM)) continue;
+        const cached = getEntryRoadColliderParts(entry);
+        const list = drivableOnly ? cached.drivable : cached.all;
+        for (let i = 0; i < list.length; i += 1) {
+            const p = list[i];
+            const b = p.bounds;
+            if (x + radiusM < b.minX || x - radiusM > b.maxX || z + radiusM < b.minZ || z - radiusM > b.maxZ) {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    // Export bespoke-civil landmark 3D support slabs (raised bridge sidewalks,
+    // shoulders, medians, ramp aprons) and exact 3D sloped barriers (railings,
+    // parapets, piers, under-deck girders) directly into the local Rapier bubble.
+    for (const m of active.models || []) {
+        if (m.civil?.role !== 'bespoke-civil' || !m.civilColliderParts) continue;
+        const { support, barriers } = m.civilColliderParts;
+        for (const p of [support, barriers]) {
+            if (!p) continue;
+            const b = p.bounds;
+            if (x + radiusM < b.minX || x - radiusM > b.maxX || z + radiusM < b.minZ || z - radiusM > b.maxZ) {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    return out;
+}
+
 function createTerrainReferenceAdapter(state, ctx) {
     const sampleGround = (x, z) => {
         const y = bakedCityTerrainHeightAtLocal(x, z);
@@ -2207,36 +2859,83 @@ function createTerrainReferenceAdapter(state, ctx) {
     };
     const captureReadSnapshot = () => {
         // Freeze the currently resident tile list so Rapier collider sampling
-        // reads an immutable set of decoded height grids across cooperative steps.
+        // reads an immutable set of decoded ground meshes across cooperative steps.
+        // Using `collision.groundYAt` respects carved tunnel mouths (returning null
+        // inside open portal cutouts so terrain never walls off an underpass) and
+        // avoids lifting coarse 8 m height-grid vertices above recessed road asphalt.
         const entries = active ? Array.from(active.resident.values()) : [];
+        const rev = active ? (active.nearTerrainRevision || entries.length) : 0;
         const evidenceSceneYAtLocal = (x, z) => {
+            // Pass 1: query exact triangulated ground (recessed asphalt, sidewalk, etc.)
+            // across ALL containing/bordering tiles before falling back to coarse heightGrid
+            // so a neighboring tile's un-recessed heightGrid never shadows an adjacent road.
+            let fallbackEntry = null;
+            let fallbackLx = 0;
+            let fallbackLz = 0;
             for (let i = 0; i < entries.length; i += 1) {
                 const entry = entries[i];
                 const lx = x - entry.offsetX;
                 const lz = z - entry.offsetZ;
                 if (lx >= -0.5 && lx <= entry.decoded.spanX + 0.5
                     && lz >= -0.5 && lz <= entry.decoded.spanZ + 0.5) {
-                    const g = sampleTileHeightGrid(entry.decoded, lx, lz);
-                    if (Number.isFinite(g)) return g;
+                    const exact = entry.collision?.groundYAt?.(x, z, Infinity);
+                    if (Number.isFinite(exact)) return exact;
+                    const inside = lx >= 0 && lx <= entry.decoded.spanX
+                        && lz >= 0 && lz <= entry.decoded.spanZ;
+                    if (!fallbackEntry || inside) {
+                        fallbackEntry = entry;
+                        fallbackLx = lx;
+                        fallbackLz = lz;
+                    }
                 }
             }
-            return null;
+            if (!fallbackEntry) return null;
+            // Inside a tile where `exact` is null, the surface was intentionally
+            // carved open (a tunnel/underpass mouth) — return null so the terrain
+            // collider leaves the opening clear for vehicles entering the bore.
+            if (fallbackLx >= 0.5 && fallbackLx <= fallbackEntry.decoded.spanX - 0.5
+                && fallbackLz >= 0.5 && fallbackLz <= fallbackEntry.decoded.spanZ - 0.5
+                && fallbackEntry.decoded?.tunnelMarkers?.length) {
+                return null;
+            }
+            const g = sampleTileHeightGrid(fallbackEntry.decoded, fallbackLx, fallbackLz);
+            return Number.isFinite(g) ? g : null;
+        };
+        const exactTerrainPartsForBounds = (bounds) => {
+            if (!bounds || entries.length === 0) return null;
+            const out = [];
+            let coveredTiles = 0;
+            for (let i = 0; i < entries.length; i += 1) {
+                const entry = entries[i];
+                const minX = entry.offsetX;
+                const maxX = entry.offsetX + entry.decoded.spanX;
+                const minZ = entry.offsetZ;
+                const maxZ = entry.offsetZ + entry.decoded.spanZ;
+                if (maxX < bounds.minX || minX > bounds.maxX || maxZ < bounds.minZ || minZ > bounds.maxZ) {
+                    continue;
+                }
+                coveredTiles += 1;
+                const parts = getEntryTerrainColliderParts(entry);
+                for (let j = 0; j < parts.length; j += 1) out.push(parts[j]);
+            }
+            return coveredTiles > 0 ? out : null;
         };
         return ownReadSnapshot({
             contract: 'station3d-ground-read-snapshot-v1',
-            revision: state?.terrainRevision || 0,
+            revision: rev,
             bounded: true,
             anchorHeightM: 0,
             isAvailable: true,
             evidenceSceneYAtLocal,
             sceneYAtLocal: evidenceSceneYAtLocal,
+            exactTerrainPartsForBounds,
             absoluteToSceneY: (absY) => absY,
             sampleStepMAtLocal: () => 2,
             sampleStepMForBounds: () => 4,
         }, []);
     };
     return Object.freeze({
-        get revision() { return active === state ? (state.terrainRevision || 0) : 0; },
+        get revision() { return active === state ? (state.nearTerrainRevision || state.resident.size) : 0; },
         anchorHeightM: 0,
         isAvailable: true,
         sceneYAtLocal: sampleGround,
@@ -2523,6 +3222,7 @@ function publishDecodedTile(state, key, decoded) {
         groundNearGroup,
         groundFarMesh,
         detailNearGroup,
+        breakables,
     } = buildTileGroup(
         decoded, offset.x, offset.z, state.materials, state.propGeos,
     );
@@ -2556,6 +3256,7 @@ function publishDecodedTile(state, key, decoded) {
         groundNear: null,
         detailNearGroup,
         detailNear: null,
+        breakables,
         seaEdges: detectTileSeaEdges(decoded),
         collision,
     };
@@ -2563,6 +3264,12 @@ function publishDecodedTile(state, key, decoded) {
     applyReplacementsToTile(state, entry);
     syncReplacementUiAndDemolitions(state);
     state.minimapRevision = (state.minimapRevision || 0) + 1;
+    state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+    entry.loadSeq = state.roadSurfaceRevision;
+    if (!Number.isFinite(state.lastPlayerX) || !Number.isFinite(state.lastPlayerZ)
+        || isEntryWithinRadius(entry, state.lastPlayerX, state.lastPlayerZ, 380)) {
+        state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
+    }
     state.seaHorizonDirty = true;
     if (state.terrainListeners?.size) {
         state.pendingTerrainBounds.push({
@@ -2601,18 +3308,26 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
         const buffer = await res.arrayBuffer();
         state.totalBytesDownloaded += buffer.byteLength;
         state.retryAfter?.delete(key);
-        const decoded = await state.decoder.decode(buffer, controller.signal);
+        const decoded = await state.decoder.decode(buffer, controller.signal, {
+            type: 'tile',
+            anchorLat: state.anchorLat,
+            anchorLon: state.anchorLon,
+        });
         if (state.designsReady) await state.designsReady;
         if (active !== state || controller.signal.aborted) return;
         if (state.designClearance) {
             const offset = geoToLocal(decoded.originLon, decoded.originLat, state.anchorLon, state.anchorLat);
             clearDesignLand(decoded, state.designClearance, offset.x, offset.z);
             if (state.designBuildings) {
+                // Compiled in the tile's own metres, then fitted to the session's as the tile itself was.
+                const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+                const scaleX = decoded.spanX / frame.spanX;
+                const scaleZ = decoded.spanZ / frame.spanZ;
                 addDesignBuildings(decoded, state.designBuildings.compile(
                     state.designBuildings.features,
-                    tileLocalFrame(tile.z, tile.x, tile.y),
-                    (x, z) => sampleTileHeightGrid(decoded, x, z) ?? decoded.baseY,
-                ));
+                    frame,
+                    (x, z) => sampleTileHeightGrid(decoded, x * scaleX, z * scaleZ) ?? decoded.baseY,
+                ), scaleX, scaleZ);
             }
         }
         if (immediate) {
@@ -2631,11 +3346,14 @@ async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     }
 }
 
-function resolveModelUrl(state, id, level) {
-    const template = state.modelUrlTemplate
-        .replace('{id}', encodeURIComponent(id))
-        .replace('{level}', encodeURIComponent(level));
-    return new URL(template, state.manifestBaseUrl).href;
+function resolveModelUrl(state, record, level) {
+    return resolveBakedModelUrl({
+        modelUrlTemplate: state.modelUrlTemplate,
+        directModelUrlTemplate: state.directModelUrlTemplate,
+        manifestBaseUrl: state.manifestBaseUrl,
+        record,
+        level,
+    });
 }
 
 function setModelDrawnLevel(record, level) {
@@ -2680,10 +3398,12 @@ function publishDecodedModel(state, record, level, decoded) {
         record.collision = buildLandmarkCollision(decoded);
         record.collisionLevel = level;
     }
-    const wantedIdx = record.wanted ? MODEL_LEVELS.indexOf(record.wanted) : -1;
-    const drawnIdx = record.drawn ? MODEL_LEVELS.indexOf(record.drawn) : -1;
-    const arrivedIdx = MODEL_LEVELS.indexOf(level);
-    if (wantedIdx >= 0 && arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) {
+    if (record.civil?.role === 'bespoke-civil' && (level === 'coarse' || !record.civilColliderParts)) {
+        record.civilColliderParts = extractCivilLandmarkCollisionParts(decoded, record.id);
+        state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+        record.civilColliderSeq = state.roadSurfaceRevision;
+    }
+    if (shouldAdoptArrivedModelLevel(record.wanted, record.drawn, level)) {
         setModelDrawnLevel(record, level);
     }
     if (record.wanted && level === record.wanted) {
@@ -2699,7 +3419,8 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
     const controller = new AbortController();
     state.modelInFlight.set(reqKey, controller);
     try {
-        const url = resolveModelUrl(state, record.id, level);
+        const url = resolveModelUrl(state, record, level);
+        if (!url) return;
         const res = await fetch(url, { signal: controller.signal });
         if (res.status === 404) {
             state.modelMissing.add(reqKey);
@@ -2712,7 +3433,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
             type: 'model',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
-            needCollision: needCollision || (!record.collision && level === 'fine'),
+            needCollision: shouldPrepareModelCollisionInWorker(level, Boolean(record.collision), needCollision),
         });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -2731,32 +3452,19 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
 }
 
 function trimKeptModels(state) {
-    const cap = state.modelBudgetTriangles * MODEL_KEEP_MULTIPLIER;
-    let total = 0;
-    const evictable = [];
-    for (const m of state.models) {
-        for (const level of MODEL_LEVELS) {
-            const slot = m.levels[level];
-            if (!slot) continue;
-            total += slot.triangles;
-            if (m.drawn !== level) evictable.push({ record: m, level, used: m.used, triangles: slot.triangles });
-        }
-    }
-    if (total <= cap) return;
-    evictable.sort((a, b) => a.used - b.used);
-    for (const item of evictable) {
-        if (total <= cap) break;
+    const cap = state.modelBudgetTriangles * resolveModelKeepMultiplier();
+    const toEvict = selectModelLevelsToEvict(state.models, cap);
+    for (const item of toEvict) {
         const slot = item.record.levels[item.level];
         if (!slot) continue;
         slot.mesh.parent?.remove(slot.mesh);
         slot.geometry.dispose();
         item.record.levels[item.level] = null;
-        total -= item.triangles;
     }
 }
 
-function pumpModels(state, playerX, playerZ, camFwd = null) {
-    if (state.designsReady || !state.models.length || !state.modelUrlTemplate) {
+function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
+    if (state.designsReady || !state.models.length || (!state.modelUrlTemplate && !state.directModelUrlTemplate)) {
         state.pendingModelCount = 0;
         state.loadedModelCount = 0;
         return;
@@ -2767,6 +3475,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         models: state.models,
         playerX,
         playerZ,
+        playerY,
         camFwdX: fwd?.x,
         camFwdZ: fwd?.z,
         budgetTriangles: state.modelBudgetTriangles,
@@ -2782,14 +3491,10 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
         record.used = state.modelClock;
         record.wanted = entry.level;
         const targetRank = MODEL_LEVELS.indexOf(entry.level);
-        // Display the highest already-loaded level up to targetRank
-        let bestLoaded = null;
-        for (let r = targetRank; r >= 0; r -= 1) {
-            if (record.levels[MODEL_LEVELS[r]]) {
-                bestLoaded = MODEL_LEVELS[r];
-                break;
-            }
-        }
+        // Display the highest already-loaded level <= target, or fall back upward to
+        // an already-loaded higher-detail mesh so landmarks never vanish while a
+        // lighter LOD downloads.
+        const bestLoaded = selectBestLoadedModelLevel(record.levels, entry.level);
         setModelDrawnLevel(record, bestLoaded);
         if (bestLoaded && record.levels[bestLoaded]?.mesh) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
@@ -2808,7 +3513,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null) {
             if (!state.modelInFlight.has(targetKey)) {
                 fetchBuckets[0].push({ record, level: 'fine', needCollision: !record.collision });
             }
-        } else if (!bestLoaded && targetRank > 0) {
+        } else if (!bestLoaded) {
             const farKey = `${record.id}:far`;
             if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
                 fetchBuckets[1].push({ record, level: 'far', needCollision: false });
@@ -2874,6 +3579,11 @@ function pumpStreaming(state, lon, lat) {
             disposeTileEntry(entry);
             state.resident.delete(key);
             state.minimapRevision = (state.minimapRevision || 0) + 1;
+            state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
+            if (!Number.isFinite(state.lastPlayerX) || !Number.isFinite(state.lastPlayerZ)
+                || isEntryWithinRadius(entry, state.lastPlayerX, state.lastPlayerZ, 380)) {
+                state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
+            }
             state.seaHorizonDirty = true;
         }
     }
@@ -3369,13 +4079,17 @@ export const bakedCityLayer = {
                 sceneX: pos.x,
                 sceneZ: pos.z,
                 radiusM: Number(m.radiusM) || 30,
+                groundM: finiteOrNull(m.groundM),
                 triangles: Number(m.triangles) || 1000,
                 levelTriangles: m.levelTriangles || {},
+                civil: m.civil || null,
                 levels: { far: null, coarse: null, fine: null },
                 drawn: null,
                 wanted: null,
                 collision: null,
                 collisionLevel: null,
+                civilColliderParts: null,
+                civilColliderSeq: 0,
                 used: 0,
             };
         });
@@ -3397,6 +4111,7 @@ export const bakedCityLayer = {
             manifestBaseUrl: new URL('./', manifestUrl).href,
             tileUrlTemplate: cfg.tileUrlTemplate || manifest.tileUrlTemplate || 'tiles/{z}/{x}/{y}.s3t1',
             modelUrlTemplate: cfg.modelUrlTemplate || manifest.modelUrlTemplate || null,
+            directModelUrlTemplate: cfg.directModelUrlTemplate || manifest.directModelUrlTemplate || null,
             onDemandTiles,
             availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
@@ -3414,6 +4129,7 @@ export const bakedCityLayer = {
             ghostedBuildingCount: 0,
             activePortalCapCount: 0,
             streetSigns: createBakedStreetSigns(manifest.streetLabels, ctx.anchorLon, ctx.anchorLat, root),
+            debris: createBakedDebrisSystem(root),
             cityLife: null,
             lifeAbort: new AbortController(),
             halosVisible: null,
@@ -3449,7 +4165,6 @@ export const bakedCityLayer = {
             travelFromZ: 0,
             simTimeSec: 0,
             terrainListeners: new Set(),
-            terrainRevision: 1,
             pendingTerrainBounds: [],
             lastTerrainNotifyMs: 0,
             railFormation: null,
@@ -3583,7 +4298,7 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        const startupModels = (state.modelUrlTemplate && state.models.length > 0)
+        const startupModels = ((state.modelUrlTemplate || state.directModelUrlTemplate) && state.models.length > 0)
             ? planBakedModels({
                 models: state.models,
                 playerX: 0,
@@ -3716,11 +4431,27 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     const bbox = [anchorLon - dLon, anchorLat - dLat, anchorLon + dLon, anchorLat + dLat]
         .map(v => v.toFixed(5)).join(',');
     const base = String(apiBase).replace(/\/+$/, '');
-    const res = await fetch(`${base}/roads/cab?bbox=${bbox}`, { signal });
+    const laneTopoEndpoint = getLaneTopologyEndpoint(getWorldProvider());
+    const [res, topoBody] = await Promise.all([
+        fetch(`${base}/roads/cab?bbox=${bbox}`, { signal }),
+        laneTopoEndpoint
+            ? fetch(`${base}/${laneTopoEndpoint}?bbox=${bbox}`, { signal })
+                .then(r => (r.ok ? r.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+    ]);
     if (!res.ok) return null;
     const fc = await res.json();
+    const topoTile = topoBody ? decodeLaneTopologyTileBody(topoBody)?.features?.[0] || null : null;
+    const coveredWayIds = new Set((topoTile?.coveredWayIds || []).map(String));
+    for (const lane of [...(topoTile?.lanes || []), ...(topoTile?.surfaceLanes || [])]) {
+        if (lane?.sourceWayId != null && lane.sourceWayId !== '') {
+            coveredWayIds.add(String(lane.sourceWayId));
+        }
+    }
     const features = Array.isArray(fc?.features) ? fc.features : [];
     const railSegs = [];
+    const rawTrams = [];
     const rawRoads = [];
     const rawWalks = [];
     const DRIVABLE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'trunk', 'primary_link', 'secondary_link']);
@@ -3744,6 +4475,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         const isBridge = regime === 'bridge';
         const isTunnel = regime === 'tunnel';
         const isOneWay = String(props.tags?.oneway || props.oneway || '').toLowerCase() === 'yes';
+        const isTopoCovered = props.osm_id != null && coveredWayIds.has(String(props.osm_id));
         for (const raw of lines) {
             if (!Array.isArray(raw) || raw.length < 2) continue;
             const pts = raw.map(c => [Number(c[0]), Number(c[1])]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]));
@@ -3758,7 +4490,9 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                     osmId: props.osm_id != null ? String(props.osm_id) : '',
                     ref: String(props.ref ?? props.tags?.ref ?? ''),
                 });
-            } else if (!isTunnel && DRIVABLE.has(hwType)) {
+            } else if (railType === 'tram' && !isTunnel) {
+                rawTrams.push({ pts, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
+            } else if (!isTunnel && DRIVABLE.has(hwType) && !isTopoCovered) {
                 rawRoads.push({ pts, hw: hwType, oneway: isOneWay, isBridge, d2: dist2ToAnchor(pts) });
             } else if (!isTunnel && WALKABLE.has(hwType)) {
                 rawWalks.push({ pts, isBridge, d2: dist2ToAnchor(pts) });
@@ -3769,10 +4503,71 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     rawWalks.sort((a, b) => a.d2 - b.d2);
     const roads = rawRoads.slice(0, 650);
     const walks = rawWalks.slice(0, 360).map(w => ({ coords: w.pts, isBridge: Boolean(w.isBridge) }));
-    // Build a lightweight connected directed roadGraph so local traffic cruises seamlessly through junctions
+    // Build a connected directed roadGraph using exact tapered lane topology where solved
+    // and OSM centerlines only on uncovered perimeter ways.
     const nodeKey = (pt) => `${Math.round(pt[0] * 12000)}:${Math.round(pt[1] * 12000)}`;
     const roadEdges = [];
     const outgoingByNode = new Map();
+    let compiledTopology = null;
+    if (topoTile) {
+        const compiled = compileLaneTopologyGeometry(
+            topoTile,
+            (lon, lat) => {
+                const p = geoToLocal(lon, lat, anchorLon, anchorLat);
+                return [p.x, p.z];
+            },
+            { includeSurface: false, includeMarkings: true, includeCurbs: false },
+        );
+        compiledTopology = {
+            anchorLon,
+            anchorLat,
+            lanes: compiled.lanes || [],
+            connections: compiled.connections || [],
+            solidLines: compiled.solidLines || [],
+            signals: Array.isArray(topoTile.signals) ? topoTile.signals : [],
+            nodes: Array.isArray(topoTile.nodes) ? topoTile.nodes : [],
+        };
+        const toGeoPair = (pt) => {
+            const g = localToGeo(pt[0], pt[1], anchorLon, anchorLat);
+            return [g.lon, g.lat];
+        };
+        const laneIdxById = new Map();
+        for (const lane of compiled.lanes || []) {
+            if (!lane?.id || lane.kind === 'foot' || lane.kind === 'cycle' || lane.points?.length < 2) continue;
+            const idx = roadEdges.length;
+            laneIdxById.set(String(lane.id), idx);
+            roadEdges.push({
+                coords: lane.points.map(toGeoPair),
+                hw: lane.highway || 'secondary',
+                isBridge: Boolean(lane.tags?.bridge && lane.tags.bridge !== 'no'),
+                isRoundabout: Boolean(lane.isRoundabout),
+                laneId: String(lane.id),
+                sectionId: lane.sectionId || null,
+                widthM: Number(lane.width) || 3.2,
+                speedKph: Number(lane.speedKph) || 50,
+                leftClearM: Number(lane.leftClearM) || 0,
+                rightClearM: Number(lane.rightClearM) || 0,
+                turn: lane.turn || null,
+                next: [],
+                nextMeta: {},
+                _topoOnly: true,
+            });
+        }
+        for (const conn of compiled.connections || []) {
+            const fromIdx = laneIdxById.get(String(conn?.fromLaneId || ''));
+            const toIdx = laneIdxById.get(String(conn?.toLaneId || ''));
+            if (fromIdx == null || toIdx == null) continue;
+            if (!roadEdges[fromIdx].next.includes(toIdx)) {
+                roadEdges[fromIdx].next.push(toIdx);
+            }
+            roadEdges[fromIdx].nextMeta[toIdx] = {
+                type: conn.type || 'continue',
+                turnType: conn.turnType || null,
+                geometryKind: conn.geometryKind || null,
+                points: Array.isArray(conn.points) && conn.points.length >= 2 ? conn.points : null,
+            };
+        }
+    }
     const pushDirEdge = (pts, hw, isBridge) => {
         const idx = roadEdges.length;
         const startK = nodeKey(pts[0]);
@@ -3788,6 +4583,10 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
     }
     for (let i = 0; i < roadEdges.length; i += 1) {
         const e = roadEdges[i];
+        if (e._topoOnly) {
+            delete e._topoOnly;
+            continue;
+        }
         const cands = outgoingByNode.get(e._endK);
         if (cands) {
             for (const j of cands) {
@@ -3806,9 +4605,57 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         }
         delete e._endK;
     }
+    const tramEdges = [];
+    const outgoingTramByNode = new Map();
+    const pushTramEdge = (coords, isBridge) => {
+        if (!Array.isArray(coords) || coords.length < 2) return;
+        const idx = tramEdges.length;
+        const startK = nodeKey(coords[0]);
+        const endK = nodeKey(coords[coords.length - 1]);
+        tramEdges.push({ coords, isBridge: Boolean(isBridge), next: [], _endK: endK });
+        let list = outgoingTramByNode.get(startK);
+        if (!list) outgoingTramByNode.set(startK, list = []);
+        list.push(idx);
+    };
+    rawTrams.sort((a, b) => a.d2 - b.d2);
+    for (const tr of rawTrams.slice(0, 480)) {
+        pushTramEdge(tr.pts, tr.isBridge);
+        if (!tr.oneway) pushTramEdge(tr.pts.slice().reverse(), tr.isBridge);
+    }
+    for (let i = 0; i < tramEdges.length; i += 1) {
+        const e = tramEdges[i];
+        const cands = outgoingTramByNode.get(e._endK);
+        if (cands) {
+            const a0 = e.coords[e.coords.length - 2];
+            const a1 = e.coords[e.coords.length - 1];
+            const d1x = a1[0] - a0[0];
+            const d1y = a1[1] - a0[1];
+            const l1 = Math.hypot(d1x, d1y);
+            for (const j of cands) {
+                if (j === i) continue;
+                const b0 = tramEdges[j].coords[0];
+                const b1 = tramEdges[j].coords[1];
+                const d2x = b1[0] - b0[0];
+                const d2y = b1[1] - b0[1];
+                const l2 = Math.hypot(d2x, d2y);
+                if (l1 > 1e-7 && l2 > 1e-7 && (d1x * d2x + d1y * d2y) / (l1 * l2) < -0.55) continue;
+                e.next.push(j);
+            }
+        }
+        delete e._endK;
+    }
+
     const trains = stitchRailRoutes(railSegs).slice(0, 12).map(route => ({ ...route, oneway: false }));
-    if (!trains.length && !roadEdges.length && !walks.length) return null;
-    return { trams: [], trains, roadGraph: { edges: roadEdges }, roads: roadEdges, walks };
+    if (!tramEdges.length && !trains.length && !roadEdges.length && !walks.length) return null;
+    return {
+        tramGraph: { edges: tramEdges },
+        trams: tramEdges,
+        trains,
+        roadGraph: { edges: roadEdges },
+        roads: roadEdges,
+        walks,
+        topology: compiledTopology,
+    };
 }
 
         if (cfg.life !== false && (manifest.networkUrl || apiBase)) {
@@ -3838,6 +4685,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                     }
                     if (!network || active !== state) return;
                     const activeNetwork = filterAmbientNetworkForReplacements(state, network);
+                    state.compiledTopology = network.topology || null;
                     state.cityLife = createBakedCityLife({
                         network: activeNetwork,
                         tramModels,
@@ -3888,6 +4736,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                             return best > -Infinity ? best : null;
                         },
                         getNearbyProps: bakedCityPropsNear,
+                        getExternalVehiclesNear: getExternalControlledOrParkedVehiclesNear,
                         sampleWaterY: bakedCityWaterYAtLocal,
                         conversationCityId: state.conversationCityId,
                         signal: state.lifeAbort.signal,
@@ -3969,14 +4818,15 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             const settled = state.inFlight.size === 0 && state.uploadQueue.length === 0;
             if (settled) {
                 const bounds = state.pendingTerrainBounds.splice(0);
-                state.terrainRevision += 1;
+                state.nearTerrainRevision = (state.nearTerrainRevision || 1) + 1;
                 state.lastTerrainNotifyMs = performance.now();
                 const event = state.railFormation ? { bounds } : {};
                 for (const listener of state.terrainListeners) {
-                    try { listener(state.terrainRevision, event); } catch { /* listener error isolated */ }
+                    try { listener(state.nearTerrainRevision, event); } catch { /* listener error isolated */ }
                 }
             }
         }
+        const playerY = Number.isFinite(local?.y) ? local.y : (Number.isFinite(camera?.position?.y) ? camera.position.y : null);
         const movedM = Math.hypot(playerPos.x - state.lastModelPlanX, playerPos.z - state.lastModelPlanZ);
         const modelTurned = Boolean(curFwd && (
             !Number.isFinite(state.lastModelFwdX)
@@ -3989,10 +4839,11 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
                 state.lastModelFwdX = curFwd.x;
                 state.lastModelFwdZ = curFwd.z;
             }
-            pumpModels(state, playerPos.x, playerPos.z, curFwd);
+            pumpModels(state, playerPos.x, playerPos.z, curFwd, playerY);
         }
         state.streetSigns?.update(playerPos.x, playerPos.z, false);
-        state.cityLife?.update(playerPos.x, playerPos.z, simDt);
+        state.debris?.update(simDt !== null ? simDt : 0.016, (dx, dz, dy) => bakedCitySupportYAtLocal(dx, dz, { maxY: dy + 1.5 }));
+        state.cityLife?.update(playerPos.x, playerPos.z, simDt, playerY);
     },
 
     endSession() {
@@ -4030,6 +4881,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
             m.collision = null;
         }
         state.streetSigns?.dispose();
+        state.debris?.dispose();
         if (state.seaHorizon) {
             state.seaHorizon.mesh.parent?.remove(state.seaHorizon.mesh);
             state.seaHorizon.geo.dispose();

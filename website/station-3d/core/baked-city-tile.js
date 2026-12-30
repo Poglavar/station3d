@@ -603,8 +603,30 @@ export function encodeBakedCityTile({
     return out;
 }
 
+// The replacement record lies on the same ground as the tile's meshes, so it is rescaled with them.
+function scaleProvenanceXZ(provenance, scaleX, scaleZ) {
+    if (!provenance) return;
+    const scalePairs = (values) => {
+        for (let i = 0; i + 1 < values.length; i += 2) { values[i] *= scaleX; values[i + 1] *= scaleZ; }
+    };
+    for (const way of provenance.railWays || []) scalePairs(way.polyline);
+    for (const bore of provenance.tunnelBores || []) {
+        for (const member of bore.members) scalePairs(member.polyline);
+        for (const ring of bore.rings) { ring.cx *= scaleX; ring.cz *= scaleZ; }
+    }
+    for (const cap of provenance.portalCaps || []) {
+        cap.x *= scaleX;
+        cap.z *= scaleZ;
+        for (let i = 0; i + 2 < cap.positions.length; i += 3) { cap.positions[i] *= scaleX; cap.positions[i + 2] *= scaleZ; }
+        for (let i = 0; i + 3 < cap.walls.length; i += 8) scalePairs(cap.walls.subarray(i, i + 4));
+    }
+}
+
 // Decodes an S3T1 binary tile into GPU-ready typed arrays (safe to run inside a Web Worker).
-export function decodeBakedCityTile(input, { decodeProvenance = true } = {}) {
+// When anchorLat/anchorLon are provided, rescales the tile's local XZ span from its
+// own tile-north projection to the session anchor's local metre projection so adjacent
+// tiles meet seamlessly (0 mm gap) at any latitude distance from the session anchor.
+export function decodeBakedCityTile(input, { anchorLat = null, anchorLon = null, decodeProvenance = true } = {}) {
     const bytes = input instanceof Uint8Array
         ? input
         : input instanceof ArrayBuffer
@@ -679,17 +701,77 @@ export function decodeBakedCityTile(input, { decodeProvenance = true } = {}) {
     const lamps = header.lamps ? copyTyped(Float32Array, header.lamps) : new Float32Array(0);
     const props = header.props ? copyTyped(Float32Array, header.props) : new Float32Array(0);
     const walls = header.walls ? copyTyped(Float32Array, header.walls) : new Float32Array(0);
-    const tunnelMarkers = Array.isArray(header.tunnelMarkers) ? header.tunnelMarkers : [];
     const provenance = (decodeProvenance && header.provenance)
         ? decodeBakedTileProvenance(sliceBytes(header.provenance))
         : null;
+    let tunnelMarkers = Array.isArray(header.tunnelMarkers) ? header.tunnelMarkers : [];
+    let spanX = header.spanX;
+    let spanZ = header.spanZ;
+    if (Number.isFinite(anchorLat) && Number.isFinite(anchorLon)
+        && header.tile && Number.isFinite(header.tile.z)
+        && Number.isFinite(header.tile.x) && Number.isFinite(header.tile.y)
+        && spanX > 0 && spanZ > 0) {
+        const bounds = tileBoundsGeo(header.tile.z, header.tile.x, header.tile.y);
+        const nw = geoToLocal(bounds.west, bounds.north, anchorLon, anchorLat);
+        const se = geoToLocal(bounds.east, bounds.south, anchorLon, anchorLat);
+        const targetSpanX = se.x - nw.x;
+        const targetSpanZ = se.z - nw.z;
+        if (targetSpanX > 0 && targetSpanZ > 0) {
+            const scaleX = targetSpanX / spanX;
+            const scaleZ = targetSpanZ / spanZ;
+            if (Math.abs(scaleX - 1) > 1e-7 || Math.abs(scaleZ - 1) > 1e-7) {
+                for (const s of surfaces) {
+                    const p = s.positions;
+                    for (let i = 0; i < p.length; i += 3) {
+                        p[i] *= scaleX;
+                        p[i + 2] *= scaleZ;
+                    }
+                }
+                if (buildings) {
+                    const p = buildings.positions;
+                    for (let i = 0; i < p.length; i += 3) {
+                        p[i] *= scaleX;
+                        p[i + 2] *= scaleZ;
+                    }
+                }
+                for (let i = 0; i + 2 < trees.length; i += 6) {
+                    trees[i] *= scaleX;
+                    trees[i + 2] *= scaleZ;
+                }
+                for (let i = 0; i + 2 < lamps.length; i += 4) {
+                    lamps[i] *= scaleX;
+                    lamps[i + 2] *= scaleZ;
+                }
+                for (let i = 0; i + 3 < props.length; i += 6) {
+                    props[i + 1] *= scaleX;
+                    props[i + 3] *= scaleZ;
+                }
+                for (let i = 0; i + 3 < walls.length; i += 8) {
+                    walls[i] *= scaleX;
+                    walls[i + 1] *= scaleZ;
+                    walls[i + 2] *= scaleX;
+                    walls[i + 3] *= scaleZ;
+                }
+                if (tunnelMarkers.length) {
+                    tunnelMarkers = tunnelMarkers.map(m => (
+                        m && Number.isFinite(m.x) && Number.isFinite(m.z)
+                            ? { ...m, x: m.x * scaleX, z: m.z * scaleZ }
+                            : m
+                    ));
+                }
+                scaleProvenanceXZ(provenance, scaleX, scaleZ);
+                spanX = targetSpanX;
+                spanZ = targetSpanZ;
+            }
+        }
+    }
 
     return {
         tile: header.tile,
         originLon: header.originLon,
         originLat: header.originLat,
-        spanX: header.spanX,
-        spanZ: header.spanZ,
+        spanX,
+        spanZ,
         baseY: header.baseY,
         heightGridSize: header.heightGridSize,
         heightGrid,
@@ -1178,7 +1260,7 @@ const FAR_GROUND_SURFACE_COLORS = Object.freeze([
     ['footpath', 200, 189, 169],
     ['cycleway', 155, 84, 76],
     ['rail', 124, 120, 114],
-    ['asphalt', 65, 68, 74],
+    ['asphalt', 76, 74, 70],
     ['water', 104, 152, 188],
     ['platform', 190, 185, 176],
 ]);

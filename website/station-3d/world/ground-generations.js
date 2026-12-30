@@ -583,20 +583,24 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
         // deliberately leaves pending for the next physical generation.
         if (changes.length && changes.every(change => windowFamilies.has(change.family))) return windowAdmission;
         if (!drainingSources) {
-            const sourceKeys = [...ctx.sharedTileSession.sourceKeys()].filter(key =>
-                GROUND_ROAD_SOURCE_KEYS.includes(key));
+            const availableKeys = [...ctx.sharedTileSession.sourceKeys()];
+            const curbSourceKey = availableKeys.includes('roads:curbs')
+                ? 'roads:curbs'
+                : (availableKeys.includes('roads:lane-topology') ? 'roads:lane-topology' : null);
+            const sourceKeys = availableKeys.filter(key =>
+                GROUND_ROAD_SOURCE_KEYS.includes(key) || key === curbSourceKey);
             // Seal input delivery before waiting for the existing builders.
             // Waiting for every builder first let an initial corridor keep
             // extending their work and delayed the shared engine's first turn.
             // All four sources must exist, including the curb dependency root.
-            if (sourceKeys.length !== 4) return null;
+            if (!curbSourceKey || sourceKeys.length !== GROUND_ROAD_SOURCE_KEYS.length) return null;
             // Existing deliveries run through their normal queues. New ones
             // are held, so a continuous stream cannot move this boundary or
             // starve the next generation. Layer readiness covers asynchronous
             // source registration after each callback has returned.
             const settled = managed && frameChunkCanBatchGround();
             const requestedTileKeys = managed
-                ? ctx.sharedTileSession.capturePrioritySourceTileKeys?.('roads:curbs', {
+                ? ctx.sharedTileSession.capturePrioritySourceTileKeys?.(curbSourceKey, {
                     // Rebuilding terrain, roads, rails and curbs for each
                     // six-tile group is costly. Combine the finite tail when
                     // it can't add a wait for a sibling or a new request.
@@ -614,7 +618,7 @@ export function createWorldGroundGenerations({ ctx, layers, isCurrent,
                 // predicted, pinned and dependency tiles remain protected.
                 expiryLeadMs: managed && frameChunkFlightArrivalActive()
                     ? Math.min(6000, (coordinator.snapshot().lastPublication?.preparationMs || 0) / 2) : 0,
-                sourceKeys, firstSources: ['roads:curbs'], maxDependencyTiles: limits.curbs.maxTiles,
+                sourceKeys, firstSources: [curbSourceKey], maxDependencyTiles: limits.curbs.maxTiles,
                 // Seal the finite requested corridor even for the bootstrap
                 // generation. A network request can already be queued/fetching
                 // before it owns a callback sequence; draining callbacks alone

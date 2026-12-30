@@ -1,3 +1,8 @@
+import { playHonk } from '../ui/honk-sfx.js';
+import {
+    bakedCityCheckVehicleBreakables,
+    bakedCityNotifyPlayerHorn,
+} from '../world/baked-city.js';
 import { createVehicleExitPreview } from '../core/vehicle-exit-preview.js';
 import * as THREE from 'three';
 
@@ -47,7 +52,12 @@ import { GTA_COLLISION_GROUPS } from '../core/gta-collision-groups.js';
 import { prepareFixedSurfacePublicationSteps } from '../core/fixed-surface-publication.js';
 import { partitionRoadSurfaceMeshesSteps } from '../core/gta-road-surface-chunks.js';
 import { createFrameChunkQueue, FRAME_CHUNK_REPEAT_ITEM, FRAME_CHUNK_DEFER_ITEM } from '../core/frame-chunk-queue.js';
-import { sampleTerrainColliderGrid, sampleTerrainColliderGridSteps, buildTerrainColliderMeshSteps } from '../core/terrain-collider-grid.js';
+import {
+    sampleTerrainColliderGrid,
+    sampleTerrainColliderGridSteps,
+    buildTerrainColliderMeshSteps,
+    buildExactTerrainPartsSupportSteps,
+} from '../core/terrain-collider-grid.js';
 import { buildTerrainReceiverSupportSteps } from '../core/terrain-receiver-support.js';
 import { captureGroundReadSnapshot } from '../core/terrain-snapshot.js';
 import { retainReadSnapshot } from '../core/read-snapshot-lifetime.js';
@@ -141,6 +151,7 @@ import { createGtaSkidMarks } from '../world/gta-skid-marks.js';
 import { createGtaEngineAudio } from '../ui/gta-engine-audio.js';
 import { createGtaSpecialVehicleAudio } from '../ui/gta-special-vehicle-audio.js';
 import { createGtaTireAudio } from '../ui/gta-tire-audio.js';
+import { carCabDriverEyeOffset } from '../models/vehicles/car-cab-interior.js';
 
 // Ordinary car meshes are rooted at wheel contact level. With their configured
 // wheel radius, suspension and connection, the body settles about 0.98 m above
@@ -152,7 +163,7 @@ const TERRAIN_COLLIDER_SIZE_M = GTA_PHYSICS.colliderRetireRadiusM * 2.05;
 const GTA_CAMERA_HEIGHT_M = 4.2;
 const GTA_CAMERA_BACK_M = 9.5;
 const GTA_CAMERA_LOOK_AHEAD_M = 7;
-const GTA_CAMERA_MODES = Object.freeze(['chase', 'close', 'overhead']);
+const GTA_CAMERA_MODES = Object.freeze(['chase', 'close', 'cab', 'overhead']);
 const GTA_CAMERA_OCCLUDER_KINDS = new Set([
     'terrain',
     'road-surface',
@@ -226,11 +237,14 @@ export function createGtaSession({
     groundYAt = () => 0,
     physicsGroundYAt = null,
     specialVehicles = null,
+    externalTrafficProvider = null,
     enabledControllerKinds = ['road', 'boat', 'aircraft'],
     enterableRoadVehicleIds = null,
     // `{ x, z, radiusM }` in scene metres, or null: the only place this scene
     // lets a boat be left (core/campaign-vehicle-policy.js).
     boatExitBerth = null,
+    initialCameraMode = 'chase',
+    startUnlatched = false,
     occupant: sharedOccupant = null,
     toast = () => {},
     onAutomaticExit = () => {},
@@ -361,7 +375,9 @@ export function createGtaSession({
     let droppedPhysicsSeconds = 0;
     let bubbleRevision = 0;
     let lastBoundaryToastMs = -Infinity;
-    let cameraModeIndex = 0;
+    const initialModeIdx = GTA_CAMERA_MODES.indexOf(String(initialCameraMode || 'chase').toLowerCase());
+    let cameraModeIndex = initialModeIdx >= 0 ? initialModeIdx : 0;
+    let initialUnlatchedPending = Boolean(startUnlatched);
     let cameraOcclusionCount = 0;
     let lastCameraOcclusion = null;
     let entryProbe = null;
@@ -398,6 +414,72 @@ export function createGtaSession({
     let escapeRecoveryCount = 0;
     let lastEscapeRecovery = null;
     let lastTireTargets = gtaTireEffectTargets();
+    let turnSignalMode = 'off'; // 'off' | 'left' | 'right' | 'hazard'
+    let turnSignalPrevHeading = null;
+    let turnSignalTurnAccumRad = 0;
+    let turnSignalLastBlinkOn = false;
+    let lastHornAtMs = 0;
+    let serviceBrakeHeld = false;
+    let liveMirrorsEnabled = true;
+
+    function playBlinkerClick(on) {
+        const ctx = ensureGtaAudioContext();
+        if (!ctx) return;
+        try {
+            const now = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(on ? 1150 : 860, now);
+            gain.gain.setValueAtTime(0.032, now);
+            gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.028);
+            osc.connect(gain);
+            gain.connect(getAudioDestination(ctx));
+            osc.start(now);
+            osc.stop(now + 0.032);
+        } catch (_err) {
+            // Ignore headless audio restrictions
+        }
+    }
+
+    function setTurnSignalMode(nextMode) {
+        const normalized = (nextMode === 'left' || nextMode === 'right' || nextMode === 'hazard')
+            ? nextMode
+            : 'off';
+        turnSignalMode = normalized;
+        turnSignalPrevHeading = lastPose?.heading ?? null;
+        turnSignalTurnAccumRad = 0;
+        turnSignalLastBlinkOn = false;
+        return turnSignalMode;
+    }
+
+    function toggleTurnSignal(mode) {
+        return setTurnSignalMode(turnSignalMode === mode ? 'off' : mode);
+    }
+
+    function triggerPlayerHorn() {
+        if (!isGtaControlling() || !controlled || specialVehicleState) return false;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (nowMs - lastHornAtMs < 320) return false;
+        lastHornAtMs = nowMs;
+        const ctx = ensureGtaAudioContext();
+        playHonk({ gain: 0.85, playbackRate: 1.0, allowSynth: true, audioContext: ctx });
+        const pose = lastPose || currentVehiclePose();
+        if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)) {
+            bakedCityNotifyPlayerHorn(pose.x, pose.z);
+        }
+        return true;
+    }
+
+    function setServiceBrakeHeld(active) {
+        serviceBrakeHeld = Boolean(active);
+        return serviceBrakeHeld;
+    }
+
+    function setLiveMirrorsEnabled(enabled) {
+        liveMirrorsEnabled = Boolean(enabled);
+        return liveMirrorsEnabled;
+    }
     const engineAudio = createGtaEngineAudio({ ensureContext: ensureGtaAudioContext });
     const specialVehicleAudio = createGtaSpecialVehicleAudio({ ensureContext: ensureGtaAudioContext });
     // Automation reads the flown or sailed engine's level, pitch and film mix.
@@ -410,6 +492,30 @@ export function createGtaSession({
 
     function isGtaControlling() {
         return occupant.state === OCCUPANT_STATES.CONTROLLING && !!controlled;
+    }
+
+    function isRoadCabView() {
+        return GTA_CAMERA_MODES[cameraModeIndex] === 'cab'
+            && !!controlled
+            && controllerKindForVehicle(controlled.kind) === 'road';
+    }
+
+    function syncControlledRoadMesh(pose = currentVehiclePose()) {
+        if (!controlled || !pose || specialVehicleState) return;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const blinkOn = (Math.floor(nowMs / 380) % 2) === 0;
+        const isBraking = serviceBrakeHeld
+            || controls.has('shift')
+            || controls.has(' ')
+            || stopRequested
+            || ((controls.has('s') || controls.has('arrowdown')) && (Number(pose.speedMps) || 0) > 0.25);
+        syncControlledParkedCar(controlled.id, {
+            ...pose,
+            hideExterior: isRoadCabView(),
+            turnSignal: turnSignalMode,
+            blinkOn,
+            braking: isBraking,
+        });
     }
 
     function ensureGtaAudioContext() {
@@ -513,6 +619,40 @@ export function createGtaSession({
         try { world.removeRigidBody(body); } catch (_error) { /* already removed */ }
     }
 
+    function isExternalTrafficId(id) {
+        return !!externalTrafficProvider && String(id || '').startsWith('baked:');
+    }
+
+    function queryAllTrafficObstaclesNear(x, z, radiusM, excludeId = null) {
+        const primary = getTrafficObstaclesNear(x, z, radiusM, excludeId);
+        const external = externalTrafficProvider?.getObstaclesNear?.(x, z, radiusM, excludeId) || [];
+        return external.length > 0 ? primary.concat(external) : primary;
+    }
+
+    function claimAnyTrafficCarForPhysics(id) {
+        return isExternalTrafficId(id)
+            ? externalTrafficProvider.claimForPhysics?.(id) || null
+            : claimTrafficCarForPhysics(id);
+    }
+
+    function getAnyPromotedTrafficTarget(id) {
+        return isExternalTrafficId(id)
+            ? externalTrafficProvider.getPromotedTarget?.(id) || null
+            : getPromotedTrafficTarget(id);
+    }
+
+    function syncAnyPromotedTrafficCar(id, pose) {
+        return isExternalTrafficId(id)
+            ? externalTrafficProvider.syncPromoted?.(id, pose) || false
+            : syncPromotedTrafficCar(id, pose);
+    }
+
+    function releaseAnyTrafficCarFromPhysics(id, pose) {
+        return isExternalTrafficId(id)
+            ? externalTrafficProvider.releaseFromPhysics?.(id, pose) || false
+            : releaseTrafficCarFromPhysics(id, pose);
+    }
+
     function trafficBodyPose(entry) {
         if (!entry?.body) return null;
         const translation = entry.body.translation();
@@ -541,7 +681,7 @@ export function createGtaSession({
     function removeTrafficEntry(entry, { release = true } = {}) {
         if (!entry) return;
         if (release && entry.mode === 'dynamic' && entry.claimed) {
-            releaseTrafficCarFromPhysics(entry.obstacle.id, trafficBodyPose(entry) || {});
+            releaseAnyTrafficCarFromPhysics(entry.obstacle.id, trafficBodyPose(entry) || {});
             entry.claimed = false;
         }
         if (entry.collider) colliderMetadata.delete(entry.collider.handle);
@@ -683,7 +823,9 @@ export function createGtaSession({
                     && versionKeys.every((key, k) => (Number(model?.[key]) || 0) === versions[index][k])));
         if (candidate && (!candidate.terrain || !Object.isFrozen(candidate.terrain)
             || typeof candidate.terrain.evidenceSceneYAtLocal !== 'function'
-            || (typeof candidate.terrain.receiverTilesForBounds !== 'function' && typeof candidate.cutoutQuery?.contains !== 'function')
+            || (typeof candidate.terrain.receiverTilesForBounds !== 'function'
+                && typeof candidate.terrain.exactTerrainPartsForBounds !== 'function'
+                && typeof candidate.cutoutQuery?.contains !== 'function')
             || typeof candidate.isCurrent !== 'function')) {
             throw new TypeError('Candidate terrain support requires captured receivers or an explicit lattice cut query, and validity');
         }
@@ -737,6 +879,31 @@ export function createGtaSession({
                     },
                 };
             }
+            if (typeof read?.exactTerrainPartsForBounds === 'function') {
+                const parts = read.exactTerrainPartsForBounds(sampleBounds);
+                if (!parts) return false;
+                const support = yield* prepare(buildExactTerrainPartsSupportSteps({
+                    parts, bounds: sampleBounds, centerX, centerZ, originX, originZ,
+                    now: monotonicNowMs, isCurrent: current,
+                    limits: {
+                        maxTriangles: GTA_PHYSICS.maxTerrainSupportTriangles,
+                        maxTrianglesPerMesh: GTA_PHYSICS.maxTerrainColliderTriangles,
+                        maxMeshes: Math.min(64, Math.ceil(GTA_PHYSICS.maxTerrainSupportTriangles / GTA_PHYSICS.maxTerrainColliderTriangles)),
+                    },
+                }));
+                if (!support || !current()) return false;
+                return {
+                    key: 'terrain',
+                    spec: { id: 'terrain', kind: 'terrain', coverage: { centerX, centerZ, radiusM: size * 0.5 } },
+                    isCurrent: current,
+                    meshes: support.meshes.map(mesh => ({ ...mesh, friction: 1.15, collisionGroups: GTA_COLLISION_GROUPS.support })),
+                    onPublished: () => {
+                        colliderCenter = { x: centerX, z: centerZ };
+                        lastTerrainReference = terrain;
+                        lastTerrainRevision = revision;
+                    },
+                };
+            }
             const step = read ? read.sampleStepMForBounds(sampleBounds) : size / 32;
             if (typeof step !== 'number' || !Number.isFinite(step) || step <= 0) return false;
             const startX = Math.floor(sampleBounds.minX / step) * step;
@@ -751,7 +918,11 @@ export function createGtaSession({
             // any Rapier geometry. A visual fallback terrain exists solely to keep
             // the framebuffer opaque; it is never valid physics evidence.
             const sampling = { columns, rows, startX, startZ, step, now: monotonicNowMs, isCurrent: current,
-                bounded: read?.bounded === true,
+                // In baked-city mode (no live terrain read snapshot), nearby S3T1
+                // tiles supply authoritative heights while a distant corner 159 m
+                // away may still be loading. Allow bounded sampling as long as the
+                // vehicle center itself has finite support.
+                bounded: read ? read.bounded === true : Number.isFinite(physicsSupportY(centerX, centerZ, referenceY)),
                 sample: (x, z) => read ? read.evidenceSceneYAtLocal(x, z) : physicsSupportY(x, z, referenceY) };
             // The explicit flat-mode callback has no snapshot API yet. Capture
             // its fixed 33x33 heights in one turn instead of sampling mutable
@@ -869,8 +1040,13 @@ export function createGtaSession({
             throw error;
         }
         const ordinarySurfaces = [];
+        const obstacleSurfaces = [];
         const structuralSurfaces = new Map();
         for (const surface of data.surfaces) {
+            if (surface.collisionRole === 'obstacle') {
+                obstacleSurfaces.push(surface);
+                continue;
+            }
             const alignment = verticalAlignments?.getAlignmentForOsmId?.(surface.osmId);
             if (!alignment) {
                 ordinarySurfaces.push(surface);
@@ -898,17 +1074,31 @@ export function createGtaSession({
         });
         const ordinaryMeshes = yield* partition(ordinarySurfaces);
         for (const [index, mesh] of ordinaryMeshes.entries()) colliderMeshes.push({
-            mesh, spec: { id: `road-surfaces:ground:${index}`, kind: 'road-surface',
-                stackKind: 'ground', osmIds: [] },
+            mesh,
+            collisionGroups: GTA_COLLISION_GROUPS.support,
+            friction: 1.3,
+            spec: { id: `road-surfaces:ground:${index}`, kind: 'road-surface',
+                collisionRole: 'support', stackKind: 'ground', osmIds: [] },
         });
         for (const group of structuralSurfaces.values()) {
             const meshes = yield* partition(group.surfaces);
             for (const [index, mesh] of meshes.entries()) colliderMeshes.push({
-                mesh, spec: { id: `road-surfaces:${group.alignmentId}:${index}`, kind: 'road-surface',
-                    stackKind: group.kind, alignmentId: group.alignmentId, osmIds: [...group.osmIds],
-                    minY: mesh.minY, maxY: mesh.maxY },
+                mesh,
+                collisionGroups: GTA_COLLISION_GROUPS.support,
+                friction: 1.3,
+                spec: { id: `road-surfaces:${group.alignmentId}:${index}`, kind: 'road-surface',
+                    collisionRole: 'support', stackKind: group.kind, alignmentId: group.alignmentId,
+                    osmIds: [...group.osmIds], minY: mesh.minY, maxY: mesh.maxY },
             });
         }
+        const obstacleMeshes = obstacleSurfaces.length ? (yield* partition(obstacleSurfaces)) : [];
+        for (const [index, mesh] of obstacleMeshes.entries()) colliderMeshes.push({
+            mesh,
+            collisionGroups: GTA_COLLISION_GROUPS.obstacle,
+            friction: 0.45,
+            spec: { id: `road-surfaces:civil-obstacle:${index}`, kind: 'civil',
+                collisionRole: 'obstacle', stackKind: 'civil-barrier', osmIds: [] },
+        });
         if (colliderMeshes.length > GTA_PHYSICS.maxRoadSurfaceProfiles) {
             const error = new Error('Road collider exceeds its complete coverage mesh budget');
             error.code = 'surface-collider-coverage-capacity';
@@ -925,9 +1115,9 @@ export function createGtaSession({
                 && (candidate ? candidate.isCurrent()
                     : (Number(renderedRoadSurfaceRevision?.(centerX, centerZ,
                         GTA_PHYSICS.roadSurfaceColliderRadiusM)) || 0) === nextRenderedRevision),
-            meshes: colliderMeshes.map(({ mesh, spec }) => ({
-                vertices: mesh.vertices, indices: mesh.indices, spec, friction: 1.3,
-                collisionGroups: GTA_COLLISION_GROUPS.support,
+            meshes: colliderMeshes.map(({ mesh, spec, collisionGroups, friction }) => ({
+                vertices: mesh.vertices, indices: mesh.indices, spec, friction,
+                collisionGroups,
             })),
             onPublished: () => onPublished({
                 profileCount: data.profileCount,
@@ -1420,7 +1610,11 @@ export function createGtaSession({
             const same = previous && inputs.length === previous.inputs.length
                 && inputs.every((value, index) => Object.is(value, previous.inputs[index]));
             failedSurfaceRequest = { inputs, atMs: monotonicNowMs(),
-                attempts: same ? previous.attempts + 1 : 1,
+                // Only real preparation exceptions consume the 3-attempt lockout.
+                // A benign mid-drive revision churn (error == null) must retry
+                // promptly so driving cannot starve the next collider bubble.
+                attempts: error ? (same ? previous.attempts + 1 : 1) : 1,
+                staleRevision: !error,
                 error: error ? String(error.message || error) : 'Ground support inputs changed during preparation' };
             if (error) console.error('[gta] Ground bubble preparation failed; previous support retained', error);
             // Loading cannot see this private support queue; name the failure so a
@@ -1766,7 +1960,7 @@ export function createGtaSession({
     }
 
     function makeTrafficBody(obstacle, mode) {
-        const claimed = mode === 'dynamic' ? claimTrafficCarForPhysics(obstacle.id) : null;
+        const claimed = mode === 'dynamic' ? claimAnyTrafficCarForPhysics(obstacle.id) : null;
         if (mode === 'dynamic' && !claimed) return null;
         const source = claimed || obstacle;
         const point = toPhysics(source.x, source.z);
@@ -1835,7 +2029,7 @@ export function createGtaSession({
     }
 
     function syncTraffic(x, z) {
-        const queried = getTrafficObstaclesNear(
+        const queried = queryAllTrafficObstaclesNear(
             x,
             z,
             GTA_PHYSICS.trafficRetireRadiusM,
@@ -1896,7 +2090,7 @@ export function createGtaSession({
     function applyDynamicTrafficGuidance(dt) {
         for (const entry of trafficBodies.values()) {
             if (entry.mode !== 'dynamic') continue;
-            const target = getPromotedTrafficTarget(entry.obstacle.id);
+            const target = getAnyPromotedTrafficTarget(entry.obstacle.id);
             if (!target) continue;
             // Let an impact play out before the route follower starts pulling
             // the ambient car back toward its lane.
@@ -1926,14 +2120,15 @@ export function createGtaSession({
             if (entry.mode !== 'dynamic') continue;
             const pose = trafficBodyPose(entry);
             if (!pose) continue;
-            syncPromotedTrafficCar(entry.obstacle.id, pose);
+            syncAnyPromotedTrafficCar(entry.obstacle.id, pose);
             Object.assign(entry.spec, { x: pose.x, y: pose.y, z: pose.z });
         }
     }
 
     function supportSurfaceColliders() {
         return [
-            ...entryColliders(fixedBodies.get('road-surfaces')),
+            ...entryColliders(fixedBodies.get('road-surfaces'))
+                .filter(c => colliderMetadata.get(c.handle)?.collisionRole !== 'obstacle'),
             ...entryColliders(fixedBodies.get('formation-dressings')),
             ...entryColliders(fixedBodies.get('rail-trackbed')),
             ...entryColliders(fixedBodies.get('rail-formation-dressings')),
@@ -1953,7 +2148,7 @@ export function createGtaSession({
             // the car again, its own road target is a cheap, stack-aware gate:
             // only a body visibly below that road pays for exact collider rays.
             const pose = trafficBodyPose(entry);
-            const target = getPromotedTrafficTarget(entry.obstacle.id);
+            const target = getAnyPromotedTrafficTarget(entry.obstacle.id);
             const targetY = finiteOrNull(target?.y);
             if (!pose || targetY === null) continue;
             const visualRootY = finiteOrNull(pose.meshY) ?? finiteOrNull(pose.y);
@@ -2062,6 +2257,11 @@ export function createGtaSession({
             .setLinearDamping(tuning.chassisLinearDamping)
             .setAngularDamping(tuning.chassisAngularDamping)
             .setCcdEnabled(true);
+        // Rapier's DynamicRayCastVehicleController adds wheel impulses directly
+        // to linvel without waking a sleeping chassis; keep the active player
+        // chassis awake so stopping at red lights or spawning before throttle
+        // can never freeze translation while velocity accumulates.
+        if (typeof bodyDesc.setCanSleep === 'function') bodyDesc.setCanSleep(false);
         chassisBody = world.createRigidBody(bodyDesc);
         chassisCollider = world.createCollider(
             RAPIER.ColliderDesc.roundCuboid(
@@ -2303,7 +2503,7 @@ export function createGtaSession({
         lastPose = heldPose;
         groundMotion.reset();
         recordGroundMotion(heldPose);
-        syncControlledParkedCar(controlled.id, heldPose);
+        syncControlledRoadMesh(heldPose);
         updateEngineAudio();
         return completePendingExitIfStopped(heldPose) ? null : heldPose;
     }
@@ -2464,21 +2664,57 @@ export function createGtaSession({
         const forward = controls.has('w') || controls.has('arrowup');
         const reverse = controls.has('s') || controls.has('arrowdown');
         const handbrake = controls.has(' ');
+        const dedicatedBrake = serviceBrakeHeld || controls.has('shift');
         const command = driveCommandForKeys({
-            forward,
-            reverse,
+            forward: dedicatedBrake ? false : forward,
+            reverse: dedicatedBrake ? false : reverse,
             handbrake,
-            stop: stopRequested,
+            stop: stopRequested || dedicatedBrake,
             speedMps: speed,
         }, tuning);
+        // Auto-cancel active left/right turn signal after completing a real turn (>= 40 deg) and straightening wheel
+        if ((turnSignalMode === 'left' || turnSignalMode === 'right') && Number.isFinite(pose?.heading)) {
+            if (Number.isFinite(turnSignalPrevHeading)) {
+                const dh = Math.atan2(
+                    Math.sin(pose.heading - turnSignalPrevHeading),
+                    Math.cos(pose.heading - turnSignalPrevHeading),
+                );
+                if ((turnSignalMode === 'left' && dh > 0) || (turnSignalMode === 'right' && dh < 0)) {
+                    turnSignalTurnAccumRad += Math.abs(dh);
+                }
+            }
+            turnSignalPrevHeading = pose.heading;
+            if (turnSignalTurnAccumRad >= 0.72 && Math.abs(steering) < 0.12) {
+                turnSignalMode = 'off';
+                turnSignalTurnAccumRad = 0;
+            }
+        } else {
+            turnSignalPrevHeading = Number.isFinite(pose?.heading) ? pose.heading : null;
+        }
+        if (turnSignalMode !== 'off') {
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            const blinkOn = (Math.floor(nowMs / 380) % 2) === 0;
+            if (blinkOn !== turnSignalLastBlinkOn) {
+                turnSignalLastBlinkOn = blinkOn;
+                playBlinkerClick(blinkOn);
+            }
+        }
         const engine = command.engineForceN
             * (0.55 + 0.45 * Math.max(0, vehicleHealth) / 100);
+        // Crisp 4-wheel car brake: Space adds progressive front service braking when nearly straight
+        // so Space stops the car authoritatively while preserving rear handbrake feel in hard turns.
+        const spaceFrontBrake = (handbrake && Math.abs(steering) < 0.25)
+            ? (Number(tuning.serviceBrakeImpulseNs) || 260) * 0.72
+            : 0;
         for (let index = 0; index < 4; index += 1) {
             const front = index < 2;
-            const serviceBrake = command.serviceBrakeImpulseNs
-                * (front
-                    ? tuning.frontBrakeBias
-                    : tuning.rearBrakeBias);
+            const serviceBrake = Math.max(
+                command.serviceBrakeImpulseNs
+                    * (front
+                        ? tuning.frontBrakeBias
+                        : tuning.rearBrakeBias),
+                front ? spaceFrontBrake : 0,
+            );
             const handbrakeImpulse = front ? 0 : command.handbrakeImpulseNs;
             // A conventional rear-wheel-drive layout avoids multiplying engine
             // force across all four contact patches and keeps steering composed.
@@ -2489,6 +2725,9 @@ export function createGtaSession({
                 index,
                 Math.max(serviceBrake, handbrakeImpulse),
             );
+        }
+        if (engine !== 0 && typeof chassisBody.wakeUp === 'function') {
+            chassisBody.wakeUp();
         }
         vehicleController.updateVehicle(
             dt,
@@ -2849,7 +3088,7 @@ export function createGtaSession({
         if (civil.some(box => box.distanceSq <= 0.55 ** 2
             && box.maxY > feetY + 0.15
             && box.minY < feetY + 1.8)) return true;
-        const traffic = getTrafficObstaclesNear(candidate.x, candidate.z, 3.5, controlled?.id);
+        const traffic = queryAllTrafficObstaclesNear(candidate.x, candidate.z, 3.5, controlled?.id);
         if (traffic.some(vehicle => Math.hypot(vehicle.x - candidate.x, vehicle.z - candidate.z) < 2.4)) return true;
         const furniture = [
             ...getBreakableStreetFurnitureNear(candidate.x, candidate.z, 2),
@@ -2858,12 +3097,12 @@ export function createGtaSession({
         return furniture.some(obstacle => Math.hypot(obstacle.x - candidate.x, obstacle.z - candidate.z) < obstacle.radiusM + 0.5);
     }
 
-    function resolveEntryCandidate(local, { cached = false } = {}) {
+    function resolveEntryCandidate(local, { cached = false, expectedId = null, allowUnreachable = false } = {}) {
         const x = Number(local?.x);
         const z = Number(local?.z);
         if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
         const probeNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (cached && entryProbe
+        if (cached && !expectedId && entryProbe
             && probeNow - entryProbe.at < ENTRY_PROBE_INTERVAL_MS
             && Math.hypot(x - entryProbe.x, z - entryProbe.z) < 0.35) {
             return entryProbe.candidate;
@@ -2871,6 +3110,8 @@ export function createGtaSession({
         const carCandidate = enabledControllers.has('road')
             ? findEnterableParkedCar(x, z, GTA_PHYSICS.enterDistanceM, {
                 allowedIds: allowedRoadVehicleIds,
+                expectedId,
+                ignoreDistance: allowUnreachable && !!expectedId,
             })
             : null;
         const specialCandidate = specialVehicles?.findNearest?.(x, z, {
@@ -2881,13 +3122,19 @@ export function createGtaSession({
         }) || null;
         const candidate = [carCandidate, specialCandidate]
             .filter(candidate => candidate && vehicleKindEnabled(candidate.kind))
+            .filter(candidate => !expectedId || String(candidate.id) === String(expectedId))
             .sort((left, right) => (
                 (finiteOrNull(left.distanceM) ?? Infinity)
                     - (finiteOrNull(right.distanceM) ?? Infinity)
             ))[0] || null;
         if (!candidate) {
-            entryProbe = { x, z, at: probeNow, candidate: null };
+            if (!expectedId) entryProbe = { x, z, at: probeNow, candidate: null };
             return null;
+        }
+        if (allowUnreachable) {
+            const direct = { ...candidate, reachable: true };
+            entryProbe = { x, z, at: probeNow, candidate: direct };
+            return direct;
         }
         const middleX = (x + candidate.x) * 0.5;
         const middleZ = (z + candidate.z) * 0.5;
@@ -2903,7 +3150,7 @@ export function createGtaSession({
             maxY: feetY + 1.8,
         });
         const obstacles = [
-            ...getTrafficObstaclesNear(middleX, middleZ, queryRadius, candidate.id),
+            ...queryAllTrafficObstaclesNear(middleX, middleZ, queryRadius, candidate.id),
             ...getBreakableStreetFurnitureNear(middleX, middleZ, queryRadius),
             ...getDecorObstaclesNear(middleX, middleZ, queryRadius),
         ];
@@ -2932,9 +3179,9 @@ export function createGtaSession({
             toast(initializationError ? 'gta.physicsFailed' : 'gta.physicsLoading');
             return null;
         }
-        const candidate = resolveEntryCandidate(local);
+        const candidate = resolveEntryCandidate(local, { expectedId, allowUnreachable });
         if (!candidate || (expectedId != null && String(candidate.id) !== String(expectedId))) {
-            toast('gta.noCarNearby');
+            if (!allowUnreachable) toast('gta.noCarNearby');
             return null;
         }
         const controllerId = controllerKindForVehicle(candidate.kind);
@@ -2997,7 +3244,12 @@ export function createGtaSession({
         // Ordinary parked cars enter with their parking/service hold latched;
         // a fresh W/S press releases it. Boats and aircraft have their own
         // zero-input dynamics and must not inherit the road-car Stop latch.
-        stopRequested = !isSpecial;
+        // Direct driving-sim launches can opt into `startUnlatched` for the
+        // initial auto-claimed vehicle.
+        stopRequested = !isSpecial && !initialUnlatchedPending;
+        initialUnlatchedPending = false;
+        lastPose = currentVehiclePose();
+        syncControlledRoadMesh(lastPose);
         entryProbe = null;
         exitPreview.reset();
         toast(controlled?.kind === 'airplane' ? 'gta.enteredAirplane'
@@ -3114,7 +3366,7 @@ export function createGtaSession({
         pendingExitWalkState = null;
         lastPose = currentVehiclePose();
         supportedCheckpoint = checkpointFromBody(lastPose);
-        if (lastPose) syncControlledParkedCar(controlled.id, lastPose);
+        if (lastPose) syncControlledRoadMesh(lastPose);
         return {
             pose: lastPose,
             toastKey: road ? 'gta.resetToRoad' : 'gta.resetUpright',
@@ -3310,9 +3562,66 @@ export function createGtaSession({
 
     function cycleCamera() {
         if (!isGtaControlling()) return false;
-        cameraModeIndex = (cameraModeIndex + 1) % GTA_CAMERA_MODES.length;
+        const isRoad = controllerKindForVehicle(controlled?.kind) === 'road';
+        for (let stepIdx = 0; stepIdx < GTA_CAMERA_MODES.length; stepIdx += 1) {
+            cameraModeIndex = (cameraModeIndex + 1) % GTA_CAMERA_MODES.length;
+            if (isRoad || GTA_CAMERA_MODES[cameraModeIndex] !== 'cab') break;
+        }
+        syncControlledRoadMesh();
         toast(`gta.view.${GTA_CAMERA_MODES[cameraModeIndex]}`);
         return true;
+    }
+
+    function setCameraMode(nextMode, { showToast = false } = {}) {
+        const key = String(nextMode || '').trim().toLowerCase();
+        const nextIdx = GTA_CAMERA_MODES.indexOf(key);
+        if (nextIdx < 0) return false;
+        cameraModeIndex = nextIdx;
+        syncControlledRoadMesh();
+        if (showToast && isGtaControlling()) {
+            toast(`gta.view.${GTA_CAMERA_MODES[cameraModeIndex]}`);
+        }
+        return true;
+    }
+
+    function getCabTelemetry() {
+        if (!isGtaControlling() || !controlled || specialVehicleState) return null;
+        const pose = lastPose || currentVehiclePose();
+        const speedMps = Number(pose?.speedMps) || 0;
+        const speedKmh = Math.abs(speedMps) * 3.6;
+        const tuning = controlled?.tuning || GTA_VEHICLE_TUNING;
+        const forward = controls.has('w') || controls.has('arrowup');
+        const reverse = controls.has('s') || controls.has('arrowdown');
+        const handbrake = controls.has(' ');
+        const dedicatedBrake = serviceBrakeHeld || controls.has('shift');
+        const command = driveCommandForKeys({
+            forward: dedicatedBrake ? false : forward,
+            reverse: dedicatedBrake ? false : reverse,
+            handbrake,
+            stop: stopRequested || dedicatedBrake,
+            speedMps,
+        }, tuning);
+        let gear = 'D';
+        if (stopRequested && Math.abs(speedMps) <= 0.35) gear = 'P';
+        else if (speedMps < -0.25 || command.engineForceN > 0) gear = 'R';
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        return {
+            speedMps,
+            speedKmh,
+            headingDeg: Number(pose?.headingDeg) || 0,
+            steeringRad: steering,
+            maxSteerRad: Number(tuning.maxSteerLowSpeedRad) || 0.5,
+            throttle: command.engineForceN !== 0 ? 1 : 0,
+            braking: command.serviceBrakeImpulseNs > 0 || dedicatedBrake || handbrake,
+            handbrake: handbrake || stopRequested,
+            gear,
+            turnSignal: turnSignalMode,
+            hornActive: (nowMs - lastHornAtMs) < 350,
+            liveMirrors: liveMirrorsEnabled,
+            vehicleColor: controlled.bodyHex ?? controlled.color ?? null,
+            vehicleKind: controlled.type?.id || controlled.type?.name || controlled.type || controlled.kind || 'car',
+            health: vehicleHealth,
+        };
     }
 
     const vehicleProvider = {
@@ -3333,7 +3642,9 @@ export function createGtaSession({
         },
         claim(id) {
             if (occupant.vehicleId !== String(id)) return null;
-            const candidate = resolveEntryCandidate(entryProbe, { cached: true });
+            const candidate = entryProbe?.candidate && String(entryProbe.candidate.id) === String(id)
+                ? entryProbe.candidate
+                : resolveEntryCandidate(entryProbe, { cached: true, expectedId: id });
             const pending = candidate && String(candidate.id) === String(id)
                 ? {
                     ...candidate,
@@ -3396,7 +3707,7 @@ export function createGtaSession({
             if (Number.isInteger(snapshot.cameraModeIndex)) cameraModeIndex = snapshot.cameraModeIndex;
             lastPose = currentVehiclePose();
             if (specialVehicleState) specialVehicles?.sync?.(controlled.id, lastPose);
-            else if (lastPose) syncControlledParkedCar(controlled.id, lastPose);
+            else if (lastPose) syncControlledRoadMesh(lastPose);
             return true;
         },
         getControllerKind: () => controlled
@@ -3405,6 +3716,7 @@ export function createGtaSession({
         clearControls() {
             controls.clear();
             steering = 0;
+            serviceBrakeHeld = false;
         },
         handleKeyDown(key, { repeat = false } = {}) {
             const airplaneThrottleKey = controlled?.kind === 'airplane'
@@ -3413,7 +3725,7 @@ export function createGtaSession({
             if (airplaneThrottleKey && key === 'q') {
                 return isGtaControlling();
             }
-            if (['w', 'a', 's', 'd', 'b', 'x', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright', ' '].includes(key)) {
+            if (['w', 'a', 's', 'd', 'b', 'x', 'shift', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright', ' '].includes(key)) {
                 // A physical non-repeat throttle press is authoritative even
                 // if the preceding key-up was lost and `controls` went stale.
                 // Auto-repeat must not defeat a Stop pressed while W is held.
@@ -3430,6 +3742,13 @@ export function createGtaSession({
             controls.delete(key);
             return isGtaControlling();
         },
+        toggleTurnSignal,
+        setTurnSignal: setTurnSignalMode,
+        getTurnSignal: () => turnSignalMode,
+        triggerHorn: triggerPlayerHorn,
+        setServiceBrake: setServiceBrakeHeld,
+        setLiveMirrors: setLiveMirrorsEnabled,
+        getLiveMirrors: () => liveMirrorsEnabled,
         requestStop,
         toggleVehicle({ local, walkState } = {}) {
             return isGtaControlling()
@@ -3469,6 +3788,9 @@ export function createGtaSession({
             return specialVehicles?.retire?.(id) === true;
         },
         cycleCamera,
+        getCameraMode: () => GTA_CAMERA_MODES[cameraModeIndex] || 'chase',
+        setCameraMode,
+        getCabTelemetry,
         getInteractionState(local) {
             if (isGtaControlling()) {
                 const pose = currentVehiclePose();
@@ -3658,11 +3980,17 @@ export function createGtaSession({
             // Surface tiles arrive in bursts. Rebuilding the Rapier road set
             // for every individual feature was itself a frame-time bug;
             // coalesce stationary publication changes into the existing two
-            // second content refresh. Movement and formation changes still
-            // rebuild immediately and consume the latest exact triangles.
+            // second content refresh. While moving, newly arrived tiles inside
+            // the local bubble must enter Rapier quickly before the car crosses
+            // a tile seam into them.
+            const movingSurfaceRefreshDue = Math.abs(beforeStep.speedMps || 0) >= 1.0
+                && colliderContentRefreshElapsed >= 0.15
+                && fixedBuildQueue.length === 0
+                && fixedRetireQueue.length === 0;
             const renderedRoadSurfaceRefreshDue = renderedRoadSurfaceChanged
-                && contentDue;
-            if (!pendingBubbleBuild && (moved || terrainChanged || roadFormationChanged
+                && (contentDue || movingSurfaceRefreshDue);
+            const coverageReady = groundCoverageAllowsStep(beforeStep);
+            if (!pendingBubbleBuild && (moved || !coverageReady || terrainChanged || roadFormationChanged
                 || roadVerticalAlignmentChanged || renderedRoadSurfaceRefreshDue
                 || railFormationChanged
                 || railTrackbedChanged || contentDue || failedSurfaceRequest)) {
@@ -3679,28 +4007,33 @@ export function createGtaSession({
                     railFormationNow, railFormationRevision, railTrackbedRevision, curbCollisionRevision,
                     authoredSurfaceNow, authoredSurfaceRevision];
                 const atMs = monotonicNowMs();
-                if (fixedSurfaceRetryReady(failedSurfaceRequest, inputs, atMs,
-                    GTA_PHYSICS.colliderContentRefreshSeconds * 1000)) scheduleFixedBubble(
+                const retryDelayMs = (!coverageReady || failedSurfaceRequest?.staleRevision)
+                    ? 250
+                    : GTA_PHYSICS.colliderContentRefreshSeconds * 1000;
+                const retryAllowed = fixedSurfaceRetryReady(failedSurfaceRequest, inputs, atMs, retryDelayMs)
+                    || (!coverageReady && (!failedSurfaceRequest || atMs - failedSurfaceRequest.atMs >= 400));
+                if (retryAllowed) scheduleFixedBubble(
                     beforeStep.x,
                     beforeStep.z,
                     beforeStep.y,
                     {
-                        rebuildTerrain: moved || terrainChanged || roadFormationChanged
+                        rebuildTerrain: moved || !coverageReady || terrainChanged || roadFormationChanged
                             || roadVerticalAlignmentChanged || railFormationChanged,
-                        rebuildRoadSurfaces: moved || roadFormationChanged
+                        rebuildRoadSurfaces: moved || !coverageReady || roadFormationChanged
                             || roadVerticalAlignmentChanged
                             || renderedRoadSurfaceRefreshDue,
-                        rebuildRailTrackbed: moved || railTrackbedChanged,
-                        rebuildRailFormationDressings: moved || railFormationChanged,
-                        rebuildCurbs: moved || (curbCollisionChanged && contentDue),
-                        rebuildAuthoredSurfaces: moved || authoredSurfaceChanged,
+                        rebuildRailTrackbed: moved || !coverageReady || railTrackbedChanged,
+                        rebuildRailFormationDressings: moved || !coverageReady || railFormationChanged,
+                        rebuildCurbs: moved || !coverageReady || (curbCollisionChanged && contentDue),
+                        rebuildAuthoredSurfaces: moved || !coverageReady || authoredSurfaceChanged,
                     },
                     inputs,
                 );
             }
-            if (!groundCoverageAllowsStep(beforeStep)) {
-                // Private preparation does not stop supported motion. Hold
-                // only when the next step would leave committed coverage.
+            if (!coverageReady) {
+                // Keep draining queued collider work while held at the bubble edge
+                // so the replacement bubble can publish and resume driving.
+                drainFixedBubbleWork();
                 return holdRoadVehicleForSurface(beforeStep);
             }
             drainFixedBubbleWork();
@@ -3710,9 +4043,25 @@ export function createGtaSession({
             updateEngineAudio();
             const pose = currentVehiclePose();
             if (!pose) return null;
+            const breakResult = bakedCityCheckVehicleBreakables({
+                x: pose.x,
+                y: pose.y,
+                z: pose.z,
+                fwdX: Math.sin(pose.heading),
+                fwdZ: Math.cos(pose.heading),
+                halfWidthM: controlled.halfWidthM || 0.95,
+                halfLengthM: controlled.halfLengthM || 2.35,
+                speedMps: pose.speedMps,
+            });
+            if (breakResult?.hitCount > 0 && chassisBody) {
+                const lv = chassisBody.linvel();
+                const keep = Math.max(0.65, Math.min(1.0, breakResult.speedRetention || 0.9));
+                chassisBody.setLinvel({ x: lv.x * keep, y: lv.y, z: lv.z * keep }, true);
+                impactShake = Math.max(impactShake, Math.min(0.42, 0.14 + Math.abs(pose.speedMps || 0) * 0.012));
+            }
             lastPose = pose;
             recordGroundMotion(pose);
-            syncControlledParkedCar(controlled.id, pose);
+            syncControlledRoadMesh(pose);
             return completePendingExitIfStopped(pose) ? null : pose;
         },
         getPhysicsOrigin: () => ({ ...physicsOrigin }),
@@ -3742,6 +4091,35 @@ export function createGtaSession({
             const forwardX = Math.sin(pose.heading);
             const forwardZ = Math.cos(pose.heading);
             const mode = GTA_CAMERA_MODES[cameraModeIndex];
+            if (mode === 'cab' && isRoadCabView()) {
+                const quat = pose.quaternion || yawQuaternion(pose.heading);
+                const eyeLocal = carCabDriverEyeOffset(controlled?.type || controlled?.kind);
+                const eyeOffset = rotateVectorByQuaternion(eyeLocal, quat);
+                const fwd = rotateVectorByQuaternion({ x: 0, y: -0.035, z: 1 }, quat);
+                let shakeX = 0;
+                let shakeY = 0;
+                let shakeZ = 0;
+                if (impactShake > 0) {
+                    const phase = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.04;
+                    shakeX = Math.sin(phase * 1.7) * impactShake * 0.22;
+                    shakeY = Math.sin(phase * 2.3) * impactShake * 0.16;
+                    shakeZ = Math.cos(phase * 1.9) * impactShake * 0.22;
+                }
+                const eyeX = pose.x + eyeOffset.x + shakeX;
+                const eyeY = pose.y + eyeOffset.y + shakeY;
+                const eyeZ = pose.z + eyeOffset.z + shakeZ;
+                return {
+                    x: eyeX,
+                    y: eyeY,
+                    z: eyeZ,
+                    lookX: eyeX + fwd.x * 24,
+                    lookY: eyeY + fwd.y * 24,
+                    lookZ: eyeZ + fwd.z * 24,
+                    isCab: true,
+                    quaternion: quat,
+                    heading: pose.heading,
+                };
+            }
             let cameraPose;
             if (mode === 'close') {
                 cameraPose = {

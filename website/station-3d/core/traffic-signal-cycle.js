@@ -1,6 +1,8 @@
 // Deterministic traffic-light phases and approach braking shared by the visual
 // signal layer and ambient road traffic.
 
+import { scheduledCoordinatedSignalPhase } from './traffic-signal-controller.js';
+
 export const TRAFFIC_SIGNAL_CYCLE_SECONDS = 24;
 
 function stableHash(value) {
@@ -13,6 +15,9 @@ function stableHash(value) {
 }
 
 export function trafficSignalPhase(signal, elapsedSeconds = 0) {
+    if (Number.isInteger(signal?.phaseIndex) && Number(signal?.phaseCount) >= 2) {
+        return scheduledCoordinatedSignalPhase(signal, elapsedSeconds);
+    }
     const offset = Number.isFinite(signal?.phaseOffsetSeconds)
         ? signal.phaseOffsetSeconds
         : stableHash(signal?.id) % TRAFFIC_SIGNAL_CYCLE_SECONDS;

@@ -85,11 +85,27 @@ function startVoice(key, livery) {
     const src = c.createBufferSource();
     src.buffer = buf;
     src.loop = true;
+    let tail = src;
+    let filter = null;
+    if (typeof c.createBiquadFilter === 'function') {
+        filter = c.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 18000;
+        filter.Q.value = 0.7;
+        tail = tail.connect(filter);
+    }
     const g = c.createGain();
     g.gain.value = 0;
-    src.connect(g).connect(getAudioDestination(c));
+    tail = tail.connect(g);
+    let panner = null;
+    if (typeof c.createStereoPanner === 'function') {
+        panner = c.createStereoPanner();
+        panner.pan.value = 0;
+        tail = tail.connect(panner);
+    }
+    tail.connect(getAudioDestination(c));
     src.start();
-    return { source: src, gain: g, livery };
+    return { source: src, filter, gain: g, panner, livery };
 }
 
 function stopVoice(voice) {
@@ -100,13 +116,18 @@ function stopVoice(voice) {
         voice.gain.gain.setTargetAtTime(0, t, 0.04);
         voice.source.stop(t + 0.15);
     } catch (_) { /* ignore */ }
-    try { voice.source.disconnect(); voice.gain.disconnect(); } catch (_) {}
+    try {
+        voice.source.disconnect();
+        voice.filter?.disconnect();
+        voice.gain.disconnect();
+        voice.panner?.disconnect();
+    } catch (_) {}
 }
 
-// activeList: Array<{ key, livery, distanceM }>. Keys not present in this
-// frame's list are stopped; new keys are started; survivors get gain
-// updated by distance attenuation. Voices beyond MAX_VOICES (sorted by
-// distance) are stopped to keep the mix clean.
+// activeList: Array<{ key, livery, distanceM, gain?, pan?, dopplerRate?, lowpassHz? }>.
+// Keys not present in this frame's list are stopped; new keys are started;
+// survivors get 3D distance attenuation, stereo pan, air-absorption lowpass,
+// and acoustic Doppler pitch shift updated smoothly each frame.
 export function updateSirens(activeList) {
     if (SIREN_LIVERIES.length === 0) return;
     if (!ctx && !ensureCtx()) {
@@ -116,7 +137,7 @@ export function updateSirens(activeList) {
 
     // Pick the MAX_VOICES nearest entries — anything further is silent.
     const sorted = activeList
-        .filter(e => SIREN_URLS[e.livery] && e.distanceM <= AUDIBLE_M)
+        .filter(e => SIREN_URLS[e.livery] && e.distanceM <= AUDIBLE_M && (e.gain == null || e.gain > 0.002))
         .sort((a, b) => a.distanceM - b.distanceM)
         .slice(0, MAX_VOICES);
     const wantKeys = new Set(sorted.map(e => e.key));
@@ -130,6 +151,7 @@ export function updateSirens(activeList) {
     }
 
     // Start / update survivors.
+    const now = ctx.currentTime;
     for (const e of sorted) {
         let voice = liveVoices.get(e.key);
         if (!voice) {
@@ -137,16 +159,26 @@ export function updateSirens(activeList) {
             if (!voice) continue;     // buffer not decoded yet
             liveVoices.set(e.key, voice);
         }
-        // Inverse-square attenuation with a near-field reference (no
-        // boost below REF_M) and a linear hard fade to 0 at AUDIBLE_M
-        // so the curve doesn't stay audible at the edge. Linear falloff
-        // (the previous version) read as "no attenuation" because gain
-        // was still ~0.5 at 140 m.
-        const d = Math.max(SIREN_REF_M, e.distanceM);
-        const inv = (SIREN_REF_M / d) * (SIREN_REF_M / d);
-        const fade = Math.max(0, 1 - e.distanceM / AUDIBLE_M);
-        const att = inv * fade;
-        voice.gain.gain.setTargetAtTime(att * MAX_GAIN, ctx.currentTime, 0.08);
+        let targetGain;
+        if (Number.isFinite(e.gain)) {
+            targetGain = Math.max(0, Math.min(1, e.gain)) * MAX_GAIN;
+        } else {
+            const d = Math.max(SIREN_REF_M, e.distanceM);
+            const inv = (SIREN_REF_M / d) * (SIREN_REF_M / d);
+            const fade = Math.max(0, 1 - e.distanceM / AUDIBLE_M);
+            targetGain = inv * fade * MAX_GAIN;
+        }
+        voice.gain.gain.setTargetAtTime(targetGain, now, 0.08);
+        if (voice.panner && Number.isFinite(e.pan)) {
+            voice.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, e.pan)), now, 0.06);
+        }
+        if (Number.isFinite(e.dopplerRate)) {
+            const rate = Math.max(0.75, Math.min(1.3, e.dopplerRate));
+            voice.source.playbackRate.setTargetAtTime(rate, now, 0.08);
+        }
+        if (voice.filter && Number.isFinite(e.lowpassHz)) {
+            voice.filter.frequency.setTargetAtTime(Math.max(600, Math.min(20000, e.lowpassHz)), now, 0.08);
+        }
     }
 }
 

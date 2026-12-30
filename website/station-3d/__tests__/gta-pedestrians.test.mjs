@@ -11,7 +11,7 @@ test('GTA starts ambient people visible and lets H toggle them', () => {
         CAB_SOURCE,
         /cabState\.walkPedestriansEnabled = sessionCapabilityEnabled\([\s\S]{0,160}SESSION_CAPABILITY\.AMBIENT_PEDESTRIANS/,
     );
-    assert.match(CAB_SOURCE, /if \(k === 'h' && cabState\.walkMode\)/);
+    assert.match(CAB_SOURCE, /if \(k === 'h' && isPlayerOnFoot\(cabState\)\)/);
     assert.match(
         CAB_SOURCE,
         /arePedestriansEnabled: \(\) => !cabState\.walkMode\s*\|\| cabState\.walkPedestriansEnabled,/,

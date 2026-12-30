@@ -464,6 +464,7 @@ export function planEngineeredTunnels({
     sampleGround,
     frame,
     localCustomModels = [],
+    bespokeStructureWayIds = null,
     // Distance from a point to the next street or track edge at a given level.
     nextEdgeAt = () => Infinity,
     // Lowest underside of whatever crosses above a point.
@@ -519,6 +520,7 @@ export function planEngineeredTunnels({
                 uz: dz / len,
                 halfW: tun.halfW,
                 category: tun.category,
+                osmId: tun.osmId != null ? String(tun.osmId) : null,
             });
         }
     }
@@ -550,14 +552,20 @@ export function planEngineeredTunnels({
 
     const portals = [];
     for (const p of mergedRaw) {
-        let coveredByCustomModel = false;
-        for (const cm of localCustomModels) {
-            if (Math.hypot(cm.x - p.x, cm.z - p.z) <= Math.max(10, Math.min(22, cm.radiusM * 0.7))) {
-                coveredByCustomModel = true;
-                break;
+        // Keep custom-owned tunnel portals in `portals` so mouthOutlines() still carves
+        // the ground open and the drivable bore floor + walls remain connected; suppress
+        // only the duplicate procedural concrete headwall when covered.
+        let suppressHeadwall = false;
+        if (bespokeStructureWayIds && bespokeStructureWayIds.size > 0) {
+            suppressHeadwall = p.members.some(m => m.osmId && bespokeStructureWayIds.has(String(m.osmId)));
+        } else {
+            for (const cm of localCustomModels) {
+                if (Math.hypot(cm.x - p.x, cm.z - p.z) <= Math.max(10, Math.min(22, cm.radiusM * 0.7))) {
+                    suppressHeadwall = true;
+                    break;
+                }
             }
         }
-        if (coveredByCustomModel) continue;
 
         const ux = p.ux;
         const uz = p.uz;
@@ -638,6 +646,7 @@ export function planEngineeredTunnels({
             hoodEndU: Math.min(halfBore, Math.max(4.5, Math.min(18.0, hoodEndU + 1.5))),
             parapetTopY,
             category: p.category,
+            suppressHeadwall,
         });
     }
 
@@ -1141,7 +1150,7 @@ export function planEngineeredTunnels({
         //    (owned strictly by the single tile [0..spanX, 0..spanZ) containing the portal mouth)
         for (let pIdx = 0; pIdx < portals.length; pIdx += 1) {
             const p = portals[pIdx];
-            if (p.x >= 0 && p.x < frame.spanX && p.z >= 0 && p.z < frame.spanZ) {
+            if (!p.suppressHeadwall && p.x >= 0 && p.x < frame.spanX && p.z >= 0 && p.z < frame.spanZ) {
                 const startIdx = structCollector.indices.length;
                 emitArchedPortalHeadwall(structCollector, p, sampleLocal);
                 const count = structCollector.indices.length - startIdx;

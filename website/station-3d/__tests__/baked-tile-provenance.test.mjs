@@ -328,3 +328,21 @@ test('encodeBakedTileProvenance / decodeBakedTileProvenance handles empty proven
     assert.equal(encodeBakedTileProvenance({ buildingFeatures: [], railWays: [], tunnelBores: [], portalCaps: [] }), null);
     assert.equal(decodeBakedTileProvenance(new Uint8Array(0)), null);
 });
+
+test('a tile fitted to the session anchor carries its replacement record with it', () => {
+    const { tile, bounds, elevationGrid } = makeFlatTileInputs();
+    const lat = (bounds.north + bounds.south) / 2;
+    const rail = {
+        type: 'Feature',
+        properties: { osm_id: 77, railway_type: 'rail', railway: 'rail' },
+        geometry: { type: 'LineString', coordinates: [[bounds.west + 0.0005, lat], [bounds.east - 0.0005, lat]] },
+    };
+    const { bytes } = compileBakedCityTile({ tile, elevationGrid, roads: [rail], gridSize: 9 });
+    const own = decodeBakedCityTile(bytes);
+    const fitted = decodeBakedCityTile(bytes, { anchorLat: lat - 0.05, anchorLon: bounds.west });
+    const scaleX = fitted.spanX / own.spanX;
+    assert.ok(Math.abs(scaleX - 1) > 1e-4, 'the anchor is far enough to matter');
+    const [before, after] = [own, fitted].map(decoded => decoded.provenance.railWays[0].polyline);
+    assert.ok(before.length >= 4);
+    for (let i = 0; i < before.length; i += 2) assert.ok(Math.abs(after[i] - before[i] * scaleX) < 1e-3);
+});

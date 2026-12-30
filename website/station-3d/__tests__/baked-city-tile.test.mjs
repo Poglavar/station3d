@@ -28,6 +28,11 @@ import {
     decodeBakedLandmarkModel,
     LMD1_MAGIC,
     planBakedModels,
+    resolveBakedModelUrl,
+    selectBestLoadedModelLevel,
+    selectModelLevelsToEvict,
+    shouldAdoptArrivedModelLevel,
+    shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
 import {
     clearBakedProjectCutouts,
@@ -55,6 +60,7 @@ import { solveRegionalElevations } from '../core/baked-elevation-solver.js';
 import { classifyWayRegime } from '../core/baked-way-regime.js';
 import { createLdlSolver } from '../core/sparse-ldl.js';
 import { shouldHideCatchAllGround } from '../core/session-ground-visibility.js';
+import { geoToLocal } from '../core/math.js';
 
 test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, and collision', () => {
     const tile = lonLatToTile(15.977, 45.813, 16);
@@ -302,7 +308,7 @@ test('compileBakedCityTile round-trips terrain, roads, curbs, buildings, trees, 
     let sawAsphalt = false;
     let sawGreenery = false;
     for (let i = 0; i < farGround.colorMap.length; i += 4) {
-        if (farGround.colorMap[i] === 65 && farGround.colorMap[i + 1] === 68 && farGround.colorMap[i + 2] === 74) sawAsphalt = true;
+        if (farGround.colorMap[i] === 76 && farGround.colorMap[i + 1] === 74 && farGround.colorMap[i + 2] === 70) sawAsphalt = true;
         if (farGround.colorMap[i] === 76 && farGround.colorMap[i + 1] === 107 && farGround.colorMap[i + 2] === 42) sawGreenery = true;
     }
     assert.ok(sawAsphalt, 'expected asphalt road rasterized in far ground albedo');
@@ -551,6 +557,162 @@ test('planBakedModels never lets dense distant landmarks starve foreground build
     for (let i = 0; i < 8; i += 1) {
         assert.equal(byId[`fg-${i}`], 'fine', `foreground building fg-${i} must not stay stuck in far LOD`);
     }
+});
+
+test('loaded landmarks never blank out when stepping down LOD and evict fine before far silhouettes', () => {
+    const fineOnly = { far: null, coarse: null, fine: { triangles: 120_000 } };
+    assert.equal(selectBestLoadedModelLevel(fineOnly, 'far'), 'fine');
+    assert.equal(selectBestLoadedModelLevel(fineOnly, 'coarse'), 'fine');
+    assert.equal(selectBestLoadedModelLevel({ far: { triangles: 5000 }, coarse: null, fine: { triangles: 120_000 } }, 'coarse'), 'far');
+
+    assert.equal(shouldAdoptArrivedModelLevel('far', 'fine', 'far'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('coarse', 'fine', 'coarse'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('fine', 'far', 'fine'), true);
+    assert.equal(shouldAdoptArrivedModelLevel('fine', 'fine', 'far'), false);
+
+    const models = [
+        {
+            id: 'older-landmark',
+            drawn: null,
+            used: 1,
+            levels: { far: { triangles: 4_000 }, fine: { triangles: 150_000 } },
+        },
+        {
+            id: 'newer-landmark',
+            drawn: 'far',
+            used: 5,
+            levels: { far: { triangles: 4_000 }, fine: { triangles: 150_000 } },
+        },
+    ];
+    const evicted = selectModelLevelsToEvict(models, 160_000);
+    assert.deepEqual(evicted.map(e => `${e.record.id}:${e.level}`), ['older-landmark:fine']);
+
+    const circleModels = [
+        {
+            id: 'cathedral',
+            sceneX: -480,
+            sceneZ: 0,
+            radiusM: 65,
+            triangles: 195_000,
+            drawn: 'far',
+            levels: { far: { triangles: 15_000 }, coarse: null, fine: { triangles: 195_000 } },
+            levelTriangles: { far: 15_000, coarse: 60_000, fine: 195_000 },
+        },
+    ];
+    for (let i = 0; i < 60; i += 1) {
+        circleModels.push({
+            id: `house-${i}`,
+            sceneX: 240 + (i % 10) * 25,
+            sceneZ: -120 + Math.floor(i / 10) * 40,
+            radiusM: 18,
+            triangles: 45_000,
+            drawn: null,
+            levels: { far: null, coarse: null, fine: null },
+            levelTriangles: { far: 6_000, coarse: 15_000, fine: 45_000 },
+        });
+    }
+    const orbitPlan = planBakedModels({
+        models: circleModels,
+        playerX: 0,
+        playerZ: 0,
+        camFwdX: 1,
+        camFwdZ: 0,
+        budgetTriangles: 300_000,
+    });
+    assert.ok(orbitPlan.some(p => p.model.id === 'cathedral'), 'prominent loaded landmark must remain admitted when facing away on orbit');
+
+    // Airborne camera at 260 m AGL uses 3D slant distance so roofs directly underneath
+    // do not consume 'fine' budget and starve skyline landmarks 800 m ahead.
+    const airborneModels = [
+        {
+            id: 'skyline-cathedral',
+            sceneX: 800,
+            sceneZ: 0,
+            radiusM: 42,
+            groundM: 132,
+            triangles: 134_000,
+            levelTriangles: { far: 19_000, coarse: 35_000, fine: 134_000 },
+        },
+    ];
+    for (let i = 0; i < 16; i += 1) {
+        airborneModels.push({
+            id: `below-${i}`,
+            sceneX: (i % 4) * 20 - 30,
+            sceneZ: Math.floor(i / 4) * 20 - 30,
+            radiusM: 18,
+            groundM: 132,
+            triangles: 80_000,
+            levelTriangles: { far: 8_000, coarse: 20_000, fine: 80_000 },
+        });
+    }
+    const airbornePlan = planBakedModels({
+        models: airborneModels,
+        playerX: 0,
+        playerZ: 0,
+        playerY: 132 + 260,
+        camFwdX: 1,
+        camFwdZ: 0,
+        budgetTriangles: 450_000,
+    });
+    assert.equal(airbornePlan.filter(p => p.level === 'fine').length, 0, 'airborne view at 260 m AGL must not waste fine LOD on roofs below');
+    assert.ok(airbornePlan.some(p => p.model.id === 'skyline-cathedral'), 'skyline landmark 800 m ahead must stay admitted while airborne');
+});
+
+test('resolveBakedModelUrl routes ordinary versioned models directly and keeps civil models on baked route', () => {
+    const base = 'https://example.test/api/station3d/baked-city/';
+    const modelUrlTemplate = 'models/{id}/{level}.lmd1?v=abc123';
+    const directModelUrlTemplate = 'https://cdn.example.test/stalno/api/buildings/landmark-models/{id}/{level}?v={version}';
+
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'cathedral', version: 'v42-1', civil: null },
+            level: 'coarse',
+        }),
+        'https://cdn.example.test/stalno/api/buildings/landmark-models/cathedral/coarse?v=v42-1',
+    );
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate: '../../buildings/landmark-models/{id}/{level}?v={version}',
+            manifestBaseUrl: base,
+            record: { id: 'cathedral', version: 'v42-1', civil: null },
+            level: 'far',
+        }),
+        'https://example.test/api/buildings/landmark-models/cathedral/far?v=v42-1',
+    );
+    // Bespoke-civil models need terrain-conformed baking so they stay on modelUrlTemplate.
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'bridge-rotor', version: 'v99-1', civil: { role: 'bespoke-civil' } },
+            level: 'fine',
+        }),
+        'https://example.test/api/station3d/baked-city/models/bridge-rotor/fine.lmd1?v=abc123',
+    );
+    // Models without a version stamp fall back safely to modelUrlTemplate.
+    assert.equal(
+        resolveBakedModelUrl({
+            modelUrlTemplate,
+            directModelUrlTemplate,
+            manifestBaseUrl: base,
+            record: { id: 'legacy-building', version: '' },
+            level: 'far',
+        }),
+        'https://example.test/api/station3d/baked-city/models/legacy-building/far.lmd1?v=abc123',
+    );
+});
+
+test('shouldPrepareModelCollisionInWorker always prepares coarse and first-arrival collision off-thread', () => {
+    assert.equal(shouldPrepareModelCollisionInWorker('coarse', true, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('far', false, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('fine', false, false), true);
+    assert.equal(shouldPrepareModelCollisionInWorker('far', true, false), false);
+    assert.equal(shouldPrepareModelCollisionInWorker('fine', true, true), true);
 });
 
 test('buildBakedTrafficNetwork stitches tram, road, and pedestrian paths and samples positions', () => {
@@ -2125,4 +2287,84 @@ test('filterBakedProjectOverlayTracks keeps cab user-line and walk user tracks w
     const fallbackResult = filterBakedProjectOverlayTracks([osmRail, refRail], [customUntagged]);
     assert.equal(fallbackResult.length, 1);
     assert.equal(fallbackResult[0].properties.elevationMode, 'ground-relative');
+});
+
+test('decodeBakedCityTile rescales XZ to session anchor projection so east-west tile seams have zero gap', () => {
+    // Two east-west adjacent z=16 tiles ~2 km north of a southern session anchor
+    const westTile = { z: 16, x: 35676, y: 23368 };
+    const eastTile = { z: 16, x: 35677, y: 23368 };
+    const westBounds = tileBoundsGeo(westTile.z, westTile.x, westTile.y);
+    const eastBounds = tileBoundsGeo(eastTile.z, eastTile.x, eastTile.y);
+    const midLat = (westBounds.south + westBounds.north) * 0.5;
+    const anchorLat = midLat - 0.018; // ~2 km south of the tile row
+    const anchorLon = westBounds.east;
+
+    const makeCompiled = (tile, bounds) => {
+        const heights = new Float32Array(16).fill(115.6);
+        const road = {
+            type: 'Feature',
+            properties: {
+                osm_id: 901,
+                highway_type: 'primary',
+                centerline_geometry: {
+                    type: 'LineString',
+                    coordinates: [[bounds.west - 0.001, midLat], [bounds.east + 0.001, midLat]],
+                },
+            },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [[
+                    [bounds.west - 0.001, midLat - 0.00005],
+                    [bounds.east + 0.001, midLat - 0.00005],
+                    [bounds.east + 0.001, midLat + 0.00005],
+                    [bounds.west - 0.001, midLat + 0.00005],
+                    [bounds.west - 0.001, midLat - 0.00005],
+                ]],
+            },
+        };
+        return compileBakedCityTile({
+            tile,
+            elevationGrid: { width: 4, height: 4, bounds, heights },
+            roads: [road],
+            gridSize: 9,
+        });
+    };
+
+    const westBytes = makeCompiled(westTile, westBounds).bytes;
+    const eastBytes = makeCompiled(eastTile, eastBounds).bytes;
+
+    const westOffset = geoToLocal(westBounds.west, westBounds.north, anchorLon, anchorLat);
+    const eastOffset = geoToLocal(eastBounds.west, eastBounds.north, anchorLon, anchorLat);
+
+    // Without anchor projection, cos(bounds.north) < cos(anchorLat) leaves a > 10 cm crack at the seam
+    const rawWest = decodeBakedCityTile(westBytes);
+    const rawGapM = eastOffset.x - (westOffset.x + rawWest.spanX);
+    assert.ok(rawGapM > 0.10, `expected unrescaled east-west seam gap > 10 cm at 2 km north of anchor, got ${(rawGapM * 100).toFixed(2)} cm`);
+
+    // With anchor projection, tile spans and asphalt vertices meet with sub-millimetre precision
+    const westDec = decodeBakedCityTile(westBytes, { anchorLat, anchorLon });
+    const eastDec = decodeBakedCityTile(eastBytes, { anchorLat, anchorLon });
+    const spanGapM = Math.abs(eastOffset.x - (westOffset.x + westDec.spanX));
+    assert.ok(spanGapM < 1e-4, `expected zero east-west tile span gap, got ${(spanGapM * 100).toFixed(4)} cm`);
+
+    const maxXOf = (dec, offX) => {
+        const asphalt = dec.surfaces.find(s => s.kind === 'asphalt');
+        assert.ok(asphalt, 'expected asphalt surface');
+        let maxX = -Infinity;
+        for (let i = 0; i < asphalt.positions.length; i += 3) {
+            if (asphalt.positions[i] > maxX) maxX = asphalt.positions[i];
+        }
+        return offX + maxX;
+    };
+    const minXOf = (dec, offX) => {
+        const asphalt = dec.surfaces.find(s => s.kind === 'asphalt');
+        assert.ok(asphalt, 'expected asphalt surface');
+        let minX = Infinity;
+        for (let i = 0; i < asphalt.positions.length; i += 3) {
+            if (asphalt.positions[i] < minX) minX = asphalt.positions[i];
+        }
+        return offX + minX;
+    };
+    const asphaltGapM = Math.abs(minXOf(eastDec, eastOffset.x) - maxXOf(westDec, westOffset.x));
+    assert.ok(asphaltGapM < 0.01, `expected asphalt seam gap < 1 cm, got ${(asphaltGapM * 100).toFixed(2)} cm`);
 });

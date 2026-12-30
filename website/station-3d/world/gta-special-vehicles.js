@@ -39,6 +39,12 @@ import {
     isPointInLoadedRunway,
 } from './decor.js';
 import { isPointInMappedSea, mappedSeaSurfaceSceneY, mappedShorelineRings } from './water.js';
+import {
+    bakedCitySupportYAtLocal,
+    bakedCityTerrainHeightAtLocal,
+    bakedCityWaterYAtLocal,
+    isBakedCityActive,
+} from './baked-city.js';
 import { createBoatMesh, createAirplaneMesh } from '../models/vehicles/boat-airplane.js';
 import { createAircraftMesh, preloadAircraftModels } from '../models/vehicles/aircraft-models.js';
 import { animatePersonSit, createPersonMesh } from './person-mesh.js';
@@ -109,16 +115,25 @@ const specialVehicleEnvironment = Object.freeze({
 
 
 function terrainYAtLocal(x, z) {
-    if (!terrainReference) return 0;
+    if (isBakedCityActive()) {
+        const baked = bakedCitySupportYAtLocal(x, z) ?? bakedCityTerrainHeightAtLocal(x, z);
+        if (typeof baked === 'number' && Number.isFinite(baked)) return baked;
+    }
+    if (!terrainReference) return null;
     const y = terrainReference.evidenceSceneYAtLocal?.(x, z);
     return typeof y === 'number' && Number.isFinite(y) ? y : null;
 }
 
 function waterAt(x, z) {
+    if (isBakedCityActive() && Number.isFinite(bakedCityWaterYAtLocal(x, z))) return true;
     return isPointInMappedSea(x, z) || isPointInDecorWater(x, z);
 }
 
 function waterYAt(x, z) {
+    if (isBakedCityActive()) {
+        const by = bakedCityWaterYAtLocal(x, z);
+        if (typeof by === 'number' && Number.isFinite(by)) return by + 0.08;
+    }
     if (isPointInMappedSea(x, z)) return mappedSeaSurfaceSceneY() + 0.08;
     // Decor lakes and rivers are draped on the authoritative terrain at this
     // same semantic offset (world/decor.js); boats must follow that surface.
@@ -213,22 +228,26 @@ function syncVehicle(id, pose) {
     return true;
 }
 
-// An authored flight already under way: the aircraft hangs at its altitude
-// above the sea datum, engine running (or already dead when a checkpoint says
-// so), waiting for the initial claim. It is never retired for distance.
+// An authored aircraft: either already airborne at `altitudeM` above datum,
+// or parked on the ground (`grounded: true`) ready to board or take off.
 function ensureAuthoredAircraft() {
     for (const anchor of aircraftSpawnAnchors) {
         const id = `gta-airplane:${anchor?.id || ''}`;
         if (!anchor?.id || vehicles.has(id) || retiredVehicleIds.has(id)) continue;
         const lat = Number(anchor.lat);
         const lon = Number(anchor.lon);
+        const isGrounded = anchor.grounded === true;
         const altitudeM = Number(anchor.altitudeM);
-        if (![lat, lon, altitudeM].every(Number.isFinite)) continue;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        if (!isGrounded && !Number.isFinite(altitudeM)) continue;
         const local = geoToLocal(lon, lat, anchorLon, anchorLat);
         const heading = Number.isFinite(anchor.headingDeg)
             ? Math.PI - anchor.headingDeg * DEG_TO_RAD
             : Number(anchor.heading) || 0;
-        const y = mappedSeaSurfaceSceneY() + altitudeM;
+        const groundY = isGrounded ? terrainYAtLocal(local.x, local.z) : null;
+        const y = isGrounded
+            ? ((groundY ?? (mappedSeaSurfaceSceneY() + (Number.isFinite(altitudeM) ? altitudeM : 115))) + 0.45)
+            : (mappedSeaSurfaceSceneY() + altitudeM);
         const mesh = createAircraftMesh({ model: anchor.model, interior: anchor.interior || null });
         // The pilot is the player: seated in the authored cabin with the
         // player's own look, shown while someone is at the controls.
@@ -237,11 +256,14 @@ function ensureAuthoredAircraft() {
             pilot.name = 'GtaAirplanePilot';
             pilot.scale.setScalar(AIRPLANE_PILOT_SCALE);
             animatePersonSit(pilot, 1);
+            pilot.visible = !isGrounded;
             mesh.userData.pilotSeat.add(pilot);
             mesh.userData.pilot = pilot;
         }
+        const initialSpeedMps = isGrounded ? 0 : (Number(anchor.speedMps) || 0);
         addVehicle({
             id,
+            label: anchor.label || null,
             kind: 'airplane',
             x: local.x,
             y,
@@ -249,27 +271,28 @@ function ensureAuthoredAircraft() {
             heading,
             pitch: 0,
             roll: 0,
-            speedMps: Number(anchor.speedMps) || 0,
-            grounded: false,
-            airborne: true,
+            speedMps: initialSpeedMps,
+            grounded: isGrounded,
+            airborne: !isGrounded,
             engineFailed: anchor.engineFailed === true,
             width: mesh.userData.dimensions?.width ?? 8.6,
             length: mesh.userData.dimensions?.length ?? 7.7,
             height: mesh.userData.dimensions?.height ?? 3.2,
-            enterDistanceM: 8,
+            enterDistanceM: isGrounded ? 12 : 8,
             available: true,
             parked: true,
             destroyed: false,
             claimed: false,
-            terrainRelative: false,
+            terrainRelative: isGrounded,
             persistent: true,
             spawn: {
                 x: local.x,
                 y,
                 z: local.z,
                 heading,
-                airborne: true,
-                speedMps: Number(anchor.speedMps) || 0,
+                grounded: isGrounded,
+                airborne: !isGrounded,
+                speedMps: initialSpeedMps,
                 engineFailed: anchor.engineFailed === true,
             },
             mesh,

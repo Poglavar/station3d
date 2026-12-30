@@ -9,6 +9,40 @@ export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
 
+// Resolves the download URL for a custom 3D model LOD. Ordinary models with a
+// version stamp use directModelUrlTemplate when advertised (serving pre-encoded
+// immutable LMD1 files directly without duplicating them through the tile baker),
+// while bespoke-civil models (which need terrain-conformed baking) and older
+// manifests remain on modelUrlTemplate.
+export function resolveBakedModelUrl({
+    modelUrlTemplate,
+    directModelUrlTemplate = null,
+    manifestBaseUrl,
+    record,
+    level,
+}) {
+    const id = String(record?.id || '');
+    const version = String(record?.version || '');
+    const isBespokeCivil = Boolean(record?.civil?.role);
+    const chosen = (!isBespokeCivil && directModelUrlTemplate && version)
+        ? directModelUrlTemplate
+        : modelUrlTemplate;
+    if (!chosen) return null;
+    const filled = chosen
+        .replace(/\{id\}/g, encodeURIComponent(id))
+        .replace(/\{level\}/g, encodeURIComponent(level))
+        .replace(/\{detail\}/g, encodeURIComponent(level))
+        .replace(/\{version\}/g, encodeURIComponent(version));
+    return manifestBaseUrl ? new URL(filled, manifestBaseUrl).href : filled;
+}
+
+// Decides whether the Web Worker must pre-build landmark wall/roof collision
+// data during decode so publishDecodedModel never falls back to synchronous
+// collision building on the main thread (even when an LMD1 header omits `detail`).
+export function shouldPrepareModelCollisionInWorker(level, hasCollision, explicitNeed = false) {
+    return Boolean(explicitNeed || level === 'coarse' || !hasCollision);
+}
+
 const FALLBACK_GREY = 128;
 
 export function linearByte(srgbByte) {
@@ -188,6 +222,41 @@ export function buildLandmarkCollisionData(decoded) {
     const positions = decoded.positions;
     const indices = decoded.indices;
     const edgeMap = new Map();
+    const pushWallSegment = (px, pz, qx, qz, baseY, topY) => {
+        if (topY - baseY < 0.8) return;
+        const qx0 = Math.round(px * 2); const qz0 = Math.round(pz * 2);
+        const qx1 = Math.round(qx * 2); const qz1 = Math.round(qz * 2);
+        const key = (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
+            ? `${qx0},${qz0}|${qx1},${qz1}`
+            : `${qx1},${qz1}|${qx0},${qz0}`;
+        const existingList = edgeMap.get(key);
+        if (existingList) {
+            let merged = false;
+            for (let k = 0; k < existingList.length; k += 1) {
+                const seg = existingList[k];
+                if (baseY <= seg.topY + 0.4 && topY >= seg.baseY - 0.4) {
+                    if (baseY < seg.baseY) seg.baseY = baseY;
+                    if (topY > seg.topY) seg.topY = topY;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                existingList.push({
+                    ax: px, az: pz, bx: qx, bz: qz,
+                    baseY, topY, nx: Number.NaN, nz: Number.NaN,
+                });
+            }
+        } else {
+            // DoubleSide landmark shells can have inward normals; omit normal so walker slides from either side.
+            // Keep disjoint vertical intervals separate so an under-deck bridge pier and an
+            // overhead portal tie beam never fuse into a wall across the carriageway.
+            edgeMap.set(key, [{
+                ax: px, az: pz, bx: qx, bz: qz,
+                baseY, topY, nx: Number.NaN, nz: Number.NaN,
+            }]);
+        }
+    };
     for (let i = 0; i < indices.length; i += 3) {
         const ia = indices[i] * 3;
         const ib = indices[i + 1] * 3;
@@ -203,43 +272,74 @@ export function buildLandmarkCollisionData(decoded) {
         const baseY = Math.min(ay, by, cy);
         const topY = Math.max(ay, by, cy);
         if (topY - baseY < 1.0) continue;
-        const pts = [[ax, az], [bx, bz], [cx, cz]];
+        const verts = [
+            [ax, ay, az],
+            [bx, by, bz],
+            [cx, cy, cz],
+        ];
         let best = null;
         let bestLenSq = 0;
-        for (const [p, q] of [[pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]]) {
-            const lsq = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
-            if (lsq > bestLenSq) { bestLenSq = lsq; best = [p, q]; }
+        let bestSlopeDy = Infinity;
+        for (const [pi, qi, ri] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) {
+            const p = verts[pi];
+            const q = verts[qi];
+            const lsq = (q[0] - p[0]) ** 2 + (q[2] - p[2]) ** 2;
+            const dy = Math.abs(q[1] - p[1]);
+            if (lsq > bestLenSq + 1e-3 || (Math.abs(lsq - bestLenSq) <= 1e-3 && dy < bestSlopeDy)) {
+                bestLenSq = lsq;
+                bestSlopeDy = dy;
+                best = [p, q, verts[ri]];
+            }
         }
         if (!best || bestLenSq < 0.25) continue;
-        const [p, q] = best;
-        const qx0 = Math.round(p[0] * 2); const qz0 = Math.round(p[1] * 2);
-        const qx1 = Math.round(q[0] * 2); const qz1 = Math.round(q[1] * 2);
-        const key = (qx0 < qx1 || (qx0 === qx1 && qz0 <= qz1))
-            ? `${qx0},${qz0}|${qx1},${qz1}`
-            : `${qx1},${qz1}|${qx0},${qz0}`;
-        const existing = edgeMap.get(key);
-        if (existing) {
-            if (baseY < existing.baseY) existing.baseY = baseY;
-            if (topY > existing.topY) existing.topY = topY;
-        } else {
-            // DoubleSide landmark shells can have inward normals; omit normal so walker slides from either side.
-            edgeMap.set(key, {
-                ax: p[0], az: p[1], bx: q[0], bz: q[1],
-                baseY, topY, nx: Number.NaN, nz: Number.NaN,
-            });
+        const [p, q, r] = best;
+        const segLen = Math.sqrt(bestLenSq);
+        const edgeSlopeDy = Math.abs(q[1] - p[1]);
+        if (segLen > 2.5 && edgeSlopeDy > 0.15) {
+            // Sloped wall/girder triangle: compute true wall height relative to the
+            // sloped edge (p->q) so both triangles of a sloped quad share the exact
+            // same vertical interval on each slice and never protrude above a sloped deck.
+            const ux = (q[0] - p[0]) / segLen;
+            const uz = (q[2] - p[2]) / segLen;
+            const tR = Math.max(0, Math.min(1, ((r[0] - p[0]) * ux + (r[2] - p[2]) * uz) / segLen));
+            const edgeYAtR = p[1] + (q[1] - p[1]) * tR;
+            const wallDy = r[1] - edgeYAtR;
+            const slices = Math.max(2, Math.ceil(segLen / 2.0));
+            for (let k = 0; k < slices; k += 1) {
+                const t0 = k / slices;
+                const t1 = (k + 1) / slices;
+                const y0 = p[1] + (q[1] - p[1]) * t0;
+                const y1 = p[1] + (q[1] - p[1]) * t1;
+                const lo = Math.min(y0, y1, y0 + wallDy, y1 + wallDy);
+                const hi = Math.max(y0, y1, y0 + wallDy, y1 + wallDy);
+                pushWallSegment(
+                    p[0] + (q[0] - p[0]) * t0,
+                    p[2] + (q[2] - p[2]) * t0,
+                    p[0] + (q[0] - p[0]) * t1,
+                    p[2] + (q[2] - p[2]) * t1,
+                    lo,
+                    hi,
+                );
+            }
+            continue;
         }
+        pushWallSegment(p[0], p[2], q[0], q[2], baseY, topY);
     }
-    const walls = new Float32Array(edgeMap.size * 8);
+    let totalSegments = 0;
+    for (const list of edgeMap.values()) totalSegments += list.length;
+    const walls = new Float32Array(totalSegments * 8);
     let wPtr = 0;
-    for (const w of edgeMap.values()) {
-        walls[wPtr++] = w.ax;
-        walls[wPtr++] = w.az;
-        walls[wPtr++] = w.bx;
-        walls[wPtr++] = w.bz;
-        walls[wPtr++] = w.baseY;
-        walls[wPtr++] = w.topY;
-        walls[wPtr++] = w.nx;
-        walls[wPtr++] = w.nz;
+    for (const list of edgeMap.values()) {
+        for (const w of list) {
+            walls[wPtr++] = w.ax;
+            walls[wPtr++] = w.az;
+            walls[wPtr++] = w.bx;
+            walls[wPtr++] = w.bz;
+            walls[wPtr++] = w.baseY;
+            walls[wPtr++] = w.topY;
+            walls[wPtr++] = w.nx;
+            walls[wPtr++] = w.nz;
+        }
     }
     const spatialIndex = buildBakedTileSpatialIndex(
         { buildings: { positions, indices }, walls },
@@ -259,20 +359,168 @@ export function buildLandmarkCollision(decoded) {
     );
 }
 
+// Extracts true 3D Rapier trimesh collision buckets from a bespoke-civil landmark
+// (bridges, interchanges, viaducts):
+// - support: upward/flat deck, sidewalk, shoulder and ramp surfaces (|ny| >= 0.45)
+//   so vehicles driving onto bridge sidewalks or aprons have solid floor support
+// - barriers: steep railings, concrete parapets, piers and under-deck girders
+//   (|ny| < 0.45, height >= 0.12 m) preserved as exact 3D sloped triangles instead
+//   of axis-aligned flat-topped boxes that would protrude through sloped decks.
+export function extractCivilLandmarkCollisionParts(decoded, id) {
+    const srcPos = decoded?.positions;
+    const srcIdx = decoded?.indices;
+    if (!srcPos?.length || !srcIdx?.length) return { support: null, barriers: null };
+    const ox = Number(decoded.offsetX) || 0;
+    const oz = Number(decoded.offsetZ) || 0;
+
+    const buildBucket = (kind, collisionRole, predicate) => {
+        const remap = new Int32Array(srcPos.length / 3);
+        remap.fill(-1);
+        const verts = [];
+        const idxs = [];
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        const emitVert = (vi) => {
+            let mapped = remap[vi];
+            if (mapped === -1) {
+                const off = vi * 3;
+                const wx = srcPos[off] + ox;
+                const wy = srcPos[off + 1];
+                const wz = srcPos[off + 2] + oz;
+                mapped = verts.length / 3;
+                remap[vi] = mapped;
+                verts.push(wx, wy, wz);
+                if (wx < minX) minX = wx;
+                if (wx > maxX) maxX = wx;
+                if (wz < minZ) minZ = wz;
+                if (wz > maxZ) maxZ = wz;
+            }
+            return mapped;
+        };
+        for (let i = 0; i + 2 < srcIdx.length; i += 3) {
+            const vi0 = srcIdx[i];
+            const vi1 = srcIdx[i + 1];
+            const vi2 = srcIdx[i + 2];
+            const ia = vi0 * 3;
+            const ib = vi1 * 3;
+            const ic = vi2 * 3;
+            const ax = srcPos[ia]; const ay = srcPos[ia + 1]; const az = srcPos[ia + 2];
+            const bx = srcPos[ib]; const by = srcPos[ib + 1]; const bz = srcPos[ib + 2];
+            const cx = srcPos[ic]; const cy = srcPos[ic + 1]; const cz = srcPos[ic + 2];
+            const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const len = Math.hypot(nx, ny, nz);
+            if (!(len > 1e-6)) continue;
+            const absNy = Math.abs(ny) / len;
+            const dy = Math.max(ay, by, cy) - Math.min(ay, by, cy);
+            if (!predicate(absNy, dy)) continue;
+            idxs.push(emitVert(vi0), emitVert(vi1), emitVert(vi2));
+        }
+        if (idxs.length === 0 || !Number.isFinite(minX)) return null;
+        return Object.freeze({
+            id: `baked-civil:${id}:${kind}`,
+            osmId: `model:${id}:${kind}`,
+            kind,
+            collisionRole,
+            bounds: Object.freeze({ minX, minZ, maxX, maxZ }),
+            positions: new Float32Array(verts),
+            indices: new Uint32Array(idxs),
+        });
+    };
+
+    const support = buildBucket('civilDeck', 'support', (absNy) => absNy >= 0.45);
+    const barriers = buildBucket('civilBarrier', 'obstacle', (absNy, dy) => absNy < 0.45 && dy >= 0.12);
+    return { support, barriers };
+}
+
 function estimateLevelTriangles(model, level, fallbackRatio) {
     const known = model?.levels?.[level]?.triangles ?? model?.levelTriangles?.[level];
     if (Number.isFinite(known) && known > 0) return known;
     return Math.max(50, Math.round((model?.triangles || 1000) * fallbackRatio));
 }
 
+// Picks the best already-loaded LOD mesh for a target level without ever
+// blanking out a loaded landmark. Prefers the highest loaded level <= target,
+// then falls back upward to the nearest loaded higher-detail mesh until the
+// lighter level finishes downloading.
+export function selectBestLoadedModelLevel(levels, targetLevel) {
+    if (!levels || !targetLevel) return null;
+    const targetRank = MODEL_LEVELS.indexOf(targetLevel);
+    if (targetRank < 0) return null;
+    for (let r = targetRank; r >= 0; r -= 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    for (let r = targetRank + 1; r < MODEL_LEVELS.length; r += 1) {
+        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    }
+    return null;
+}
+
+// Decides whether a freshly decoded LOD level should immediately replace the
+// currently drawn mesh: upgrades toward wanted, or steps down cleanly from an
+// upward-fallback mesh once the requested lighter LOD arrives.
+export function shouldAdoptArrivedModelLevel(wantedLevel, drawnLevel, arrivedLevel) {
+    const wantedIdx = wantedLevel ? MODEL_LEVELS.indexOf(wantedLevel) : -1;
+    const arrivedIdx = arrivedLevel ? MODEL_LEVELS.indexOf(arrivedLevel) : -1;
+    if (wantedIdx < 0 || arrivedIdx < 0) return false;
+    const drawnIdx = drawnLevel ? MODEL_LEVELS.indexOf(drawnLevel) : -1;
+    if (drawnIdx < 0) return true;
+    if (arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) return true;
+    if (drawnIdx > wantedIdx && arrivedIdx <= wantedIdx) return true;
+    return false;
+}
+
+// Chooses unused cached LOD geometries to dispose when total kept triangles
+// exceed maxKeptTriangles. Frees heavy unused 'fine' meshes first, then
+// 'coarse', keeping lightweight 'far' silhouettes resident longest (LRU within
+// each tier). Never evicts a model's currently drawn level.
+export function selectModelLevelsToEvict(models, maxKeptTriangles) {
+    const cap = Math.max(0, Number(maxKeptTriangles) || 0);
+    let total = 0;
+    const evictable = [];
+    for (const m of models || []) {
+        for (const level of MODEL_LEVELS) {
+            const slot = m?.levels?.[level];
+            if (!slot) continue;
+            const tris = Number(slot.triangles) || 0;
+            total += tris;
+            if (m.drawn !== level) {
+                const tierPriority = level === 'fine' ? 0 : level === 'coarse' ? 1 : 2;
+                evictable.push({
+                    record: m,
+                    level,
+                    tierPriority,
+                    used: Number(m.used) || 0,
+                    triangles: tris,
+                });
+            }
+        }
+    }
+    if (total <= cap) return [];
+    evictable.sort((a, b) => a.tierPriority - b.tierPriority || a.used - b.used || b.triangles - a.triangles);
+    const chosen = [];
+    for (const item of evictable) {
+        if (total <= cap) break;
+        chosen.push(item);
+        total -= item.triangles;
+    }
+    return chosen;
+}
+
 // Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
-// around the player's local (x, z) position within a hard triangle budget.
+// around the player's local (x, z, optional y) position within a hard triangle budget.
 // Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
-// distant landmarks) can never starve buildings right in front of the player into 'far'.
+// distant landmarks) can never starve buildings right in front of the player into 'far',
+// and accounts for 3D altitude so airborne views do not burn 'fine' budget on roofs
+// 200+ m directly beneath the aircraft while starving the visible skyline.
 export function planBakedModels({
     models,
     playerX,
     playerZ,
+    playerY = null,
     camFwdX = null,
     camFwdZ = null,
     maxRangeM = 1100,
@@ -281,28 +529,50 @@ export function planBakedModels({
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
 }) {
     const hasView = Number.isFinite(camFwdX) && Number.isFinite(camFwdZ);
+    const hasPlayerY = Number.isFinite(playerY);
+    let minAgl = Infinity;
     const candidates = [];
     for (const m of models || []) {
         const dx = m.sceneX - playerX;
         const dz = m.sceneZ - playerZ;
-        const centerDist = Math.hypot(dx, dz);
-        const edgeDist = Math.max(0, centerDist - (m.radiusM || 0));
-        if (edgeDist > maxRangeM) continue;
-        // Gently prioritize models in the camera's forward cone when competing for budget.
+        const groundM = Number.isFinite(m.groundM) ? m.groundM : null;
+        const dy = (hasPlayerY && groundM != null) ? Math.max(0, playerY - groundM) : 0;
+        const horizDist = Math.hypot(dx, dz);
+        if (hasPlayerY && groundM != null && horizDist < 300 && dy < minAgl) minAgl = dy;
+        const centerDist = Math.hypot(horizDist, dy);
+        const radiusM = Number(m.radiusM) || 0;
+        const edgeDist = Math.max(0, centerDist - radiusM);
+        const effectiveMaxRange = dy > 100 ? Math.max(maxRangeM, 1400) : maxRangeM;
+        if (edgeDist > effectiveMaxRange) continue;
+        // Gently prioritize models in the camera's forward cone, keep major wide
+        // or high-detail monuments (cathedrals, towers, complexes) admitted, and
+        // apply retention hysteresis so orbiting an area does not blink models out.
         let sortDist = edgeDist;
-        if (hasView && centerDist > 1) {
-            const dot = (dx * camFwdX + dz * camFwdZ) / centerDist;
-            if (dot > 0.25) sortDist = Math.max(0, edgeDist - 22 * dot);
-            else if (dot < -0.25) sortDist = edgeDist + 22 * (-dot);
+        if (hasView && horizDist > 1) {
+            const dot = (dx * camFwdX + dz * camFwdZ) / horizDist;
+            if (dot > 0.25) sortDist = Math.max(0, sortDist - (dy > 100 ? 110 : 22) * dot);
+            else if (dot < -0.25) sortDist += (dy > 100 ? 110 : 22) * (-dot);
+        }
+        const tris = Number(m.triangles) || 0;
+        const prominenceBonus = (radiusM > 32 ? Math.min(180, (radiusM - 32) * 3.5) : 0)
+            + (tris >= 60_000 ? Math.min(140, (tris - 60_000) / 800) : 0);
+        if (prominenceBonus > 0) {
+            sortDist = Math.max(0, sortDist - Math.min(240, prominenceBonus));
+        }
+        if (m.drawn) {
+            sortDist = Math.max(0, sortDist - 45);
+        } else if (m.levels && (m.levels.far || m.levels.coarse || m.levels.fine)) {
+            sortDist = Math.max(0, sortDist - 20);
         }
         candidates.push({ model: m, edgeDist, centerDist, sortDist });
     }
     candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
-    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% of budget)
-    // while always admitting immediate foreground models so distant landmarks never eat the
-    // whole triangle budget before close-up upgrades run.
-    const farBaseCap = Math.round(budgetTriangles * 0.28);
+    const airborne = Number.isFinite(minAgl) && minAgl > 90;
+    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% on the
+    // ground so foreground 'fine' buildings are never starved; 58% when airborne so the
+    // whole visible city skyline stays populated instead of being crowded out by nearby roofs).
+    const farBaseCap = Math.round(budgetTriangles * (airborne ? 0.58 : 0.28));
     const planned = [];
     const deferred = [];
     let usedTris = 0;

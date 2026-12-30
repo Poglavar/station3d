@@ -32,7 +32,13 @@ import { createFormationField } from './baked-civil-formations.js';
 import { emitGradeSeparations, planGradeSeparations } from './baked-grade-separations.js';
 import { prepareSmoothedHeavyRailTracks } from './baked-traffic-network.js';
 import { solveRegionalElevations } from './baked-elevation-solver.js';
+import {
+    collectBespokeStructureWayIds,
+    collectCivilElevationPins,
+    filterStation3DCatalogModels,
+} from './baked-civil-structures.js';
 import { classifyWayRegime, drawnHalfWidthM } from './baked-way-regime.js';
+import { compileLaneTopologyGeometry } from './lane-topology-surface.js';
 import { finiteOrNull } from './math.js';
 
 export { sampleElevationGrid };
@@ -1787,6 +1793,103 @@ function addDashedLaneMarkings(collector, line, offsets, heightAt, frame, clearZ
     }
 }
 
+function addTopologyMarkingPath(collector, pathItem, heightAt, frame) {
+    const geoPoints = pathItem?.geoPoints;
+    if (!Array.isArray(geoPoints) || geoPoints.length < 2) return;
+    const pts = geoPoints.map(([lon, lat]) => {
+        const local = geoToTileLocal(lon, lat, frame);
+        return [local.x, local.z];
+    });
+    if (pathItem.filled === true) {
+        if (pts.length < 3) return;
+        let cx = 0;
+        let cz = 0;
+        for (let i = 0; i < pts.length; i += 1) {
+            cx += pts[i][0];
+            cz += pts[i][1];
+        }
+        cx /= pts.length;
+        cz /= pts.length;
+        if (!insideTile(cx, cz, frame, 2.5)) return;
+        const flat = new Float64Array(pts.length * 2);
+        const vIdx = new Int32Array(pts.length);
+        for (let i = 0; i < pts.length; i += 1) {
+            const x = pts[i][0];
+            const z = pts[i][1];
+            flat[i * 2] = x;
+            flat[i * 2 + 1] = z;
+            vIdx[i] = collector.pushVertex(x, heightAt(x, z) + SURFACE_LIFT_M.roadMarking, z, 0, 1, 0);
+        }
+        const tris = earcut(flat);
+        for (let t = 0; t + 2 < tris.length; t += 3) {
+            const ia = tris[t];
+            const ib = tris[t + 1];
+            const ic = tris[t + 2];
+            const ax = pts[ia][0]; const az = pts[ia][1];
+            const bx = pts[ib][0]; const bz = pts[ib][1];
+            const cxp = pts[ic][0]; const czp = pts[ic][1];
+            // Ensure upward-facing winding (+Y normal in right-handed XZ plane)
+            const crossY = (bz - az) * (cxp - ax) - (bx - ax) * (czp - az);
+            if (crossY >= 0) {
+                collector.pushTri(vIdx[ia], vIdx[ib], vIdx[ic]);
+            } else {
+                collector.pushTri(vIdx[ia], vIdx[ic], vIdx[ib]);
+            }
+        }
+        return;
+    }
+    const halfW = Math.max(0.055, (Number(pathItem.widthM) || 0.14) * 0.5);
+    if (pathItem.dashed !== false) {
+        const dashLen = 3.0;
+        const period = 6.0;
+        let accum = 0;
+        for (let i = 0; i < pts.length - 1; i += 1) {
+            const a = pts[i];
+            const b = pts[i + 1];
+            const dx = b[0] - a[0];
+            const dz = b[1] - a[1];
+            const segLen = Math.hypot(dx, dz);
+            if (segLen < 0.12) continue;
+            const ux = dx / segLen;
+            const uz = dz / segLen;
+            let pos = 0;
+            while (pos < segLen) {
+                const phase = (accum + pos) % period;
+                if (phase < dashLen) {
+                    const take = Math.min(dashLen - phase, segLen - pos);
+                    if (take >= 0.35) {
+                        const sx = a[0] + ux * pos;
+                        const sz = a[1] + uz * pos;
+                        const ex = a[0] + ux * (pos + take);
+                        const ez = a[1] + uz * (pos + take);
+                        const mx = (sx + ex) * 0.5;
+                        const mz = (sz + ez) * 0.5;
+                        if (insideTile(mx, mz, frame, 0.5)) {
+                            emitRibbonQuad(collector, sx, sz, ex, ez, halfW, heightAt, SURFACE_LIFT_M.roadMarking, 0);
+                        }
+                    }
+                    pos += Math.max(0.1, dashLen - phase);
+                } else {
+                    pos += period - phase;
+                }
+            }
+            accum += segLen;
+        }
+        return;
+    }
+
+    for (let i = 0; i < pts.length - 1; i += 1) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.06) continue;
+        const mx = (a[0] + b[0]) * 0.5;
+        const mz = (a[1] + b[1]) * 0.5;
+        if (insideTile(mx, mz, frame, 0.5)) {
+            emitRibbonQuad(collector, a[0], a[1], b[0], b[1], halfW, heightAt, SURFACE_LIFT_M.roadMarking, 0);
+        }
+    }
+}
+
 function addParkingBayMarkings(collector, parkingPolys, heightAt, frame) {
     if (!parkingPolys || parkingPolys.length === 0) return;
     const lineHalfW = 0.055; // 11 cm crisp European parking stall line
@@ -3123,10 +3226,24 @@ export function compileBakedCityTile({
     geojsonBuildings = [],
     hiddenFeatureIds = null,
     regionalElevationSolve = null,
+    laneTopology = null,
     trees = [],
     gridSize = DEFAULT_GRID_SIZE,
 }) {
     const frame = tileLocalFrame(tile.z, tile.x, tile.y);
+    const compiledTopology = (laneTopology && (laneTopology.surfaceLanes?.length || laneTopology.lanes?.length))
+        ? compileLaneTopologyGeometry(laneTopology, {
+            centerLon: (frame.bounds.west + frame.bounds.east) * 0.5,
+            centerLat: (frame.bounds.south + frame.bounds.north) * 0.5,
+        })
+        : null;
+    const topologyCoveredWays = compiledTopology?.coveredWayIds || new Set();
+
+    // Filter out offline 2.5D stand-in crossings so Station3D's regional grade solver
+    // builds connected, terrain-graded structures wherever no bespoke civil model exists.
+    const activeCustomModels = filterStation3DCatalogModels(customModels);
+    const bespokeStructureWayIds = collectBespokeStructureWayIds(activeCustomModels);
+    const singleTilePins = collectCivilElevationPins(activeCustomModels, elevationGrid?.bounds || frame.bounds);
 
     // Heights of every way: from the regional block solve, or solved here when a tile is
     // compiled on its own (tests, single-tile callers).
@@ -3135,6 +3252,7 @@ export function compileBakedCityTile({
         elevationGrid,
         roads,
         water,
+        elevationPins: singleTilePins,
     });
     const regimeOf = (props) => {
         const r = classifyWayRegime(props);
@@ -3146,9 +3264,12 @@ export function compileBakedCityTile({
     //    separations solve as ONE coupled system BEFORE terrain meshing.
     const bridgeEntries = [];
     const tunnelEntries = [];
-    const localCustomModels = (customModels || []).map((m) => {
+    const nonAtGradeWayIds = new Set();
+    const bridgeWayLayers = new Map();
+    const tunnelWayIds = new Set();
+    const localCustomModels = activeCustomModels.map((m) => {
         const pt = geoToTileLocal(m.lon, m.lat, frame);
-        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25 };
+        return { x: pt.x, z: pt.z, radiusM: Number(m.radiusM) || 25, id: m.id, civil: m.civil || null };
     });
     // Pre-smooth ground-level heavy-rail polylines once with C1 quadratic Bézier fillets so
     // civil formations, ballast beds, sleepers, and steel rails share one smooth curve with zero kinks.
@@ -3156,12 +3277,17 @@ export function compileBakedCityTile({
     const preSeenIds = new Set();
     for (const f of roads) {
         const props = f?.properties || {};
+        const osmIdStr = props.osm_id != null ? String(props.osm_id) : null;
         const railType = String(props.railway_type || props.railway || '').toLowerCase();
         const hwType = String(props.highway_type || props.highway || '').toLowerCase();
         const { regime, layer: level } = regimeOf(props);
         const isBridge = regime === 'bridge';
         const isUnderground = regime === 'tunnel';
         if (isBridge) {
+            if (osmIdStr) {
+                nonAtGradeWayIds.add(osmIdStr);
+                bridgeWayLayers.set(osmIdStr, level);
+            }
             const bKey = `${props.osm_id ?? ''}:${railType || hwType}:b`;
             if (props.osm_id != null && preSeenIds.has(bKey)) continue;
             if (props.osm_id != null) preSeenIds.add(bKey);
@@ -3174,14 +3300,17 @@ export function compileBakedCityTile({
             const halfW = isRailBr ? 2.6 : (isTramBr ? 1.8 : (drawnHalfWidthM(f) ?? (isPedBr ? 1.55 : roadHalfWidthM(props))));
             const gaugeM = (isRailBr || isTramBr) ? railGaugeMeters(props, railType) : 0;
             const laneOffsets = (!railType && DRIVABLE_HIGHWAYS.has(hwType)) ? laneOffsetsForRoad(props) : [];
-            const osmId = props.osm_id != null ? String(props.osm_id) : '';
             const ref = String(props.ref ?? props.tags?.ref ?? '');
             for (const line of bLines) {
-                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets, osmId, ref });
+                bridgeEntries.push({ line, layer: level, category, railType, hwType, gaugeM, halfW, laneOffsets, osmId: osmIdStr ?? '', ref });
             }
             continue;
         }
         if (isUnderground) {
+            if (osmIdStr) {
+                nonAtGradeWayIds.add(osmIdStr);
+                tunnelWayIds.add(osmIdStr);
+            }
             const isRailTun = railType === 'rail' || railType === 'tram' || railType === 'light_rail';
             const isRoadTun = DRIVABLE_HIGHWAYS.has(hwType) && !railType;
             if (isRailTun || isRoadTun) {
@@ -3189,10 +3318,9 @@ export function compileBakedCityTile({
                 const halfW = isRailTun ? (railType === 'tram' ? 1.8 : 2.6) : (drawnHalfWidthM(f) ?? roadHalfWidthM(props));
                 const category = isRailTun ? 'rail' : 'road';
                 const gaugeM = isRailTun ? railGaugeMeters(props, railType) : 0;
-                const osmId = props.osm_id != null ? String(props.osm_id) : '';
                 const ref = String(props.ref ?? props.tags?.ref ?? '');
                 for (const line of tLines) {
-                    tunnelEntries.push({ line, halfW, category, gaugeM, osmId, ref });
+                    tunnelEntries.push({ line, halfW, category, gaugeM, osmId: osmIdStr ?? '', ref });
                 }
             }
             continue;
@@ -3248,6 +3376,7 @@ export function compileBakedCityTile({
         sampleGround: groundAt,
         frame,
         localCustomModels,
+        bespokeStructureWayIds,
         nextEdgeAt: formations.edgeDistAt,
         undersideAt: (x, z, y) => Math.min(
             bridgePlan.soffitAt(x, z, 0.3),
@@ -3371,6 +3500,44 @@ export function compileBakedCityTile({
     const lampRoads = [];
     const seenCenterlineIds = new Set();
 
+    if (compiledTopology) {
+        for (const [wayId, polys] of compiledTopology.polygonsByWayId.entries()) {
+            if (!topologyCoveredWays.has(wayId)) continue;
+            // Elevated bridges and underground bores are emitted by their own 3D planners;
+            // never paint phantom ground asphalt across rivers or lower streets beneath decks!
+            if (nonAtGradeWayIds.has(String(wayId))) continue;
+            // Only trim ways that themselves terminate at a bridge/portal threshold; never
+            // apply unrelated structure end-boxes across adjacent or crossing roads.
+            const cuts = (endsByWay.get(String(wayId)) || [])
+                .map(e => endBox(e, END_LAP_M, e.halfW + 1.5, e.halfW + 1.5));
+            for (const poly of polys) {
+                const outer = poly.outer.map((pt) => {
+                    const geo = compiledTopology.unprojectPlanarToGeo(pt);
+                    const local = geoToTileLocal(geo[0], geo[1], frame);
+                    return [local.x, local.z];
+                });
+                if (outer.length < 3) continue;
+                const holes = (poly.holes || []).map(h => h.map((pt) => {
+                    const geo = compiledTopology.unprojectPlanarToGeo(pt);
+                    const local = geoToTileLocal(geo[0], geo[1], frame);
+                    return [local.x, local.z];
+                })).filter(r => r.length >= 3);
+                if (cuts.length) rawGroundLayers.asphalt.push(...subtractPolygons({ outer, holes }, cuts));
+                else rawGroundLayers.asphalt.push({ outer, holes });
+            }
+        }
+        // Topology road polygons can terminate 1–3.5 m short of an OSM bridge
+        // abutment node (junction setback), exposing a +12 cm un-recessed terrain
+        // lip across the carriageway. Union a 4 m approach apron up to END_LAP_M
+        // at each non-rail bridge abutment so asphalt meets bridgeDeck flush.
+        for (const e of formations.bridgeEnds) {
+            if (e.category === 'rail' || e.category === 'ped') continue;
+            const wayId = e.key.split(':')[0];
+            if (!topologyCoveredWays.has(wayId)) continue;
+            rawGroundLayers.asphalt.push(endBox(e, -4.0, END_LAP_M, e.halfW));
+        }
+    }
+
     for (const f of roads) {
         const props = f?.properties || {};
         const tags = props.tags || {};
@@ -3379,8 +3546,11 @@ export function compileBakedCityTile({
         // Decks and bores are compiled by their own planners.
         if (regimeOf(props).regime !== 'at-grade') continue;
 
+        const isTopologyCoveredRoad = props.osm_id != null
+            && !railType
+            && topologyCoveredWays.has(String(props.osm_id));
         const kind = classifyRoadSurface(f);
-        if (kind && kind !== 'rail') {
+        if (kind && kind !== 'rail' && !(kind === 'asphalt' && isTopologyCoveredRoad)) {
             pushFeatureToLayer(f, kind);
         }
 
@@ -3402,12 +3572,13 @@ export function compileBakedCityTile({
         }
 
         if (DRIVABLE_HIGHWAYS.has(hwType) && !railType) {
-            const offsets = laneOffsetsForRoad(props);
+            const offsets = isTopologyCoveredRoad ? [] : laneOffsetsForRoad(props);
             const halfW = roadHalfWidthM(props);
             for (const line of lines) {
                 roadCenterlines.push(line);
                 if (offsets.length) drivableRoads.push({ line, offsets });
-                // Track road vertices to find 3+ way intersections for zebra crosswalks.
+                // Track road vertices to find 3+ way intersections so dashed lane markings
+                // stop cleanly inside junction clear zones.
                 for (let i = 0; i < line.length; i += 1) {
                     const p = line[i];
                     if (!insideTile(p[0], p[1], frame, 2)) continue;
@@ -3536,7 +3707,11 @@ export function compileBakedCityTile({
         : null;
 
     // The three surfaces that do not lie on the common ground: carriageways, trackbeds, water.
-    const openEdgeAt = (x, z, nx, nz, y) => Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.3 }));
+    // Probe up to 2.5 m across the edge so at-grade topology polygons meeting a bridge
+    // abutment never emit a perpendicular curb or guardrail across the carriageway. A portal's
+    // threshold is not open here: its walls go into the portal's cap.
+    const openEdgeAt = (x, z, nx, nz, y) => Boolean(bridgePlan.deckNear(x + nx * 0.6, z + nz * 0.6, y, { extraM: 0.9 }))
+        || Boolean(bridgePlan.deckNear(x + nx * 2.0, z + nz * 2.0, y, { extraM: 1.2 }));
     const wallsAround = (polygons, innerHeightAt, extra) => emitCivilFormationBoundaryWalls({
         curbCollector: collectors.curb,
         wallCollector: collectors.bridgeStructure,
@@ -3618,6 +3793,7 @@ export function compileBakedCityTile({
 
     // 8. Emit composite grade-separated overpasses/viaducts (unified decks, abutment walls,
     //    rail- and asphalt-clear piers, and custom-model deduplication)
+    const bridgeWalls = [];
     emitGradeSeparations({
         plan: bridgePlan,
         deckCollector: collectors.bridgeDeck,
@@ -3631,6 +3807,9 @@ export function compileBakedCityTile({
         indexedRail,
         pointClearFn: pointClearOfAsphalt,
         localCustomModels,
+        bespokeStructureWayIds,
+        topologyCoveredWays,
+        outWalls: bridgeWalls,
         pointToPolylineDistFn: pointToPolylineDistM,
         addRailSleeperStripFn: addRailSleeperStrip,
         addSteelRailsFn: addSteelRails,
@@ -3667,8 +3846,9 @@ export function compileBakedCityTile({
         outProvenance: tunnelProvenance,
     });
 
-    // Emit zebra crosswalks on approaches to 3+ way drivable road junctions, and record clear zones
-    // so dashed lane markings stop cleanly before entering intersections.
+    // Record clear zones at 3+ way drivable road junctions so dashed lane markings stop cleanly
+    // before entering intersections. Zebra crosswalks are emitted strictly from real OSM
+    // pedestrian crossings below (never synthesized onto every 3-way road vertex).
     const clearZones = [];
     const placedZebras = [];
     for (const node of junctionNodes.values()) {
@@ -3679,39 +3859,68 @@ export function compileBakedCityTile({
         }
         const crossRadius = Math.min(10, maxHalfW + 3.2);
         clearZones.push({ x: node.x, z: node.z, r2: crossRadius * crossRadius });
-        for (const arm of node.arms) {
-            const setback = Math.min(9.5, Math.max(5.2, maxHalfW + 1.8));
-            const zx = node.x + arm.dx * setback;
-            const zz = node.z + arm.dz * setback;
-            if (!insideTile(zx, zz, frame, 0)) continue;
-            if (tunnelPlan.isInPortalCutout2D(zx, zz)) continue;
-            let dup = false;
-            for (const prev of placedZebras) {
-                if (Math.hypot(prev[0] - zx, prev[1] - zz) < 4.5) { dup = true; break; }
-            }
-            if (dup) continue;
-            placedZebras.push([zx, zz]);
-            addZebraCrosswalk(
-                collectors.roadMarking,
-                zx,
-                zz,
-                arm.dx,
-                arm.dz,
-                arm.halfW,
-                roadMarkingAt,
-                frame,
-            );
-        }
     }
 
     for (const road of drivableRoads) {
         addDashedLaneMarkings(collectors.roadMarking, road.line, road.offsets, roadMarkingAt, frame, clearZones);
     }
+    if (compiledTopology?.markingPaths?.length) {
+        const bridgesByWayId = new Map();
+        for (const br of bridgePlan.bridges || []) {
+            for (const id of br.osmIds || []) {
+                const list = bridgesByWayId.get(String(id));
+                if (list) list.push(br);
+                else bridgesByWayId.set(String(id), [br]);
+            }
+        }
+        const bridgeMarkingAtForWay = (wayId) => {
+            const matches = bridgesByWayId.get(String(wayId));
+            const layer = bridgeWayLayers.get(String(wayId)) ?? 1;
+            return (x, z) => {
+                if (matches?.length) {
+                    let bestBr = matches[0];
+                    if (matches.length > 1) {
+                        let bestD = Infinity;
+                        for (const cand of matches) {
+                            const d = pointToPolylineDistM(x, z, cand.pts);
+                            if (d < bestD) { bestD = d; bestBr = cand; }
+                        }
+                    }
+                    return bestBr.elevAt(x, z) + 0.015 - CARRIAGEWAY_RECESS_M;
+                }
+                const sy = solved.queryBridgeY(x, z, layer, 'road');
+                return finite(sy)
+                    ? (sy + CARRIAGEWAY_RECESS_M + 0.015 - CARRIAGEWAY_RECESS_M)
+                    : roadMarkingAt(x, z);
+            };
+        };
+        const tunnelMarkingAt = (x, z) => {
+            const ty = solved.queryTunnelY(x, z, 'road');
+            return finite(ty) ? ty : roadMarkingAt(x, z);
+        };
+        for (const pathItem of compiledTopology.markingPaths) {
+            const wayId = pathItem.sourceWayId != null ? String(pathItem.sourceWayId) : null;
+            if (wayId && bridgeWayLayers.has(wayId)) {
+                addTopologyMarkingPath(collectors.roadMarking, pathItem, bridgeMarkingAtForWay(wayId), frame);
+                continue;
+            }
+            if (wayId && tunnelWayIds.has(wayId)) {
+                addTopologyMarkingPath(collectors.roadMarking, pathItem, tunnelMarkingAt, frame);
+                continue;
+            }
+            if (pathItem.geoPoints?.length >= 2) {
+                const midGeo = pathItem.geoPoints[Math.floor(pathItem.geoPoints.length * 0.5)];
+                const midLocal = geoToTileLocal(midGeo[0], midGeo[1], frame);
+                if (tunnelPlan.isInPortalCutout2D(midLocal.x, midLocal.z)) continue;
+            }
+            addTopologyMarkingPath(collectors.roadMarking, pathItem, roadMarkingAt, frame);
+        }
+    }
 
     // Procedural European parking stall lines on OSM parking bays & surface lots
     addParkingBayMarkings(collectors.roadMarking, parkingPolys, tramSurfaceHeightAt, frame);
 
-    // Add real OSM pedestrian crossings (deduped against junction zebras).
+    // Emit zebra crosswalks strictly from real OSM pedestrian crossings, sized to the road they cross.
     for (const item of crossings) {
         if (!Array.isArray(item) || item.length < 2) continue;
         const p = geoToTileLocal(item[1], item[0], frame);
@@ -3722,9 +3931,18 @@ export function compileBakedCityTile({
             if (Math.hypot(prev[0] - p.x, prev[1] - p.z) < 5.0) { dup = true; break; }
         }
         if (dup) continue;
+        let crossingHalfW = 3.6;
+        let bestRoadDist = 7.5;
+        for (const lr of lampRoads) {
+            const d = pointToPolylineDistM(p.x, p.z, lr.line);
+            if (d < bestRoadDist) {
+                bestRoadDist = d;
+                crossingHalfW = Math.max(2.4, Math.min(7.5, lr.halfW || 3.6));
+            }
+        }
         placedZebras.push([p.x, p.z]);
         const rad = (Number(item[2]) || 0) * Math.PI / 180;
-        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), 3.6, roadMarkingAt, frame);
+        addZebraCrosswalk(collectors.roadMarking, p.x, p.z, Math.sin(rad), -Math.cos(rad), crossingHalfW, roadMarkingAt, frame);
     }
 
     // Bake 3D hedges (park footpaths are already part of the exact planar ground partition above).
@@ -3773,10 +3991,12 @@ export function compileBakedCityTile({
                     const cx = sx + rx * d;
                     const cz = sz + rz * d;
                     if (!pointInIndexedPolygons(cx, cz, indexedAsphalt)) {
+                        // Local +X of BakedTrafficLights points out of the lens face:
+                        // sigFace = (cos(yaw), -sin(yaw)). Face oncoming traffic (-fx * side, -fz * side).
                         snapped = {
                             x: cx + rx * 0.45,
                             z: cz + rz * 0.45,
-                            yaw: Math.atan2(rz, -rx),
+                            yaw: Math.atan2(fz * side, -fx * side),
                         };
                         break;
                     }
@@ -3870,7 +4090,7 @@ export function compileBakedCityTile({
     const packedLamps = Float32Array.from(filteredLampCoords);
     const packedPropsArr = Float32Array.from(packedProps);
     const buildingWallCount = Math.floor((builtBuildings.walls?.length || 0) / 8);
-    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...civilWalls]);
+    const packedWalls = Float32Array.from([...(builtBuildings.walls || []), ...tunnelWalls, ...bridgeWalls, ...civilWalls]);
 
     // Shift tunnel bore ring wall offsets past building walls so every wallStart indexes `decoded.walls`.
     const provenanceTunnelBores = (tunnelProvenance.tunnelBores || []).map(tb => ({

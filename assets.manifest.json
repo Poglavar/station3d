@@ -98,6 +98,7 @@
         "models/vehicles/fleet/sedan.json",
         "models/vehicles/fleet/suv.json",
         "models/vehicles/fleet/van.json",
+        "models/vehicles/fleet/taxi.json",
         "models/vehicles/fleet/boxtruck.json",
         "models/vehicles/fleet/citybus.json",
         "models/vehicles/fleet/pickup.json"

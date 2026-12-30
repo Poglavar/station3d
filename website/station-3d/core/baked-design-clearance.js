@@ -115,8 +115,12 @@ function joined(a, b, Type = a.constructor) {
 
 // `compiled` is buildBuildingsFromGeoJson's answer for this tile. The tile's spatial index is dropped,
 // so collision is built again with the added walls and roofs.
-export function addDesignBuildings(decoded, { buildings: added, walls } = {}) {
+export function addDesignBuildings(decoded, { buildings: added, walls } = {}, scaleX = 1, scaleZ = 1) {
     if (!added) return;
+    for (let i = 0; i + 2 < added.positions.length; i += 3) { added.positions[i] *= scaleX; added.positions[i + 2] *= scaleZ; }
+    for (let i = 0; walls && i + 3 < walls.length; i += 8) {
+        walls[i] *= scaleX; walls[i + 1] *= scaleZ; walls[i + 2] *= scaleX; walls[i + 3] *= scaleZ;
+    }
     const own = decoded.buildings;
     if (!own) {
         decoded.buildings = { ...added };

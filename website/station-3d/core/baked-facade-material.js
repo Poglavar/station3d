@@ -193,9 +193,46 @@ diffuseColor.rgb *= (1.0 + surfG * 0.11 * surfFade + slabTint - 0.11 * slabJoint
     })();
 
     const grassTurfTex = createProceduralGrassTexture();
+    const asphaltTex = createProceduralAsphaltTexture();
     const ballastTex = createProceduralBallastTexture();
     const railSleeperTex = createProceduralRailSleeperTexture();
     const classicWaterMaps = createClassicSeaTextures();
+
+    const makeAsphaltMaterial = (name, tintRgb, { polygonOffset = 0 } = {}) => {
+        const mat = new THREE.MeshLambertMaterial({
+            color: 0xffffff,
+            side: THREE.FrontSide,
+            polygonOffset: polygonOffset !== 0,
+            polygonOffsetFactor: polygonOffset,
+            polygonOffsetUnits: polygonOffset,
+        });
+        mat.name = name;
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uAsphaltMap = { value: asphaltTex };
+            shader.uniforms.uAsphaltTint = { value: new THREE.Vector3(tintRgb[0], tintRgb[1], tintRgb[2]) };
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec2 vSurfXZ;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfXZ = position.xz;');
+            shader.fragmentShader = shader.fragmentShader
+                .replace('#include <common>', `#include <common>\nuniform sampler2D uAsphaltMap;\nuniform vec3 uAsphaltTint;\n${SURFACE_NOISE_SHADER}`)
+                .replace('#include <color_fragment>', `#include <color_fragment>
+float surfPx = max(length(fwidth(vSurfXZ)), 0.015);
+float detailFade = 1.0 - smoothstep(0.14, 2.0, surfPx);
+// Dual-scale world-space mineral aggregate sampling eliminates tiling while keeping crisp asphalt grit up close
+vec3 aggFine = texture2D(uAsphaltMap, vSurfXZ / 1.35).rgb;
+vec3 aggMid = texture2D(uAsphaltMap, vSurfXZ / 4.4 + vec2(0.37, 0.61)).rgb;
+vec3 baseAgg = mix(aggMid, aggFine, 0.68 * detailFade + 0.20);
+// Subtle macro tar-patch weathering & fine stone-chip micro contrast (neutral-warm charcoal, zero blue cast)
+float macroPatch = 0.92 + 0.16 * surfNoise(vSurfXZ * 0.11);
+float wearBand = 0.95 + 0.10 * surfNoise(vSurfXZ * 0.42 + vec2(4.7, 1.9));
+float microGrit = (surfNoise(vSurfXZ * 6.5) - 0.5) * 0.11 * detailFade;
+diffuseColor.rgb = baseAgg * uAsphaltTint * macroPatch * wearBand * (1.0 + microGrit);`);
+        };
+        mat.customProgramCacheKey = () => `baked-city-asphalt-v1-${name}`;
+        return mat;
+    };
+    const asphaltMat = makeAsphaltMaterial('asphalt', [1.0, 0.99, 0.96], { polygonOffset: 0 });
+    const bridgeDeckMat = makeAsphaltMaterial('bridgeDeck', [1.07, 1.06, 1.02], { polygonOffset: -2 });
     const greeneryMat = (() => {
         const material = new THREE.MeshLambertMaterial({
             color: 0xffffff,
@@ -293,7 +330,7 @@ diffuseColor.rgb *= flangeShade;`);
 
     const surfaces = {
         terrain: terrainMat,
-        asphalt: createProceduralSurfaceMaterial(0x41444a, { grainScale: 0.9, grainStrength: 0.18, polygonOffset: 0, name: 'asphalt' }),
+        asphalt: asphaltMat,
         sidewalk: sidewalkMat,
         footpath: createProceduralSurfaceMaterial(0xc8bda9, { grainScale: 1.5, grainStrength: 0.18, polygonOffset: 0, name: 'footpath' }),
         cycleway: createProceduralSurfaceMaterial(0x9b544c, { grainScale: 1.0, grainStrength: 0.12, polygonOffset: 0, name: 'cycleway' }),
@@ -424,7 +461,7 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             side: THREE.DoubleSide,
         }),
         passage: createProceduralSurfaceMaterial(0x7e766b, { grainScale: 1.8, grainStrength: 0.14, polygonOffset: 0, name: 'passage' }),
-        bridgeDeck: createProceduralSurfaceMaterial(0x4b4e54, { grainScale: 1.0, grainStrength: 0.15, polygonOffset: -2, name: 'bridgeDeck' }),
+        bridgeDeck: bridgeDeckMat,
         bridgeStructure: createProceduralSurfaceMaterial(0xa8a39a, { grainScale: 1.1, grainStrength: 0.14, polygonOffset: 0, name: 'bridgeStructure' }),
     };
     surfaces.passage.side = THREE.FrontSide;
@@ -1111,6 +1148,79 @@ function createClassicSeaTextures() {
     normalTex.anisotropy = 4;
     normalTex.needsUpdate = true;
     return { colorTex, normalTex };
+}
+
+function createProceduralAsphaltTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const rng = makeSeededRng(59217);
+
+    // Warm-neutral weathered asphalt bitumen base (no blue cast under sky light)
+    ctx.fillStyle = '#4c4a46';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle wrapped bitumen/oil weathering patches
+    for (let i = 0; i < 95; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const r = 10 + rng() * 26;
+        const tone = rng() < 0.5 ? 'rgba(54,52,49,0.16)' : 'rgba(92,89,84,0.14)';
+        ctx.fillStyle = tone;
+        for (const ox of [0, x < r ? size : x > size - r ? -size : 999]) {
+            if (ox === 999) continue;
+            for (const oy of [0, y < r ? size : y > size - r ? -size : 999]) {
+                if (oy === 999) continue;
+                ctx.beginPath();
+                ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+    }
+
+    // 4800 fine crushed mineral aggregate chips (basalt + limestone flecks)
+    const chips = [
+        [108, 105, 99], [92, 90, 86], [78, 76, 72],
+        [124, 120, 113], [58, 56, 53], [46, 45, 42],
+    ];
+    for (let i = 0; i < 4800; i += 1) {
+        const x = rng() * size;
+        const y = rng() * size;
+        const w = 1.0 + rng() * 2.1;
+        const h = 1.0 + rng() * 1.9;
+        const base = chips[Math.floor(rng() * chips.length)];
+        const shade = 0.86 + rng() * 0.28;
+        ctx.fillStyle = `rgb(${Math.min(255, Math.round(base[0] * shade))},${Math.min(255, Math.round(base[1] * shade))},${Math.min(255, Math.round(base[2] * shade))})`;
+        ctx.fillRect(x, y, w, h);
+    }
+
+    // Subtle sealed tar micro-seams
+    ctx.strokeStyle = 'rgba(34,33,31,0.22)';
+    ctx.lineWidth = 1.0;
+    for (let i = 0; i < 14; i += 1) {
+        let px = rng() * size;
+        let py = rng() * size;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        for (let s = 0; s < 5; s += 1) {
+            px += (rng() - 0.5) * 18;
+            py += (rng() - 0.5) * 18;
+            ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
 }
 
 function createProceduralBallastTexture() {

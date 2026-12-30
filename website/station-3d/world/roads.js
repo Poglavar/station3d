@@ -15,7 +15,13 @@ import { buildChainsFromSegments } from './footpath-geometry.js';
 import { DEG_TO_RAD, EARTH_RADIUS_M, finiteOrNull } from '../core/math.js';
 import { prepareGroundCoverRoadBucketSteps, clearGroundCoverRoads } from './ground-cover.js';
 import { registerShared, unregisterShared } from '../core/dispose.js';
-import { getApiBase } from '../core/api.js';
+import { getApiBase, getWorldProvider } from '../core/api.js';
+import {
+    buildTopologyRoadSurfaceFeatures,
+    compileLaneTopologyGeometry,
+    decodeLaneTopologyTileBody,
+    getLaneTopologyEndpoint,
+} from '../core/lane-topology-surface.js';
 import {
     getFrameChunkSequence,
     createFrameChunkQueue,
@@ -532,6 +538,10 @@ let tileFeatures = new Map(); // tileKey → Feature[]
 const surfaceAlignmentInputs = createRoadSurfaceAlignmentInputs();
 let tileSource = null;
 let tileSubscription = null;
+let laneTopologySource = null;
+let laneTopologySubscription = null;
+let rawCabTileFeatures = new Map();
+let laneTopologyTilePayloads = new Map();
 let centerlineSource = null;
 let centerlineSubscription = null;
 let verticalAlignmentSource = null;
@@ -6478,6 +6488,44 @@ export const roadsLayer = {
         // first. A GeoJSON answer is then used as it is (the contract makes the
         // binary format optional); anything else throws rather than drawing a
         // wrong city, and the tile fails and retries like any other failed tile.
+        const laneTopologyEndpoint = getLaneTopologyEndpoint(getWorldProvider().worldProfile);
+        const deliverCombinedRoadSurfaceTile = (tileKey) => {
+            if (!rawCabTileFeatures.has(tileKey)) return Promise.resolve();
+            const cabFeatures = rawCabTileFeatures.get(tileKey) || [];
+            if (laneTopologySource && !laneTopologyTilePayloads.has(tileKey)) {
+                return Promise.resolve();
+            }
+            const topoTile = laneTopologyTilePayloads.get(tileKey);
+            let effectiveFeatures = cabFeatures;
+            if (topoTile && (topoTile.surfaceLanes?.length || topoTile.lanes?.length)) {
+                const compiled = compileLaneTopologyGeometry(topoTile, {
+                    centerLon: anchorLon,
+                    centerLat: anchorLat,
+                });
+                effectiveFeatures = buildTopologyRoadSurfaceFeatures(compiled, cabFeatures);
+            }
+            return enqueueRoadTileRegistration(tileKey, effectiveFeatures);
+        };
+
+        if (laneTopologyEndpoint) {
+            laneTopologySource = sharedTileSession.getSource({
+                key: 'roads:lane-topology',
+                label: 'lane-topology',
+                url: (bb) => `${getApiBase()}/${laneTopologyEndpoint}?bbox=${bb.west},${bb.south},${bb.east},${bb.north}`,
+                decodeBody: decodeLaneTopologyTileBody,
+                ...NEAR_ROAD_STREAM_OPTIONS,
+            });
+            laneTopologySubscription = laneTopologySource.subscribe({
+                onFetch: (items, tileKey) => {
+                    laneTopologyTilePayloads.set(tileKey, items?.[0] || null);
+                    return deliverCombinedRoadSurfaceTile(tileKey);
+                },
+                onBuildFailure: () => {},
+                onEvict: (tileKey) => {
+                    laneTopologyTilePayloads.delete(tileKey);
+                },
+            });
+        }
         tileSource = sharedTileSession.getSource({
             key: 'roads:cab',
             label: 'roads',
@@ -6487,23 +6535,15 @@ export const roadsLayer = {
         });
         tileSubscription = tileSource.subscribe({
             onFetch: (features, tileKey) => {
-                const safeFeatures = features || [];
-                // A bridge member and its approach members often fall in
-                // adjacent 200 m surface tiles. Compile from the deduplicated
-                // loaded set so later tile arrivals can extend one canonical
-                // profile instead of leaving the first short bridge immutable.
-                // Same-turn tile deliveries share one generation: recompiling
-                // and invalidating after every member caused cancellation
-                // storms while the canonical axis was still arriving.
-                // Rings must be registered BEFORE any feature of the tile
-                // builds its edging, or same-tile overlaps escape the filter.
-                return enqueueRoadTileRegistration(tileKey, safeFeatures);
+                rawCabTileFeatures.set(tileKey, features || []);
+                return deliverCombinedRoadSurfaceTile(tileKey);
             },
             // Road builds are staged transactionally and clean themselves on
             // queue failure. Keep any previously published generation visible
             // while the failed successor backs off and rebuilds.
             onBuildFailure: () => {},
             onEvict: (tileKey) => {
+                rawCabTileFeatures.delete(tileKey);
                 if (roadFormationModel) roadFormationModel.removeSurfaceTile(tileKey);
                 return Promise.all([removeTile(tileKey), scheduleSurfaceAlignmentRefresh()]);
             },
@@ -6573,6 +6613,7 @@ export const roadsLayer = {
             });
             centerlineSource.ensureAround(0, 0);
         }
+        if (laneTopologySource) laneTopologySource.ensureAround(0, 0);
         tileSource.ensureAround(0, 0);
     },
     onFrame(pose, local) {
@@ -6596,6 +6637,19 @@ export const roadsLayer = {
         // WHICH of the four instead of just "roads".
         const t0 = performance.now();
         const surfacePreload = pose?.surfaceStreamingPreload;
+        if (laneTopologySource) {
+            ensurePinnedSurfaceCorridor(laneTopologySource, surfacePreload);
+            laneTopologySource.ensureAround(local.x, local.z);
+            laneTopologySource.ensureAhead(
+                roadBuildFocusX,
+                roadBuildFocusZ,
+                streamingHeadingDeg,
+                {
+                    distanceM: ROAD_AHEAD_PREFETCH_M,
+                    halfWidthM: ROAD_AHEAD_HALF_WIDTH_M,
+                },
+            );
+        }
         if (tileSource) {
             ensurePinnedSurfaceCorridor(tileSource, surfacePreload);
             tileSource.ensureAround(local.x, local.z);
@@ -6664,6 +6718,11 @@ export const roadsLayer = {
         if (tileSubscription) tileSubscription();
         tileSubscription = null;
         tileSource = null;
+        if (laneTopologySubscription) laneTopologySubscription();
+        laneTopologySubscription = null;
+        laneTopologySource = null;
+        rawCabTileFeatures = new Map();
+        laneTopologyTilePayloads = new Map();
         if (centerlineSubscription) centerlineSubscription();
         centerlineSubscription = null;
         centerlineSource = null;

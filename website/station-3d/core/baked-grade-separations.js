@@ -147,12 +147,14 @@ function stitchBridgeSpans(rawEntries) {
     const items = (rawEntries || [])
         .filter(e => Array.isArray(e?.line) && e.line.length >= 2 && polylineLength(e.line) >= 1.5)
         .map((e) => {
-            const meta = {
-                osmId: e.osmId != null ? String(e.osmId) : '',
-                ref: e.ref != null ? String(e.ref) : '',
-            };
+            const osmId = e.osmId != null ? String(e.osmId).trim() : '';
+            const osmIds = new Set(osmId ? [osmId] : []);
+            if (e.osmIds) for (const id of e.osmIds) osmIds.add(String(id));
+            const meta = { osmId, ref: e.ref != null ? String(e.ref) : '' };
             return {
                 ...e,
+                osmId: osmId || null,
+                osmIds,
                 line: e.line.slice(),
                 segMeta: Array.isArray(e.segMeta) && e.segMeta.length === e.line.length - 1
                     ? e.segMeta.slice()
@@ -204,6 +206,9 @@ function stitchBridgeSpans(rawEntries) {
                     continue;
                 }
                 cur.halfW = Math.max(cur.halfW, cand.halfW);
+                if (cand.osmIds) {
+                    for (const id of cand.osmIds) cur.osmIds.add(id);
+                }
                 if ((!cur.laneOffsets || !cur.laneOffsets.length) && cand.laneOffsets?.length) {
                     cur.laneOffsets = cand.laneOffsets;
                 }
@@ -402,11 +407,17 @@ function clusterCompositeBridges(stitchedSpans) {
         }
 
         const maxHalfW = Math.max(...Array.from({ length: n }, (_, k) => (rMax[k] - rMin[k]) * 0.5));
+        const clusterOsmIds = new Set();
+        for (const m of members) {
+            if (m.osmId) clusterOsmIds.add(String(m.osmId));
+            if (m.osmIds) for (const id of m.osmIds) clusterOsmIds.add(String(id));
+        }
         clusters.push({
             layer: primary.layer,
             category: primary.category,
             primary,
             members,
+            osmIds: clusterOsmIds,
             pts: spine.pts,
             cum: spine.cum,
             totalLen: spine.totalLen,
@@ -631,6 +642,9 @@ export function emitGradeSeparations({
     indexedRail = null,
     pointClearFn = null,
     localCustomModels = [],
+    bespokeStructureWayIds = null,
+    topologyCoveredWays = null,
+    outWalls = null,
     pointToPolylineDistFn = null,
     addRailSleeperStripFn = null,
     addSteelRailsFn = null,
@@ -658,12 +672,24 @@ export function emitGradeSeparations({
     let railMemberIdx = 0;
 
     for (const br of plan.bridges) {
-        let coveredByCustomModel = false;
-        if (localCustomModels?.length && pointToPolylineDistFn) {
+        // Explicit OSM way ownership from bespoke civil models takes precedence over
+        // legacy proximity heuristics. Even when a custom model owns the architectural
+        // structure (arches, girders, piers, parapets), the continuous drivable deck,
+        // physics support, rails, and markings are ALWAYS emitted so vehicles and
+        // walkers cross seamlessly without gaps or steps.
+        let coveredByCustomStructure = false;
+        if (bespokeStructureWayIds && bespokeStructureWayIds.size > 0 && br.osmIds?.size) {
+            for (const id of br.osmIds) {
+                if (bespokeStructureWayIds.has(String(id))) {
+                    coveredByCustomStructure = true;
+                    break;
+                }
+            }
+        } else if (!bespokeStructureWayIds && localCustomModels?.length && pointToPolylineDistFn) {
             for (const cm of localCustomModels) {
                 const threshold = Math.max(10, Math.min(24, cm.radiusM * 0.78));
                 if (pointToPolylineDistFn(cm.x, cm.z, br.primary.line) <= threshold) {
-                    coveredByCustomModel = true;
+                    coveredByCustomStructure = true;
                     break;
                 }
             }
@@ -673,39 +699,43 @@ export function emitGradeSeparations({
         const n = pts.length;
         const parapetW = 0.28;
 
-        if (!coveredByCustomModel) {
-            // 1. Unified composite deck + box-girder + ONLY TWO outer parapets
-            for (let i = 0; i < n - 1; i += 1) {
-                const p0 = pts[i];
-                const p1 = pts[i + 1];
-                if (!insideTile((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, frame, 4.0)) continue;
-                const y0 = deckYs[i];
-                const y1 = deckYs[i + 1];
+        // 1. ALWAYS emit the continuous walkable/drivable bridgeDeck across every span.
+        //    When a bespoke civil model owns the superstructure, skip only the procedural
+        //    box-girder, procedural parapets, procedural sidewalks, abutments, and piers.
+        for (let i = 0; i < n - 1; i += 1) {
+            const p0 = pts[i];
+            const p1 = pts[i + 1];
+            if (!insideTile((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, frame, 4.0)) continue;
+            const y0 = deckYs[i];
+            const y1 = deckYs[i + 1];
 
-                // Walkable/drivable top roadbed surface (+0.02 m above girder top)
-                const d0L = [p0[0] + rx[i] * rMin[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMin[i]];
-                const d0R = [p0[0] + rx[i] * rMax[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMax[i]];
-                const d1L = [p1[0] + rx[i + 1] * rMin[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMin[i + 1]];
-                const d1R = [p1[0] + rx[i + 1] * rMax[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMax[i + 1]];
-                pushOrientedQuad(deckCollector, d0L, d1L, d1R, d0R, 0, 1, 0);
+            // Walkable/drivable top roadbed surface (+0.015 m above girder top)
+            const d0L = [p0[0] + rx[i] * rMin[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMin[i]];
+            const d0R = [p0[0] + rx[i] * rMax[i], y0 + DECK_SKIN_M, p0[1] + rz[i] * rMax[i]];
+            const d1L = [p1[0] + rx[i + 1] * rMin[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMin[i + 1]];
+            const d1R = [p1[0] + rx[i + 1] * rMax[i + 1], y1 + DECK_SKIN_M, p1[1] + rz[i + 1] * rMax[i + 1]];
+            pushOrientedQuad(deckCollector, d0L, d1L, d1R, d0R, 0, 1, 0);
 
-                // ONE unified structural concrete girder slab with crisp underside soffit
+            if (coveredByCustomStructure) continue;
+
+            // ONE unified structural concrete girder slab with crisp underside soffit
+            emitSectionBoxStrip(
+                structCollector,
+                p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
+                rMin[i] - 0.18, rMax[i] + 0.18,
+                rMin[i + 1] - 0.18, rMax[i + 1] + 0.18,
+                y0 - girderDepthM, y0,
+                y1 - girderDepthM, y1,
+            );
+
+            // Outer parapets, open where another deck or the street joins at this level
+            const open = (r0, r1, sign) => {
+                const x = (p0[0] + rx[i] * r0 + p1[0] + rx[i + 1] * r1) * 0.5 + (rx[i] + rx[i + 1]) * 0.35 * sign;
+                const z = (p0[1] + rz[i] * r0 + p1[1] + rz[i + 1] * r1) * 0.5 + (rz[i] + rz[i + 1]) * 0.35 * sign;
+                return Boolean(plan.deckNear(x, z, (y0 + y1) * 0.5, { except: br })) || Boolean(streetNearFn?.(x, z, (y0 + y1) * 0.5));
+            };
+            if (!open(rMin[i], rMin[i + 1], -1)) {
                 emitSectionBoxStrip(
-                    structCollector,
-                    p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
-                    rMin[i] - 0.18, rMax[i] + 0.18,
-                    rMin[i + 1] - 0.18, rMax[i + 1] + 0.18,
-                    y0 - girderDepthM, y0,
-                    y1 - girderDepthM, y1,
-                );
-
-                // Outer parapets, open where another deck or the street joins at this level
-                const open = (r0, r1, sign) => {
-                    const x = (p0[0] + rx[i] * r0 + p1[0] + rx[i + 1] * r1) * 0.5 + (rx[i] + rx[i + 1]) * 0.35 * sign;
-                    const z = (p0[1] + rz[i] * r0 + p1[1] + rz[i + 1] * r1) * 0.5 + (rz[i] + rz[i + 1]) * 0.35 * sign;
-                    return Boolean(plan.deckNear(x, z, (y0 + y1) * 0.5, { except: br })) || Boolean(streetNearFn?.(x, z, (y0 + y1) * 0.5));
-                };
-                if (!open(rMin[i], rMin[i + 1], -1)) emitSectionBoxStrip(
                     structCollector,
                     p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
                     rMin[i] - 0.20, rMin[i] - 0.20 + parapetW,
@@ -713,7 +743,19 @@ export function emitGradeSeparations({
                     y0, y0 + parapetH,
                     y1, y1 + parapetH,
                 );
-                if (!open(rMax[i], rMax[i + 1], 1)) emitSectionBoxStrip(
+                if (outWalls && insideTile((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, frame, 0.2)) {
+                    const rMid0 = rMin[i] - 0.20 + parapetW * 0.5;
+                    const rMid1 = rMin[i + 1] - 0.20 + parapetW * 0.5;
+                    outWalls.push(
+                        p0[0] + rx[i] * rMid0, p0[1] + rz[i] * rMid0,
+                        p1[0] + rx[i + 1] * rMid1, p1[1] + rz[i + 1] * rMid1,
+                        Math.min(y0, y1), Math.max(y0, y1) + parapetH,
+                        rx[i], rz[i],
+                    );
+                }
+            }
+            if (!open(rMax[i], rMax[i + 1], 1)) {
+                emitSectionBoxStrip(
                     structCollector,
                     p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
                     rMax[i] + 0.20 - parapetW, rMax[i] + 0.20,
@@ -721,24 +763,37 @@ export function emitGradeSeparations({
                     y0, y0 + parapetH,
                     y1, y1 + parapetH,
                 );
-
-                // Raised pedestrian walkway strips along attached sidewalk members on road bridges
-                if (sidewalkCollector && br.category === 'road') {
-                    for (const m of br.members) {
-                        if (m.category !== 'ped') continue;
-                        const sL = Math.max(rMin[i] + 0.08, m.meanLateralR - m.halfW);
-                        const sR = Math.min(rMax[i] - 0.08, m.meanLateralR + m.halfW);
-                        if (sR - sL < 0.4) continue;
-                        emitSectionBoxStrip(
-                            sidewalkCollector,
-                            p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
-                            sL, sR, sL, sR,
-                            y0 + 0.01, y0 + 0.13,
-                            y1 + 0.01, y1 + 0.13,
-                        );
-                    }
+                if (outWalls && insideTile((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, frame, 0.2)) {
+                    const rMid0 = rMax[i] + 0.20 - parapetW * 0.5;
+                    const rMid1 = rMax[i + 1] + 0.20 - parapetW * 0.5;
+                    outWalls.push(
+                        p0[0] + rx[i] * rMid0, p0[1] + rz[i] * rMid0,
+                        p1[0] + rx[i + 1] * rMid1, p1[1] + rz[i + 1] * rMid1,
+                        Math.min(y0, y1), Math.max(y0, y1) + parapetH,
+                        -rx[i], -rz[i],
+                    );
                 }
             }
+
+            // Raised pedestrian walkway strips along attached sidewalk members on road bridges
+            if (sidewalkCollector && br.category === 'road') {
+                for (const m of br.members) {
+                    if (m.category !== 'ped') continue;
+                    const sL = Math.max(rMin[i] + 0.08, m.meanLateralR - m.halfW);
+                    const sR = Math.min(rMax[i] - 0.08, m.meanLateralR + m.halfW);
+                    if (sR - sL < 0.4) continue;
+                    emitSectionBoxStrip(
+                        sidewalkCollector,
+                        p0, p1, ux[i], uz[i], rx[i], rz[i], rx[i + 1], rz[i + 1],
+                        sL, sR, sL, sR,
+                        y0 + 0.01, y0 + 0.13,
+                        y1 + 0.01, y1 + 0.13,
+                    );
+                }
+            }
+        }
+
+        if (!coveredByCustomStructure) {
 
             // 2. Solid concrete abutment headwalls + short wing walls at BOTH ends
             //    (seals the cutting/embankment bank cleanly down below the lower corridor!).
@@ -937,10 +992,16 @@ export function emitGradeSeparations({
             }
         }
 
-        // 4. Emit sleepers & steel rails on rail/tram decks and dashed lane markings on road decks
+        // 4. Emit sleepers & steel rails on rail/tram decks and fallback dashed lane
+        //    markings on road decks not already covered by solved laneTopology.
         const bridgeMarkingHeightAt = (x, z) => br.elevAt(x, z) + DECK_SKIN_M + markingBaseOffsetM;
         for (const m of br.members) {
-            if (!coveredByCustomModel && m.category === 'road' && m.laneOffsets?.length
+            const hasSolvedTopology = Boolean(
+                topologyCoveredWays
+                && ((m.osmId && topologyCoveredWays.has(String(m.osmId)))
+                    || (m.osmIds && [...m.osmIds].some(id => topologyCoveredWays.has(String(id))))),
+            );
+            if (!hasSolvedTopology && m.category === 'road' && m.laneOffsets?.length
                 && roadMarkingCollector && addDashedLaneMarkingsFn) {
                 addDashedLaneMarkingsFn(roadMarkingCollector, m.line, m.laneOffsets, bridgeMarkingHeightAt, frame);
             }
