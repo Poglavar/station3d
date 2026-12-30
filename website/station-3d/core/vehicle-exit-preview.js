@@ -4,7 +4,7 @@ export function createVehicleExitPreview({ intervalMs = 300 } = {}) {
     let cached = null;
     return {
         reset() { cached = null; },
-        read({ vehicleId, pose, speedMps, maxSpeedMps, nowMs, resolve }) {
+        read({ vehicleId, pose, speedMps, maxSpeedMps, nowMs, resolve, farExit = false }) {
             if (!pose || !Number.isFinite(speedMps) || Math.abs(speedMps) > maxSpeedMps) {
                 cached = null;
                 return { key: 'gta.stopToExitPrompt', available: false, exitTarget: null };
@@ -17,8 +17,9 @@ export function createVehicleExitPreview({ intervalMs = 300 } = {}) {
                     at: nowMs, target: resolve() || null };
             }
             return {
-                key: cached.target ? 'gta.boatExitPrompt' : 'gta.boatMoveCloserPrompt',
-                available: !!cached.target,
+                key: cached.target ? 'gta.boatExitPrompt'
+                    : farExit ? 'gta.boatFarExitPrompt' : 'gta.boatMoveCloserPrompt',
+                available: !!cached.target || farExit,
                 exitTarget: cached.target,
             };
         },

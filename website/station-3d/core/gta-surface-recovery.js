@@ -17,41 +17,6 @@ export function vehicleUprightY(rotation) {
     return 1 - 2 * (qx * qx + qz * qz);
 }
 
-// A stopped road vehicle resting on its side or roof is recovered before its
-// door-side probes run. Otherwise a probe beside a wall can mistake the roof
-// for ground and leave both the car and the player embedded in the building.
-export function shouldRecoverOverturnedVehicleExit({
-    rotation,
-    speedMps = Infinity,
-    maximumSpeedMps = GTA_PHYSICS.exitMaxSpeedMps,
-    vehicleKind = 'road',
-    minimumUprightY = GTA_VEHICLE_TUNING.checkpointMinUprightY,
-} = {}) {
-    if (String(vehicleKind || 'road') !== 'road') return false;
-    const speed = Math.abs(finiteNumberOrNull(speedMps) ?? Infinity);
-    const maximumSpeed = Math.max(0, finiteNumberOrNull(maximumSpeedMps) ?? 0);
-    if (speed > maximumSpeed) return false;
-    const threshold = Math.max(-1, Math.min(1, Number(minimumUprightY) || 0));
-    return vehicleUprightY(rotation) < threshold;
-}
-
-// A stopped road car must never become a prison because both authored door
-// probes landed on a kerb, traffic island, wall, or temporarily unavailable
-// surface. Re-seat it on the nearest mapped road and probe again. Boats and
-// aircraft keep their stricter environment-specific exit rules.
-export function shouldRecoverBlockedVehicleExit({
-    failure = '',
-    speedMps = Infinity,
-    maximumSpeedMps = GTA_PHYSICS.exitMaxSpeedMps,
-    vehicleKind = 'road',
-} = {}) {
-    if (String(vehicleKind || 'road') !== 'road') return false;
-    if (String(failure || '') !== 'no-safe-exit') return false;
-    const speed = Math.abs(finiteNumberOrNull(speedMps) ?? Infinity);
-    const maximumSpeed = Math.max(0, finiteNumberOrNull(maximumSpeedMps) ?? 0);
-    return speed <= maximumSpeed;
-}
-
 function rotateVectorByQuaternion(vector, quaternion) {
     const qx = finiteNumberOrNull(quaternion?.x) ?? 0;
     const qy = finiteNumberOrNull(quaternion?.y) ?? 0;

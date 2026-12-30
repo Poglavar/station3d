@@ -767,6 +767,7 @@
     "__tests__/vehicle-building-collision-index.test.mjs",
     "__tests__/vehicle-entry-reach.test.mjs",
     "__tests__/vehicle-exit-preview.test.mjs",
+    "__tests__/vehicle-exit-search.test.mjs",
     "__tests__/vehicle-obb-collision.test.mjs",
     "__tests__/vehicle-recovery.test.mjs",
     "__tests__/vehicle-surface-streaming.test.mjs",

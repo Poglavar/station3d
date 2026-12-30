@@ -3010,6 +3010,24 @@ function ambientTramExitCandidate(cabState, pose, local) {
     return { ...candidate, ...candidateGeo };
 }
 
+// The door side is walled in or occupied: step off at the closest standing
+// place around the vehicle instead of being kept aboard.
+function ambientTramFallbackExit(cabState, pose, local) {
+    const claim = cabState.ambientTramClaim;
+    const extent = claim?.mesh?.userData;
+    const y = pose.y;
+    const found = cabState.gtaSession?.nearestExit?.({
+        x: local.x,
+        y,
+        z: local.z,
+        // Scene yaw runs +Z; the rail pose carries a compass heading.
+        heading: Math.PI - (Number(pose.headingDeg) || 0) * DEG_TO_RAD,
+        halfWidthM: Number(extent?.collisionHalfWidthM) || TRAM_HALF_WIDTH_M,
+        halfLengthM: Number(extent?.collisionHalfLengthM ?? extent?.tramFrontExtentM) || 0,
+    }, { exclude: claim?.id }) || { x: local.x, y: getWalkGroundY(local.x, local.z, y + 3) ?? y, z: local.z };
+    return { ...found, ...localToGeo(found.x, found.z, cabState.anchorLon, cabState.anchorLat) };
+}
+
 function exitAmbientTram(cabState) {
     const claim = cabState?.ambientTramClaim;
     const driver = cabState?.driver;
@@ -3026,11 +3044,10 @@ function exitAmbientTram(cabState) {
     }
     const pose = computeDriverPose(driver, cabState.driverGraph);
     const local = geoToLocal(pose.lon, pose.lat, cabState.anchorLon, cabState.anchorLat);
-    const exit = ambientTramExitCandidate(cabState, pose, local);
-    if (!exit) {
-        showCabToast(t('gta.noSafeExit'), 2200);
-        return false;
-    }
+    // The graph pose has no height; the drawn vehicle stands on its rails.
+    const standing = { ...pose, y: finiteOrNull(claim.mesh?.position?.y) ?? finiteOrNull(pose.y) ?? 0 };
+    const exit = ambientTramExitCandidate(cabState, standing, local)
+        || ambientTramFallbackExit(cabState, standing, local);
     cabState.occupant.state = OCCUPANT_STATES.EXITING;
     const released = claim.provider.release(claim.id, {
         ...pose,
@@ -5454,6 +5471,9 @@ function cabStep() {
                 grounded: gtaPose.grounded,
                 engineFailed: gtaPose.engineFailed === true,
             });
+            // The pose was snapshotted before the gauges were read; a host page
+            // showing them (driving.getAircraftTelemetry) reads the snapshot.
+            if (cabState.lastRenderedPose?.status) cabState.lastRenderedPose.status.aircraft = status.aircraft;
         }
     }
     if (cabState.enteringBuilding && !cabState.enteringBuilding.isCurrent()) leaveBuildingInterior(cabState);
@@ -7931,6 +7951,7 @@ function installVehicleControllers(cabState, ctx) {
                 const local = geoToLocal(ctx.boatExitBerth.lon, ctx.boatExitBerth.lat, sceneAnchorLon, sceneAnchorLat);
                 return { x: local.x, z: local.z, radiusM: ctx.boatExitBerth.radiusM };
             })() : null,
+            isCampaignScene: () => !!cabState.campaignScene,
             initialCameraMode: cabState.initialCameraMode || 'chase',
             startUnlatched: cabState.startUnlatched === true,
             occupant: cabState.occupant,

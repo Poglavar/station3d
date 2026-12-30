@@ -80,17 +80,15 @@ import {
     stepGtaSpecialVehicle,
 } from '../core/gta-special-vehicle.js';
 import { beginWalkParachute } from './walk.js';
+import { findNearestVehicleExit } from '../core/vehicle-exit-search.js';
 import {
     buildFormationTerrainCutoutQuerySteps,
 } from '../core/formation-terrain-cutout-query.js';
 import {
     recoverVehicleBodyFromSurfaces,
-    shouldRecoverBlockedVehicleExit,
-    shouldRecoverOverturnedVehicleExit,
     shouldProbeTrafficSurface,
     shouldRestoreVehicleCheckpoint,
     shouldUseVehicleFootprintProbes,
-    vehicleUprightY,
     vehicleSurfaceProbePoints,
 } from '../core/gta-surface-recovery.js';
 import {
@@ -249,6 +247,8 @@ export function createGtaSession({
     // `{ x, z, radiusM }` in scene metres, or null: the only place this scene
     // lets a boat be left (core/campaign-vehicle-policy.js).
     boatExitBerth = null,
+    // Out on open water a story keeps its boat until the player reaches land.
+    isCampaignScene = () => false,
     initialCameraMode = 'chase',
     startUnlatched = false,
     occupant: sharedOccupant = null,
@@ -3205,7 +3205,7 @@ export function createGtaSession({
         }
     }
 
-    function blockedExitCandidate(candidate, candidateFeetY = null) {
+    function blockedExitCandidate(candidate, candidateFeetY = null, exclude = controlled?.id) {
         const feetY = finiteOrNull(candidateFeetY)
             ?? supportY(candidate.x, candidate.z, currentVehiclePose()?.y ?? 0);
         if (!Number.isFinite(feetY)) return true;
@@ -3218,7 +3218,7 @@ export function createGtaSession({
         if (civil.some(box => box.distanceSq <= 0.55 ** 2
             && box.maxY > feetY + 0.15
             && box.minY < feetY + 1.8)) return true;
-        const traffic = queryAllTrafficObstaclesNear(candidate.x, candidate.z, 3.5, controlled?.id);
+        const traffic = queryAllTrafficObstaclesNear(candidate.x, candidate.z, 3.5, exclude);
         if (traffic.some(vehicle => Math.hypot(vehicle.x - candidate.x, vehicle.z - candidate.z) < 2.4)) return true;
         const furniture = [
             ...getBreakableStreetFurnitureNear(candidate.x, candidate.z, 2),
@@ -3443,6 +3443,42 @@ export function createGtaSession({
         }
     }
 
+    function isOpenWaterAt(x, z) {
+        return specialVehicles?.isWaterAt?.(x, z) === true;
+    }
+
+    // No vehicle may hold its driver. Where the doors open onto a wall, a drop
+    // or water, the player steps out at the closest place that carries them;
+    // if nothing in reach does, on the spot the vehicle itself occupies.
+    // `exclude` is the vehicle being left, so it does not block its own exits.
+    function nearestExit(vehicle, { exclude = controlled?.id } = {}) {
+        const standingY = ({ x, z }) => {
+            if (isOpenWaterAt(x, z)) return null;
+            const y = supportY(x, z, vehicle.y + 3);
+            return Number.isFinite(y) && !blockedExitCandidate({ x, z }, y, exclude) ? y : null;
+        };
+        const found = findNearestVehicleExit(vehicle, standingY);
+        if (found) return { side: 'nearest', ...found };
+        const waterY = isOpenWaterAt(vehicle.x, vehicle.z)
+            ? finiteOrNull(specialVehicles?.waterYAt?.(vehicle.x, vehicle.z)) : null;
+        const y = waterY ?? supportY(vehicle.x, vehicle.z, vehicle.y + 3) ?? vehicle.y;
+        return { side: 'on-the-spot', x: vehicle.x, y, z: vehicle.z };
+    }
+
+    function boatHeldByStory() {
+        return controlled?.kind === 'boat' && isCampaignScene() === true;
+    }
+
+    function* exitCandidates(pose) {
+        yield* evaluatedExitCandidates(pose);
+        // Lazy: only reached when every spot beside the vehicle is refused.
+        if (!boatHeldByStory()) {
+            yield nearestExit({
+                ...pose, halfWidthM: controlled.halfWidthM, halfLengthM: controlled.halfLengthM,
+            });
+        }
+    }
+
     // A boat outside the scene's berth has no exit at all, whatever the quay
     // beside it looks like; the preview and E agree on that.
     function boatOutsideBerth(pose) {
@@ -3458,11 +3494,11 @@ export function createGtaSession({
         return exit ? { ...localToGeo(exit.x, exit.z, anchorLon, anchorLat), y: exit.y } : null;
     }
 
-    function beginVehicleExit(pose, { expanded = false } = {}) {
+    function beginVehicleExit(pose) {
         return beginExit(occupant, {
             speedMps: exitSpeedMps(pose),
             maxSpeedMps: GTA_PHYSICS.exitMaxSpeedMps,
-            candidates: boatOutsideBerth(pose) ? [] : evaluatedExitCandidates(pose, { expanded }),
+            candidates: boatOutsideBerth(pose) ? [] : exitCandidates(pose),
         });
     }
 
@@ -3548,42 +3584,12 @@ export function createGtaSession({
     }
 
     function tryExit(walkState) {
-        let pose = currentVehiclePose();
+        const pose = currentVehiclePose();
         if (!pose || !controlled) return false;
         if (controlled.kind === 'airplane' && pose.grounded === false) {
             return bailOut(walkState, pose);
         }
-        const overturned = controlled.kind === 'road'
-            && vehicleUprightY(pose.quaternion) < GTA_VEHICLE_TUNING.checkpointMinUprightY;
-        let recoveredForExit = false;
-        if (shouldRecoverOverturnedVehicleExit({
-            rotation: pose.quaternion,
-            speedMps: exitSpeedMps(pose),
-            maximumSpeedMps: GTA_PHYSICS.exitMaxSpeedMps,
-            vehicleKind: controlled.kind,
-        })) {
-            const recovery = resetRoadVehiclePose(pose);
-            if (recovery?.pose) {
-                pose = recovery.pose;
-                recoveredForExit = true;
-            }
-        }
-        let exit = beginVehicleExit(pose, {
-            expanded: overturned || recoveredForExit,
-        });
-        if (!exit && shouldRecoverBlockedVehicleExit({
-            failure: occupant.lastFailure,
-            speedMps: exitSpeedMps(pose),
-            maximumSpeedMps: GTA_PHYSICS.exitMaxSpeedMps,
-            vehicleKind: controlled.kind,
-        })) {
-            const recovery = resetRoadVehiclePose(pose);
-            if (recovery?.pose) {
-                pose = recovery.pose;
-                recoveredForExit = true;
-                exit = beginVehicleExit(pose, { expanded: true });
-            }
-        }
+        const exit = beginVehicleExit(pose);
         if (!exit) {
             if (occupant.lastFailure === 'vehicle-moving') {
                 pendingExitWalkState = walkState || null;
@@ -3593,7 +3599,7 @@ export function createGtaSession({
             }
         }
         if (!exit) {
-            toast(boatOutsideBerth(pose) ? 'gta.boatBerthPrompt' : 'gta.noSafeExit');
+            toast(boatOutsideBerth(pose) ? 'gta.boatBerthPrompt' : 'gta.boatMoveCloserPrompt');
             return false;
         }
         const wasSpecial = controlled.kind === 'boat' || controlled.kind === 'airplane';
@@ -3616,8 +3622,7 @@ export function createGtaSession({
         exitPreview.reset();
         // The generic "on foot" coaching is redundant while the boarding
         // prompt for the vehicle just left is already on screen.
-        if (recoveredForExit) toast('gta.recoveredExit');
-        else if (!resolveEntryCandidate({ x: exit.x, z: exit.z }, { cached: true })?.reachable) toast('gta.exitedCar');
+        if (!resolveEntryCandidate({ x: exit.x, z: exit.z }, { cached: true })?.reachable) toast('gta.exitedCar');
         return true;
     }
 
@@ -3887,6 +3892,7 @@ export function createGtaSession({
         },
         resetVehicle: resetVehicleToRoad,
         abandonVehicle,
+        nearestExit,
         // The story's own jump: leave the flown aircraft for a canopy opening
         // at an authored spot (the Vis arrival). False when nothing is flown.
         bailOutAt(walkState, target) {
@@ -3938,6 +3944,7 @@ export function createGtaSession({
                     vehicleId: controlled.id, pose, speedMps,
                     maxSpeedMps: GTA_PHYSICS.exitMaxSpeedMps,
                     nowMs: performance.now(), resolve: () => safeBoatExitTarget(pose),
+                    farExit: !boatHeldByStory(),
                 });
                 // In the air, E is the parachute, whatever the speed.
                 if (controlled.kind === 'airplane' && pose?.grounded === false) {
