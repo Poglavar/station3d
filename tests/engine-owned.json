@@ -37,6 +37,7 @@
     "__tests__/baked-terrain-reference.test.mjs",
     "__tests__/host-tram-traffic.test.mjs",
     "__tests__/tram-edge-alignment.test.mjs",
+    "__tests__/bottom-notes-inset.test.mjs",
     "__tests__/undefined-names.test.mjs",
     "__tests__/uploaded-model-floors.test.mjs",
     "__tests__/uploaded-model-materials.test.mjs",
