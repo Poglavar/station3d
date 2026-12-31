@@ -536,9 +536,6 @@ function buildRoadFleetGeometries(doc, spec) {
             wheelRadius,
             wheelHalfTrack,
         },
-        isLoading() {
-            return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
-        },
         dispose() {
             bodyGeo.dispose();
             detailsGeo.dispose();
@@ -593,9 +590,6 @@ function createFarCarGeometries() {
     return {
         carBodyGeo,
         carLightsGeo,
-        isLoading() {
-            return !disposed && (pendingFleetFetches > 0 || pendingFleetBuilds.length > 0 || trainMeshesPending);
-        },
         dispose() {
             carBodyGeo.dispose();
             carLightsGeo.dispose();

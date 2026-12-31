@@ -3643,8 +3643,9 @@ export const bakedCityLayer = {
         root.add(modelGroup);
         scene.add(root);
 
+        const zoom = Number(cfg.zoom || manifest.zoom || 16);
         const models = (Array.isArray(manifest.models) ? manifest.models : [])
-            .map(m => modelRecord(m, ctx.anchorLon, ctx.anchorLat, Number(cfg.zoom || manifest.zoom || 16)));
+            .map(m => modelRecord(m, ctx.anchorLon, ctx.anchorLat, zoom));
 
         const projectTracks = Array.isArray(ctx.customTrackCorridors) ? ctx.customTrackCorridors : [];
         const replacementDecisions = compileReplacementDecisions({
