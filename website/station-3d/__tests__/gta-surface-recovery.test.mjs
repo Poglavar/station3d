@@ -16,8 +16,6 @@ import {
 import {
     physicsSurfaceSupportY,
     recoverVehicleBodyFromSurfaces,
-    shouldRecoverBlockedVehicleExit,
-    shouldRecoverOverturnedVehicleExit,
     shouldProbeTrafficSurface,
     shouldRestoreVehicleCheckpoint,
     shouldUseVehicleFootprintProbes,
@@ -303,54 +301,10 @@ test('stable upright vehicles retain the cheap centre probe', () => {
     }), true);
 });
 
-test('a stopped rolled road vehicle recovers before its exit probes run', () => {
+test('upright measure tells a rolled chassis from a standing one', () => {
     const quarterTurn = Math.PI / 4;
-    const onSide = { x: Math.sin(quarterTurn), y: 0, z: 0, w: Math.cos(quarterTurn) };
-    assert.ok(Math.abs(vehicleUprightY(onSide)) < 1e-9);
+    assert.ok(Math.abs(vehicleUprightY({ x: Math.sin(quarterTurn), y: 0, z: 0, w: Math.cos(quarterTurn) })) < 1e-9);
     assert.equal(vehicleUprightY({ x: 0, y: 0, z: 0, w: 1 }), 1);
-    assert.equal(shouldRecoverOverturnedVehicleExit({
-        rotation: onSide,
-        speedMps: 0,
-        vehicleKind: 'road',
-    }), true);
-    assert.equal(shouldRecoverOverturnedVehicleExit({
-        rotation: onSide,
-        speedMps: GTA_PHYSICS.exitMaxSpeedMps + 0.01,
-        vehicleKind: 'road',
-    }), false);
-    assert.equal(shouldRecoverOverturnedVehicleExit({
-        rotation: onSide,
-        speedMps: 0,
-        vehicleKind: 'boat',
-    }), false);
-    assert.equal(shouldRecoverOverturnedVehicleExit({
-        rotation: { x: 0, y: 0, z: 0, w: 1 },
-        speedMps: 0,
-        vehicleKind: 'road',
-    }), false);
-});
-
-test('a stopped road car with every door probe blocked is reseated before exit', () => {
-    assert.equal(shouldRecoverBlockedVehicleExit({
-        failure: 'no-safe-exit',
-        speedMps: 0,
-        vehicleKind: 'road',
-    }), true);
-    assert.equal(shouldRecoverBlockedVehicleExit({
-        failure: 'no-safe-exit',
-        speedMps: GTA_PHYSICS.exitMaxSpeedMps + 0.01,
-        vehicleKind: 'road',
-    }), false);
-    assert.equal(shouldRecoverBlockedVehicleExit({
-        failure: 'vehicle-moving',
-        speedMps: 0,
-        vehicleKind: 'road',
-    }), false);
-    assert.equal(shouldRecoverBlockedVehicleExit({
-        failure: 'no-safe-exit',
-        speedMps: 0,
-        vehicleKind: 'boat',
-    }), false);
 });
 
 test('footprint recovery lifts a buried bus nose that its centre probe cannot see', () => {

@@ -3075,7 +3075,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
                 }
             } else {
                 const farKey = `${record.id}:far`;
-                const isProminentSkyline = (record.triangles || 0) >= 45_000 || (record.radiusM || 0) >= 40;
+                const isProminentSkyline = (record.triangles || 0) >= 20_000 || (record.radiusM || 0) >= 40;
                 if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
                     // Prominent iconic landmarks (cathedrals, towers, civic monuments) get fast-lane
                     // 'far' silhouette priority alongside foreground buildings so they never sit

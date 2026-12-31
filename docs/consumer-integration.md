@@ -91,6 +91,11 @@ engine shows its neutral unbranded curtain. Logo URLs resolve in the embedding
 page, so include the asset in the consumer's public build rather than the
 Station3D package.
 
+A page that keeps its own bar along the bottom edge covers the engine's
+messages there. Set the CSS custom property `--station3d-host-bottom-inset` on
+the document root to the height the bar takes, for example `58px`, and update
+it when the bar hides or changes size. Bottom messages then stand above it.
+
 `campaigns` defaults to `true` because the campaign runtime is a reusable
 engine capability. Set it to `false` in planners and inspectors that do not
 offer authored play; this removes the campaign entry without forking or
