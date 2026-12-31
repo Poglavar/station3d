@@ -1658,6 +1658,13 @@
         bottom: auto;
         max-width: calc(100% - 32px);
     }
+    /* Between the minimap and that note, beside the stacked gauges. */
+    .station-3d-sound-prompt { top: 168px; bottom: auto; }
+}
+/* On a narrow screen a host page's bottom bar reaches into the corners, so the
+   touch buttons stand above it. On a wide one it stays between them. */
+@media (max-width: 768px) {
+    .station-3d-modal { --station3d-pad-bottom-inset: var(--station3d-host-bottom-inset, 0px); }
 }
 
 /* Campaign presentation palette, sampled from the Sloboda logo
@@ -3420,4 +3427,9 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 @media (max-height: 520px) {
     .station-3d-cab-view .station-3d-toast { top: 106px; }
     .station-3d-cab-view :is(.station-3d-sound-prompt, .station-3d-night-notice) { top: 166px; }
+}
+/* The hint takes up to three lines on an upright phone. */
+@media (max-width: 480px) and (orientation: portrait) {
+    .station-3d-cab-view .station-3d-sound-prompt { top: 262px; }
+    .station-3d-cab-view .station-3d-night-notice { top: 312px; }
 }

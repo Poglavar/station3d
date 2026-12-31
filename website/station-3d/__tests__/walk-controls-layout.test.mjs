@@ -27,12 +27,13 @@ test('every pad is a touch-safe target, sized from one set of constants', () => 
 test('both clusters sit on the same bottom edge, action above booster', () => {
     const edge = constant('PAD_EDGE_PX');
     assert.ok(edge >= 12, 'the pads keep clear of the very screen edge');
-    const bottoms = [...source.matchAll(/`bottom:\$\{PAD_EDGE_PX\}px`/g)];
+    const bottoms = [...source.matchAll(/`bottom:\$\{PAD_BOTTOM\}`/g)];
+    assert.match(source, /const PAD_BOTTOM = `calc\(\$\{PAD_EDGE_PX\}px \+ var\(--station3d-pad-bottom-inset, 0px\)\)`;/);
     assert.equal(bottoms.length, 2, 'the d-pad and the action column share one baseline');
     assert.doesNotMatch(source, /'bottom:62px'|'82px'/, 'the action column no longer floats above the pads');
     // The runtime mode switch positions the column too: it must use the
     // same constant, or it silently undoes the layout above.
-    assert.match(source, /containerEl\.right\.style\.bottom = `\$\{PAD_EDGE_PX\}px`;/);
+    assert.match(source, /containerEl\.right\.style\.bottom = PAD_BOTTOM;/);
     const order = ['gtaInteractBtn', 'jetpackBtn', 'boostBtn']
         .map(name => source.indexOf(`rightPanel.appendChild(${name})`));
     assert.ok(order.every(index => index > 0), 'every action button is in the column');

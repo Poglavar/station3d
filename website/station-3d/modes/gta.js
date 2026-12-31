@@ -3249,6 +3249,7 @@ export function createGtaSession({
                 ...(enabledControllers.has('boat') ? ['boat'] : []),
                 ...(enabledControllers.has('aircraft') ? ['airplane'] : []),
             ],
+            anywhereId: allowUnreachable ? expectedId : null,
         }) || null;
         const candidate = [carCandidate, specialCandidate]
             .filter(candidate => candidate && vehicleKindEnabled(candidate.kind))

@@ -3332,14 +3332,10 @@ function activateClaimedGtaVehicle(cabState, reason) {
 
 function claimInitialGtaVehicle(cabState, local) {
     if (!cabState?.initialVehicleClaimPending || !cabState.initialVehicleId) return false;
-    if (local && !cabState.initialVehicleClaimStart) {
-        cabState.initialVehicleClaimStart = { x: local.x, z: local.z };
-    }
     const step = initialVehicleClaimStep({
         nowMs: performance.now(),
         deadlineMs: cabState.initialVehicleClaimDeadlineMs,
-        start: cabState.initialVehicleClaimStart,
-        position: local,
+        walkedM: cabState.initialVehicleWalkedM,
     });
     if (step !== 'seat') {
         cabState.initialVehicleClaimOverdue = true;
@@ -4754,6 +4750,9 @@ function stepFootController(cabState, dt) {
         localXZ,
         measuredResolveMove,
     );
+    if (cabState.initialVehicleClaimPending) {
+        cabState.initialVehicleWalkedM = (cabState.initialVehicleWalkedM || 0) + (extras.horizontalDistM || 0);
+    }
     const walkMs = performance.now() - walkStartedAt;
     recordLayerFrameMs('foot:collision', collisionMs);
     recordLayerFrameMs('foot:ground', groundMs);
