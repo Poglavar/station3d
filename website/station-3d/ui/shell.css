@@ -1524,7 +1524,7 @@
     .station-3d-cab-readout--docked .station-3d-dash-compass { width: 60px; }
     .station-3d-dash-statusline { bottom: 140px; }
     .station-3d-has-dashboard .station-3d-toast,
-    .station-3d-has-dashboard .station-3d-sound-prompt { bottom: 140px; }
+    .station-3d-has-dashboard .station-3d-sound-prompt { top: auto; bottom: 140px; }
     .station-3d-has-dashboard .station-3d-night-notice { bottom: 196px; }
 }
 
@@ -1548,21 +1548,30 @@
     left: 50%;
     bottom: 34px;
     transform: translateX(-50%);
+    /* As wide as its text, between the touch controls in both corners. */
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(640px, max(50%, calc(100% - 480px)));
     background: rgba(15, 23, 42, 0.9);
     color: #f8fafc;
     padding: 10px 16px;
     border: 1px solid transparent;
-    border-radius: 999px;
+    border-radius: 22px;
     font-size: 0.92rem;
     font-weight: 700;
-    line-height: 1;
+    line-height: 1.25;
     text-align: center;
     pointer-events: auto;
     cursor: copy;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
-    z-index: 7;
+    z-index: 45;
+}
+/* A page that keeps its own bar along the bottom edge says how much of the
+   view it covers; the notes anchored there stand clear above it. */
+:is(.station-3d-toast, .station-3d-sound-prompt, .station-3d-night-notice) {
+    margin: 0 0 var(--station3d-host-bottom-inset, 0px);
 }
 [data-copyable="true"] { cursor: copy; }
 [data-copyable="true"]:focus-visible {
@@ -1639,10 +1648,23 @@
     }
     .station-3d-minimap-panel { opacity: 0.55; }
     .station-3d-minimap-wrap > button { opacity: 0.75; }
+    .station-3d-toast { bottom: 22px; }
+}
+/* An upright phone has touch buttons across its whole lower half: the note
+   takes the free band under the minimap and the stacked gauges instead. */
+@media (max-width: 480px) and (orientation: portrait) {
     .station-3d-toast {
-        bottom: 22px;
+        top: 276px;
+        bottom: auto;
         max-width: calc(100% - 32px);
     }
+    /* Between the minimap and that note, beside the stacked gauges. */
+    .station-3d-sound-prompt { top: 168px; bottom: auto; }
+}
+/* On a narrow screen a host page's bottom bar reaches into the corners, so the
+   touch buttons stand above it. On a wide one it stays between them. */
+@media (max-width: 768px) {
+    .station-3d-modal { --station3d-pad-bottom-inset: var(--station3d-host-bottom-inset, 0px); }
 }
 
 /* Campaign presentation palette, sampled from the Sloboda logo
@@ -3405,4 +3427,9 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 @media (max-height: 520px) {
     .station-3d-cab-view .station-3d-toast { top: 106px; }
     .station-3d-cab-view :is(.station-3d-sound-prompt, .station-3d-night-notice) { top: 166px; }
+}
+/* The hint takes up to three lines on an upright phone. */
+@media (max-width: 480px) and (orientation: portrait) {
+    .station-3d-cab-view .station-3d-sound-prompt { top: 262px; }
+    .station-3d-cab-view .station-3d-night-notice { top: 312px; }
 }

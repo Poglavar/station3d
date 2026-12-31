@@ -602,15 +602,17 @@ function refreshUnclaimedTerrainPlacements() {
 }
 
 export const gtaSpecialVehicleProvider = Object.freeze({
-    findNearest(x, z, { kinds = null } = {}) {
+    // anywhereId: that vehicle alone, however far: the one a session starts in.
+    findNearest(x, z, { kinds = null, anywhereId = null } = {}) {
         const allowedKinds = Array.isArray(kinds) ? new Set(kinds) : null;
         let best = null;
         for (const vehicle of vehicles.values()) {
             if (!vehicle.available || vehicle.claimed || vehicle.destroyed
                 || vehicle.mesh?.visible === false) continue;
             if (allowedKinds && !allowedKinds.has(vehicle.kind)) continue;
+            if (anywhereId != null && String(vehicle.id) !== String(anywhereId)) continue;
             const distanceM = Math.hypot(vehicle.x - x, vehicle.z - z);
-            if (distanceM > vehicle.enterDistanceM || (best && distanceM >= best.distanceM)) continue;
+            if ((anywhereId == null && distanceM > vehicle.enterDistanceM) || (best && distanceM >= best.distanceM)) continue;
             best = { ...vehicle, distanceM, reachable: true };
         }
         return best;

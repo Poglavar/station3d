@@ -143,6 +143,8 @@ function bindCabUiShield(element) {
 const PAD_BUTTON_PX = 58;
 const ACTION_BUTTON_PX = 64;
 const PAD_EDGE_PX = 18;
+// On a narrow screen a host page's bottom bar reaches the corners: shell.css sets the inset there.
+const PAD_BOTTOM = `calc(${PAD_EDGE_PX}px + var(--station3d-pad-bottom-inset, 0px))`;
 const PAD_IDLE_BG = 'rgba(15,23,42,0.34)';
 const PAD_PRESSED_BG = 'rgba(37,99,235,0.92)';
 
@@ -244,7 +246,7 @@ export function ensureWalkControls() {
     leftPanel.style.cssText = [
         'position:absolute',
         `left:${PAD_EDGE_PX}px`,
-        `bottom:${PAD_EDGE_PX}px`,
+        `bottom:${PAD_BOTTOM}`,
         'flex-direction:column',
         'align-items:center',
         'gap:6px',
@@ -281,7 +283,7 @@ export function ensureWalkControls() {
     rightPanel.style.cssText = [
         'position:absolute',
         `right:${PAD_EDGE_PX}px`,
-        `bottom:${PAD_EDGE_PX}px`,
+        `bottom:${PAD_BOTTOM}`,
         'flex-direction:column',
         'gap:8px',
         'align-items:center',
@@ -381,7 +383,7 @@ function applyControlMode() {
     if (gtaStopBtnEl) gtaStopBtnEl.style.display = driving ? '' : 'none';
     // Both clusters keep the same baseline in every mode: a thumb reaches
     // the bottom corners, not a column hovering above them.
-    containerEl.right.style.bottom = `${PAD_EDGE_PX}px`;
+    containerEl.right.style.bottom = PAD_BOTTOM;
     updateGtaActionLabels();
 }
 

@@ -52,7 +52,6 @@ export function ensureNightNotice({ onDaylight } = {}) {
         'transform:translateX(-50%)',
         'width:auto',
         'max-width:min(92vw, 440px)',
-        'margin:0',
         'padding:12px 16px',
         'border-radius:18px',
         'border:1px solid rgba(255,255,255,0.28)',

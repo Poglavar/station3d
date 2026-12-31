@@ -248,6 +248,7 @@ export function createCityTileBaker({
     let catalogModels = [];
     const kioskExcludedFeatureIds = new Set();
     const neverDrawnFeatureIds = new Set();
+    let neverDrawnLoaded = false;
     const hiddenFeatureIds = new Set();
     const shellOwnersByFeatureId = new Map();
     let tileHashesMap = {};
@@ -257,13 +258,17 @@ export function createCityTileBaker({
     const modelInFlight = new Map();
     let initPromise = null;
 
-    const SHELL_MAX_MODEL_TRIANGLES = 45_000;
-    const SHELL_MAX_MODEL_RADIUS_M = 55;
+    const SHELL_MAX_MODEL_TRIANGLES = 20_000;
+    const SHELL_MAX_MODEL_RADIUS_M = 50;
+    const SHELL_MIN_MODEL_HEIGHT_M = 5.5;
+    const SHELL_MAX_MODEL_HEIGHT_M = 30;
 
     function isShellEligibleModel(m) {
         if (!m || isBespokeCivilModel(m)) return false;
         if ((Number(m.triangles) || 0) >= SHELL_MAX_MODEL_TRIANGLES) return false;
         if ((Number(m.radius_m) || 0) >= SHELL_MAX_MODEL_RADIUS_M) return false;
+        const h = Number(m.height_m);
+        if (Number.isFinite(h) && (h > SHELL_MAX_MODEL_HEIGHT_M || h < SHELL_MIN_MODEL_HEIGHT_M)) return false;
         return true;
     }
 
@@ -273,10 +278,14 @@ export function createCityTileBaker({
         for (const id of kioskExcludedFeatureIds) hiddenFeatureIds.add(id);
         for (const id of neverDrawnFeatureIds) hiddenFeatureIds.add(id);
 
+        // Fail closed: if a massing release is active but the never_drawn structure list
+        // could not be fetched, emit zero stand-in shells rather than risking leaking a
+        // solid bridge/structure box into the tile.
+        const shellsAllowed = !massingRelease || neverDrawnLoaded;
+
         // Any feature claimed by a bespoke-civil structure, a never_drawn bridge box, or
-        // an iconic/high-detail landmark (cathedrals, churches, towers, civic complexes)
-        // must never be emitted as a generic procedural apartment-block stand-in shell,
-        // even if another smaller model shares the same survey feature ID.
+        // an iconic/tall/low non-apartment landmark must never be emitted as a generic
+        // procedural stand-in shell, even if another smaller model shares the feature ID.
         const shellBlockedFeatureIds = new Set(neverDrawnFeatureIds);
         for (const m of catalogModels) {
             if (!isShellEligibleModel(m)) {
@@ -289,10 +298,19 @@ export function createCityTileBaker({
             const isCivil = isBespokeCivilModel(m);
             const hides = Array.isArray(m.hides) ? m.hides : [];
             if (hides.length === 0) continue;
+            // When the catalog separates real surveyed/cadastre replacements (`shell_hides`)
+            // from synthetic `source_kind='landmark'` part boxes, ONLY real surveyed houses
+            // are allowed to become stand-in shells; synthetic landmark boxes stay discarded.
+            const explicitShellHides = Array.isArray(m.shell_hides)
+                ? new Set(m.shell_hides.map(String))
+                : null;
             for (const rawId of hides) {
                 const fid = String(rawId);
                 hiddenFeatureIds.add(fid);
-                if (!shellBlockedFeatureIds.has(fid)) {
+                const allowedFeature = shellsAllowed
+                    && !shellBlockedFeatureIds.has(fid)
+                    && (!explicitShellHides || explicitShellHides.has(fid));
+                if (allowedFeature) {
                     let owners = shellOwnersByFeatureId.get(fid);
                     if (!owners) {
                         owners = [];
@@ -319,9 +337,12 @@ export function createCityTileBaker({
                         }
                         for (const rawId of hides) {
                             const fid = String(rawId);
+                            const allowedFeature = shellsAllowed
+                                && !shellBlockedFeatureIds.has(fid)
+                                && (!explicitShellHides || explicitShellHides.has(fid));
                             const tag = isCivil
                                 ? 'civil'
-                                : (shellBlockedFeatureIds.has(fid) ? 'noshell' : m.id);
+                                : (allowedFeature ? m.id : 'noshell');
                             set.add(`${fid}:${tag}`);
                         }
                     }
@@ -1106,6 +1127,12 @@ export function createCityTileBaker({
         if (Array.isArray(landmarkTilesRes?.never_drawn)) {
             neverDrawnFeatureIds.clear();
             for (const id of landmarkTilesRes.never_drawn) neverDrawnFeatureIds.add(String(id));
+            neverDrawnLoaded = true;
+        } else if (skipModels || !massingRelease) {
+            neverDrawnLoaded = true;
+        } else {
+            neverDrawnLoaded = false;
+            logger('[baker] warning: /buildings/landmark-tiles unavailable; disabling stand-in shells (fail-closed)');
         }
         const towersMap = (towersRes?.towers && typeof towersRes.towers === 'object') ? towersRes.towers : null;
         const mergedById = new Map();
@@ -1121,14 +1148,21 @@ export function createCityTileBaker({
                         ...m,
                         ...(civil ? { civil } : {}),
                         hides: Array.isArray(m.hides) ? [...m.hides] : [],
+                        ...(Array.isArray(m.shell_hides) ? { shell_hides: [...m.shell_hides] } : {}),
                     });
                 } else {
                     const hides = new Set([...(prev.hides || []), ...(m.hides || [])]);
+                    const hasShellHides = Array.isArray(prev.shell_hides) || Array.isArray(m.shell_hides);
+                    const shellHides = hasShellHides
+                        ? [...new Set([...(prev.shell_hides || []), ...(m.shell_hides || [])])]
+                        : undefined;
                     mergedById.set(m.id, {
                         ...prev,
                         ...m,
                         ...((civil || prev.civil) ? { civil: civil || prev.civil } : {}),
+                        ...(prev.height_m != null && m.height_m == null ? { height_m: prev.height_m } : {}),
                         hides: [...hides],
+                        ...(shellHides !== undefined ? { shell_hides: shellHides } : {}),
                     });
                 }
             }

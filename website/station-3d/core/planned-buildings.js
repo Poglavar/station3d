@@ -32,6 +32,8 @@ export function plannedBuildingsUrl(provider, lat, lon) {
 // An outline may name a modelled mesh of the building (properties.model_url, a path below the
 // provider's apiBaseUrl or an absolute URL, answering in the /buildings-mesh feature format):
 // it is carried as `meshUrl`, and the outline still masks today's building and is the fallback.
+// properties.model_id with model_version names the same model among the world's ready-made ones
+// (the baked manifest's model addresses): it is carried as `model`, and a baked city draws that.
 // properties.building_id, the provider's id of the building, is carried as `buildingId`: a walker
 // enters the building by it (core/building-interior-request.js buildingInteriorByIdUrl).
 export function plannedBuildingsProposal(collection, { apiBaseUrl = null } = {}) {
@@ -45,10 +47,12 @@ export function plannedBuildingsProposal(collection, { apiBaseUrl = null } = {})
         const meshUrl = plannedModelUrl(feature.properties.model_url, apiBaseUrl);
         const buildingId = typeof feature.properties.building_id === 'string' && feature.properties.building_id.trim()
             ? feature.properties.building_id.trim() : null;
-        const storeys = feature.properties.storeys;
+        const { storeys, model_id: modelId, model_version: modelVersion } = feature.properties;
+        const model = typeof modelId === 'string' && modelId && typeof modelVersion === 'string' && modelVersion
+            ? { id: modelId, version: modelVersion } : null;
         buildings.push({ type: 'Feature', geometry: feature.geometry, properties: {
             height, ...(Number.isInteger(storeys) && storeys > 0 && storeys <= height / 2 ? { storeys } : {}),
-            ...(meshUrl ? { meshUrl } : {}), ...(buildingId ? { buildingId } : {}),
+            ...(meshUrl ? { meshUrl } : {}), ...(model ? { model } : {}), ...(buildingId ? { buildingId } : {}),
         } });
     }
     if (buildings.length === 0) return null;

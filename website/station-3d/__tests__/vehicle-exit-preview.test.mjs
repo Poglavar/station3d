@@ -21,6 +21,13 @@ test('boat landing preview is bounded, refreshes after movement, and never promi
  preview.reset();read({nowMs:305});assert.equal(calls,6);
 });
 
+test('away from the quay a free boat still offers the way ashore; a story boat is told to come closer', () => {
+ const args={vehicleId:'boat',pose:{x:0,z:0,heading:0},speedMps:0,maxSpeedMps:.8,nowMs:0,resolve:()=>null};
+ assert.deepEqual(createVehicleExitPreview().read({...args,farExit:true}),{key:'gta.boatFarExitPrompt',available:true,exitTarget:null});
+ assert.deepEqual(createVehicleExitPreview().read(args),{key:'gta.boatMoveCloserPrompt',available:false,exitTarget:null});
+ assert.equal(createVehicleExitPreview().read({...args,farExit:true,speedMps:2}).available,false);
+});
+
 test('a different boat and expired unsupported landing invalidate the preview',()=>{
  const preview=createVehicleExitPreview();let calls=0;
  const args={vehicleId:'a',pose:{x:0,z:0,heading:0},speedMps:0,maxSpeedMps:.8,nowMs:0,resolve:()=>{calls++;return null;}};

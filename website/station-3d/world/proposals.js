@@ -318,6 +318,7 @@ let waitingForGround = [];
 let groundWaitUnsubscribe = null;
 let drawnGround = new Set();   // outlines whose surface stands
 let designGroundListener = null;
+let designsChangedListener = null;
 let buildingsEmitAnchor = null;   // { anchorLat, anchorLon } captured at emitAll
 
 function consensusApiBase() {
@@ -751,7 +752,8 @@ export function getLegacyBuildingCarve(objectId) {
 // What the applied designs clear in a baked world, as { outer, holes } rings of [lon, lat], or null
 // without designs: the ground they lay themselves, and the buildings they take. A cut building goes
 // whole; its remainder comes with the designs' buildings (getDesignBuildings). Where no survey says
-// what they take, that is what stands on the plots of their own buildings.
+// what they take, that is what stands on the plots of their own buildings. Planned buildings are
+// cleared for the same way, while they are shown.
 export function getDesignClearance() {
     const plots = new Set(buildingMaskPolygons);
     const ground = maskPolygons.filter(poly => !plots.has(poly)).map(poly => ({ outer: poly.ring, holes: poly.holes }));
@@ -759,13 +761,15 @@ export function getDesignClearance() {
     const buildings = carves.length
         ? carves.flatMap(carve => [carve.demolished, carve.remainder].flatMap(extractRingsWithHoles))
         : buildingMaskPolygons.map(poly => ({ outer: poly.ring, holes: poly.holes }));
+    if (livePlanVisible) buildings.push(...livePlanPlots.map(poly => ({ outer: poly.ring, holes: poly.holes })));
     return ground.length || buildings.length ? { ground, buildings } : null;
 }
 
 // What stands in a baked world because of the designs: their own buildings without a model, and what is
-// left of each surveyed building they cut, as features for the tile compiler.
-export function getDesignBuildings() {
-    const own = activeBuildings.filter(b => !b.live && !b.modelUrl && !b.meshUrl).map((b, index) => ({
+// left of each surveyed building they cut, as features for the tile compiler. A building the world has
+// a ready-made model of is left to getDesignModels where that world serves them (`modelsServed`).
+export function getDesignBuildings({ modelsServed = false } = {}) {
+    const own = activeBuildings.filter(b => (!b.live || livePlanVisible) && !b.modelUrl && !(modelsServed && b.model)).map((b, index) => ({
         type: 'Feature',
         properties: { source: 'design', object_id: `${b.proposalId}:${index}`, height: b.heightM, num_floors: b.storeys },
         geometry: { type: 'Polygon', coordinates: [b.ring, ...(b.holes || [])] },
@@ -776,6 +780,33 @@ export function getDesignBuildings() {
         geometry: { type: 'MultiPolygon', coordinates: carve.faces.map(face => face.coordinates) },
     }));
     return [...own, ...cut];
+}
+
+// The ready-made models among them, each once however many outlines name it:
+// [{ id, version, lon, lat, radiusM }], placed by the circle around its outlines.
+export function getDesignModels() {
+    const outlines = new Map();
+    for (const b of activeBuildings) {
+        if (!b.model || (b.live && !livePlanVisible)) continue;
+        if (!outlines.has(b.model.id)) outlines.set(b.model.id, { model: b.model, points: [] });
+        outlines.get(b.model.id).points.push(...b.ring);
+    }
+    return [...outlines.values()].map(({ model, points }) => {
+        const lons = points.map(p => p[0]);
+        const lats = points.map(p => p[1]);
+        const lon = (Math.min(...lons) + Math.max(...lons)) / 2;
+        const lat = (Math.min(...lats) + Math.max(...lats)) / 2;
+        const radiusM = Math.max(...points.map(p => {
+            const at = geoToLocal(p[0], p[1], lon, lat);
+            return Math.hypot(at.x, at.z);
+        }));
+        return { ...model, lon, lat, radiusM };
+    });
+}
+
+// Calls back when planned buildings are switched on or off during the session.
+export function onDesignsChanged(listener) {
+    designsChangedListener = listener;
 }
 
 const isGroundDrawn = maskRing => drawnGround.has(authoredRings.get(maskRing));
@@ -884,6 +915,7 @@ function ingestBuildings(proposal, live = false) {
                 modelOrigin,
                 modelRotationDeg: Number(f.properties?.rotation) || 0,
                 meshUrl,
+                model: f.properties?.model || null,
                 proposalId: proposal.id ?? proposal.proposalId ?? null,
                 buildingId: typeof f.properties?.buildingId === 'string' ? f.properties.buildingId : null,
             });
@@ -3169,6 +3201,7 @@ function ensureGroup() {
 }
 
 function enqueueSolidBuildings(anchorLat, anchorLon, live) {
+    if (bakedSession) return; // its tiles and models are the buildings (getDesignBuildings, getDesignModels)
     // Keep the whole array so outline IDs stay stable when the other
     // group loads later. The ordinary queue builds both groups near-first.
     const byTile = proposalBuildingFeaturesByTile(activeBuildings, {
@@ -3225,6 +3258,7 @@ function syncLivePlan() {
     livePlanVisible = visible;
     plannedEntryCandidates = null;
     refreshPlannedBuildingPlots(livePlanPlots, visible);
+    designsChangedListener?.();
 }
 
 export function setLivePlannedBuildings(enabled, pose) {
@@ -3811,6 +3845,7 @@ export const proposalsLayer = {
         waitingForGround = [];
         drawnGround = new Set();
         designGroundListener = null;
+        designsChangedListener = null;
         for (const task of Array.from(activeProposalRoadBuildTasks)) task.dispose();
         pendingProposalRoadRefreshes.clear();
         pendingProposalRoadJunctionRefreshes.clear();

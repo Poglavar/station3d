@@ -28,9 +28,9 @@ function build() {
         'left:50%',
         'transform:translateX(-50%)',
         // transit.css has a global `select, button { width:100%; margin-top:5px }`
-        // for the planner sidebar. Opt out or the pill spans the viewport.
+        // for the planner sidebar. Opt out or the pill spans the viewport. The
+        // margins are shell.css's: they lift the pill above a host page's bar.
         'width:auto',
-        'margin:0',
         'padding:11px 20px',
         'border-radius:999px',
         'border:1px solid rgba(255,255,255,0.28)',

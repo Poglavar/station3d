@@ -65,7 +65,7 @@ import {
 import { ProposalTrackImpactIndex } from '../core/proposal-track-impact.js';
 import { station3dAssetUrl } from '../core/asset-url.js';
 import { getTrackbedHalfWidthMeters } from './tram-trackbed-dimensions.js';
-import { getDesignBuildings, getDesignClearance, onDesignGroundDrawn, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
+import { getDesignBuildings, getDesignClearance, getDesignModels, onDesignGroundDrawn, onDesignsChanged, proposalsReady, recordTrackDemolition, resetTrackDemolitions } from './proposals.js';
 import { addDesignBuildings, clearDesignLand, compileDesignClearance, insideRegions } from '../core/baked-design-clearance.js';
 import {
     checkVehicleBreakableHits,
@@ -2525,21 +2525,94 @@ function updateTileLods(state, px, pz, camFwd = null) {
     }
 }
 
+// One ready-made model as the session keeps it: m is its manifest entry, or a design's (getDesignModels).
+function modelRecord(m, anchorLon, anchorLat, zoom) {
+    const pos = geoToLocal(m.lon, m.lat, anchorLon, anchorLat);
+    const homeTile = lonLatToTile(m.lon, m.lat, zoom);
+    return {
+        id: String(m.id),
+        version: m.version || '',
+        lon: m.lon,
+        lat: m.lat,
+        homeTile,
+        homeTileKey: tileKey(homeTile.z, homeTile.x, homeTile.y),
+        sceneX: pos.x,
+        sceneZ: pos.z,
+        radiusM: Number(m.radiusM) || 30,
+        groundM: finiteOrNull(m.groundM),
+        triangles: Number(m.triangles) || 1000,
+        levelTriangles: m.levelTriangles || {},
+        civil: m.civil || null,
+        groundOpenings: (normalizeCivilContract(m)?.groundOpenings || []).map((box) => {
+            const at = geoToLocal(box.lon, box.lat, anchorLon, anchorLat);
+            const turn = box.bearingDeg * Math.PI / 180;
+            return { ...box, x: at.x, z: at.z, tangentX: Math.sin(turn), tangentZ: -Math.cos(turn) };
+        }),
+        levels: { far: null, coarse: null, fine: null },
+        drawn: null,
+        wanted: null,
+        collision: null,
+        collisionLevel: null,
+        civilColliderParts: null,
+        civilColliderSeq: 0,
+        used: 0,
+    };
+}
+
+// The models that stand with the designs applied: today's less those they take, and their own.
+function standDesignModels(state, added) {
+    const cleared = state.designClearance?.buildings || [];
+    const today = state.manifestModels.filter(model => model.civil || !insideRegions(cleared, model.sceneX, model.sceneZ));
+    const own = added.map((model) => {
+        if (!state.designModels.has(model.id)) state.designModels.set(model.id, modelRecord(model, state.anchorLon, state.anchorLat, state.zoom));
+        return state.designModels.get(model.id);
+    });
+    const ownIds = new Set(own.map(model => model.id));
+    const next = [...today.filter(model => !ownIds.has(model.id)), ...own];
+    const standing = new Set(next);
+    for (const model of state.models) {
+        if (standing.has(model)) continue;
+        model.wanted = null;
+        setModelDrawnLevel(model, null);
+    }
+    state.models = next;
+    state.modelPlanDirty = true;
+}
+
+// Planned buildings switched on or off: the tiles they stand in are made again, each drawn as it was
+// until its new form is ready.
+function redrawDesigns(state) {
+    const before = state.designClearance?.buildings || [];
+    state.designsReady = settleDesigns(state).then(() => {
+        if (active !== state) return;
+        const changed = [...before, ...(state.designClearance?.buildings || [])];
+        const touched = ({ offsetX, offsetZ, decoded }) => changed.some(({ bounds }) => bounds.maxX >= offsetX && bounds.minX <= offsetX + decoded.spanX
+            && bounds.maxZ >= offsetZ && bounds.minZ <= offsetZ + decoded.spanZ);
+        // A tile decoded but not yet drawn has the earlier designs: it is asked for again.
+        state.uploadQueue.length = 0;
+        state.streamDirty = true;
+        for (const [key, entry] of state.resident) if (touched(entry)) state.redraw.add(key);
+    });
+}
+
 // Once the link's designs are known: their land is cleared and their buildings are added in every tile
 // as it arrives, a modelled building they take is not drawn, and today's ground is hidden where their
 // own is drawn.
 async function applyDesigns(state) {
     await proposalsReady();
-    const clearance = active === state ? getDesignClearance() : null;
+    if (active !== state) return;
+    const clearance = getDesignClearance();
+    state.designClearance = clearance && compileDesignClearance(clearance, state.anchorLon, state.anchorLat);
+    state.designBuildings = null;
+    const modelsServed = Boolean(state.modelUrlTemplate || state.directModelUrlTemplate);
+    standDesignModels(state, modelsServed ? getDesignModels() : []);
     if (clearance) {
-        state.designClearance = compileDesignClearance(clearance, state.anchorLon, state.anchorLat);
-        state.models = state.models.filter(model => model.civil || !insideRegions(state.designClearance.buildings, model.sceneX, model.sceneZ));
         onDesignGroundDrawn((drawn) => {
             if (active !== state) return;
             setBakedDesignGround(state.designClearance.ground.filter((_, i) => drawn(clearance.ground[i].outer)));
             updateBakedProjectCutoutsFromRailFormation(state.railFormation);
         });
-        const features = getDesignBuildings();
+        const features = getDesignBuildings({ modelsServed });
         if (features.length) {
             const { buildBuildingsFromGeoJson } = await import('../core/baked-city-builder.js');
             state.designBuildings = { features, compile: buildBuildingsFromGeoJson };
@@ -2701,6 +2774,12 @@ function publishDecodedTile(state, key, decoded) {
         seaEdges: detectTileSeaEdges(decoded),
         collision,
     };
+    const replaced = state.resident.get(key);
+    if (replaced) {
+        unregisterTileShells(state, replaced);
+        disposeTileEntry(replaced);
+    }
+    state.redraw.delete(key);
     state.resident.set(key, entry);
     registerTileShells(state, entry);
     state.modelPlanDirty = true;
@@ -2729,7 +2808,7 @@ function publishDecodedTile(state, key, decoded) {
 
 async function fetchAndDecodeTile(state, tile, { immediate = false } = {}) {
     const key = tileKey(tile.z, tile.x, tile.y);
-    if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) return;
+    if ((state.resident.has(key) && !state.redraw.has(key)) || state.inFlight.has(key) || state.missing.has(key)) return;
     if (state.availableKeys && !state.availableKeys.has(key)) {
         state.missing.add(key);
         return;
@@ -2996,7 +3075,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
                 }
             } else {
                 const farKey = `${record.id}:far`;
-                const isProminentSkyline = (record.triangles || 0) >= 45_000 || (record.radiusM || 0) >= 40;
+                const isProminentSkyline = (record.triangles || 0) >= 20_000 || (record.radiusM || 0) >= 40;
                 if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
                     // Prominent iconic landmarks (cathedrals, towers, civic monuments) get fast-lane
                     // 'far' silhouette priority alongside foreground buildings so they never sit
@@ -3067,6 +3146,7 @@ function pumpStreaming(state, lon, lat) {
             disposeTileEntry(entry);
             state.resident.delete(key);
             state.modelPlanDirty = true;
+            state.redraw.delete(key);
             state.minimapRevision = (state.minimapRevision || 0) + 1;
             state.roadSurfaceRevision = (state.roadSurfaceRevision || 1) + 1;
             if (!Number.isFinite(state.lastPlayerX) || !Number.isFinite(state.lastPlayerZ)
@@ -3083,7 +3163,7 @@ function pumpStreaming(state, lon, lat) {
         .map(tile => ({ z: state.zoom, x: tile.x, y: tile.y }))
         .filter(({ x, y }) => {
             const key = tileKey(state.zoom, x, y);
-            if (state.resident.has(key) || state.inFlight.has(key) || state.missing.has(key)) return false;
+            if ((state.resident.has(key) && !state.redraw.has(key)) || state.inFlight.has(key) || state.missing.has(key)) return false;
             if (state.availableKeys && !state.availableKeys.has(key)) return false;
             return (state.retryAfter?.get(key) || 0) <= now;
         });
@@ -3564,38 +3644,8 @@ export const bakedCityLayer = {
         scene.add(root);
 
         const zoom = Number(cfg.zoom || manifest.zoom || 16);
-        const models = (Array.isArray(manifest.models) ? manifest.models : []).map((m) => {
-            const pos = geoToLocal(m.lon, m.lat, ctx.anchorLon, ctx.anchorLat);
-            const homeTile = lonLatToTile(m.lon, m.lat, zoom);
-            return {
-                id: String(m.id),
-                version: m.version || '',
-                lon: m.lon,
-                lat: m.lat,
-                homeTile,
-                homeTileKey: tileKey(homeTile.z, homeTile.x, homeTile.y),
-                sceneX: pos.x,
-                sceneZ: pos.z,
-                radiusM: Number(m.radiusM) || 30,
-                groundM: finiteOrNull(m.groundM),
-                triangles: Number(m.triangles) || 1000,
-                levelTriangles: m.levelTriangles || {},
-                civil: m.civil || null,
-                groundOpenings: (normalizeCivilContract(m)?.groundOpenings || []).map((box) => {
-                    const at = geoToLocal(box.lon, box.lat, ctx.anchorLon, ctx.anchorLat);
-                    const turn = box.bearingDeg * Math.PI / 180;
-                    return { ...box, x: at.x, z: at.z, tangentX: Math.sin(turn), tangentZ: -Math.cos(turn) };
-                }),
-                levels: { far: null, coarse: null, fine: null },
-                drawn: null,
-                wanted: null,
-                collision: null,
-                collisionLevel: null,
-                civilColliderParts: null,
-                civilColliderSeq: 0,
-                used: 0,
-            };
-        });
+        const models = (Array.isArray(manifest.models) ? manifest.models : [])
+            .map(m => modelRecord(m, ctx.anchorLon, ctx.anchorLat, zoom));
 
         const projectTracks = Array.isArray(ctx.customTrackCorridors) ? ctx.customTrackCorridors : [];
         const replacementDecisions = compileReplacementDecisions({
@@ -3652,6 +3702,9 @@ export const bakedCityLayer = {
             retryAfter: new Map(),
             uploadQueue: [],
             models,
+            manifestModels: models,
+            designModels: new Map(),
+            redraw: new Set(),
             modelBudgetTriangles: Number(cfg.modelBudgetTriangles) || DEFAULT_MODEL_TRIANGLE_BUDGET,
             modelInFlight: new Map(),
             modelMissing: new Set(),
@@ -3686,6 +3739,7 @@ export const bakedCityLayer = {
         };
         active = state;
         if (ctx.hasDesigns) state.designsReady = settleDesigns(state);
+        onDesignsChanged(() => { if (active === state) redrawDesigns(state); });
         if (projectTracks.length > 0) {
             state.proposalImpactIndex = new ProposalTrackImpactIndex({
                 anchorLat: ctx.anchorLat,
@@ -3808,15 +3862,6 @@ export const bakedCityLayer = {
             { z: state.zoom, x: startTile.x, y: startTile.y + dy },
             { z: state.zoom, x: startTile.x + dx, y: startTile.y + dy },
         ];
-        const startupModels = ((state.modelUrlTemplate || state.directModelUrlTemplate) && state.models.length > 0)
-            ? planBakedModels({
-                models: state.models,
-                playerX: 0,
-                playerZ: 0,
-                maxRangeM: 220,
-                budgetTriangles: state.modelBudgetTriangles,
-            }).slice(0, 16)
-            : [];
         let totalStartupJobs = initialTiles.length;
         const reportProgress = (done, total) => {
             ctx.onBakedCityProgress?.({
@@ -3837,6 +3882,16 @@ export const bakedCityLayer = {
         // finish both late: then the world opens on its ground and the buildings follow.
         await Promise.race(startupJobs);
         if (active !== state) return;
+        // Chosen now that the designs, which the tiles waited for, have said which models stand.
+        const startupModels = ((state.modelUrlTemplate || state.directModelUrlTemplate) && state.models.length > 0)
+            ? planBakedModels({
+                models: state.models,
+                playerX: 0,
+                playerZ: 0,
+                maxRangeM: 220,
+                budgetTriangles: state.modelBudgetTriangles,
+            }).slice(0, 16)
+            : [];
         if (startupModels.length > 0 && state.lastTileMs <= SLOW_TILE_MS) {
             totalStartupJobs += startupModels.length;
             reportProgress(doneStartup, totalStartupJobs);
@@ -4279,7 +4334,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         let uploaded = 0;
         while (state.uploadQueue.length > 0 && uploaded < MAX_UPLOADS_PER_FRAME) {
             const next = state.uploadQueue.shift();
-            if (!state.resident.has(next.key)) {
+            if (!state.resident.has(next.key) || state.redraw.has(next.key)) {
                 publishDecodedTile(state, next.key, next.decoded);
                 uploaded += 1;
             }
@@ -4386,7 +4441,7 @@ async function fetchLocalSynthesizedNetwork(apiBase, anchorLon, anchorLat, signa
         state.resident.clear();
         state.shellTilesByModelId?.clear();
         state.drawnModelIds?.clear();
-        for (const m of state.models) {
+        for (const m of new Set([...state.manifestModels, ...state.designModels.values()])) {
             for (const level of MODEL_LEVELS) {
                 const slot = m.levels[level];
                 if (!slot) continue;

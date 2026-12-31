@@ -792,10 +792,10 @@ publicApi.driving = {
         const ac = pose?.status?.aircraft || null;
         return {
             speedKmh: Number(pose?.status?.speedKmh) || 0,
-            altitudeAglM: Number(ac?.altitudeAglM ?? ac?.aglM) || 0,
+            altitudeAglM: Number(ac?.aglM) || 0,
             altitudeM: Number(pose?.y) || 0,
             headingDeg: Number(pose?.headingDeg) || 0,
-            throttle: Number(ac?.throttle) || 0,
+            throttle: (Number(ac?.throttlePercent) || 0) / 100,
             airborne: pose?.status?.vehicleAirborne === true,
             engineFailed: pose?.status?.engineFailed === true,
         };

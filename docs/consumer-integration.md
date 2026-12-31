@@ -10,7 +10,7 @@ on the build machine for the Git dependency's preparation step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.12.0
+  git+https://github.com/Poglavar/station3d.git#v1.13.1
 ```
 
 The Git package runs `prepare` to generate its ignored `dist/` before npm packs
@@ -90,6 +90,12 @@ behavior; each product may supply its own logo and palette. With no object, the
 engine shows its neutral unbranded curtain. Logo URLs resolve in the embedding
 page, so include the asset in the consumer's public build rather than the
 Station3D package.
+
+A page that keeps its own bar along the bottom edge covers the engine's
+messages there. Set the CSS custom property `--station3d-host-bottom-inset` on
+the document root to the height the bar takes, for example `58px`, and update
+it when the bar hides or changes size. Bottom messages then stand above it, and
+on screens up to 768 px wide so do the touch buttons in the corners.
 
 `campaigns` defaults to `true` because the campaign runtime is a reusable
 engine capability. Set it to `false` in planners and inspectors that do not
