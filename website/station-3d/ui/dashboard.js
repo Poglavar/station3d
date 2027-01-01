@@ -68,6 +68,8 @@ let statuslineEl = null;
 let doorBtnEl = null;
 let doorHandler = null;
 let doorOpenState = false;
+let exitBtnEl = null;
+let exitHandler = null;
 let brakeBtnEl = null;
 let brakeHandler = null;
 let brakeAppliedState = false;
@@ -323,8 +325,38 @@ export function setDashboardDoorHandler(fn) {
     if (doorBtnEl) doorBtnEl.style.display = doorHandler ? 'flex' : 'none';
 }
 
-// Lights the door button while the doors are open (green, like a real
-// door-release lamp).
+// E button: leaves the cab. A keyboard has the key, so shell.css shows this only
+// on touch screens and narrow windows, where it is the one way out.
+function ensureDashboardExit() {
+    if (exitBtnEl || !leftSlotEl) return;
+    exitBtnEl = document.createElement('button');
+    exitBtnEl.type = 'button';
+    exitBtnEl.className = 'station-3d-console-button station-3d-dash-exit';
+    exitBtnEl.textContent = 'E';
+    exitBtnEl.hidden = true;
+    const relabel = () => {
+        exitBtnEl.setAttribute('aria-label', t('gta.mobile.enterExit'));
+        exitBtnEl.title = t('gta.mobile.enterExit');
+    };
+    relabel();
+    onLangChange(relabel);
+    exitBtnEl.addEventListener('click', (e) => {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        exitHandler?.();
+    });
+    exitBtnEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    leftSlotEl.appendChild(exitBtnEl);
+}
+
+// Passing a function reveals the button; passing null hides it again.
+export function setDashboardExitHandler(fn) {
+    ensureDashboard();
+    ensureDashboardExit();
+    exitHandler = typeof fn === 'function' ? fn : null;
+    if (exitBtnEl) exitBtnEl.hidden = !exitHandler;
+}
+
 // 🅿 parking-brake button. Same console-control family as the door and bell
 // buttons, and hidden the same way until a handler is wired, so it appears only
 // in a rail cab that has a brake to release.
@@ -369,6 +401,8 @@ export function setDashboardParkingBrakeState(applied) {
     brakeBtnEl.setAttribute('aria-pressed', String(brakeAppliedState));
 }
 
+// Lights the door button while the doors are open (green, like a real
+// door-release lamp).
 export function setDashboardDoorState(open) {
     ensureDashboard();
     if (!doorBtnEl || doorOpenState === !!open) return;

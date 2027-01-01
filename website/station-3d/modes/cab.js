@@ -585,6 +585,7 @@ import {
     dashboardStationText,
     setDashboardBellHandler,
     setDashboardDoorHandler,
+    setDashboardExitHandler,
     setDashboardDoorState,
     setDashboardParkingBrakeHandler,
     setDashboardParkingBrakeState,
@@ -3462,31 +3463,14 @@ function bindKeyboard() {
                 exitBakedBoatDrive(cabState);
                 return;
             }
-            if (k === 'w' || k === 'arrowup') {
+            if (steerBakedBoat(cabState, k, true)) {
                 e.preventDefault(); e.stopPropagation();
-                bakedCitySetBoatInput({ throttle: true });
-                return;
-            }
-            if (k === 's' || k === 'arrowdown') {
-                e.preventDefault(); e.stopPropagation();
-                bakedCitySetBoatInput({ reverse: true });
-                return;
-            }
-            if (k === 'a' || k === 'arrowleft') {
-                e.preventDefault(); e.stopPropagation();
-                bakedCitySetBoatInput({ left: true });
-                return;
-            }
-            if (k === 'd' || k === 'arrowright') {
-                e.preventDefault(); e.stopPropagation();
-                bakedCitySetBoatInput({ right: true });
+                setWalkControlPressed(k, true);
                 return;
             }
             if (k === 'c' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
-                const nextCam = cabState.bakedBoatDrive.camera === 'chase' ? 'helm' : 'chase';
-                cabState.bakedBoatDrive.camera = nextCam;
-                showCabToast(t(nextCam === 'helm' ? 'ride.viewHelm' : 'ride.viewOutside'), 1400);
+                cycleBakedBoatCamera(cabState);
                 return;
             }
             return;
@@ -3724,10 +3708,10 @@ function bindKeyboard() {
         if (state.mode !== 'cab' || !state.cabState) return;
         const cabState = state.cabState;
         if (cabState.bakedBoatDrive) {
-            if (k === 'w' || k === 'arrowup') { e.preventDefault(); bakedCitySetBoatInput({ throttle: false }); }
-            else if (k === 's' || k === 'arrowdown') { e.preventDefault(); bakedCitySetBoatInput({ reverse: false }); }
-            else if (k === 'a' || k === 'arrowleft') { e.preventDefault(); bakedCitySetBoatInput({ left: false }); }
-            else if (k === 'd' || k === 'arrowright') { e.preventDefault(); bakedCitySetBoatInput({ right: false }); }
+            if (steerBakedBoat(cabState, k, false)) {
+                e.preventDefault();
+                setWalkControlPressed(k, false);
+            }
             return;
         }
         if (cabState.bakedTramDrive) {
@@ -7543,7 +7527,7 @@ export function openCab(train, line, poseFn, options) {
     // a place to keep the flying keys.
     const controlsHintAvailable = controlsHintAvailableFor(cabState.sessionPresetId);
     setControlsHintHandler(controlsHintAvailable
-        ? () => showCabToast(t(cabState.bakedTramDrive ? 'ride.tramControls' : controlsHintKeyFor(
+        ? () => showCabToast(t(cabState.bakedTramDrive ? 'ride.tramControls' : cabState.bakedBoatDrive ? 'ride.boatControls' : controlsHintKeyFor(
             cabState.controllerRouter?.activeId || 'foot',
             { railDoors: !cabState.ambientTramClaim,
         train: cabState.ambientTramClaim?.kind === 'train', enterable: hasEnterableVehicleCapability(cabState.sessionCapabilities) },
@@ -8943,6 +8927,7 @@ export function closeCab() {
         updateCabInterior({ visible: false });
         updateRailHeadlight({ on: false });
         setDashboardVisible(false);
+        setDashboardExitHandler(null);
         setDashboardDoorHandler(null);
         setDashboardBellHandler(null);
         setDashboardStation('');
@@ -9201,10 +9186,33 @@ if (typeof window !== 'undefined'
     };
 }
 
+const BOAT_KEY_INPUTS = Object.freeze({
+    w: 'throttle', arrowup: 'throttle',
+    s: 'reverse', arrowdown: 'reverse',
+    a: 'left', arrowleft: 'left',
+    d: 'right', arrowright: 'right',
+});
+
+// One steering key of the city boat, from the keyboard or the on-screen pad.
+function steerBakedBoat(cab, key, pressed) {
+    const input = BOAT_KEY_INPUTS[key];
+    if (!input || !cab?.bakedBoatDrive) return false;
+    bakedCitySetBoatInput({ [input]: pressed });
+    return true;
+}
+
+function cycleBakedBoatCamera(cab) {
+    if (!cab?.bakedBoatDrive) return;
+    const nextCam = cab.bakedBoatDrive.camera === 'chase' ? 'helm' : 'chase';
+    cab.bakedBoatDrive.camera = nextCam;
+    showCabToast(t(nextCam === 'helm' ? 'ride.viewHelm' : 'ride.viewOutside'), 1400);
+}
+
 function exitBakedBoatDrive(cab) {
     if (!cab?.bakedBoatDrive) return false;
     const exitPose = bakedCityReleaseBoat();
     cab.bakedBoatDrive = null;
+    setWalkControlsMode(cab.gtaSession ? 'gta-walk' : 'walk');
     showWalkControls();
     if (exitPose && cab.walkMode) {
         const geo = localToGeo(exitPose.x, exitPose.z, cab.anchorLon, cab.anchorLat);
@@ -9229,6 +9237,7 @@ function exitBakedTramDrive(cab) {
     const exitPose = bakedCityReleaseTram();
     cab.bakedTramDrive = null;
     setDashboardVisible(false);
+    setDashboardExitHandler(null);
     setDashboardDoorHandler(null);
     setDashboardBellHandler(null);
     setDashboardDoorState(false);
@@ -9473,6 +9482,7 @@ function enterBakedTram(cab, tramId, isTrain = false) {
     setDashboardBellHandler(() => {
         bakedCitySetTramInput({ bell: true });
     });
+    setDashboardExitHandler(() => exitBakedTramDrive(state.cabState));
     showViewButton();
     updateDriverControls();
     preloadWeaponRuntime();
@@ -9505,9 +9515,14 @@ function interactWithWorld(cab) {
         if (bakedCityClaimBoat(target.boatId)) {
             cab.bakedBoatDrive = { boatId: target.boatId, camera: 'chase' };
             resetCameraLook();
-            hideWalkControls();
+            setWalkControlsMode('boat', {
+                onKeyDown: key => steerBakedBoat(state.cabState, key, true),
+                onKeyUp: key => steerBakedBoat(state.cabState, key, false),
+                onInteract: () => exitBakedBoatDrive(state.cabState),
+                onCamera: () => cycleBakedBoatCamera(state.cabState),
+            });
             syncHeaderActionButtons(cab);
-            showCabToast(getLang() === 'hr' ? 'W/S plovidba · A/D kormilo · C pogled · E izlaz' : 'W/S throttle · A/D steer · C view · E exit', 4200);
+            showCabToast(t('ride.boatControls'), 4200);
             return true;
         }
         return false;

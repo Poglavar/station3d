@@ -93,7 +93,7 @@ test('a touch screen is told about its buttons, a keyboard about its keys', asyn
     };
     try {
         assert.match(show(false), /W\/S/);
-        assert.doesNotMatch(show(true), /W\/S|A\/D|\b[BGOCE]\b/);
+        assert.doesNotMatch(show(true), /W\/S|A\/D|\b[BGOC]\b/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }
@@ -103,4 +103,20 @@ test('a touch screen is told about its buttons, a keyboard about its keys', asyn
             if (key.endsWith('.touch')) assert.doesNotMatch(text, /\b[WASDXQBGOHT]\b|Shift|[Ss]pace\b|razmaknic/, key);
         }
     }
+});
+
+test('a phone can leave a city tram and steer and leave a city boat', () => {
+    const read = path => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
+    const cab = read('../modes/cab.js');
+    const body = name => cab.slice(cab.indexOf(`function ${name}(`), cab.indexOf('\n}\n', cab.indexOf(`function ${name}(`)));
+    assert.match(body('enterBakedTram'), /setDashboardExitHandler\(\(\) => exitBakedTramDrive\(state\.cabState\)\)/);
+    assert.match(body('exitBakedTramDrive'), /setDashboardExitHandler\(null\)/);
+    const board = body('interactWithWorld');
+    assert.match(board, /setWalkControlsMode\('boat', \{[\s\S]*onKeyDown:[\s\S]*onInteract: \(\) => exitBakedBoatDrive/);
+    assert.doesNotMatch(board, /hideWalkControls\(\)/, 'the pad stays on screen in a boat');
+    assert.match(body('exitBakedBoatDrive'), /setWalkControlsMode\(cab\.gtaSession \? 'gta-walk' : 'walk'\)/);
+    // The button is the phone's E key: shown by the touch block of the stylesheet only.
+    const css = read('../ui/shell.css');
+    assert.match(css, /\n\.station-3d-dash-exit \{ display: none; \}/);
+    assert.match(css, /@media \(pointer: coarse\), \(max-width: 799px\) \{[^@]*\.station-3d-dash-exit:not\(\[hidden\]\) \{ display: flex/);
 });

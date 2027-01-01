@@ -1408,7 +1408,9 @@
         0 3px 0 #071a0f,
         0 0 10px rgba(74, 222, 128, 0.30);
 }
-/* Icon cluster (view / bell / door) spread over two rows, bottom-left. */
+/* A keyboard has the E key; touch screens get the button (see the pointer: coarse block). */
+.station-3d-dash-exit { display: none; }
+/* Icon cluster (view / bell / door / exit) spread over two rows, bottom-left. */
 .station-3d-dash-left {
     display: grid;
     grid-template-columns: repeat(2, auto);
@@ -3004,6 +3006,8 @@ body.station3d-dialogue-active .station3d-dev-overlay {
 @media (pointer: coarse), (max-width: 799px) {
     /* A phone already has the pads on screen; the toggle is a desktop affordance. */
     .station-3d-campaign-touch-toggle { display: none; }
+    /* Without a keyboard this is the way out of the cab. Last in the cluster. */
+    .station-3d-dash-exit:not([hidden]) { display: flex; order: 1; }
 }
 
 @media (max-width: 799px) {

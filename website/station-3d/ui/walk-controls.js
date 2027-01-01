@@ -16,6 +16,9 @@ let boostOn = false;
 let controlMode = 'walk';
 let jetpackAvailable = true;
 let gtaHandlers = {};
+// A city boat has no driving session behind it: its pad and buttons go to
+// these instead, and the session's own handlers stay as they were.
+let boatHandlers = {};
 let gtaInteractionReady = false;
 let worldInteractionLabel = '';
 let campaignInteractionName = '';
@@ -53,8 +56,8 @@ function updateInteractionButton() {
     gtaInteractBtnEl.classList.toggle('station-3d-gta-interact-ready', ready);
     gtaInteractBtnEl.dataset.vehicleNearby = gtaInteractionReady ? 'true' : 'false';
     gtaInteractBtnEl.dataset.campaignNearby = campaignReady ? 'true' : 'false';
-    const gta = controlMode === 'gta-walk' || controlMode === 'gta-drive';
-    gtaInteractBtnEl.style.display = gta || campaignReady || gtaInteractionReady ? '' : 'none';
+    const alwaysShown = controlMode === 'gta-walk' || isVehicleMode();
+    gtaInteractBtnEl.style.display = alwaysShown || campaignReady || gtaInteractionReady ? '' : 'none';
     const campaignOwnsAction = campaignReady && !(campaignInteractionAction === 'approach' && gtaInteractionReady);
     const label = worldInteractionLabel || (campaignOwnsAction
         ? t(
@@ -98,13 +101,21 @@ export function setWalkJetpackAvailable(available = true) {
     applyControlMode();
 }
 
+function vehicleHandlers() {
+    return controlMode === 'boat' ? boatHandlers : gtaHandlers;
+}
+
+function isVehicleMode() {
+    return controlMode === 'gta-drive' || controlMode === 'boat';
+}
+
 function dispatchKeyDown(key) {
-    if (controlMode === 'gta-drive') gtaHandlers.onKeyDown?.(key);
+    if (isVehicleMode()) vehicleHandlers().onKeyDown?.(key);
     else onKeyDown(key);
 }
 
 function dispatchKeyUp(key) {
-    if (controlMode === 'gta-drive') gtaHandlers.onKeyUp?.(key);
+    if (isVehicleMode()) vehicleHandlers().onKeyUp?.(key);
     else onKeyUp(key);
 }
 
@@ -346,8 +357,8 @@ export function ensureWalkControls() {
     bindHoldControl(rightBtn,  'd');
     bindHoldControl(jetpackBtn, ' ');
     bindActivateControl(gtaStopBtn, () => gtaHandlers.onStop?.());
-    bindActivateControl(gtaInteractBtn, () => gtaHandlers.onInteract?.());
-    bindActivateControl(gtaCameraBtn, () => gtaHandlers.onCamera?.());
+    bindActivateControl(gtaInteractBtn, () => vehicleHandlers().onInteract?.());
+    bindActivateControl(gtaCameraBtn, () => vehicleHandlers().onCamera?.());
     bindActivateControl(gtaResetBtn, () => gtaHandlers.onReset?.());
 
     // Arrow keys alias to the same WASD buttons for visual feedback.
@@ -364,21 +375,22 @@ export function ensureWalkControls() {
 
 function applyControlMode() {
     if (!containerEl) return;
-    const gta = controlMode === 'gta-walk' || controlMode === 'gta-drive';
     const driving = controlMode === 'gta-drive';
+    const boat = controlMode === 'boat';
     // Space is the walk jetpack, road handbrake, and aircraft throttle. A
     // bounded interior hides only the walking jetpack; driving keeps its
     // secondary control available to touch users.
-    if (driving || jetpackAvailable) keyToButton.set(' ', jetpackBtnEl);
+    const secondaryShown = driving || (jetpackAvailable && !boat);
+    if (secondaryShown) keyToButton.set(' ', jetpackBtnEl);
     else keyToButton.delete(' ');
-    if (boostBtnEl) boostBtnEl.style.display = driving ? 'none' : '';
+    if (boostBtnEl) boostBtnEl.style.display = isVehicleMode() ? 'none' : '';
     if (jetpackBtnEl) {
-        jetpackBtnEl.style.display = driving || jetpackAvailable ? '' : 'none';
+        jetpackBtnEl.style.display = secondaryShown ? '' : 'none';
         jetpackBtnEl.textContent = driving ? 'SPACE' : '🚀';
         jetpackBtnEl.style.fontSize = driving ? '15px' : '27px';
     }
     updateInteractionButton();
-    if (gtaCameraBtnEl) gtaCameraBtnEl.style.display = driving ? '' : 'none';
+    if (gtaCameraBtnEl) gtaCameraBtnEl.style.display = isVehicleMode() ? '' : 'none';
     if (gtaResetBtnEl) gtaResetBtnEl.style.display = driving ? '' : 'none';
     if (gtaStopBtnEl) gtaStopBtnEl.style.display = driving ? '' : 'none';
     // Both clusters keep the same baseline in every mode: a thumb reaches
@@ -394,8 +406,9 @@ function clearHeldButtonVisuals() {
 export function setWalkControlsMode(mode = 'walk', handlers = null) {
     for (const key of ['w', 's', 'a', 'd', ' ']) dispatchKeyUp(key);
     clearHeldButtonVisuals();
-    controlMode = ['walk', 'gta-walk', 'gta-drive'].includes(mode) ? mode : 'walk';
-    if (handlers) gtaHandlers = { ...gtaHandlers, ...handlers };
+    controlMode = ['walk', 'gta-walk', 'gta-drive', 'boat'].includes(mode) ? mode : 'walk';
+    if (controlMode === 'boat') boatHandlers = handlers || {};
+    else if (handlers) gtaHandlers = { ...gtaHandlers, ...handlers };
     boostOn = false;
     setWalkSpeedBoost(false);
     if (boostBtnEl) setButtonPressed(boostBtnEl, false);
