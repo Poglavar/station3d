@@ -82,3 +82,25 @@ test('a flagged-down train shows the train cab hint, while doors still win for a
     assert.equal(controlsHintKeyFor('rail', { railDoors: true, train: true }), 'rail.controlsHint');
     assert.equal(controlsHintKeyFor('foot', { train: true }), 'gta.controlsHint');
 });
+
+test('a touch screen is told about its buttons, a keyboard about its keys', async () => {
+    const { t, translationTables } = await import('../core/i18n.js');
+    const hadWindow = Object.hasOwn(globalThis, 'window');
+    const before = globalThis.window;
+    const show = (coarse) => {
+        globalThis.window = { matchMedia: () => ({ matches: coarse }), location: { search: '' }, dispatchEvent() {} };
+        return t('ride.tramControls');
+    };
+    try {
+        assert.match(show(false), /W\/S/);
+        assert.doesNotMatch(show(true), /W\/S|A\/D|\b[BGOCE]\b/);
+    } finally {
+        if (hadWindow) globalThis.window = before; else delete globalThis.window;
+    }
+    // No touch text may send the player to a key its buttons do not carry.
+    for (const table of Object.values(translationTables)) {
+        for (const [key, text] of Object.entries(table)) {
+            if (key.endsWith('.touch')) assert.doesNotMatch(text, /\b[WASDXQBGOHT]\b|Shift|[Ss]pace\b|razmaknic/, key);
+        }
+    }
+});

@@ -66,6 +66,7 @@ const dict = {
         'weapon.gameModeRequired': 'Game mode required for weapon',
         'weapon.stowed': '🔫 stowed',
         'weapon.ready': '🔫 ready — hold the key to fire',
+        'weapon.ready.touch': '🔫 ready — hold the fire button',
         'weapon.peaceMode': '🌸 Peace to all mankind!',
         'weapon.toggleStow': 'Withdraw guns (G)',
         'weapon.toggleReady': 'Pull guns out (G)',
@@ -73,6 +74,7 @@ const dict = {
         'view.rearCab': '🚋 Rear cab',
         'view.outside': '🦅 Outside view',
         'view.hint': 'Change view with (C)',
+        'view.hint.touch': 'Change view with the 👁 button',
         'sound.enable': '🔊 Enable sound',
         'night.notice': 'The world keeps real Croatian time, so it is night right now.',
         'night.daylight': '☀️ Switch to daylight',
@@ -87,6 +89,7 @@ const dict = {
         'ride.doorsOpen': 'Doors open',
         'ride.doorsClosed': 'Doors closed',
         'ride.tramControls': 'W/S drive · A/D junction · B bell · G cannon · O doors · C view (3×) · E exit',
+        'ride.tramControls.touch': 'Gas / Brake: drive · ◀/▶ junction · 🔔 bell · 🚪 doors · 👁 view (3×)',
         'night.lightsOn': 'Night lighting: ON',
         'night.lightsOff': 'Night lighting: OFF',
         'sound.mute': 'Mute simulator sound',
@@ -283,7 +286,7 @@ const dict = {
         'walk.start': 'Start walk mode',
         'walk.speedBoost': 'Speed boost ×3 (hold Shift)',
         'walk.runHint': 'Hold Shift to run',
-        'walk.runHintTouch': 'Tap ⚡ to run',
+        'walk.runHint.touch': 'Tap ⚡ to run',
         'walk.controlsHint': 'W/S: walk · A/D: turn · hold Shift: ×3 speed · C: camera',
         'walk.parachuteHint': 'Canopy · A/D: turn · hold W: glide forward · S: hold back · come down on the riva',
         'rail.controlsHint': 'W/S: drive · A/D: choose a junction · E: doors · H: parking brake · B: bell · C: camera',
@@ -297,25 +300,31 @@ const dict = {
         'session.exitNo': 'Stay',
         'session.exitYes': 'Leave',
         'gta.controlsHint': 'W/S: walk · A/D: turn · hold Shift: ×3 speed · E: interact / enter · C: camera · H: people',
+        'gta.controlsHint.touch': '▲/▼: walk · ◀/▶: turn · ⚡: ×3 speed · 🚀: jetpack · E: interact / enter',
         'gta.physicsLoading': 'Vehicle physics is still loading.',
         'gta.physicsFailed': 'Vehicle physics could not be loaded.',
         'gta.noCarNearby': 'No available vehicle nearby.',
         'gta.carUnavailable': 'That vehicle is no longer available.',
         'gta.carBlocked': 'The path to that vehicle is blocked.',
         'gta.enteredCar': 'Driving · W throttle · S brake/reverse · A/D steer · Space handbrake',
+        'gta.enteredCar.touch': 'Driving · ▲ throttle · ▼ brake/reverse · ◀/▶ steer · SPACE handbrake',
         'gta.enteredAirplane': 'Flying · W nose down · S nose up · A/D bank · Space/X raise/lower throttle · Q holds power · B cuts power and brakes',
+        'gta.enteredAirplane.touch': 'Flying · ▲ nose down · ▼ nose up · ◀/▶ bank · SPACE raises throttle · STOP cuts power and brakes',
         'gta.bailOutPrompt': 'E · Bail out (parachute)',
         'gta.bailedOut': 'You jumped. Steer the canopy with W/A/S/D.',
+        'gta.bailedOut.touch': 'You jumped. Steer the canopy with the arrows.',
         'gta.engineOut': 'ENGINE OUT',
         'gta.aircraftWrecked': 'The aircraft is wrecked · R: fly again · E: get out.',
         'gta.aircraftDitched': 'Down on the water · R: fly again · E: get out.',
         'gta.engineFailure': 'Engine failure! The aircraft is gliding.',
         'gta.ditched': 'Ditched. The aircraft is afloat.',
         'gta.enteredBoat': 'On the water · W throttle · S reverse · A/D steer · Space/B stop',
+        'gta.enteredBoat.touch': 'On the water · ▲ throttle · ▼ reverse · ◀/▶ steer · SPACE or STOP to stop',
         'gta.controlsButton': 'Show current controls',
         'gta.exitedCar': 'On foot · E enters a nearby available vehicle',
         'gta.stopBeforeExit': 'Stop the vehicle before exiting.',
         'gta.powerCut': 'Power at idle · Space brings it back.',
+        'gta.powerCut.touch': 'Power at idle · SPACE brings it back.',
         'gta.stopping': 'Braking to a stop · press a drive control to resume.',
         'gta.stoppingToExit': 'Braking to a stop · press E again to exit.',
         'gta.noSafeExit': 'There is no safe place to exit here.',
@@ -563,6 +572,7 @@ const dict = {
         'weapon.gameModeRequired': 'Odaberi Game za oružje',
         'weapon.stowed': '🔫 sklonjeno',
         'weapon.ready': '🔫 spremno — drži tipku za pucanje',
+        'weapon.ready.touch': '🔫 spremno — drži gumb za pucanje',
         'weapon.peaceMode': '🌸 Mir svemu čovječanstvu!',
         'weapon.toggleStow': 'Skloni oružje (G)',
         'weapon.toggleReady': 'Izvuci oružje (G)',
@@ -570,6 +580,7 @@ const dict = {
         'view.rearCab': '🚋 Stražnja kabina',
         'view.outside': '🦅 Vanjski pogled',
         'view.hint': 'Promijeni pogled tipkom (C)',
+        'view.hint.touch': 'Promijeni pogled gumbom 👁',
         'sound.enable': '🔊 Uključi zvuk',
         'night.notice': 'Svijet prati stvarno vrijeme u Hrvatskoj, pa je trenutno noć.',
         'night.daylight': '☀️ Prebaci na dan',
@@ -584,6 +595,7 @@ const dict = {
         'ride.doorsOpen': 'Vrata otvorena',
         'ride.doorsClosed': 'Vrata zatvorena',
         'ride.tramControls': 'W/S vožnja · A/D skretnica · B zvono · G top · O vrata · C pogled (3×) · E izlaz',
+        'ride.tramControls.touch': 'Gas / Kočnica: vožnja · ◀/▶ skretnica · 🔔 zvono · 🚪 vrata · 👁 pogled (3×)',
         'night.lightsOn': 'Noćna rasvjeta: UKLJ',
         'night.lightsOff': 'Noćna rasvjeta: ISKLJ',
         'sound.mute': 'Isključi zvuk simulatora',
@@ -780,7 +792,7 @@ const dict = {
         'walk.start': 'Pokreni šetnju',
         'walk.speedBoost': 'Ubrzanje hodanja ×3 (drži Shift)',
         'walk.runHint': 'Drži Shift za trčanje',
-        'walk.runHintTouch': 'Dodirni ⚡ za trčanje',
+        'walk.runHint.touch': 'Dodirni ⚡ za trčanje',
         'walk.controlsHint': 'W/S: hodanje · A/D: skretanje · drži Shift: brzina ×3 · C: kamera',
         'walk.parachuteHint': 'Padobran · A/D: skretanje · drži W: klizanje naprijed · S: zadrži · spusti se na rivu',
         'rail.controlsHint': 'W/S: vožnja · A/D: odabir skretanja · E: vrata · H: parkirna kočnica · B: zvono · C: kamera',
@@ -794,25 +806,31 @@ const dict = {
         'session.exitNo': 'Ostani',
         'session.exitYes': 'Izađi',
         'gta.controlsHint': 'W/S: hodanje · A/D: skretanje · drži Shift: brzina ×3 · E: razgovor / ulazak · C: kamera · H: ljudi',
+        'gta.controlsHint.touch': '▲/▼: hodanje · ◀/▶: skretanje · ⚡: brzina ×3 · 🚀: mlazni ruksak · E: razgovor / ulazak',
         'gta.physicsLoading': 'Fizika vozila još se učitava.',
         'gta.physicsFailed': 'Fizika vozila nije se mogla učitati.',
         'gta.noCarNearby': 'Nema dostupnog vozila u blizini.',
         'gta.carUnavailable': 'To vozilo više nije dostupno.',
         'gta.carBlocked': 'Pristup tom vozilu je zapriječen.',
         'gta.enteredCar': 'Voziš · W za gas · S za kočenje ili vožnju unatrag · A/D za skretanje · razmaknica za ručnu kočnicu',
+        'gta.enteredCar.touch': 'Voziš · ▲ za gas · ▼ za kočenje ili vožnju unatrag · ◀/▶ za skretanje · SPACE za ručnu kočnicu',
         'gta.enteredAirplane': 'Letiš · W spušta nos · S podiže nos · A/D za nagib · razmaknica/X povećava/smanjuje gas · Q zadržava gas · B spušta gas na minimum i koči',
+        'gta.enteredAirplane.touch': 'Letiš · ▲ spušta nos · ▼ podiže nos · ◀/▶ za nagib · SPACE povećava gas · STOP spušta gas na minimum i koči',
         'gta.bailOutPrompt': 'E · Iskoči (padobran)',
         'gta.bailedOut': 'Iskočio si. Padobranom upravljaš tipkama W/A/S/D.',
+        'gta.bailedOut.touch': 'Iskočio si. Padobranom upravljaš strelicama.',
         'gta.engineOut': 'MOTOR NE RADI',
         'gta.aircraftWrecked': 'Avion je razbijen · R: novi let · E: izlazak.',
         'gta.aircraftDitched': 'Sletio si na vodu · R: novi let · E: izlazak.',
         'gta.engineFailure': 'Kvar motora! Zrakoplov jedri.',
         'gta.ditched': 'Prisilno slijetanje na vodu. Zrakoplov pluta.',
         'gta.enteredBoat': 'Na vodi · W za gas · S za vožnju unatrag · A/D za skretanje · razmaknica/B za zaustavljanje',
+        'gta.enteredBoat.touch': 'Na vodi · ▲ za gas · ▼ za vožnju unatrag · ◀/▶ za skretanje · SPACE ili STOP za zaustavljanje',
         'gta.controlsButton': 'Prikaži trenutačne kontrole',
         'gta.exitedCar': 'Pješice · E za ulazak u obližnje dostupno vozilo',
         'gta.stopBeforeExit': 'Zaustavi vozilo prije izlaska.',
         'gta.powerCut': 'Gas na minimumu · razmaknica ga vraća.',
+        'gta.powerCut.touch': 'Gas na minimumu · SPACE ga vraća.',
         'gta.stopping': 'Vozilo se zaustavlja · pritisni komandu za vožnju za nastavak.',
         'gta.stoppingToExit': 'Vozilo se zaustavlja · ponovno pritisni E za izlazak.',
         'gta.noSafeExit': 'Ovdje nema sigurnog mjesta za izlazak.',
@@ -1091,11 +1109,19 @@ export function toggleLang() {
     setLang(getLang() === 'hr' ? 'en' : 'hr');
 }
 
+// A phone or tablet has on-screen buttons and no keys to name.
+function isTouchScreen() {
+    return typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
+}
+
 // Lookup with {key} interpolation. Falls back to English, then to the
-// raw key — never throws, never returns undefined.
+// raw key — never throws, never returns undefined. A text that names keyboard
+// keys can have a `<key>.touch` twin naming the buttons; touch screens get it.
 export function t(key, params) {
     const lang = getLang();
-    const entry = (dict[lang] && dict[lang][key]) || dict.en[key] || key;
+    const touchKey = `${key}.touch`;
+    const shownKey = dict.en[touchKey] && isTouchScreen() ? touchKey : key;
+    const entry = (dict[lang] && dict[lang][shownKey]) || dict.en[shownKey] || key;
     if (!params) return entry;
     return entry.replace(/\{(\w+)\}/g, (_, k) => (params[k] != null ? String(params[k]) : ''));
 }

@@ -5556,9 +5556,7 @@ function cabStep() {
                 moving: !pose.airborne && (finiteOrNull(pose.horizontalDistM) ?? 0) > 0.005,
                 boosted: isWalkSpeedBoostOn(),
             })) {
-                const touch = typeof window !== 'undefined'
-                    && window.matchMedia?.('(pointer: coarse)')?.matches === true;
-                showCabToast(t(touch ? 'walk.runHintTouch' : 'walk.runHint'), 2800);
+                showCabToast(t('walk.runHint'), 2800);
             }
         }
         updateJetpack(!!pose.jetpackHeld, dt);
@@ -7545,7 +7543,7 @@ export function openCab(train, line, poseFn, options) {
     // a place to keep the flying keys.
     const controlsHintAvailable = controlsHintAvailableFor(cabState.sessionPresetId);
     setControlsHintHandler(controlsHintAvailable
-        ? () => showCabToast(t(controlsHintKeyFor(
+        ? () => showCabToast(t(cabState.bakedTramDrive ? 'ride.tramControls' : controlsHintKeyFor(
             cabState.controllerRouter?.activeId || 'foot',
             { railDoors: !cabState.ambientTramClaim,
         train: cabState.ambientTramClaim?.kind === 'train', enterable: hasEnterableVehicleCapability(cabState.sessionCapabilities) },
