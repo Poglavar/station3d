@@ -25,7 +25,7 @@ test('cab and GTA session wire Stop to braking and moving exit requests it', asy
     assert.match(gtaSource, /function completePendingExitIfStopped\(pose\)/);
     assert.match(gtaSource, /completePendingExitIfStopped\(pose\) \? null : pose/);
     assert.match(gtaSource, /requestStop,/);
-    assert.match(gtaSource, /shouldReleaseLatchedStopOnKeyDown\(key,\s*\{\s*repeat\s*\}\)/);
+    assert.match(gtaSource, /shouldReleaseLatchedStopOnKeyDown\(key,\s*\{\s*repeat,\s*kind: controlled\?\.kind\s*\}\)/);
     assert.doesNotMatch(
         gtaSource,
         /\['w', 's', 'arrowup', 'arrowdown'\]\.includes\(key\)\s*&&\s*!controls\.has\(key\)/,

@@ -124,6 +124,11 @@ explorerControls: {
 }
 ```
 
+The optional `actions` array adds the page's own entries on top of the menu's
+list: `{ icon: '⚙', label: 'Settings', onSelect() { … } }`. Their buttons carry the
+class `s3d-host-action`, so a page that shows the same control elsewhere on
+wide screens can hide them there.
+
 The optional `projects` array supplies named absolute HTTP(S) links for
 More → About the simulator. The engine includes provider attributions
 and licence links from `configureWorld()` and credits Open-Meteo there.

@@ -30,13 +30,13 @@ test('cab publishes aircraft instruments only for the aircraft controller', () =
 });
 
 test('the aircraft ground reading comes from the solver\'s own lookup', () => {
-    assert.match(gtaSource, /const groundY = specialVehicles\?\.groundYAt\?\.\(pose\.x, pose\.z\)/);
+    assert.match(gtaSource, /const groundY = specialVehicles\?\.groundYAt\?\.\(pose\.x, pose\.z, pose\.y \+ 1\)/);
     assert.match(gtaSource, /groundY: Number\.isFinite\(groundY\) \? groundY : null/);
 });
 
 test('the HUD prints the aircraft gauges and names the vehicle it is in', () => {
     assert.match(hudSource, /formatAircraftInstruments\(status\.aircraft\)/);
-    assert.match(hudSource, /aircraft\.agl, aircraft\.vertical, aircraft\.throttle/);
+    assert.match(hudSource, /engineFailed \? t\('gta\.engineOut'\) : aircraft\.throttle;\s*for \(const value of \[aircraft\.agl, aircraft\.vertical, power\]/);
     assert.match(hudSource, /status\.vehicleKind === 'aircraft' \? '✈️'/);
     assert.match(cabSource, /vehicleKind: kind,/);
 });

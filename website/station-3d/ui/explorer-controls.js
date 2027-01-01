@@ -81,6 +81,15 @@ export function mountExplorerControls(close, actions, view) {
         previous.push([action, marker]);
         list.append(action);
     }
+    for (const { icon, label, onSelect } of getSessionHost().explorerControls.actions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 's3d-host-action';
+        button.textContent = icon;
+        button.setAttribute('aria-label', label);
+        button.addEventListener('click', onSelect);
+        list.prepend(button);
+    }
     function translate() {
         trigger.title = t('more.title');
         trigger.setAttribute('aria-label', trigger.title);

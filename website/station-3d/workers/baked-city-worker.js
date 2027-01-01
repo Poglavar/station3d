@@ -1,6 +1,7 @@
 // Web Worker decoder for S3T1 baked-city tiles and LMD1 custom 3D building models:
 // unpacks quantized binary buffers, builds far-LOD meshes, CSR spatial collision
-// grids, and minimap bitmaps completely off the main thread.
+// grids, and minimap bitmaps completely off the main thread. Also loads and builds the
+// traffic network of an area (core/local-traffic-network.js).
 
 import {
     buildBakedTileSpatialIndex,
@@ -9,6 +10,7 @@ import {
     computeBuildingFacadeAttributes,
     decodeBakedCityTile,
 } from '../core/baked-city-tile.js';
+import { buildLocalTrafficNetwork, takeApart } from '../core/local-traffic-network.js';
 import {
     buildLandmarkCollisionData,
     decodeBakedLandmarkModel,
@@ -94,7 +96,36 @@ function collectModelTransferables(decoded) {
     return [...buffers];
 }
 
-self.onmessage = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false, stonePaved = false } }) => {
+async function buildTrafficNetwork({ job, roadsUrl, topologyUrl, anchorLat, anchorLon, centre }) {
+    const json = async (url) => {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    };
+    const [roads, topology] = await Promise.all([
+        json(roadsUrl),
+        topologyUrl ? json(topologyUrl).catch(() => null) : null,
+    ]);
+    const network = buildLocalTrafficNetwork({ roads, topology, anchorLon, anchorLat, centre });
+    if (!network) {
+        self.postMessage({ job, decoded: null });
+        return;
+    }
+    const { frame, portions } = takeApart(network);
+    for (const portion of portions) self.postMessage({ job, portion });
+    self.postMessage({ job, decoded: frame });
+}
+
+self.onmessage = (event) => {
+    if (event.data.type === 'traffic-network') {
+        buildTrafficNetwork(event.data)
+            .catch(error => self.postMessage({ job: event.data.job, error: error?.message || String(error) }));
+        return;
+    }
+    decodeBuffer(event);
+};
+
+const decodeBuffer = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon, needCollision = false, stonePaved = false } }) => {
     try {
         if (type === 'model') {
             const decoded = decodeBakedLandmarkModel(buffer, { anchorLat, anchorLon });

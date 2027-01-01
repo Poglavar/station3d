@@ -2534,7 +2534,7 @@ export function createGtaSession({
             // The SAME ground lookup the arcade solver flies against, so the
             // height-above-ground gauge can never disagree with the surface the
             // aircraft will actually land on.
-            const groundY = specialVehicles?.groundYAt?.(pose.x, pose.z);
+            const groundY = specialVehicles?.groundYAt?.(pose.x, pose.z, pose.y + 1);
             return {
                 ...pose,
                 lon: geo.lon,
@@ -3400,7 +3400,7 @@ export function createGtaSession({
         // may continue producing browser repeat events, so the input handler
         // only releases the latch when that key was not already held.
         stopRequested = true;
-        toast('gta.stopping');
+        toast(controlled?.kind === 'airplane' ? 'gta.powerCut' : 'gta.stopping');
         return true;
     }
 
@@ -3865,7 +3865,7 @@ export function createGtaSession({
                 // A physical non-repeat throttle press is authoritative even
                 // if the preceding key-up was lost and `controls` went stale.
                 // Auto-repeat must not defeat a Stop pressed while W is held.
-                if (shouldReleaseLatchedStopOnKeyDown(key, { repeat })) {
+                if (shouldReleaseLatchedStopOnKeyDown(key, { repeat, kind: controlled?.kind })) {
                     stopRequested = false;
                     pendingExitWalkState = null;
                 }
@@ -3999,7 +3999,13 @@ export function createGtaSession({
                     waterYAt: specialVehicles?.waterYAt,
                     isRunwayAt: specialVehicles?.isRunwayAt,
                     groundYAt: specialVehicles?.groundYAt,
+                    wallBetween: specialVehicles?.wallBetween,
                 });
+                // Without this the player would sit in a dead aircraft not knowing how to go on.
+                const { touchdown } = specialVehicleState;
+                if (touchdown && touchdown !== previous.touchdown && touchdown.outcome !== 'landed') {
+                    toast(touchdown.outcome === 'ditched' ? 'gta.aircraftDitched' : 'gta.aircraftWrecked');
+                }
                 let pose = currentVehiclePose();
                 const insideWorld = typeof window === 'undefined'
                     || worldProviderContains(pose?.lat, pose?.lon);
@@ -4270,10 +4276,12 @@ export function createGtaSession({
             }
             let cameraPose;
             if (mode === 'close') {
+                // An aircraft's tail reaches further back than any car.
+                const [backM, heightM] = controlled?.kind === 'airplane' ? [7, 3] : [4.8, 2.35];
                 cameraPose = {
-                    x: pose.x - forwardX * 4.8,
-                    y: pose.y + 2.35,
-                    z: pose.z - forwardZ * 4.8,
+                    x: pose.x - forwardX * backM,
+                    y: pose.y + heightM,
+                    z: pose.z - forwardZ * backM,
                     lookX: pose.x + forwardX * 10,
                     lookY: pose.y + 1,
                     lookZ: pose.z + forwardZ * 10,

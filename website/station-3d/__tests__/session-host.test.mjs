@@ -5,7 +5,7 @@ import test from 'node:test';
 import { configureSessionHost, getSessionHost } from '../core/session-host.js';
 
 test('every host has the More menu; one with a routing callback takes the view changes itself', () => {
-    const own = { plannedBuildingsLabel: null, projects: [], onChange: null };
+    const own = { plannedBuildingsLabel: null, projects: [], actions: [], onChange: null };
     assert.deepEqual(configureSessionHost({}).explorerControls, own);
     assert.deepEqual(configureSessionHost({ explorerControls: {} }).explorerControls, own);
     const calls = [];
@@ -28,6 +28,17 @@ test('About links must be named HTTP links and cannot change after configuration
     assert.ok(Object.isFrozen(saved[0]) && Object.isFrozen(saved));
     assert.throws(() => set([{ name: 'Malformed', url: 'javascript:alert(1)' }]), /HTTP/);
     assert.throws(() => set([{ url: 'https://example.org' }]), /name/);
+    configureSessionHost({});
+});
+
+test('a host can put its own entries in the More menu', () => {
+    const opened = [];
+    const set = actions => configureSessionHost({ explorerControls: { actions } }).explorerControls.actions;
+    const [action] = set([{ icon: '⚙', label: ' Settings ', onSelect: () => opened.push(1) }]);
+    action.onSelect();
+    assert.deepEqual([action.icon, action.label, opened], ['⚙', 'Settings', [1]]);
+    assert.throws(() => set([{ label: 'No action' }]), /onSelect/);
+    assert.throws(() => set([{ onSelect() {} }]), /label/);
     configureSessionHost({});
 });
 
@@ -60,7 +71,7 @@ test('host configuration is immutable and preserves only supported callbacks', (
             foreground: '#f8fafc',
             accent: '#38bdf8',
         },
-        explorerControls: { plannedBuildingsLabel: null, projects: [], onChange: null },
+        explorerControls: { plannedBuildingsLabel: null, projects: [], actions: [], onChange: null },
         language: null,
         devOverlays: false,
         campaigns: false,

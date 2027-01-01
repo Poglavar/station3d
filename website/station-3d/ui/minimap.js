@@ -203,8 +203,9 @@ function ensureMinimap() {
     panelEl.className = 'station-3d-minimap-panel';
     panelEl.style.cssText = [
         'position:relative',
-        `width:${SIZE}px`,
-        `height:${SIZE}px`,
+        // Phones give it less room (shell.css).
+        `width:var(--minimap-size, ${SIZE}px)`,
+        `height:var(--minimap-size, ${SIZE}px)`,
         'pointer-events:none',
         'border-radius:9px',
         'overflow:hidden',

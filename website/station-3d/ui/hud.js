@@ -749,7 +749,8 @@ export function renderStatusOverlay(status) {
     // one). cab mode leaves status.aircraft unset for every other controller.
     const aircraft = formatAircraftInstruments(status.aircraft);
     if (aircraft && !dashActive) {
-        for (const value of [aircraft.agl, aircraft.vertical, aircraft.throttle]) {
+        const power = status.aircraft.engineFailed ? t('gta.engineOut') : aircraft.throttle;
+        for (const value of [aircraft.agl, aircraft.vertical, power]) {
             if (value) routeParts.push(`<span class="station-3d-route-label">${escapeHtml(value)}</span>`);
         }
     }

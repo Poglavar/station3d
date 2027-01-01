@@ -172,6 +172,20 @@ test('a running engine that quits coughs once with a stuttering loop; a resumed 
     assert.ok(resumed.voices.engine.gain.gain.calls.some(call => call[0] === 'target' && call[1] === 0));
 });
 
+test('an engine started again drops the rest of its wind-down and can fail again', () => {
+    const graph = fakeEngineGraph();
+    const rate = fakeParam(1);
+    graph.voices.engine.source.playbackRate = rate;
+    applyPose(graph, { throttle: 0.5, speedMps: 62 });
+    applyPose(graph, { throttle: 0, speedMps: 0, engineFailed: true });
+    const before = rate.calls.length;
+    applyPose(graph, { throttle: 0.5, speedMps: 44 });
+    assert.deepEqual(rate.calls.slice(before).map(call => call[0]), ['cancel', 'target'],
+        'a browser refuses a target that overlaps a running curve');
+    applyPose(graph, { throttle: 0, speedMps: 0, engineFailed: true });
+    assert.ok(graph.engineFailure?.sputter, 'the next failure is heard too');
+});
+
 test('a film scales the running engine and hands it back untouched', () => {
     const graph = fakeEngineGraph();
     graph.voices.engine.source.playbackRate = fakeParam(1);

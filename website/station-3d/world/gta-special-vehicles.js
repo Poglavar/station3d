@@ -40,6 +40,7 @@ import {
 } from './decor.js';
 import { isPointInMappedSea, mappedSeaSurfaceSceneY, mappedShorelineRings } from './water.js';
 import {
+    bakedCityBuildingFootprintsNear,
     bakedCitySupportYAtLocal,
     bakedCityTerrainHeightAtLocal,
     bakedCityWaterYAtLocal,
@@ -109,19 +110,40 @@ const retiredVehicleIds = new Set();
 const specialVehicleEnvironment = Object.freeze({
     isWaterAt: (x, z) => waterAt(x, z),
     waterYAt: (x, z) => waterYAt(x, z),
-    isRunwayAt: (x, z) => isPointInLoadedRunway(x, z),
-    groundYAt: (x, z) => terrainYAtLocal(x, z),
+    isRunwayAt: (x, z) => canRollAt(x, z),
+    groundYAt: (x, z, maxY) => terrainYAtLocal(x, z, maxY),
+    wallBetween: (ax, az, bx, bz, y) => wallBetween(ax, az, bx, bz, y),
 });
 
 
-function terrainYAtLocal(x, z) {
+function terrainYAtLocal(x, z, maxY = Infinity) {
     if (isBakedCityActive()) {
-        const baked = bakedCitySupportYAtLocal(x, z) ?? bakedCityTerrainHeightAtLocal(x, z);
+        const baked = bakedCitySupportYAtLocal(x, z, { maxY }) ?? bakedCityTerrainHeightAtLocal(x, z);
         if (typeof baked === 'number' && Number.isFinite(baked)) return baked;
     }
     if (!terrainReference) return null;
     const y = terrainReference.evidenceSceneYAtLocal?.(x, z);
     return typeof y === 'number' && Number.isFinite(y) ? y : null;
+}
+
+// The baked city has no runways in its data, so there an aircraft rolls on any dry ground.
+function canRollAt(x, z) {
+    return isBakedCityActive() ? !waterAt(x, z) : isPointInLoadedRunway(x, z);
+}
+
+function wallBetween(ax, az, bx, bz, y) {
+    if (!isBakedCityActive()) return false;
+    const radiusM = Math.hypot(bx - ax, bz - az) * 0.5 + 0.5;
+    const buildings = bakedCityBuildingFootprintsNear(
+        (ax + bx) * 0.5, (az + bz) * 0.5, radiusM, { minY: y, maxY: y });
+    return buildings.some(({ segments }) => segments.some(wall => (
+        wall.baseY <= y && wall.topY >= y && segmentsCross(ax, az, bx, bz, wall.ax, wall.az, wall.bx, wall.bz))));
+}
+
+function segmentsCross(ax, az, bx, bz, cx, cz, dx, dz) {
+    const side = (px, pz, qx, qz, rx, rz) => Math.sign((qx - px) * (rz - pz) - (qz - pz) * (rx - px));
+    return side(ax, az, bx, bz, cx, cz) !== side(ax, az, bx, bz, dx, dz)
+        && side(cx, cz, dx, dz, ax, az) !== side(cx, cz, dx, dz, bx, bz);
 }
 
 function waterAt(x, z) {
@@ -690,8 +712,9 @@ export const gtaSpecialVehicleProvider = Object.freeze({
     },
     isWaterAt: waterAt,
     waterYAt,
-    isRunwayAt: isPointInLoadedRunway,
+    isRunwayAt: canRollAt,
     groundYAt: terrainYAtLocal,
+    wallBetween,
     debugState() {
         const all = [...vehicles.values()];
         return {

@@ -20,6 +20,15 @@ function projectLinks(entries = []) {
     }));
 }
 
+function menuActions(entries = []) {
+    return Object.freeze(entries.map(({ icon, label, onSelect }) => {
+        if (!optionalString(label) || typeof onSelect !== 'function') {
+            throw new TypeError('More menu actions require a label and an onSelect function');
+        }
+        return Object.freeze({ icon: optionalString(icon) || '', label: label.trim(), onSelect });
+    }));
+}
+
 function loadingScreenConfiguration(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const loadingScreen = Object.freeze({
@@ -42,6 +51,7 @@ function sessionHost(options) {
         explorerControls: Object.freeze({
             plannedBuildingsLabel: optionalString(options.explorerControls?.plannedBuildingsLabel),
             projects: projectLinks(options.explorerControls?.projects),
+            actions: menuActions(options.explorerControls?.actions),
             onChange: typeof options.explorerControls?.onChange === 'function' ? options.explorerControls.onChange : null,
         }),
         // Loading-screen presentation belongs to the embedding product. The

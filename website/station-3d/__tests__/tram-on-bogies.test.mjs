@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { geoToLocal, localToGeo } from '../core/math.js';
-import { followTramTrail, incomingEdges, sampleTramTrail } from '../core/tram-trail.js';
+import { evenedHeight, followTramTrail, incomingEdges, sampleTramTrail } from '../core/tram-trail.js';
 import { sampleGtaAmbientTramPath } from '../core/gta-ambient-trams.js';
 import { reversedBend, STRAIGHT, tramBend, tramSectionBodies, TRAM_BOGIE_BASE_M } from '../core/tram-bend.js';
 
@@ -123,4 +123,12 @@ test('the trail remembers the branch the tram came over', () => {
 test('a tram longer than the network behind it stands straight on', () => {
     const trail = followTramTrail(null, { edges, incoming, edgeIdx: 0, distM: 8, lengthM: 32 });
     assert.deepEqual(xs(trail, 8, 32).at(-1), [-24, 0]);
+});
+
+test('a gap in the ground at the end of a bridge does not drop the tram', () => {
+    const rising = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map(m => [m, 100 + m * 0.05]);
+    assert.ok(Math.abs(evenedHeight(rising, 4) - 100) < 1e-9);
+    const gap = rising.map(([m, y]) => [m, m >= 2 ? y - 5 : y]);
+    assert.ok(Math.abs(evenedHeight(gap, 4) - 100) < 0.05);
+    assert.equal(evenedHeight([[0, null]], 0), null);
 });

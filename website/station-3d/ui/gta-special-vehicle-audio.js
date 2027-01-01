@@ -126,6 +126,13 @@ export function applyPose(graph, pose = {}) {
             return;
         }
         graph.lastEngineFailed = false;
+        if (graph.engineFailure) {
+            // A fresh start after a failure: nothing may be scheduled over the rest of its wind-down.
+            graph.engineFailure.sputter?.stop?.();
+            graph.engineFailure = null;
+            engine.source.playbackRate.cancelScheduledValues?.(now);
+            engine.gain.gain.cancelScheduledValues?.(now);
+        }
         const mix = aircraftEngineFilmMix;
         const levels = specialVehicleAudioMix({ kind: 'airplane', speedMps, throttle });
         engine.gain.gain.setTargetAtTime(levels.engineGain * mix.gainScale, now, 0.09);

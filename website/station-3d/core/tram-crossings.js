@@ -72,7 +72,7 @@ export class TramCrossings {
             return points;
         });
         const cells = new Map();
-        const cellKey = (x, z) => `${x},${z}`;
+        const cellKey = (x, z) => x * 65536 + z;
         const cellOf = value => Math.floor(value / FOUL_M);
         this.points.forEach((points, edge) => points?.forEach(point => {
             const key = cellKey(cellOf(point.x), cellOf(point.z));
@@ -90,10 +90,17 @@ export class TramCrossings {
             }
             return found;
         };
-        this.meeting = this.points.map((points, edge) => new Set((points || []).flatMap(point => (
-            nearbyPoints(point, edge).filter(other => near(point, other, MEET_M)).map(other => other.edge)))));
-        this.crossing = this.points.map((points, edge) => points?.map(point => (
-            nearbyPoints(point, edge).some(other => this.fouls(point, other)))) ?? null);
+        const nearby = this.points.map((points, edge) => (points || []).map(point => nearbyPoints(point, edge)));
+        this.meeting = this.points.map((points, edge) => new Set((points || []).flatMap((point, i) => (
+            nearby[edge][i].filter(other => near(point, other, MEET_M)).map(other => other.edge)))));
+        this.crossing = this.points.map((points, edge) => points?.map((point, i) => (
+            nearby[edge][i].some(other => this.fouls(point, other)))) ?? null);
+    }
+
+    // Carries the rights of way over from the crossings of the same edges before others joined them.
+    takeOver({ claims, waiting }) {
+        this.claims = claims;
+        this.waiting = waiting;
     }
 
     edgesWithin(index, reachM) {

@@ -1659,7 +1659,27 @@
         max-width: calc(100% - 32px);
     }
     /* Between the minimap and that note, beside the stacked gauges. */
-    .station-3d-sound-prompt { top: 168px; bottom: auto; }
+    .station-3d-sound-prompt { top: 184px; bottom: auto; }
+    /* Under the interaction pill, which is as wide as its text. */
+    .station-3d-modal { --station3d-minimap-top: 54px; }
+    .station-3d-minimap-wrap { --minimap-size: 120px; }
+}
+/* A phone on its side has the same buttons in a third of the height: the map
+   ends above the left pad (three rows, 204px, below the 58px header). */
+@media (orientation: landscape) and (max-height: 500px) {
+    .station-3d-minimap-wrap { --minimap-size: clamp(64px, calc(100dvh - 286px), 148px); }
+    /* The buttons at the right reach up to the header, so the readouts are one row in the middle. */
+    .station-3d-route-overlay {
+        left: 50%;
+        right: auto;
+        transform: translateX(-50%);
+        max-width: calc(100% - 300px);
+    }
+    .station-3d-route-line {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+    }
 }
 /* On a narrow screen a host page's bottom bar reaches into the corners, so the
    touch buttons stand above it. On a wide one it stays between them. */

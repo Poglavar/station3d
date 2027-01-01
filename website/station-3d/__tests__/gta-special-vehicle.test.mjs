@@ -220,3 +220,50 @@ test('special controls and reset keep the spawn contract', () => {
     assert.equal(gtaSpecialVehiclePose(state).kind, 'boat');
     assert.equal(gtaSpecialVehiclePose(state).wakePhase, 0);
 });
+
+// A street at 0 with a 30 m block between z 100 and 140, and a bridge deck at 20 m over z 300-320.
+const city = {
+    groundYAt: (x, z, maxY = Infinity) => [z > 100 && z < 140 ? 30 : 0, z > 300 && z < 320 ? 20 : 0, 0]
+        .filter(y => y <= maxY).reduce((a, b) => Math.max(a, b)),
+    wallBetween: (ax, az, bx, bz, y) => y < 30 && [100, 140].some(z => (az - z) * (bz - z) <= 0),
+};
+const flying = (y, z = 0) => createGtaSpecialVehicleState({
+    id: 'plane:1', kind: 'airplane', x: 0, y, z, heading: 0, airborne: true, speedMps: 50,
+});
+
+test('an aircraft that flies into a building is wrecked and falls to the street beside it', () => {
+    const state = flying(12);
+    for (let i = 0; i < 300 && !state.wrecked; i += 1) stepGtaSpecialVehicle(state, {}, 1 / 60, city);
+    assert.equal(state.touchdown?.outcome, 'crashed');
+    assert.ok(state.z < 100 && state.z > 90, `hit at ${state.z}`);
+    assert.ok(Math.abs(state.y - 12) < 1, `not lifted onto the roof: ${state.y}`);
+    for (let i = 0; i < 300; i += 1) stepGtaSpecialVehicle(state, { forward: true }, 1 / 60, city);
+    assert.ok(state.grounded && state.y < 1 && state.y > 0, `rests at ${state.y}`);
+    resetGtaSpecialVehicleState(state);
+    assert.equal(state.wrecked, false);
+});
+
+test('an aircraft passes under a bridge and over a roof, and can land on the roof', () => {
+    const below = flying(8, 200);
+    for (let i = 0; i < 240; i += 1) stepGtaSpecialVehicle(below, {}, 1 / 60, city);
+    assert.ok(below.z > 320 && below.airborne !== false && !below.grounded && below.y < 12, `${below.z} ${below.y}`);
+    const above = flying(34);
+    for (let i = 0; i < 600 && !above.grounded; i += 1) {
+        stepGtaSpecialVehicle(above, { pitchDown: above.z > 95 && above.pitch > -0.1 }, 1 / 60, city);
+    }
+    assert.equal(above.touchdown?.outcome, 'landed');
+    assert.ok(Math.abs(above.y - 30.45) < 0.01);
+});
+
+test('a rolling aircraft stops at a wall when slow and is wrecked when fast', () => {
+    const wall = { isRunwayAt: () => true, groundYAt: () => 0, wallBetween: (ax, az, bx, bz) => (az - 30) * (bz - 30) <= 0 };
+    const rolling = speedMps => Object.assign(createGtaSpecialVehicleState({
+        id: 'plane:1', kind: 'airplane', x: 0, y: 0.45, z: 0, heading: 0,
+    }), { speedMps });
+    const slow = rolling(5.5);
+    for (let i = 0; i < 600; i += 1) stepGtaSpecialVehicle(slow, {}, 1 / 60, wall);
+    assert.ok(!slow.wrecked && slow.speedMps === 0 && slow.z < 27);
+    const fast = rolling(25);
+    for (let i = 0; i < 600; i += 1) stepGtaSpecialVehicle(fast, {}, 1 / 60, wall);
+    assert.ok(fast.wrecked && fast.z < 27);
+});

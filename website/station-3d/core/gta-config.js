@@ -268,8 +268,10 @@ export function steeringInputForKeys({ left = false, right = false } = {}) {
     return (left ? 1 : 0) - (right ? 1 : 0);
 }
 
-export function shouldReleaseLatchedStopOnKeyDown(key, { repeat = false } = {}) {
+export function shouldReleaseLatchedStopOnKeyDown(key, { repeat = false, kind = null } = {}) {
     if (repeat) return false;
+    // In an aircraft W and S move the nose; Space gives power.
+    if (kind === 'airplane') return key === ' ';
     return ['w', 's', 'arrowup', 'arrowdown'].includes(String(key || '').toLowerCase());
 }
 

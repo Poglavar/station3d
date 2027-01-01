@@ -41,6 +41,9 @@ test('a real new W/S press releases Stop even if the held-key set went stale', (
     assert.equal(shouldReleaseLatchedStopOnKeyDown('arrowdown', { repeat: false }), true);
     assert.equal(shouldReleaseLatchedStopOnKeyDown('w', { repeat: true }), false);
     assert.equal(shouldReleaseLatchedStopOnKeyDown('a', { repeat: false }), false);
+    // In an aircraft W and S move the nose, and Space gives power.
+    assert.equal(shouldReleaseLatchedStopOnKeyDown(' ', { kind: 'airplane' }), true);
+    assert.equal(shouldReleaseLatchedStopOnKeyDown('w', { kind: 'airplane' }), false);
 });
 
 test('forward and reverse use Rapier axis signs that match the visible +Z car', () => {

@@ -407,7 +407,9 @@ function placeCarOnTerrain(car) {
     const roadSegment = globalGraph.segments[car.segIdx] || null;
     const roadType = roadSegment?.highway ?? null;
     const y = terrainHeightAtLocal(car.x, car.z, roadSegment, roadType);
-    if (y === null) {
+    // Cars placed beside a start point in the river are left out; one taken over on a bridge is not.
+    const waterY = car.authored && !car.takenOver ? finiteOrNull(terrainReference?.waterYAtLocal?.(car.x, car.z)) : null;
+    if (y === null || (waterY !== null && y < waterY + 0.5)) {
         car.terrainReady = false;
         car.mesh.visible = false;
         return false;
@@ -531,6 +533,7 @@ function spawnAuthoredParkedCars(spawns) {
         const car = {
             id,
             authored: true,
+            takenOver: spawn.takenOver === true,
             parked: true,
             available: true,
             controlled: false,

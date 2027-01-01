@@ -531,6 +531,11 @@ const DRIVE_SURFACE_STABLE_MS = 1_000;
 // campaign adapters' bake timeout); the world hold must not cut it short.
 const CAMPAIGN_PACK_BAKE_CEILING_MS = 30 * 60_000;
 const AMMO_PER_STATION_RELOAD = 100;
+// The outside view of a city tram is above the overhead wire and most trees, and comes down to
+// just above its roof where the track passes under a bridge.
+const TRAM_CHASE_HEIGHT_M = 13;
+const TRAM_CHASE_LOW_HEIGHT_M = 4.45;
+const TRAM_CHASE_HEIGHT_MPS = 14;
 let lastReloadStation = null;
 const PLAYER_TRAM_SERVICE_CAPACITY = 200;
 const PLAYER_TRAM_INITIAL_PASSENGERS = 8;
@@ -2572,7 +2577,7 @@ export function initCabMode() {
             if (!cabState) return;
             if (cabState.bakedTramDrive) {
                 if (direction > 0) {
-                    bakedCitySetTramInput({ throttle: phase === 'start' });
+                    powerBakedTram(phase === 'start');
                     cabState.bakedTramDrive.throttleInput = phase === 'start' ? 1 : 0;
                 } else {
                     bakedCitySetTramInput({ brake: phase === 'start' });
@@ -2612,8 +2617,8 @@ export function initCabMode() {
             if (cabState.bakedTramDrive) {
                 const res = bakedCitySetTramInput({ armSwitch: direction === 'left' ? -1 : 1 });
                 if (res?.armedDir) {
-                    const label = res.armedDir === 'left' ? 'Skretnica: lijevo'
-                        : res.armedDir === 'right' ? 'Skretnica: desno'
+                    const label = res.armedDir === 'left' ? t('ride.switchLeft')
+                        : res.armedDir === 'right' ? t('ride.switchRight')
                         : res.armedDir === 'forward' ? 'Smjer: naprijed'
                         : res.armedDir === 'reverse' ? 'Smjer: natrag'
                         : null;
@@ -3286,6 +3291,7 @@ function toggleGtaVehicle(cabState) {
                 heading: Math.atan2(bakedCar.fwdX, bakedCar.fwdZ),
                 type: bakedCar.gtaType,
                 color: bakedCar.colorHex,
+                takenOver: true,
             }]);
             const requested = roadProvider.requestBoarding(promotedId, local);
             const changed = requested && !!roadProvider.claim(promotedId);
@@ -3502,7 +3508,7 @@ function bindKeyboard() {
             }
             if (k === 'w' || k === 'arrowup') {
                 e.preventDefault(); e.stopPropagation();
-                bakedCitySetTramInput({ throttle: true });
+                if (!e.repeat) powerBakedTram(true);
                 return;
             }
             if (k === 's' || k === 'arrowdown') {
@@ -3547,8 +3553,7 @@ function bindKeyboard() {
             }
             if (k === 'o' && !e.repeat) {
                 e.preventDefault(); e.stopPropagation();
-                const res = bakedCitySetTramInput({ toggleDoors: true });
-                showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1500);
+                toggleBakedTramDoors();
                 return;
             }
             if (k === 'c' && !e.repeat) {
@@ -6295,10 +6300,12 @@ function cabStep() {
             const camMode = cabState.bakedTramDrive.camera;
             const cabLook = getCameraLook();
             const eyeOffsetY = tramPose.isTrain ? 2.55 : 2.35;
-            const baseHeading = Math.atan2(tramPose.fwdX, -tramPose.fwdZ);
-            const pitchRad = Number.isFinite(tramPose.pitch) ? tramPose.pitch : 0;
             const rear = camMode === 'rear';
-            const viewHeading = rear ? baseHeading + Math.PI : baseHeading;
+            // In a bend the last section of a tram points another way than the first.
+            const cabFwdX = rear ? tramPose.tailFwdX ?? tramPose.fwdX : tramPose.fwdX;
+            const cabFwdZ = rear ? tramPose.tailFwdZ ?? tramPose.fwdZ : tramPose.fwdZ;
+            const pitchRad = (rear ? tramPose.tailPitch ?? tramPose.pitch : tramPose.pitch) || 0;
+            const viewHeading = Math.atan2(cabFwdX, -cabFwdZ) + (rear ? Math.PI : 0);
             const viewHeadingDeg = ((((viewHeading + (cabLook?.yaw || 0)) * 180) / Math.PI) % 360 + 360) % 360;
             const altM = rear ? (tramPose.tailY ?? tramPose.y) : (tramPose.headY ?? tramPose.y);
             const gradePct = Math.tan(rear ? -pitchRad : pitchRad) * 100;
@@ -6359,8 +6366,8 @@ function cabStep() {
                     x: seatX,
                     railY: seatY - eyeOffsetY,
                     z: seatZ,
-                    forwardX: rear ? -tramPose.fwdX : tramPose.fwdX,
-                    forwardZ: rear ? -tramPose.fwdZ : tramPose.fwdZ,
+                    forwardX: rear ? -cabFwdX : cabFwdX,
+                    forwardZ: rear ? -cabFwdZ : cabFwdZ,
                     halfLengthM: 1.5,
                     on: isSceneNight() || Boolean(tramPose.inTunnel),
                 });
@@ -6391,21 +6398,36 @@ function cabStep() {
                         tailY + 2.35,
                         anchorZ + tramPose.fwdZ * 26.0,
                     );
-                } else {
-                    const backM = tramPose.isTrain ? 24.0 : 16.5;
-                    const heightM = tramPose.isTrain ? 9.5 : 6.8;
+                } else if (tramPose.isTrain) {
                     camera.position.set(
-                        tramPose.x - tramPose.fwdX * backM,
-                        baseY + heightM,
-                        tramPose.z - tramPose.fwdZ * backM,
+                        tramPose.x - tramPose.fwdX * 24.0,
+                        baseY + 9.5,
+                        tramPose.z - tramPose.fwdZ * 24.0,
                     );
                     camera.lookAt(
                         tramPose.x + tramPose.fwdX * 4.0,
                         baseY + 2.2,
                         tramPose.z + tramPose.fwdZ * 4.0,
                     );
+                } else {
+                    // Behind the whole tram, which may be over 40 m long, and above the track it came by:
+                    // there no building is in the way, however tight the bend.
+                    const { x, z } = tramPose.chase || { x: tramPose.tailX, z: tramPose.tailZ };
+                    const passesUnder = [[x, z], [(x + tramPose.tailX) / 2, (z + tramPose.tailZ) / 2], [tramPose.tailX, tramPose.tailZ]]
+                        .some(([px, pz]) => bakedCitySupportYAtLocal(px, pz, {
+                            maxY: tramPose.tailY + TRAM_CHASE_HEIGHT_M + 1,
+                        }) > tramPose.tailY + TRAM_CHASE_LOW_HEIGHT_M);
+                    const wantedM = passesUnder ? TRAM_CHASE_LOW_HEIGHT_M : TRAM_CHASE_HEIGHT_M;
+                    const heightM = cabState.bakedTramDrive.chaseHeightM ?? wantedM;
+                    const stepM = TRAM_CHASE_HEIGHT_MPS * Math.max(0, dt || 0);
+                    cabState.bakedTramDrive.chaseHeightM = heightM + clamp(wantedM - heightM, -stepM, stepM);
+                    camera.position.set(x, tramPose.tailY + cabState.bakedTramDrive.chaseHeightM, z);
+                    camera.lookAt(tramPose.x, baseY + 1.5, tramPose.z);
                 }
             }
+            const atEndOfTrack = Boolean(tramPose.atEndOfTrack);
+            if (atEndOfTrack && !cabState.bakedTramDrive.atEndOfTrack) showCabToast(t('ride.endOfTrack'), 2600);
+            cabState.bakedTramDrive.atEndOfTrack = atEndOfTrack;
             if (isWeaponAttached()) {
                 tickWeapon(dt, {
                     position: camera.position,
@@ -6632,7 +6654,7 @@ function cabStep() {
             if (!cabState.pendingAutoBoardTram.keepsLooking(performance.now(), loadingCurtainRaised())) {
                 cabState.pendingAutoBoardTram = null;
             } else if (isPlayerOnFoot(cabState)) {
-                const headingDeg = Number(cabState.lastRenderedPose?.headingDeg ?? cabState.walkMode?.headingDeg);
+                const headingDeg = Number(cabState.walkMode?.yaw) / DEG_TO_RAD; // no pose is drawn yet
                 const spawned = bakedCitySpawnAndClaimTram(
                     local.x,
                     local.z,
@@ -9157,6 +9179,9 @@ if (typeof window !== 'undefined'
     window.__st3dDebug = {
         // Where the other trams stand now: the city's (scene metres) and the host's (degrees).
         otherTrams: () => ({ city: bakedCityTramTraffic(), host: state.cabState?.hostTrams?.poses() || [] }),
+        // The city tram the player drives, and the vehicles around a scene point.
+        drivenTram: bakedCityDrivenTramPose,
+        trafficNear: bakedCityTrafficObstaclesNear,
         // Getters: scene/camera/renderer are assigned during setup, after this
         // module evaluates — a plain object literal would snapshot undefined.
         get state() { return state; },
@@ -9422,6 +9447,19 @@ function liftStoreyLabel(storey) {
     return n < 0 ? t('world.liftToBasement', { storey: -n }) : t('world.liftToStorey', { storey: n });
 }
 
+function toggleBakedTramDoors() {
+    const res = bakedCitySetTramInput({ toggleDoors: true });
+    if (!res) return;
+    setDashboardDoorState(Boolean(res.doorsOpen));
+    const message = res.refused ? 'doors.stopFirst' : res.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed';
+    showCabToast(t(message), 1500);
+}
+
+function powerBakedTram(on) {
+    const res = bakedCitySetTramInput({ throttle: on });
+    if (on && res?.refused === 'doors') showCabToast(t('doors.closeFirst'), 1600);
+}
+
 function enterBakedTram(cab, tramId, isTrain = false) {
     if (!cab || !bakedCityClaimTram(tramId)) return false;
     cab.bakedTramDrive = { tramId, isTrain: Boolean(isTrain), camera: 'front', throttleInput: 0, speedMps: 0 };
@@ -9432,9 +9470,7 @@ function enterBakedTram(cab, tramId, isTrain = false) {
     setDashboardVisible(true);
     setDashboardDoorState(false);
     setDashboardDoorHandler(() => {
-        const res = bakedCitySetTramInput({ toggleDoors: true });
-        setDashboardDoorState(Boolean(res?.doorsOpen));
-        showCabToast(t(res?.doorsOpen ? 'ride.doorsOpen' : 'ride.doorsClosed'), 1400);
+        toggleBakedTramDoors();
     });
     setDashboardBellHandler(() => {
         bakedCitySetTramInput({ bell: true });

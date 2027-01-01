@@ -65,3 +65,23 @@ export function sampleTramTrail(edges, trail, distM, out) {
     }
     return true;
 }
+
+// Height of the rails from heights measured around a place, as [distance, height] pairs up to
+// `reachM` away; the near ones count most. Between a bridge and its embankment the ground can have
+// a gap a metre or two wide and metres deep: what is far off the middle height does not count.
+const RAIL_HEIGHT_SPREAD_M = 0.6;
+
+export function evenedHeight(samples, reachM) {
+    const found = samples.filter(([, y]) => Number.isFinite(y));
+    if (!found.length) return null;
+    const middle = found.map(([, y]) => y).sort((a, b) => a - b)[found.length >> 1];
+    let sum = 0;
+    let weights = 0;
+    for (const [offM, y] of found) {
+        if (Math.abs(y - middle) > RAIL_HEIGHT_SPREAD_M) continue;
+        const weight = reachM + 1 - Math.abs(offM);
+        sum += y * weight;
+        weights += weight;
+    }
+    return sum / weights;
+}

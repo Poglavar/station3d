@@ -40,6 +40,13 @@ export const GTA_SPECIAL_VEHICLE_TUNING = Object.freeze({
         glideMaxPitchUpRad: 5 * Math.PI / 180,
         windmillRadS: 3,
         cruiseThrottle: 0.5,
+        // A roof or a deck at most this far above the wheels is met from above; what is higher is
+        // passed below or hit. Ground is met at any height.
+        supportReachM: 0.8,
+        noseM: 3.5,
+        wallHalfWidthM: 3.5,
+        fallMps2: 9.8,
+        wallBumpMps: 6, // rolling into a wall slower than this only stops the aircraft
     }),
     // What a touchdown becomes. Water is survivable only when the aircraft
     // arrives slow and nearly level; a steep arrival is a wreck on any surface.
@@ -116,6 +123,7 @@ function spawnMotion(kind, spawn) {
         grounded: airplane && !airborne,
         engineFailed,
         wrecked: false,
+        fallMps: 0,
         surface: null,
         touchdown: null,
     };
@@ -307,6 +315,55 @@ function liftOff(state, pitch) {
     state.pitch = pitch;
 }
 
+// Flying into a wall wrecks the aircraft where it is; it then falls to whatever is below.
+function crashIntoWall(state) {
+    state.touchdown = {
+        surface: 'wall',
+        outcome: 'crashed',
+        speedMps: state.speedMps,
+        verticalSpeedMps: specialVehicleVerticalSpeedMps(state),
+        x: state.x,
+        z: state.z,
+    };
+    state.wrecked = true;
+    state.engineFailed = true;
+    state.throttle = 0;
+    state.throttleLocked = false;
+    state.speedMps = 0;
+    state.fallMps = 0;
+}
+
+function stepFallingWreck(state, dt, { groundYAt, isWaterAt, waterYAt }) {
+    const tuning = GTA_SPECIAL_VEHICLE_TUNING.airplane;
+    const rules = GTA_SPECIAL_VEHICLE_TUNING.touchdown;
+    state.fallMps += tuning.fallMps2 * dt;
+    state.y -= state.fallMps * dt;
+    state.pitch = approach(state.pitch, -0.6, 0.8 * dt);
+    const overWater = typeof isWaterAt === 'function' && isWaterAt(state.x, state.z);
+    const waterY = overWater && typeof waterYAt === 'function' ? finite(waterYAt(state.x, state.z)) : null;
+    const groundY = typeof groundYAt === 'function'
+        ? finite(groundYAt(state.x, state.z, state.y + state.fallMps * dt + tuning.supportReachM))
+        : 0;
+    const restY = waterY !== null ? waterY - rules.wreckSettleDepthM
+        : groundY === null ? null : groundY + tuning.groundClearanceM;
+    if (restY === null || state.y > restY) return true;
+    Object.assign(state, {
+        y: restY, grounded: true, surface: waterY !== null ? 'water' : 'land', fallMps: 0, pitch: 0, roll: 0,
+    });
+    return true;
+}
+
+// True when the nose or a wing meets a wall on the way from one place to the next.
+function meetsWall(state, from, wallBetween) {
+    const { noseM, wallHalfWidthM } = GTA_SPECIAL_VEHICLE_TUNING.airplane;
+    const [fx, fz] = [Math.sin(state.heading), Math.cos(state.heading)];
+    return [0, -wallHalfWidthM, wallHalfWidthM].some((sideM) => {
+        const reachM = sideM ? 0 : noseM;
+        const [dx, dz] = [-fz * sideM + fx * reachM, fx * sideM + fz * reachM];
+        return wallBetween(from.x + dx, from.z + dz, state.x + dx, state.z + dz, state.y + 0.5);
+    });
+}
+
 // A ditched or wrecked aircraft only skids to a stop along its heading.
 function stepDisabledAircraft(state, dt, decelerationMps2, restY) {
     state.throttle = 0;
@@ -319,7 +376,9 @@ function stepDisabledAircraft(state, dt, decelerationMps2, restY) {
     return true;
 }
 
-function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, waterYAt } = {}) {
+// groundYAt(x, z, maxY) is the highest surface at a place up to maxY, wallBetween(ax, az, bx, bz, y)
+// tells whether a wall stands between two places at that height.
+function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, waterYAt, wallBetween } = {}) {
     const tuning = GTA_SPECIAL_VEHICLE_TUNING.airplane;
     const rules = GTA_SPECIAL_VEHICLE_TUNING.touchdown;
     if (state.grounded && state.surface === 'water') {
@@ -333,8 +392,11 @@ function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, wate
                 : waterY - (state.wrecked ? rules.wreckSettleDepthM : rules.ditchSettleDepthM),
         );
     }
+    if (state.wrecked && !state.grounded) {
+        return stepFallingWreck(state, dt, { groundYAt, isWaterAt, waterYAt });
+    }
     const groundY = typeof groundYAt === 'function'
-        ? finite(groundYAt(state.x, state.z))
+        ? finite(groundYAt(state.x, state.z, state.y + tuning.supportReachM))
         : 0;
     // A grounded aircraft is terrain-relative. Freeze the complete state --
     // including throttle and propeller animation -- until its local support is
@@ -378,6 +440,13 @@ function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, wate
         state.heading = wrapAngle(state.heading + steer * tuning.taxiTurnRateRadS * taxiAuthority * dt);
         const nextX = state.x + Math.sin(state.heading) * state.speedMps * dt;
         const nextZ = state.z + Math.cos(state.heading) * state.speedMps * dt;
+        const next = { x: nextX, y: state.y, z: nextZ, heading: state.heading };
+        if (typeof wallBetween === 'function' && meetsWall(next, state, wallBetween)) {
+            if (state.speedMps > tuning.wallBumpMps) crashIntoWall(state);
+            state.speedMps = 0;
+            state.y = supportY;
+            return true;
+        }
         const supportedByRunway = typeof isRunwayAt !== 'function' || isRunwayAt(nextX, nextZ);
         if (supportedByRunway) {
             state.x = nextX;
@@ -428,9 +497,15 @@ function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, wate
     }
     if (!pitchInput) state.pitch = approach(state.pitch, 0, 0.08 * dt);
     const horizontalSpeed = Math.cos(state.pitch) * state.speedMps;
+    const from = { x: state.x, y: state.y, z: state.z };
     state.x += Math.sin(state.heading) * horizontalSpeed * dt;
     state.z += Math.cos(state.heading) * horizontalSpeed * dt;
     state.y += specialVehicleVerticalSpeedMps(state) * dt;
+    if (typeof wallBetween === 'function' && meetsWall(state, from, wallBetween)) {
+        Object.assign(state, from);
+        crashIntoWall(state);
+        return true;
+    }
 
     // Water under the aircraft takes precedence over the terrain sample beneath
     // it: the sea floor sits below the surface, and a sea-level terrain cell
@@ -447,7 +522,7 @@ function stepAirplane(state, input, dt, { isRunwayAt, groundYAt, isWaterAt, wate
         return true;
     }
     const nextGround = typeof groundYAt === 'function'
-        ? finite(groundYAt(state.x, state.z))
+        ? finite(groundYAt(state.x, state.z, from.y + tuning.supportReachM))
         : 0;
     const nextSupportY = nextGround === null
         ? null
