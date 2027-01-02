@@ -19,6 +19,7 @@ import {
     collectCivilElevationPins,
     conformCivilLandmarkModelBytes,
     filterStation3DCatalogModels,
+    isAutoStandinCivilModel,
     isBespokeCivilModel,
     normalizeCivilContract,
 } from '../../website/station-3d/core/baked-civil-structures.js';
@@ -246,6 +247,9 @@ export function createCityTileBaker({
     let allStops = [];
     let allKiosks = [];
     let catalogModels = [];
+    // Crossings whose structure the grade solver builds: their models are never drawn, but the release's blocks in
+    // their place must still go.
+    let standinCrossings = [];
     const kioskExcludedFeatureIds = new Set();
     const neverDrawnFeatureIds = new Set();
     let neverDrawnLoaded = false;
@@ -287,6 +291,11 @@ export function createCityTileBaker({
         // an iconic/tall/low non-apartment landmark must never be emitted as a generic
         // procedural stand-in shell, even if another smaller model shares the feature ID.
         const shellBlockedFeatureIds = new Set(neverDrawnFeatureIds);
+        // The stored never_drawn list lags behind a release whose blocks were renumbered in place; the crossings' own
+        // hides are read from the release itself.
+        for (const m of standinCrossings) {
+            for (const rawId of m.hides || []) shellBlockedFeatureIds.add(String(rawId));
+        }
         for (const m of catalogModels) {
             if (!isShellEligibleModel(m)) {
                 for (const rawId of m.hides || []) shellBlockedFeatureIds.add(String(rawId));
@@ -294,7 +303,7 @@ export function createCityTileBaker({
         }
 
         const tileTuples = new Map();
-        for (const m of catalogModels) {
+        for (const m of [...catalogModels, ...standinCrossings]) {
             const isCivil = isBespokeCivilModel(m);
             const hides = Array.isArray(m.hides) ? m.hides : [];
             if (hides.length === 0) continue;
@@ -1170,10 +1179,10 @@ export function createCityTileBaker({
         if (mergedById.size > 0) {
             const allMerged = [...mergedById.values()];
             catalogModels = filterStation3DCatalogModels(allMerged);
-            const standinSkipped = allMerged.length - catalogModels.length;
+            standinCrossings = allMerged.filter(isAutoStandinCivilModel);
             const bespokeCount = catalogModels.filter(isBespokeCivilModel).length;
             rebuildExclusionIndexes();
-            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinSkipped} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs, ${shellOwnersByFeatureId.size} stand-in shells, ${neverDrawnFeatureIds.size} never_drawn, ${Object.keys(tileHashesMap).length} hashed tiles)`);
+            logger(`[baker] loaded ${catalogModels.length} landmark models (${bespokeCount} bespoke civil, skipped ${standinCrossings.length} auto-standin crossings; hiding ${hiddenFeatureIds.size} survey feature IDs, ${shellOwnersByFeatureId.size} stand-in shells, ${neverDrawnFeatureIds.size} never_drawn, ${Object.keys(tileHashesMap).length} hashed tiles)`);
             return true;
         }
         return false;
