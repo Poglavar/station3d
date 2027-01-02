@@ -25,6 +25,7 @@ import {
     extractCivilLandmarkCollisionParts,
     foldShellIndexRanges,
     DRAWN_MODEL_LEVELS,
+    MODEL_SHADOW_RANGE_M,
     lightestModelLevel,
     isBetterCollisionLevel,
     planBakedModels,
@@ -35,6 +36,7 @@ import {
     shouldAdoptArrivedModelLevel,
     shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
+import { BATCHED_MODEL_LEVELS, createSilhouetteBatches } from '../core/baked-silhouette-batch.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { acquireTreeKit, buildTreeInstances, drawTreesAtDistance, releaseTreeKit } from './trees.js';
 import { createColoredBox, createColoredCyl, mergeColoredGeometries } from './colored-geometry.js';
@@ -2988,18 +2990,30 @@ function publishDecodedModel(state, record, level, decoded) {
     geo.setIndex(new THREE.BufferAttribute(decoded.indices, 1));
     geo.computeBoundingSphere();
 
-    const material = decoded.glass ? state.materials.landmarkGlazed : state.materials.landmarkOpaque;
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.name = `BakedModel:${record.id}:${level}`;
-    mesh.position.set(decoded.offsetX, 0, decoded.offsetZ);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.visible = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    state.modelGroup.add(mesh);
-
-    record.levels[level] = { mesh, geometry: geo, triangles: decoded.triangleCount };
+    if (BATCHED_MODEL_LEVELS.includes(level)) {
+        const mesh = state.silhouettes.add(geo, { x: decoded.offsetX, z: decoded.offsetZ });
+        geo.dispose();
+        record.levels[level] = { mesh, triangles: decoded.triangleCount, release: () => mesh.dispose() };
+    } else {
+        const material = decoded.glass ? state.materials.landmarkGlazed : state.materials.landmarkOpaque;
+        const mesh = new THREE.Mesh(geo, material);
+        mesh.name = `BakedModel:${record.id}:${level}`;
+        mesh.position.set(decoded.offsetX, 0, decoded.offsetZ);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.visible = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        state.modelGroup.add(mesh);
+        record.levels[level] = {
+            mesh,
+            triangles: decoded.triangleCount,
+            release() {
+                mesh.parent?.remove(mesh);
+                geo.dispose();
+            },
+        };
+    }
     if (decoded.triangleCount > 0) {
         record.levelTriangles[level] = decoded.triangleCount;
     }
@@ -3069,8 +3083,7 @@ function trimKeptModels(state) {
     for (const item of toEvict) {
         const slot = item.record.levels[item.level];
         if (!slot) continue;
-        slot.mesh.parent?.remove(slot.mesh);
-        slot.geometry.dispose();
+        slot.release();
         item.record.levels[item.level] = null;
     }
 }
@@ -3116,7 +3129,7 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
         setModelDrawnLevel(record, bestLoaded);
         if (bestLoaded && record.levels[bestLoaded]?.mesh) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
-            record.levels[bestLoaded].mesh.castShadow = distM <= 200;
+            record.levels[bestLoaded].mesh.castShadow = distM <= MODEL_SHADOW_RANGE_M;
         }
         const targetKey = `${record.id}:${entry.level}`;
         if (bestLoaded === entry.level || state.modelMissing.has(targetKey)) {
@@ -3564,6 +3577,7 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     if (!renderer || typeof renderer.compileAsync !== 'function' || !camera || !scene || !materials) return;
     const prewarmGroup = new THREE.Group();
     prewarmGroup.name = 'BakedCityShaderPrewarm';
+    const batchedMeshes = [];
     const dummyGeo = new THREE.BufferGeometry();
     dummyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
     dummyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
@@ -3575,13 +3589,17 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     dummyGeo.setAttribute('aBakedGlass', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
     dummyGeo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
 
-    const addMesh = (mat, { castShadow = false, receiveShadow = true, instanced = false, instancedColor = false } = {}) => {
+    const addMesh = (mat, { castShadow = false, receiveShadow = true, instanced = false, instancedColor = false, batched = false } = {}) => {
         if (!mat) return;
         let m;
         if (instanced) {
             m = new THREE.InstancedMesh(dummyGeo, mat, 1);
             m.setMatrixAt(0, new THREE.Matrix4());
             if (instancedColor) m.setColorAt(0, new THREE.Color(0xffffff));
+        } else if (batched) {
+            m = new THREE.BatchedMesh(1, 3, 3, mat);
+            m.addInstance(m.addGeometry(dummyGeo));
+            batchedMeshes.push(m);
         } else {
             m = new THREE.Mesh(dummyGeo, mat);
         }
@@ -3597,6 +3615,8 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     }
     addMesh(materials.landmarkOpaque, { castShadow: true, receiveShadow: true });
     addMesh(materials.landmarkGlazed, { castShadow: true, receiveShadow: true });
+    addMesh(materials.silhouetteOpaque, { batched: true });
+    addMesh(materials.silhouetteGlazed, { batched: true });
     addMesh(treeMaterials.treeTrunk, { castShadow: false, receiveShadow: true, instanced: true, instancedColor: true });
     addMesh(treeMaterials.treeTrunkFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
     addMesh(treeMaterials.treeCrown, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
@@ -3618,6 +3638,7 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
         .catch(() => {})
         .finally(() => {
             dummyGeo.dispose();
+            for (const m of batchedMeshes) m.dispose();
             dummyFarMat.dispose();
             dummyFarTex.dispose();
         });
@@ -3741,6 +3762,10 @@ export const bakedCityLayer = {
             availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
             modelGroup,
+            silhouettes: createSilhouetteBatches({
+                group: modelGroup,
+                materials: { opaque: materials.silhouetteOpaque, glazed: materials.silhouetteGlazed },
+            }),
             materials,
             ghostFillMaterial,
             ghostEdgeMaterial,
@@ -4288,12 +4313,12 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
             for (const level of DRAWN_MODEL_LEVELS) {
                 const slot = m.levels[level];
                 if (!slot) continue;
-                slot.mesh.parent?.remove(slot.mesh);
-                slot.geometry.dispose();
+                slot.release();
                 m.levels[level] = null;
             }
             m.collision = null;
         }
+        state.silhouettes.dispose();
         state.streetSigns?.dispose();
         state.debris?.dispose();
         if (state.seaHorizon) {

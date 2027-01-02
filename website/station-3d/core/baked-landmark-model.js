@@ -12,6 +12,7 @@ export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
 // 0.25, 0.09, 0.035 and 0 m); a model has the lighter ones and 'near' only where the server's list counts them.
 export const DRAWN_MODEL_LEVELS = Object.freeze(['horizon', 'distant', 'far', 'coarse', 'near', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
+export const MODEL_SHADOW_RANGE_M = 200;
 export const DEFAULT_SHELL_SUBSTITUTE_MAX_HEIGHT_M = 30;
 
 // Synchronizes per-landmark stand-in shell index ranges in-place so any range
@@ -627,6 +628,7 @@ export function planBakedModels({
     fineRangeM = 135,
     coarseRangeM = 380,
     farRangeM = 700,
+    shadowRangeM = MODEL_SHADOW_RANGE_M,
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
     shellPolicyForModel = null,
 }) {
@@ -698,10 +700,11 @@ export function planBakedModels({
     }
 
     // 2. Detail, nearest first, each level only as far as it can be told from the next lighter one: full detail right
-    // around the walker, 'near' (3.5 cm off) for the rest of the foreground or full detail where a model has no 'near',
+    // around the walker, 'far' as far as models cast shadows (lighter ones cast none), 'near' (3.5 cm off) for the rest of the foreground or full detail where a model has no 'near',
     // 'coarse' to the middle distance. What is left sharpens the foreground to full detail, then the silhouettes.
     for (const [passLevel, rangeM, passRatio] of [
         ['fine', closeRangeM, 1.0],
+        ['far', shadowRangeM, 0.14],
         ['near', fineRangeM, 0.6],
         ['coarse', coarseRangeM, 0.24],
         ['fine', fineRangeM, 1.0],

@@ -584,6 +584,12 @@ test('planBakedModels stands every model at its lightest level before detail tak
     assert.equal(roomy['skyline-39'], 'distant', 'more than a far silhouette cannot be told at a kilometre');
 });
 
+test('planBakedModels gives a model within the shadows\' reach a level that casts one before the foreground is sharpened', () => {
+    const models = [sixLevelModel('front', 40), sixLevelModel('street', 120), sixLevelModel('corner', 190), sixLevelModel('beyond', 260)];
+    const level = Object.fromEntries(planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 51_500 }).map(p => [p.model.id, p.level]));
+    assert.deepEqual(level, { front: 'fine', street: 'far', corner: 'far', beyond: 'horizon' });
+});
+
 test('a list without the lighter levels, and a bridge, keep to far, coarse and fine', () => {
     const three = { far: 5_000, coarse: 12_000, fine: 40_000 };
     assert.equal(lightestModelLevel(sixLevelModel('house', 0)), 'horizon');
