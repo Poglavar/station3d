@@ -60,8 +60,11 @@ export function createCabState(initialPose, options) {
 
         // Driver submode (optional override for pose source).
         driverGraph: null,
+        driverTrackFeatures: null,
         driver: null,
         switchRules: (options && options.switchRules) || null,
+        trackEndLabel: options?.trackEndLabel ?? null,
+        endOfTrackDialog: null,
         driverUnavailableMessage: (options && options.driverUnavailableMessage) || '',
         driverUnavailableKey: (options && options.driverUnavailableKey) || '',
 

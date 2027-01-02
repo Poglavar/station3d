@@ -172,7 +172,18 @@ its own session options (`?future=1`, `?radio=1`) from the link.
 
 `openCab(train, line, poseFn, options)` is for an application that already owns
 live rail state. It should be wrapped by a product adapter rather than called
-directly throughout product UI code.
+directly throughout product UI code. Optional additive driving options let a
+planned-track session continue onto an existing surface rail network when a
+track endpoint actually connects to it:
+
+- `networkDriverTracks`: existing network `LineString` features (for example
+  OSM tramways) stitched into the driving graph only where a gauge-compatible,
+  surface-level endpoint of `driverTracks` lands on a network segment.
+- `networkStops`: stop records merged into `allStops` when at least one
+  `networkDriverTracks` connection is stitched.
+- `trackEndLabel`: optional fallback label shown in the end-of-track dialog
+  when a planned `driverTracks` feature carries no `trackLabel`, `name`,
+  `trackId`, or `proposalId` property.
 
 Source-data checkers can import `/vendor/station3d/inspection.js` for entity
 keys, source metadata, selection state and response normalization. This entry

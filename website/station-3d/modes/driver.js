@@ -39,11 +39,19 @@ const CURVE_MAX_STEPS = 96;                      // bound on the per-frame graph
 // Builds the driver graph from exact OSM tram geometry. Connectivity comes only
 // from identical shared vertices; nearby rails never become connected just
 // because they are close in metres.
-export function buildDriverGraph(features) {
+export function buildDriverGraph(features, { freeSwitchNodeKeys = null } = {}) {
     if (!window.TramSwitchUtils || typeof window.TramSwitchUtils.buildExactGraph !== 'function') {
         throw new Error('TramSwitchUtils.buildExactGraph is required for driver mode');
     }
     const graph = window.TramSwitchUtils.buildExactGraph(features);
+    if (freeSwitchNodeKeys && typeof freeSwitchNodeKeys[Symbol.iterator] === 'function') {
+        const freeIds = new Set();
+        for (const key of freeSwitchNodeKeys) {
+            const nodeId = graph.nodeIndex?.get?.(key);
+            if (nodeId != null) freeIds.add(nodeId);
+        }
+        if (freeIds.size > 0) graph.freeSwitchNodeIds = freeIds;
+    }
 
     // The shared switch graph intentionally owns only topology, so enrich its
     // edges here with the authored profile used by photo sessions and absolute
@@ -201,6 +209,7 @@ function pickNextEdge(graph, nodeId, currentEdgeId, exitBearingDeg, armedTurn, s
         });
     }
     const hasLoadedRuleMap = !!(
+        !graph.freeSwitchNodeIds?.has(nodeId) &&
         switchRules &&
         switchRules.switches &&
         Object.keys(switchRules.switches).length > 0 &&
@@ -352,10 +361,43 @@ export function computeCurrentCurvature(ds, graph, switchRules) {
     return (deltaDeg * (Math.PI / 180)) / arc;
 }
 
+const DEAD_END_TOLERANCE_M = 0.05;
+
+// True when the driver stands at the far end of an edge with no permissible
+// continuation in the current forward heading.
+export function isAtForwardDeadEnd(ds, graph, switchRules = null, toleranceM = DEAD_END_TOLERANCE_M) {
+    if (!ds || !ds.enabled || !graph?.edges) return false;
+    const e = graph.edges[ds.edgeId];
+    if (!e) return false;
+    const remainingFraction = ds.direction === 1 ? (1 - ds.t) : ds.t;
+    const remainingDist = remainingFraction * e.length;
+    if (remainingDist > toleranceM) return false;
+    const endNodeId = ds.direction === 1 ? e.b : e.a;
+    const exitBearing = ds.direction === 1 ? e.bearing : (e.bearing + 180) % 360;
+    return !pickNextEdge(graph, endNodeId, ds.edgeId, exitBearing, ds.armedTurn, switchRules);
+}
+
+// Switches ends at the vehicle's current track position so forward controls
+// now drive back along the track.
+export function reverseDriverDirection(ds) {
+    if (!ds) return false;
+    ds.direction = ds.direction === 1 ? -1 : 1;
+    ds.speed = 0;
+    ds.throttle = 0;
+    ds.throttleTarget = 0;
+    ds.armedTurn = 'straight';
+    ds.speedLimit = null;
+    ds._limitCountdown = 0;
+    ds.overspeed = false;
+    ds.atForwardDeadEnd = false;
+    return true;
+}
+
 // Advances the driver state `ds` by dt seconds on `graph`, honouring
 // `switchRules` at junctions. Mutates ds in place.
 export function driverStep(ds, graph, switchRules, dt) {
-    if (!ds || !ds.enabled) return;
+    const result = { hitForwardDeadEnd: false, hitReverseDeadEnd: false };
+    if (!ds || !ds.enabled) return result;
 
     // Ease throttle toward its target. The ramp doubles as the jerk
     // limiter — the "heavy vehicle" feel.
@@ -445,6 +487,8 @@ export function driverStep(ds, graph, switchRules, dt) {
             // Dead end — pin to far end of edge and stop.
             ds.t = effDir === 1 ? 1 : 0;
             ds.speed = 0;
+            if (movingForward) result.hitForwardDeadEnd = true;
+            else result.hitReverseDeadEnd = true;
             break;
         }
         // ds.direction tracks the orientation along the new edge for
@@ -457,6 +501,15 @@ export function driverStep(ds, graph, switchRules, dt) {
         // for the forward direction, regardless of how we entered.
         ds.t = next.direction === 1 ? 0 : 1;
     }
+    const atForwardDeadEnd = isAtForwardDeadEnd(ds, graph, switchRules);
+    if (atForwardDeadEnd && ds.throttleTarget > 0 && ds.speed <= 0.05) {
+        const e = graph.edges[ds.edgeId];
+        if (e) ds.t = ds.direction === 1 ? 1 : 0;
+        ds.speed = 0;
+        result.hitForwardDeadEnd = true;
+    }
+    ds.atForwardDeadEnd = atForwardDeadEnd;
+    return result;
 }
 
 // Looks ahead lookaheadM (current edge, possibly into successors) to detect
@@ -617,6 +670,7 @@ export function computeDriverPose(ds, graph, {
             throttle: ds.throttle,
             armedTurn: ds.armedTurn,
             upcomingSwitch: upcoming,
+            atEndOfTrack: isAtForwardDeadEnd(ds, graph, switchRules),
             totalPassengers: 0,
             capacity: 0,
             lastAlighted: 0,

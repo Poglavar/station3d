@@ -14,7 +14,7 @@ export function onWorldChoicesInputBoundary(release) {
 }
 function shield(event) {
     if (!menu) return;
-    if (event.key === 'Escape') { event.preventDefault(); closeWorldChoices(); }
+    if (event.key === 'Escape' && event.type === 'keydown') { event.preventDefault(); closeWorldChoices(); }
     if (event.key === 'Tab' && event.type === 'keydown' && menu) {
         event.preventDefault();
         const buttons = [...menu.querySelectorAll('button')];
@@ -35,7 +35,7 @@ export function closeWorldChoices() {
     window.removeEventListener('keyup', shield, true);
     previousFocus?.focus?.(); previousFocus = null;
 }
-export function showWorldChoices({ title, text = '', choices = [], onDismiss = null }) {
+export function showWorldChoices({ title, text = '', choices = [], dismissLabel = null, onDismiss = null }) {
     closeWorldChoices();
     previousFocus = document.activeElement;
     onClose = onDismiss;
@@ -46,7 +46,7 @@ export function showWorldChoices({ title, text = '', choices = [], onDismiss = n
     menu.setAttribute('aria-label', title);
     const heading = document.createElement('strong'); heading.textContent = title; menu.append(heading);
     if (text) { const paragraph = document.createElement('p'); paragraph.textContent = text; menu.append(paragraph); }
-    for (const choice of [...choices, { label: t('world.leave'), action: closeWorldChoices }]) {
+    for (const choice of [...choices, { label: dismissLabel || t('world.leave'), action: closeWorldChoices }]) {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = choice.label;
         button.onclick = event => { event.stopPropagation(); choice.action(); };

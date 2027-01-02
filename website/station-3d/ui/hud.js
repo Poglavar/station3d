@@ -782,7 +782,9 @@ export function renderStatusOverlay(status) {
             : t('hud.atStationGeneric');
         const departure = stationDeparturePresentation(status);
         let departureText = '';
-        if (departure?.kind === 'countdown') {
+        if (status.driverMode && status.atEndOfTrack) {
+            departureText = t('ride.endOfTrack');
+        } else if (departure?.kind === 'countdown') {
             departureText = t('hud.departsIn', { n: departure.seconds });
         } else if (departure?.kind === 'waiting-doors') {
             departureText = t('hud.departureWaitingDoors');
@@ -816,7 +818,11 @@ export function renderStatusOverlay(status) {
             if (dashActive) dashParts.push(escapeHtml(t('hud.switchAhead', { n: dist })));
             else lines.push(`<span class="station-3d-status-line">${escapeHtml(t('hud.switchAhead', { n: dist }))}</span>`);
         }
-        if (status.stopGuide && status.stopGuide.name) {
+        if (status.atEndOfTrack) {
+            const endText = escapeHtml(t('ride.endOfTrack'));
+            routeParts.push(`<span class="station-3d-route-label station-3d-route-line-paused">🛑 ${endText}</span>`);
+            dashStationHTML = `<span class="station-3d-dash-station-paused">🛑 ${endText}</span>`;
+        } else if (status.stopGuide && status.stopGuide.name) {
             const guideText = status.stopGuide.inBand
                 ? t('hud.stopGuideHere', { name: status.stopGuide.name })
                 : t('hud.stopGuide', { name: status.stopGuide.name, n: Math.max(0, Math.round(status.stopGuide.remainingDistanceM || 0)) });

@@ -611,7 +611,16 @@ import { createAutoBoard } from '../core/auto-board.js';
 import {
     buildDriverGraph, snapPoseToGraph, driverStep, computeDriverPose,
     createDriverState, resnapDriverState, sampleDriverStateAtOffset, DRIVER_TUNING,
+    isAtForwardDeadEnd, reverseDriverDirection,
 } from './driver.js';
+import { stitchConnectedNetworkTracks } from '../core/rail-network-stitch.js';
+import {
+    createEndOfTrackDialogTracker,
+    formatEndOfTrackMessage,
+    onEndOfTrackDialogDismissed,
+    onEndOfTrackFrame,
+    onForwardPressAtDeadEnd,
+} from '../core/rail-dead-end.js';
 import {
     createWalkState, stepWalk, onKeyDown as walkKeyDown, onKeyUp as walkKeyUp,
     clearWalkKeys, shouldRecoverTerrainFloor, shouldUseBuildingRoofBump, shouldAcceptRoofSupport,
@@ -1951,8 +1960,128 @@ function stepDriverBehindDoors(cabState, dt) {
     const throttleTarget = driver.throttleTarget;
     const held = throttleTarget > 0 && doors?.ratio > DOOR_INTERLOCK_RATIO;
     if (held) driver.throttleTarget = 0;
-    driverStep(driver, cabState.driverGraph, cabState.switchRules, dt);
+    const result = driverStep(driver, cabState.driverGraph, cabState.switchRules, dt);
     if (held) driver.throttleTarget = throttleTarget;
+    return result;
+}
+
+function ensureEndOfTrackTracker(cabState) {
+    if (!cabState.endOfTrackDialog) {
+        cabState.endOfTrackDialog = createEndOfTrackDialogTracker();
+    }
+    return cabState.endOfTrackDialog;
+}
+
+function currentDriverEdgeFeature(cabState) {
+    const edge = cabState?.driverGraph?.edges?.[cabState?.driver?.edgeId];
+    if (!edge) return null;
+    if (Array.isArray(cabState.driverTrackFeatures)) {
+        return cabState.driverTrackFeatures[edge.lineIdx] || null;
+    }
+    if (Array.isArray(cabState.ambientTramClaim?.railFeatures)) {
+        return cabState.ambientTramClaim.railFeatures[edge.lineIdx] || null;
+    }
+    return null;
+}
+
+function reverseRailCabDirection(cabState) {
+    const driver = cabState?.driver;
+    if (!driver || !driver.enabled) return false;
+    reverseDriverDirection(driver);
+    cabState.smoothedHeading = null;
+    cabState.smoothedPitch = null;
+    cabState.smoothedPlannerRightM = null;
+    cabState.autopilotLastStopName = null;
+    cabState.autopilotStopWaitUntil = null;
+    setCameraLookInstant(0, 0);
+    updateDriverControls();
+    return true;
+}
+
+function canExitRailCabFromDeadEnd(cabState) {
+    return Boolean(cabState && !cabState.walkMode && !cabState.isUndergroundSession && !cabState.campaignRailClaim);
+}
+
+function exitRailCabFromDeadEnd(cabState) {
+    if (!canExitRailCabFromDeadEnd(cabState)) return false;
+    if (cabState.ambientTramClaim) {
+        if (cabState.driver) {
+            cabState.driver.speed = 0;
+            cabState.driver.throttle = 0;
+            cabState.driver.throttleTarget = 0;
+        }
+        cabState.doors = { open: true, ratio: 1 };
+        return exitAmbientTram(cabState);
+    }
+    enterWalkModeFromCab(cabState);
+    return true;
+}
+
+function openEndOfTrackDialog(cabState) {
+    if (!cabState?.driver?.enabled) return;
+    const tracker = ensureEndOfTrackTracker(cabState);
+    cabState.driver.speed = 0;
+    cabState.driver.throttle = 0;
+    cabState.driver.throttleTarget = 0;
+    updateDriverControls();
+
+    const message = formatEndOfTrackMessage(currentDriverEdgeFeature(cabState), t, {
+        fallbackLabel: cabState.trackEndLabel,
+        isPlannedSession: cabState.driverGraph === cabState.plannerDriverGraph && !cabState.ambientTramClaim,
+    });
+    let handledAction = false;
+    const choices = [
+        {
+            label: t('rail.changeDirection'),
+            action: () => {
+                handledAction = true;
+                closeWorldChoices();
+                onEndOfTrackDialogDismissed(tracker, { stayAtDeadEnd: false });
+                reverseRailCabDirection(cabState);
+            },
+        },
+    ];
+    if (canExitRailCabFromDeadEnd(cabState)) {
+        const isTrain = cabState.isTrainSession || cabState.ambientTramClaim?.kind === 'train';
+        choices.push({
+            label: t(isTrain ? 'rail.exitTrain' : 'rail.exitTram'),
+            action: () => {
+                handledAction = true;
+                closeWorldChoices();
+                onEndOfTrackDialogDismissed(tracker, { stayAtDeadEnd: false });
+                exitRailCabFromDeadEnd(cabState);
+            },
+        });
+    }
+    showWorldChoices({
+        title: t('rail.endOfTrackTitle'),
+        text: message,
+        choices,
+        dismissLabel: t('rail.endOfTrackOk'),
+        onDismiss: () => {
+            if (!handledAction) {
+                onEndOfTrackDialogDismissed(tracker, { stayAtDeadEnd: true });
+            }
+        },
+    });
+}
+
+function handleManualForwardPressAtDeadEnd(cabState) {
+    const driver = cabState?.driver;
+    if (!driver?.enabled || driver.autopilot || cabState.campaignRailDerail || !cabState.driverGraph) {
+        return false;
+    }
+    const atDeadEnd = isAtForwardDeadEnd(driver, cabState.driverGraph, cabState.switchRules);
+    if (!atDeadEnd) return false;
+    const tracker = ensureEndOfTrackTracker(cabState);
+    driver.speed = 0;
+    driver.throttle = 0;
+    driver.throttleTarget = 0;
+    if (onForwardPressAtDeadEnd(tracker, { atForwardDeadEnd: true, manualControl: true })) {
+        openEndOfTrackDialog(cabState);
+    }
+    updateDriverControls();
+    return true;
 }
 
 // Per-frame: resolve the door target for non-manual rides and animate the
@@ -2601,6 +2730,7 @@ export function initCabMode() {
             const ds = cabState.driver;
             if (!ds || !ds.enabled) return;
             if (phase === 'start') {
+                if (direction > 0 && handleManualForwardPressAtDeadEnd(cabState)) return;
                 if (direction > 0
                     && (throttleBlockedByParkingBrake(cabState) || throttleBlockedByDoors(cabState))) return;
                 ds.throttleTarget = direction;
@@ -2895,6 +3025,7 @@ function refreshAmbientTramRailGraph(cabState) {
     );
     if (!replacement) return;
     cabState.driverGraph = replacementGraph;
+    cabState.driverTrackFeatures = features;
     cabState.driver = replacement;
     claim.railFeatures = features;
     claim.acceptedRailRevision = source.revision;
@@ -2940,6 +3071,7 @@ function beginAmbientTramControl(cabState, provider, candidate, local) {
     };
     cabState.walkMode = null;
     cabState.driverGraph = graph;
+    cabState.driverTrackFeatures = railFeatures;
     cabState.driver = createDriverState(snap, claimed.currentSpeedMps);
     cabState.driver.throttleTarget = 0;
     cabState.lastAutoPose = {
@@ -4798,8 +4930,22 @@ function stepRailController(cabState, dt) {
             applyAutopilotControls(cabState, current);
             finishPhase?.('autopilot-controls');
         }
-        stepDriverBehindDoors(cabState, dt);
+        const wasMovingForward = cabState.driver.speed > 0.05 || cabState.driver.throttleTarget > 0;
+        const stepResult = stepDriverBehindDoors(cabState, dt);
         finishPhase?.('driver-step');
+        const atForwardDeadEnd = isAtForwardDeadEnd(
+            cabState.driver,
+            cabState.driverGraph,
+            cabState.switchRules,
+        );
+        if (onEndOfTrackFrame(ensureEndOfTrackTracker(cabState), {
+            atForwardDeadEnd,
+            hitForwardDeadEnd: Boolean(stepResult?.hitForwardDeadEnd),
+            wasMovingForward,
+            manualControl: !cabState.driver.autopilot && !cabState.campaignRailDerail,
+        })) {
+            openEndOfTrackDialog(cabState);
+        }
         const pose = computeControlledRailPose(cabState);
         finishPhase?.('pose');
         return pose;
@@ -4966,9 +5112,17 @@ function createSessionControllerRouter(cabState) {
                 const driver = cabState.driver;
                 if (!driver?.enabled) return false;
                 if (action === SESSION_ACTIONS.THROTTLE) {
-                    driver.throttleTarget = phase === 'release' ? 0
-                        : (throttleBlockedByParkingBrake(cabState)
+                    if (phase === 'release') {
+                        driver.throttleTarget = 0;
+                    } else if (phase === 'press' && handleManualForwardPressAtDeadEnd(cabState)) {
+                        return true;
+                    } else if (phase === 'repeat'
+                        && isAtForwardDeadEnd(driver, cabState.driverGraph, cabState.switchRules)) {
+                        driver.throttleTarget = 0;
+                    } else {
+                        driver.throttleTarget = (throttleBlockedByParkingBrake(cabState)
                             || throttleBlockedByDoors(cabState)) ? 0 : 1;
+                    }
                 } else if (action === SESSION_ACTIONS.BRAKE_REVERSE) {
                     driver.throttleTarget = phase === 'release' ? 0 : -1;
                 } else if (phase !== 'release') {
@@ -6795,6 +6949,16 @@ function applyAutopilotControls(cabState, pose) {
     // Never pull away while the doors are anywhere but closed.
     if (cabState.doors && cabState.doors.ratio > DOOR_INTERLOCK_RATIO) targetSpeed = 0;
 
+    // At a terminus dead end (once stopped and any station dwell + door close
+    // has finished), switch ends cleanly so autopilot drives back instead of
+    // pinning forever at speed 0.
+    if (targetSpeed >= 0.1
+        && Math.abs(speed) <= AUTOPILOT_STOPPED_THRESHOLD_MPS
+        && isAtForwardDeadEnd(ds, graph, cabState.switchRules)) {
+        reverseRailCabDirection(cabState);
+        return;
+    }
+
     // Throttle policy: a proportional controller with a rolling-resistance
     // feed-forward. At the target speed the tram holds a small steady throttle
     // that balances drag (a real constant-current cruise) instead of the old
@@ -7049,11 +7213,29 @@ export function openCab(train, line, poseFn, options) {
     const customTrackCorridors = tracksAlreadySmoothed
         ? ((options && options.customTrackCorridors) || [])
         : smoothRailTrackFeatures((options && options.customTrackCorridors) || []);
-    const driverTracks = Array.isArray(options && options.driverTracks)
+    const baseDriverTracks = Array.isArray(options && options.driverTracks)
         ? (tracksAlreadySmoothed
             ? options.driverTracks
             : smoothRailTrackFeatures(options.driverTracks))
         : otherTracks;
+    const rawNetworkDriverTracks = Array.isArray(options && options.networkDriverTracks)
+        ? options.networkDriverTracks
+        : [];
+    const stitchedNetwork = Array.isArray(options && options.driverTracks)
+        && rawNetworkDriverTracks.length > 0
+        ? stitchConnectedNetworkTracks(baseDriverTracks, rawNetworkDriverTracks, {
+            switchRules: cabState.switchRules,
+        })
+        : null;
+    const driverTracks = stitchedNetwork?.connected
+        ? smoothRailTrackFeatures(stitchedNetwork.features)
+        : baseDriverTracks;
+    if (stitchedNetwork?.connected) {
+        cabState.switchRules = stitchedNetwork.switchRules;
+        if (Array.isArray(options?.networkStops) && options.networkStops.length > 0) {
+            cabState.allStops = cabState.allStops.concat(options.networkStops);
+        }
+    }
     cabState.walkLaunchOptions = {
         otherTracks,
         customTrackCorridors,
@@ -7083,7 +7265,10 @@ export function openCab(train, line, poseFn, options) {
         onPhotoGroundSamples: (options && options.onPhotoGroundSamples) || null,
     };
     if (driverTracks.length > 0) {
-        cabState.driverGraph = buildDriverGraph(driverTracks);
+        cabState.driverGraph = buildDriverGraph(driverTracks, {
+            freeSwitchNodeKeys: stitchedNetwork?.connected ? stitchedNetwork.junctionKeys : null,
+        });
+        cabState.driverTrackFeatures = driverTracks;
         cabState.plannerDriverGraph = cabState.driverGraph;
         cabState.plannerDriverTracks = driverTracks;
         cabState.plannerRidePoseFn = cabState.poseFn;
