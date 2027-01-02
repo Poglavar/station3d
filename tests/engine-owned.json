@@ -51,6 +51,7 @@
     "__tests__/baked-world-replacement.test.mjs",
     "__tests__/baked-facade-shader.test.mjs",
     "__tests__/baked-far-authority.test.mjs",
+    "__tests__/baked-silhouette-batch.test.mjs",
     "__tests__/baked-solved-ways.test.mjs",
     "__tests__/baked-world-manifest.test.mjs",
     "__tests__/baked-world-shadow.test.mjs",

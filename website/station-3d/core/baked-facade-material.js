@@ -627,12 +627,6 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
     });
     propGlass.name = 'BakedPropGlass';
 
-    const landmarkOpaque = new THREE.MeshLambertMaterial({
-        vertexColors: true,
-        flatShading: true,
-        side: THREE.DoubleSide,
-    });
-    landmarkOpaque.name = 'BakedLandmarkOpaque';
     // The hand-made models carry colours, not materials: their slopes of a clay colour are tiled.
     const tileModelRoofs = (shader) => {
         shader.vertexShader = shader.vertexShader
@@ -642,16 +636,7 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             .replace('#include <common>', `#include <common>\nvarying vec4 vModelRoof;\n${ROOF_COVER}\n${MODEL_ROOF}`)
             .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedModelRoof(diffuseColor.rgb, vModelRoof);');
     };
-    landmarkOpaque.onBeforeCompile = tileModelRoofs;
-    landmarkOpaque.customProgramCacheKey = () => 'baked-landmark-v2';
-
-    const landmarkGlazed = new THREE.MeshLambertMaterial({
-        vertexColors: true,
-        flatShading: true,
-        side: THREE.DoubleSide,
-    });
-    landmarkGlazed.name = 'BakedLandmarkGlazed';
-    landmarkGlazed.onBeforeCompile = (shader) => {
+    const glazeModel = (shader) => {
         tileModelRoofs(shader);
         shader.uniforms.uBakedNight = facadeUniforms.uBakedNight;
         shader.uniforms.uBakedPhase = facadeUniforms.uBakedPhase;
@@ -662,7 +647,18 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             .replace('#include <common>', `#include <common>\n${LANDMARK_GLASS_FRAGMENT}`)
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.0, 0.78, 0.42) * landmarkPaneGlow(normal) * 1.15;');
     };
-    landmarkGlazed.customProgramCacheKey = () => 'baked-landmark-glass-v2';
+    const landmarkMaterial = (name, onBeforeCompile, cacheKey) => {
+        const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+        mat.name = name;
+        mat.onBeforeCompile = onBeforeCompile;
+        mat.customProgramCacheKey = () => cacheKey;
+        return mat;
+    };
+    const landmarkOpaque = landmarkMaterial('BakedLandmarkOpaque', tileModelRoofs, 'baked-landmark-v2');
+    const landmarkGlazed = landmarkMaterial('BakedLandmarkGlazed', glazeModel, 'baked-landmark-glass-v2');
+    // The same looks for core/baked-silhouette-batch.js.
+    const silhouetteOpaque = landmarkMaterial('BakedSilhouetteOpaque', tileModelRoofs, 'baked-landmark-v2');
+    const silhouetteGlazed = landmarkMaterial('BakedSilhouetteGlazed', glazeModel, 'baked-landmark-glass-v2');
 
     return {
         building,
@@ -674,6 +670,8 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
         propGlass,
         landmarkOpaque,
         landmarkGlazed,
+        silhouetteOpaque,
+        silhouetteGlazed,
         facadeUniforms,
         dispose() {
             building.dispose();
@@ -691,6 +689,8 @@ diffuseColor.rgb = mix(gMid, gFine, 0.65 * detailFade + 0.22) * weatherPatch;`);
             propGlass.dispose();
             landmarkOpaque.dispose();
             landmarkGlazed.dispose();
+            silhouetteOpaque.dispose();
+            silhouetteGlazed.dispose();
             for (const mat of Object.values(surfaces)) mat.dispose();
         },
     };
