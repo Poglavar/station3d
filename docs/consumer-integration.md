@@ -10,7 +10,7 @@ on the build machine for the Git dependency's preparation step.
 
 ```sh
 npm install --save-exact \
-  git+https://github.com/Poglavar/station3d.git#v1.16.1
+  git+https://github.com/Poglavar/station3d.git#v1.16.2
 ```
 
 The Git package runs `prepare` to generate its ignored `dist/` before npm packs
