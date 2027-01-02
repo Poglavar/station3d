@@ -8,6 +8,7 @@ import {
     buildFarGroundLod,
     buildTileMinimapPixels,
     computeBuildingFacadeAttributes,
+    conformTramSurfacesToGround,
     decodeBakedCityTile,
 } from '../core/baked-city-tile.js';
 import { buildLocalTrafficNetwork, takeApart } from '../core/local-traffic-network.js';
@@ -147,6 +148,11 @@ const decodeBuffer = ({ data: { type = 'tile', job, buffer, anchorLat, anchorLon
         }
         decoded.farGround = buildFarGroundLod(decoded, { stonePaved });
         decoded.spatialIndex = buildBakedTileSpatialIndex(decoded);
+        conformTramSurfacesToGround({
+            surfaces: decoded.surfaces,
+            spanX: decoded.spanX,
+            spanZ: decoded.spanZ,
+        });
         decoded.minimap = buildTileMinimapPixels(decoded);
         self.postMessage({ job, decoded }, collectTileTransferables(decoded));
     } catch (error) {

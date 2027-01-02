@@ -47,6 +47,7 @@
     "__tests__/baked-structure-openings.test.mjs",
     "__tests__/baked-tile-order.test.mjs",
     "__tests__/baked-tile-provenance.test.mjs",
+    "__tests__/baked-tram-clearance.test.mjs",
     "__tests__/baked-world-replacement.test.mjs",
     "__tests__/baked-facade-shader.test.mjs",
     "__tests__/baked-far-authority.test.mjs",

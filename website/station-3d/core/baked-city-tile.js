@@ -899,6 +899,248 @@ const GROUND_SURFACE_KINDS = new Set([
     'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
     'greenery', 'water', 'rail', 'platform',
 ]);
+const TRAM_UNDERLYING_SURFACE_KINDS = new Set([
+    'terrain', 'asphalt', 'sidewalk', 'footpath', 'cycleway',
+    'greenery', 'rail',
+]);
+
+export const TRAM_BED_CLEARANCE_M = 0.025;
+export const TRAM_RAIL_BASE_CLEARANCE_M = 0.028;
+export const TRAM_RAIL_TOP_CLEARANCE_M = 0.060;
+const TRAM_RAIL_ABOVE_BED_BASE_M = 0.003;
+const TRAM_RAIL_ABOVE_BED_TOP_M = 0.035;
+const MAX_GROUND_BELOW_TRAM_M = 0.12;
+const MAX_GROUND_ABOVE_TRAM_M = 0.40;
+
+// Fast 2D CSR triangle elevation query over an arbitrary list of { pos, idx } meshes.
+// Used both when compiling baked tiles and when repairing already-baked tiles on load.
+export function buildSurfaceTriQuery(meshes, spanX, spanZ, cellSizeM = 6) {
+    const valid = (meshes || []).filter(m => m?.pos?.length >= 9 && m?.idx?.length >= 3);
+    if (valid.length === 0) {
+        return { maxYAt: () => null };
+    }
+    const gSpanX = Math.max(1, Number(spanX) || 1);
+    const gSpanZ = Math.max(1, Number(spanZ) || 1);
+    const cols = Math.max(1, Math.ceil(gSpanX / cellSizeM));
+    const rows = Math.max(1, Math.ceil(gSpanZ / cellSizeM));
+    const grid = buildCsrTriGrid(valid, cellSizeM, 0, 0, cols, rows, { upwardOnly: false });
+
+    function maxYAt(x, z, nearY = null, maxBelow = Infinity, maxAbove = Infinity) {
+        if (x < -0.25 || x > gSpanX + 0.25 || z < -0.25 || z > gSpanZ + 0.25) return null;
+        const cx = Math.max(0, Math.min(cols - 1, Math.floor(x / cellSizeM)));
+        const cz = Math.max(0, Math.min(rows - 1, Math.floor(z / cellSizeM)));
+        const cell = cz * cols + cx;
+        const start = grid.offsets[cell] * 2;
+        const end = grid.offsets[cell + 1] * 2;
+        if (start >= end) return null;
+        const entries = grid.entries;
+        let best = -Infinity;
+        const minAllowed = nearY !== null ? nearY - maxBelow : -Infinity;
+        const maxAllowed = nearY !== null ? nearY + maxAbove : Infinity;
+        for (let k = start; k < end; k += 2) {
+            const { pos, idx } = valid[entries[k]];
+            const tri = entries[k + 1];
+            const ia = idx[tri] * 3;
+            const ib = idx[tri + 1] * 3;
+            const ic = idx[tri + 2] * 3;
+            const ax = pos[ia];
+            const az = pos[ia + 2];
+            const v0x = pos[ib] - ax;
+            const v0z = pos[ib + 2] - az;
+            const v1x = pos[ic] - ax;
+            const v1z = pos[ic + 2] - az;
+            const denom = v0x * v1z - v1x * v0z;
+            if (Math.abs(denom) < 1e-7) continue;
+            const v2x = x - ax;
+            const v2z = z - az;
+            const u = (v2x * v1z - v1x * v2z) / denom;
+            const v = (v0x * v2z - v2x * v0z) / denom;
+            if (u < -0.002 || v < -0.002 || u + v > 1.002) continue;
+            const y = pos[ia + 1] + u * (pos[ib + 1] - pos[ia + 1]) + v * (pos[ic + 1] - pos[ia + 1]);
+            if (y < minAllowed || y > maxAllowed) continue;
+            if (y > best) best = y;
+        }
+        return best > -Infinity ? best : null;
+    }
+
+    return { maxYAt };
+}
+
+// Guarantees that at-grade tramBed and railSteel sit strictly above the actual emitted
+// ground mesh triangles (sidewalk / square paving, terrain, asphalt, footpath, etc.),
+// preventing coarse terrain-triangle chords or convex ridges from cutting through tracks.
+// Bridges and tunnels lie outside the tight vertical window and are left untouched.
+export function conformTramSurfacesToGround({
+    surfaces,
+    spanX,
+    spanZ,
+    cellSizeM = 6,
+    tramBedClearanceM = TRAM_BED_CLEARANCE_M,
+    railBaseClearanceM = TRAM_RAIL_BASE_CLEARANCE_M,
+    railTopClearanceM = TRAM_RAIL_TOP_CLEARANCE_M,
+} = {}) {
+    if (!Array.isArray(surfaces) || surfaces.length === 0) return false;
+    const tramBed = surfaces.find(s => s?.kind === 'tramBed' && s.positions?.length >= 9 && s.indices?.length >= 3);
+    const railSteel = surfaces.find(s => s?.kind === 'railSteel' && s.positions?.length >= 9 && s.indices?.length >= 3);
+    if (!tramBed && !railSteel) return false;
+
+    const groundMeshes = [];
+    for (const s of surfaces) {
+        if (TRAM_UNDERLYING_SURFACE_KINDS.has(s?.kind) && s.positions?.length >= 9 && s.indices?.length >= 3) {
+            groundMeshes.push({ pos: s.positions, idx: s.indices });
+        }
+    }
+    if (groundMeshes.length === 0) return false;
+
+    const groundQuery = buildSurfaceTriQuery(groundMeshes, spanX, spanZ, cellSizeM);
+    let changed = false;
+
+    if (tramBed) {
+        const pos = tramBed.positions;
+        const idx = tramBed.indices;
+        const vCount = Math.floor(pos.length / 3);
+        for (let v = 0; v < vCount; v += 1) {
+            const off = v * 3;
+            const x = pos[off];
+            const y = pos[off + 1];
+            const z = pos[off + 2];
+            const gY = groundQuery.maxYAt(x, z, y, MAX_GROUND_BELOW_TRAM_M, MAX_GROUND_ABOVE_TRAM_M);
+            if (gY === null) continue;
+            const minY = gY + tramBedClearanceM;
+            if (y < minY - 1e-4) {
+                pos[off + 1] = minY;
+                changed = true;
+            }
+        }
+        // Clear any convex ridge crossing edge midpoints or triangle centroids.
+        const extraLift = new Float32Array(vCount);
+        for (let t = 0; t + 2 < idx.length; t += 3) {
+            const i0 = idx[t];
+            const i1 = idx[t + 1];
+            const i2 = idx[t + 2];
+            const o0 = i0 * 3;
+            const o1 = i1 * 3;
+            const o2 = i2 * 3;
+            const x0 = pos[o0]; const y0 = pos[o0 + 1]; const z0 = pos[o0 + 2];
+            const x1 = pos[o1]; const y1 = pos[o1 + 1]; const z1 = pos[o1 + 2];
+            const x2 = pos[o2]; const y2 = pos[o2 + 1]; const z2 = pos[o2 + 2];
+            let maxDeficit = 0;
+            const samples = [
+                [(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5],
+                [(x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5],
+                [(x2 + x0) * 0.5, (y2 + y0) * 0.5, (z2 + z0) * 0.5],
+                [(x0 + x1 + x2) / 3, (y0 + y1 + y2) / 3, (z0 + z1 + z2) / 3],
+            ];
+            for (let s = 0; s < 4; s += 1) {
+                const [sx, sy, sz] = samples[s];
+                const gY = groundQuery.maxYAt(sx, sz, sy, MAX_GROUND_BELOW_TRAM_M, MAX_GROUND_ABOVE_TRAM_M);
+                if (gY === null) continue;
+                const deficit = (gY + tramBedClearanceM) - sy;
+                if (deficit > maxDeficit && deficit <= MAX_GROUND_ABOVE_TRAM_M) {
+                    maxDeficit = deficit;
+                }
+            }
+            if (maxDeficit > 0.001) {
+                if (maxDeficit > extraLift[i0]) extraLift[i0] = maxDeficit;
+                if (maxDeficit > extraLift[i1]) extraLift[i1] = maxDeficit;
+                if (maxDeficit > extraLift[i2]) extraLift[i2] = maxDeficit;
+            }
+        }
+        for (let v = 0; v < vCount; v += 1) {
+            if (extraLift[v] > 0) {
+                pos[v * 3 + 1] += extraLift[v];
+                changed = true;
+            }
+        }
+    }
+
+    if (railSteel) {
+        const tramBedQuery = tramBed
+            ? buildSurfaceTriQuery([{ pos: tramBed.positions, idx: tramBed.indices }], spanX, spanZ, cellSizeM)
+            : null;
+        const pos = railSteel.positions;
+        const idx = railSteel.indices;
+        const reqAt = (x, y, z, isTop) => {
+            const gY = groundQuery.maxYAt(x, z, y, MAX_GROUND_BELOW_TRAM_M, MAX_GROUND_ABOVE_TRAM_M);
+            const bY = tramBedQuery
+                ? tramBedQuery.maxYAt(x, z, y, MAX_GROUND_BELOW_TRAM_M, MAX_GROUND_ABOVE_TRAM_M)
+                : null;
+            let req = -Infinity;
+            if (gY !== null) {
+                req = Math.max(req, gY + (isTop ? railTopClearanceM : railBaseClearanceM));
+            }
+            if (bY !== null) {
+                req = Math.max(req, bY + (isTop ? TRAM_RAIL_ABOVE_BED_TOP_M : TRAM_RAIL_ABOVE_BED_BASE_M));
+            }
+            return req;
+        };
+        for (let t = 0; t + 2 < idx.length; t += 3) {
+            const i0 = idx[t];
+            const i1 = idx[t + 1];
+            const i2 = idx[t + 2];
+            const o0 = i0 * 3;
+            const o1 = i1 * 3;
+            const o2 = i2 * 3;
+            const x0 = pos[o0]; const y0 = pos[o0 + 1]; const z0 = pos[o0 + 2];
+            const x1 = pos[o1]; const y1 = pos[o1 + 1]; const z1 = pos[o1 + 2];
+            const x2 = pos[o2]; const y2 = pos[o2 + 1]; const z2 = pos[o2 + 2];
+            const abx = x1 - x0; const aby = y1 - y0; const abz = z1 - z0;
+            const acx = x2 - x0; const acy = y2 - y0; const acz = z2 - z0;
+            const nx = aby * acz - abz * acy;
+            const ny = abz * acx - abx * acz;
+            const nz = abx * acy - aby * acx;
+            const nLen = Math.hypot(nx, ny, nz);
+            if (!(nLen > 1e-7)) continue;
+            const isTopFace = Math.abs(ny) / nLen > 0.5;
+            if (isTopFace) {
+                for (const off of [o0, o1, o2]) {
+                    const req = reqAt(pos[off], pos[off + 1], pos[off + 2], true);
+                    if (pos[off + 1] < req - 1e-4) {
+                        pos[off + 1] = req;
+                        changed = true;
+                    }
+                }
+                const ny0 = pos[o0 + 1]; const ny1 = pos[o1 + 1]; const ny2 = pos[o2 + 1];
+                let maxDeficit = 0;
+                const samples = [
+                    [(x0 + x1) * 0.5, (ny0 + ny1) * 0.5, (z0 + z1) * 0.5],
+                    [(x1 + x2) * 0.5, (ny1 + ny2) * 0.5, (z1 + z2) * 0.5],
+                    [(x2 + x0) * 0.5, (ny2 + ny0) * 0.5, (z2 + z0) * 0.5],
+                    [(x0 + x1 + x2) / 3, (ny0 + ny1 + ny2) / 3, (z0 + z1 + z2) / 3],
+                ];
+                for (let s = 0; s < 4; s += 1) {
+                    const [sx, sy, sz] = samples[s];
+                    const req = reqAt(sx, sy, sz, true);
+                    const deficit = req - sy;
+                    if (deficit > maxDeficit && deficit <= MAX_GROUND_ABOVE_TRAM_M) {
+                        maxDeficit = deficit;
+                    }
+                }
+                if (maxDeficit > 0.001) {
+                    pos[o0 + 1] += maxDeficit;
+                    pos[o1 + 1] += maxDeficit;
+                    pos[o2 + 1] += maxDeficit;
+                    changed = true;
+                }
+            } else {
+                const minY = Math.min(y0, y1, y2);
+                const maxY = Math.max(y0, y1, y2);
+                const midY = (minY + maxY) * 0.5;
+                const hasHeight = (maxY - minY) > 0.01;
+                for (const off of [o0, o1, o2]) {
+                    const isTopVert = hasHeight && pos[off + 1] > midY;
+                    const req = reqAt(pos[off], pos[off + 1], pos[off + 2], isTopVert);
+                    if (pos[off + 1] < req - 1e-4) {
+                        pos[off + 1] = req;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    return changed;
+}
 
 function collectSupportMeshes(decoded) {
     const out = [];

@@ -5,7 +5,9 @@
 import earcut from 'earcut';
 import { FACADE_FLAGS } from './baked-building-fabric.js';
 import {
+    buildSurfaceTriQuery,
     computeBuildingFacadeAttributes,
+    conformTramSurfacesToGround,
     encodeBakedCityTile,
     geoToTileLocal,
     latToMercatorY,
@@ -2546,7 +2548,7 @@ function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, f
     const liftM = 0.025;
     const sampleBedY = (cx, cz, yCenter, px, pz) => {
         const yEdge = heightAt(px, pz);
-        if (Math.abs(yEdge - yCenter) <= 0.06) return yEdge + liftM;
+        if (yEdge >= yCenter - 0.06) return yEdge + liftM;
         return yCenter + (terrainAt(px, pz) - terrainAt(cx, cz)) + liftM;
     };
 
@@ -2605,14 +2607,15 @@ function addTramBedPavers(collector, line, joins, gaugeM, heightAt, terrainAt, f
     recorder?.flush();
 }
 
-function addTramJunctionPatches(collector, junctions, heightAt, frame) {
+function addTramJunctionPatches(collector, junctions, heightAt, terrainAt, frame) {
     if (!junctions || junctions.length === 0) return;
     const liftM = 0.024;
     const segs = 16;
     for (const j of junctions) {
         if (!insideTile(j.x, j.z, frame, 1.5)) continue;
         const r = j.halfW;
-        const yC = heightAt(j.x, j.z) + liftM;
+        const yCenter = heightAt(j.x, j.z);
+        const yC = yCenter + liftM;
         const cIdx = collector.pushVertexUv(j.x, yC, j.z, 0, 1, 0, 0, 0);
         const ring = [];
         for (let s = 0; s < segs; s += 1) {
@@ -2621,8 +2624,12 @@ function addTramJunctionPatches(collector, junctions, heightAt, frame) {
             const dz = Math.sin(ang) * r;
             const px = j.x + dx;
             const pz = j.z + dz;
+            const yEdge = heightAt(px, pz);
+            const yP = yEdge >= yCenter - 0.06
+                ? yEdge + liftM
+                : yCenter + (terrainAt(px, pz) - terrainAt(j.x, j.z)) + liftM;
             // Clamp v inside [-0.78, 0.78] so junction throat patches keep pure 10 cm cobbles without a curb ring
-            ring.push(collector.pushVertexUv(px, yC, pz, 0, 1, 0, dx, dz * 0.72));
+            ring.push(collector.pushVertexUv(px, yP, pz, 0, 1, 0, dx, dz * 0.72));
         }
         for (let s = 0; s < segs; s += 1) {
             const a = ring[s];
@@ -3841,12 +3848,22 @@ export function compileBakedCityTile({
     }
 
     // 7. Smooth tram curves (quadratic Bézier fillets + mitered joins), emit rail-aligned
-    //    classic 10 cm cobblestone/panel pavers, junction throat patches, and continuous steel rails
-    const tramSurfaceHeightAt = (x, z) => (
-        pointInIndexedPolygons(x, z, indexedAsphalt)
-            ? roadFormationAsphaltAt(x, z)
-            : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z))
+    //    classic 10 cm cobblestone/panel pavers, junction throat patches, and continuous steel rails.
+    //    Sample the actual emitted ground triangles first so coarse terrain-field chords on large
+    //    squares can never sit above tramBed or railSteel.
+    const emittedGroundQuery = buildSurfaceTriQuery(
+        ['terrain', 'greenery', 'sidewalk', 'footpath', 'cycleway', 'rail', 'asphalt']
+            .map(kind => ({ pos: collectors[kind].positions, idx: collectors[kind].indices })),
+        frame.spanX,
+        frame.spanZ,
     );
+    const tramSurfaceHeightAt = (x, z) => {
+        const analytical = pointInIndexedPolygons(x, z, indexedAsphalt)
+            ? roadFormationAsphaltAt(x, z)
+            : (pointInIndexedPolygons(x, z, indexedRail) ? railFormationHeightAt(x, z) : exactPartitionSurfaceYAt(x, z));
+        const emitted = emittedGroundQuery.maxYAt(x, z, analytical, 0.35, 0.45);
+        return emitted !== null ? emitted : analytical;
+    };
     const rawProvenanceRailWays = [];
     const heavyRailLayers = assignTrackSleeperLayers(heavyRailLines.map(r => r.line));
     for (let i = 0; i < heavyRailLines.length; i += 1) {
@@ -3874,12 +3891,12 @@ export function compileBakedCityTile({
             boreIndex: -1,
             outRailWays: rawProvenanceRailWays,
         };
-        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, exactPartitionSurfaceYAt, frame, provOpts);
+        addTramBedPavers(collectors.tramBed, line, joins, gaugeM, tramSurfaceHeightAt, terrainField.heightAt, frame, provOpts);
         addSteelRails(collectors.railSteel, line, gaugeM, tramSurfaceHeightAt, frame, 0.028, 0.032, joins, provOpts);
         addTramCatenaryWires(collectors.catenaryWire, line, tramSurfaceHeightAt, frame, provOpts);
         placeCatenaryMastsForTrack(line, exactPartitionSurfaceYAt, frame, mastGrid, packedProps, 80, indexedAsphalt);
     }
-    addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, frame);
+    addTramJunctionPatches(collectors.tramBed, tramJunctions, tramSurfaceHeightAt, terrainField.heightAt, frame);
 
     // 8. Emit composite grade-separated overpasses/viaducts (unified decks, abutment walls,
     //    rail- and asphalt-clear piers, and custom-model deduplication)
@@ -4170,6 +4187,7 @@ export function compileBakedCityTile({
         });
         if (mesh) surfaces.push(mesh);
     }
+    conformTramSurfacesToGround({ surfaces, spanX: frame.spanX, spanZ: frame.spanZ });
 
     const packedTrees = packTrees(trees, frame, exactPartitionSurfaceYAt, tunnelPlan.isInPortalCutout2D);
     const filteredLampCoords = [];
