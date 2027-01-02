@@ -700,8 +700,9 @@ export function planBakedModels({
     }
 
     // 2. Detail, nearest first, each level only as far as it can be told from the next lighter one: full detail right
-    // around the walker, 'far' as far as models cast shadows (lighter ones cast none), 'near' (3.5 cm off) for the rest of the foreground or full detail where a model has no 'near',
-    // 'coarse' to the middle distance. What is left sharpens the foreground to full detail, then the silhouettes.
+    // around the walker, 'far' as far as models cast shadows (lighter ones cast none), 'near' (3.5 cm off) for the rest
+    // of the foreground or full detail where a model has no 'near', 'coarse' to the middle distance. What is left
+    // sharpens the foreground to full detail, then the silhouettes.
     for (const [passLevel, rangeM, passRatio] of [
         ['fine', closeRangeM, 1.0],
         ['far', shadowRangeM, 0.14],
