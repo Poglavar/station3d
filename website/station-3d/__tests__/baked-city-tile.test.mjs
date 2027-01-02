@@ -609,6 +609,9 @@ test('a standing block keeps its place until real detail is affordable', () => {
     }).map(p => [p.model.id, p.level]));
     assert.deepEqual(plan(41_500), { front: 'fine', 'without-block': 'horizon' });
     assert.equal(plan(100_000)['with-block'], 'coarse');
+
+    models[1].sceneX = 180;
+    assert.equal(plan(50_000)['with-block'], undefined, 'a silhouette within the shadows\' reach would be no better than the block');
 });
 
 test('a building on screen is not swapped for its silhouette, and collides with better than its silhouette', () => {

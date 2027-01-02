@@ -715,7 +715,9 @@ export function planBakedModels({
             if (item.edgeDist > rangeM) continue;
             const level = passLevel === 'near' && !hasModelLevel(item.model, 'near') ? 'fine' : passLevel;
             const fallbackRatio = level === passLevel ? passRatio : 1.0;
-            if (DRAWN_MODEL_LEVELS.indexOf(item.level) >= DRAWN_MODEL_LEVELS.indexOf(level) || !hasModelLevel(item.model, level)) continue;
+            const rank = DRAWN_MODEL_LEVELS.indexOf(level);
+            if (!item.level && rank < DRAWN_MODEL_LEVELS.indexOf('coarse')) continue; // its block does as well
+            if (DRAWN_MODEL_LEVELS.indexOf(item.level) >= rank || !hasModelLevel(item.model, level)) continue;
             const tris = Math.max(item.tris, estimateLevelTriangles(item.model, level, fallbackRatio));
             if (usedTris + tris - item.tris > budgetTriangles) continue;
             usedTris += tris - item.tris;
