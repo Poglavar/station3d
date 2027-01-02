@@ -232,7 +232,7 @@ export function createBakedCityMaterials({ facadeTheme = null, pavedSquare = nul
             .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = bakedCityFacade();')
             .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gBakedWindowGlow * 1.15;');
     };
-    building.customProgramCacheKey = () => 'baked-city-facade-v4';
+    building.customProgramCacheKey = () => 'baked-city-facade-v5';
 
     const asphaltTex = createProceduralAsphaltTexture();
     // What people walk on. A town built of stone is paved with it; elsewhere it is asphalt, except on a surveyed square.

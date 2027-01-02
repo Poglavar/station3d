@@ -9,7 +9,10 @@
 //
 // Everything is a pure function of the tile's existing attributes, so tiles need no new data.
 
+import { HISTORIC_CORE_STYLES, HISTORIC_CORE_WALL } from './baked-historic-facade-shader.js';
 import { ROOF_COVER } from './baked-roof-cover.js';
+
+export { HISTORIC_CORE_STYLES, HISTORIC_CORE_WALL };
 
 // Plaster colours by building tradition. A colour that is listed twice is twice as common.
 export const FACADE_PALETTES = Object.freeze({
@@ -351,6 +354,7 @@ vec3 bakedMasonry(vec3 wall, float along, float height, float seed) {
     return mix(wall * vec3(1.02, 1.00, 0.96) * (1.0 + tint), wall * vec3(0.74, 0.72, 0.67), mortar * 0.68);
 }
 
+${HISTORIC_CORE_WALL}
 vec3 bakedCityFacade() {
     gBakedWindowGlow = vec3(0.0);
     vec3 n = normalize(vBakedNormal.xyz);
@@ -469,6 +473,11 @@ vec3 bakedCityFacade() {
     } else {
         color = mix(color, color * 1.12 + vec3(0.03), bakedBand(belowEave, 0.04, 0.20, max(pixel.y, 0.02)) * urban * 0.5);
     }
+    bool historicCore = uBakedStoneMix < 0.5 && vBakedFacts.z > 0.5 && era > 0.5 && era < 1.5
+        && vBakedFacts.x < 0.5 && buildingHeight >= 6.5 && wallLength >= 4.0 && !curved;
+    if (historicCore) {
+        color = historicWallDress(color, plain, n, seed, along, height, wallLength, wallTop, belowEave, storey, bayWidth, col, bays, x, pixel, coarse);
+    }
     if (buildingHeight <= 2.9 || wallLength <= 2.2) return color;
 
     // --- Openings ------------------------------------------------------------------------------
@@ -554,7 +563,9 @@ vec3 bakedCityFacade() {
     // Surrounds, sill and what stands out from the wall go first, the opening is laid over them.
     vec3 near = color;
     bool plainWindow = groundUse < 0.5 && !doorway && !loggia;
-    if (plainWindow) {
+    if (historicCore && !stairs) {
+        near = historicWindowDress(near, plain, n, seed, p, openHalf, openLow, openHigh, row, col, bayWidth, storey, plainWindow, groundUse > 0.5 && groundUse < 1.5, pixel, coarse);
+    } else if (plainWindow) {
         float reachOut = era < 1.5 ? 0.13 : 0.05;
         float surround = bakedRect(p, vec2(-openHalf - reachOut, openLow - reachOut * 0.5), vec2(openHalf + reachOut, openHigh + reachOut), pixel);
         vec3 surroundTone = era < 1.5 ? mix(plain * 1.22 + 0.03, vec3(0.62, 0.60, 0.55), 0.45) : plain * 0.86;
