@@ -24,7 +24,10 @@ import {
     DEFAULT_MODEL_TRIANGLE_BUDGET,
     extractCivilLandmarkCollisionParts,
     foldShellIndexRanges,
-    MODEL_LEVELS,
+    DRAWN_MODEL_LEVELS,
+    MODEL_SHADOW_RANGE_M,
+    lightestModelLevel,
+    isBetterCollisionLevel,
     planBakedModels,
     resolveBakedModelUrl,
     resolveModelShellPolicy,
@@ -33,6 +36,7 @@ import {
     shouldAdoptArrivedModelLevel,
     shouldPrepareModelCollisionInWorker,
 } from '../core/baked-landmark-model.js';
+import { BATCHED_MODEL_LEVELS, createSilhouetteBatches } from '../core/baked-silhouette-batch.js';
 import { createBakedCityMaterials } from '../core/baked-facade-material.js';
 import { acquireTreeKit, buildTreeInstances, drawTreesAtDistance, releaseTreeKit } from './trees.js';
 import { createColoredBox, createColoredCyl, mergeColoredGeometries } from './colored-geometry.js';
@@ -1901,7 +1905,7 @@ export function bakedCityEntrancesNear(x, z, radiusM = 2.6, walkerY = null) {
         setExteriorHidden(hidden) {
             if (!modelRecord) return 0;
             let count = 0;
-            for (const level of MODEL_LEVELS) {
+            for (const level of DRAWN_MODEL_LEVELS) {
                 const slot = modelRecord.levels[level];
                 if (!slot?.mesh) continue;
                 slot.mesh.visible = !hidden && modelRecord.drawn === level;
@@ -2037,16 +2041,12 @@ export function bakedCityBuildingColliderSpecsNear(x, z, radiusM, maxColliders =
 export function bakedCityStats() {
     if (!active) return null;
     let modelsDrawn = 0;
-    let modelsFine = 0;
-    let modelsCoarse = 0;
-    let modelsFar = 0;
+    const modelsByLevel = Object.fromEntries(DRAWN_MODEL_LEVELS.map(level => [level, 0]));
     let modelTriangles = 0;
     for (const m of active.models || []) {
         if (!m.drawn) continue;
         modelsDrawn += 1;
-        if (m.drawn === 'fine') modelsFine += 1;
-        else if (m.drawn === 'coarse') modelsCoarse += 1;
-        else modelsFar += 1;
+        modelsByLevel[m.drawn] += 1;
         modelTriangles += m.levels[m.drawn]?.triangles || 0;
     }
     let shellTriangles = 0;
@@ -2068,9 +2068,7 @@ export function bakedCityStats() {
         manifestTiles: active.availableKeys ? active.availableKeys.size : null,
         manifestModels: active.models?.length || 0,
         modelsDrawn,
-        modelsFine,
-        modelsCoarse,
-        modelsFar,
+        modelsByLevel,
         modelTriangles,
         shellTriangles,
         shellCount,
@@ -2616,7 +2614,7 @@ function modelRecord(m, anchorLon, anchorLat, zoom) {
             const turn = box.bearingDeg * Math.PI / 180;
             return { ...box, x: at.x, z: at.z, tangentX: Math.sin(turn), tangentZ: -Math.cos(turn) };
         }),
-        levels: { far: null, coarse: null, fine: null },
+        levels: Object.fromEntries(DRAWN_MODEL_LEVELS.map(level => [level, null])),
         drawn: null,
         wanted: null,
         collision: null,
@@ -2992,24 +2990,36 @@ function publishDecodedModel(state, record, level, decoded) {
     geo.setIndex(new THREE.BufferAttribute(decoded.indices, 1));
     geo.computeBoundingSphere();
 
-    const material = decoded.glass ? state.materials.landmarkGlazed : state.materials.landmarkOpaque;
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.name = `BakedModel:${record.id}:${level}`;
-    mesh.position.set(decoded.offsetX, 0, decoded.offsetZ);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.visible = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    state.modelGroup.add(mesh);
-
-    record.levels[level] = { mesh, geometry: geo, triangles: decoded.triangleCount };
+    if (BATCHED_MODEL_LEVELS.includes(level)) {
+        const mesh = state.silhouettes.add(geo, { x: decoded.offsetX, z: decoded.offsetZ });
+        geo.dispose();
+        record.levels[level] = { mesh, triangles: decoded.triangleCount, release: () => mesh.dispose() };
+    } else {
+        const material = decoded.glass ? state.materials.landmarkGlazed : state.materials.landmarkOpaque;
+        const mesh = new THREE.Mesh(geo, material);
+        mesh.name = `BakedModel:${record.id}:${level}`;
+        mesh.position.set(decoded.offsetX, 0, decoded.offsetZ);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.visible = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        state.modelGroup.add(mesh);
+        record.levels[level] = {
+            mesh,
+            triangles: decoded.triangleCount,
+            release() {
+                mesh.parent?.remove(mesh);
+                geo.dispose();
+            },
+        };
+    }
     if (decoded.triangleCount > 0) {
         record.levelTriangles[level] = decoded.triangleCount;
     }
     // Prefer 'coarse' for lightweight solid wall/roof collision, or use whatever arrived first
     // (including direct startup 'fine' meshes) so buildings are immediately solid.
-    if (level === 'coarse' || !record.collision) {
+    if (!record.collision || isBetterCollisionLevel(level, record.collisionLevel)) {
         record.collision = buildLandmarkCollision(decoded);
         record.collisionLevel = level;
     }
@@ -3049,7 +3059,7 @@ async function fetchAndDecodeModel(state, record, level, { immediate = false, ne
             type: 'model',
             anchorLat: state.anchorLat,
             anchorLon: state.anchorLon,
-            needCollision: shouldPrepareModelCollisionInWorker(level, Boolean(record.collision), needCollision),
+            needCollision: shouldPrepareModelCollisionInWorker(level, Boolean(record.collision), needCollision || isBetterCollisionLevel(level, record.collisionLevel)),
         });
         if (active !== state || controller.signal.aborted) return;
         if (immediate) {
@@ -3073,8 +3083,7 @@ function trimKeptModels(state) {
     for (const item of toEvict) {
         const slot = item.record.levels[item.level];
         if (!slot) continue;
-        slot.mesh.parent?.remove(slot.mesh);
-        slot.geometry.dispose();
+        slot.release();
         item.record.levels[item.level] = null;
     }
 }
@@ -3116,11 +3125,11 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
         // Display the highest already-loaded level <= target, or fall back upward to
         // an already-loaded higher-detail mesh so landmarks never vanish while a
         // lighter LOD downloads.
-        const bestLoaded = selectBestLoadedModelLevel(record.levels, entry.level);
+        const bestLoaded = selectBestLoadedModelLevel(record.levels, entry.level, record.drawn);
         setModelDrawnLevel(record, bestLoaded);
         if (bestLoaded && record.levels[bestLoaded]?.mesh) {
             const distM = Math.hypot(record.sceneX - playerX, record.sceneZ - playerZ) - (record.radiusM || 0);
-            record.levels[bestLoaded].mesh.castShadow = distM <= 200;
+            record.levels[bestLoaded].mesh.castShadow = distM <= MODEL_SHADOW_RANGE_M;
         }
         const targetKey = `${record.id}:${entry.level}`;
         if (bestLoaded === entry.level || state.modelMissing.has(targetKey)) {
@@ -3128,13 +3137,13 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
             continue;
         }
         pendingTarget += 1;
-        // Foreground buildings wanting 'fine' jump straight to 'fine' without wasting
-        // bandwidth on intermediate 'far'/'coarse' downloads. Mid-range buildings backed
-        // by a resident tile stand-in shell skip intermediate 'far' and fetch 'coarse'
-        // directly; uncovered buildings fetch a quick 'far' silhouette first.
-        if (entry.level === 'fine' && entry.edgeDist <= 135) {
+        // Foreground buildings jump straight to their 'fine' or 'near' without wasting
+        // bandwidth on intermediate downloads. Mid-range buildings backed by a resident
+        // tile stand-in shell fetch 'coarse' directly; uncovered buildings fetch their
+        // lightest silhouette first.
+        if ((entry.level === 'fine' || entry.level === 'near') && entry.edgeDist <= 135) {
             if (!state.modelInFlight.has(targetKey)) {
-                fetchBuckets[0].push({ record, level: 'fine', needCollision: !record.collision });
+                fetchBuckets[0].push({ record, level: entry.level, needCollision: !record.collision });
             }
         } else if (!bestLoaded) {
             if (entry.shellPolicy === 'direct-coarse' && entry.level === 'coarse') {
@@ -3142,13 +3151,14 @@ function pumpModels(state, playerX, playerZ, camFwd = null, playerY = null) {
                     fetchBuckets[1].push({ record, level: 'coarse', needCollision: !record.collision });
                 }
             } else {
-                const farKey = `${record.id}:far`;
+                const firstLevel = lightestModelLevel(record);
+                const firstKey = `${record.id}:${firstLevel}`;
                 const isProminentSkyline = (record.triangles || 0) >= 20_000 || (record.radiusM || 0) >= 40;
-                if (!state.modelInFlight.has(farKey) && !state.modelMissing.has(farKey)) {
+                if (!state.modelInFlight.has(firstKey) && !state.modelMissing.has(firstKey)) {
                     // Prominent iconic landmarks (cathedrals, towers, civic monuments) get fast-lane
-                    // 'far' silhouette priority alongside foreground buildings so they never sit
+                    // silhouette priority alongside foreground buildings so they never sit
                     // waiting behind dozens of nearby ordinary houses.
-                    fetchBuckets[isProminentSkyline ? 0 : 1].push({ record, level: 'far', needCollision: false });
+                    fetchBuckets[isProminentSkyline ? 0 : 1].push({ record, level: firstLevel, needCollision: false });
                 } else if (!state.modelInFlight.has(targetKey)) {
                     fetchBuckets[2].push({ record, level: entry.level, needCollision: !record.collision });
                 }
@@ -3567,6 +3577,7 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     if (!renderer || typeof renderer.compileAsync !== 'function' || !camera || !scene || !materials) return;
     const prewarmGroup = new THREE.Group();
     prewarmGroup.name = 'BakedCityShaderPrewarm';
+    const batchedMeshes = [];
     const dummyGeo = new THREE.BufferGeometry();
     dummyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
     dummyGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
@@ -3578,13 +3589,17 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     dummyGeo.setAttribute('aBakedGlass', new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 1));
     dummyGeo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
 
-    const addMesh = (mat, { castShadow = false, receiveShadow = true, instanced = false, instancedColor = false } = {}) => {
+    const addMesh = (mat, { castShadow = false, receiveShadow = true, instanced = false, instancedColor = false, batched = false } = {}) => {
         if (!mat) return;
         let m;
         if (instanced) {
             m = new THREE.InstancedMesh(dummyGeo, mat, 1);
             m.setMatrixAt(0, new THREE.Matrix4());
             if (instancedColor) m.setColorAt(0, new THREE.Color(0xffffff));
+        } else if (batched) {
+            m = new THREE.BatchedMesh(1, 3, 3, mat);
+            m.addInstance(m.addGeometry(dummyGeo));
+            batchedMeshes.push(m);
         } else {
             m = new THREE.Mesh(dummyGeo, mat);
         }
@@ -3600,6 +3615,8 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
     }
     addMesh(materials.landmarkOpaque, { castShadow: true, receiveShadow: true });
     addMesh(materials.landmarkGlazed, { castShadow: true, receiveShadow: true });
+    addMesh(materials.silhouetteOpaque, { batched: true });
+    addMesh(materials.silhouetteGlazed, { batched: true });
     addMesh(treeMaterials.treeTrunk, { castShadow: false, receiveShadow: true, instanced: true, instancedColor: true });
     addMesh(treeMaterials.treeTrunkFar, { castShadow: false, receiveShadow: false, instanced: true, instancedColor: true });
     addMesh(treeMaterials.treeCrown, { castShadow: true, receiveShadow: true, instanced: true, instancedColor: true });
@@ -3621,6 +3638,7 @@ function prewarmBakedCityShaders(materials, treeMaterials) {
         .catch(() => {})
         .finally(() => {
             dummyGeo.dispose();
+            for (const m of batchedMeshes) m.dispose();
             dummyFarMat.dispose();
             dummyFarTex.dispose();
         });
@@ -3744,6 +3762,10 @@ export const bakedCityLayer = {
             availableKeys: (!onDemandTiles && Array.isArray(manifest.tiles)) ? new Set(manifest.tiles) : null,
             root,
             modelGroup,
+            silhouettes: createSilhouetteBatches({
+                group: modelGroup,
+                materials: { opaque: materials.silhouetteOpaque, glazed: materials.silhouetteGlazed },
+            }),
             materials,
             ghostFillMaterial,
             ghostEdgeMaterial,
@@ -4288,15 +4310,15 @@ function networkCoversAnchor(network, anchorLon, anchorLat) {
         state.shellTilesByModelId?.clear();
         state.drawnModelIds?.clear();
         for (const m of new Set([...state.manifestModels, ...state.designModels.values()])) {
-            for (const level of MODEL_LEVELS) {
+            for (const level of DRAWN_MODEL_LEVELS) {
                 const slot = m.levels[level];
                 if (!slot) continue;
-                slot.mesh.parent?.remove(slot.mesh);
-                slot.geometry.dispose();
+                slot.release();
                 m.levels[level] = null;
             }
             m.collision = null;
         }
+        state.silhouettes.dispose();
         state.streetSigns?.dispose();
         state.debris?.dispose();
         if (state.seaHorizon) {

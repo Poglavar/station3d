@@ -28,6 +28,8 @@ import {
     decodeBakedLandmarkModel,
     foldShellIndexRanges,
     LMD1_MAGIC,
+    isBetterCollisionLevel,
+    lightestModelLevel,
     planBakedModels,
     resolveBakedModelUrl,
     resolveModelShellPolicy,
@@ -559,6 +561,75 @@ test('planBakedModels never lets dense distant landmarks starve foreground build
     for (let i = 0; i < 8; i += 1) {
         assert.equal(byId[`fg-${i}`], 'fine', `foreground building fg-${i} must not stay stuck in far LOD`);
     }
+});
+
+const SIX_LEVELS = { horizon: 1_000, distant: 2_000, far: 5_000, coarse: 12_000, near: 24_000, fine: 40_000 };
+const sixLevelModel = (id, sceneX, extra = {}) => ({ id, sceneX, sceneZ: 0, radiusM: 10, triangles: 40_000, levelTriangles: { ...SIX_LEVELS }, ...extra });
+
+test('planBakedModels stands every model at its lightest level before detail takes the budget', () => {
+    const models = [sixLevelModel('front', 40), sixLevelModel('street', 110), sixLevelModel('middle', 300)];
+    for (let i = 0; i < 40; i += 1) models.push(sixLevelModel(`skyline-${i}`, 500 + i * 12));
+    const planned = planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 120_000 });
+    const level = Object.fromEntries(planned.map(p => [p.model.id, p.level]));
+    assert.equal(planned.length, models.length, 'no model in range leaves its lot bare');
+    assert.equal(level.front, 'fine');
+    assert.equal(level.street, 'near');
+    assert.equal(level.middle, 'coarse');
+    assert.equal(level['skyline-39'], 'horizon');
+    assert.ok(planned.reduce((sum, p) => sum + p.tris, 0) <= 120_000);
+
+    const bridge = sixLevelModel('bridge', 990, { civil: { role: 'bespoke-civil' }, levelTriangles: { far: 900, coarse: 2_000, fine: 4_000 } });
+    const withBridge = planBakedModels({ models: [...models, bridge], playerX: 0, playerZ: 0, budgetTriangles: 120_000 });
+    assert.ok(withBridge.some(p => p.model.id === 'bridge'), 'a structure stands as well, though it has nothing lighter than far');
+
+    const roomy = Object.fromEntries(planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 2_000_000 }).map(p => [p.model.id, p.level]));
+    assert.equal(roomy.street, 'fine', 'what is left sharpens the foreground');
+    assert.equal(roomy['skyline-0'], 'far');
+    assert.equal(roomy['skyline-39'], 'distant', 'more than a far silhouette cannot be told at a kilometre');
+});
+
+test('planBakedModels gives a model within the shadows\' reach a level that casts one before the foreground is sharpened', () => {
+    const models = [sixLevelModel('front', 40), sixLevelModel('street', 120), sixLevelModel('corner', 190), sixLevelModel('beyond', 260)];
+    const level = Object.fromEntries(planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 51_500 }).map(p => [p.model.id, p.level]));
+    assert.deepEqual(level, { front: 'fine', street: 'far', corner: 'far', beyond: 'horizon' });
+});
+
+test('a list without the lighter levels, and a bridge, keep to far, coarse and fine', () => {
+    const three = { far: 5_000, coarse: 12_000, fine: 40_000 };
+    assert.equal(lightestModelLevel(sixLevelModel('house', 0)), 'horizon');
+    assert.equal(lightestModelLevel(sixLevelModel('old-list', 0, { levelTriangles: three })), 'far');
+    assert.equal(lightestModelLevel(sixLevelModel('bridge', 0, { civil: { role: 'bespoke-civil' } })), 'far');
+    const plan = planBakedModels({
+        models: [sixLevelModel('old-list', 110, { levelTriangles: three }), sixLevelModel('bridge', 120, { civil: { role: 'bespoke-civil' } }), sixLevelModel('mid', 300, { levelTriangles: three })],
+        playerX: 0, playerZ: 0, budgetTriangles: 86_000,
+    });
+    assert.deepEqual(plan.map(p => `${p.model.id} ${p.level}`).sort(), ['bridge fine', 'mid far', 'old-list fine'], 'the foreground comes before the middle distance');
+});
+
+test('a standing block keeps its place until real detail is affordable', () => {
+    const models = [sixLevelModel('front', 40), sixLevelModel('with-block', 300), sixLevelModel('without-block', 320)];
+    const plan = budgetTriangles => Object.fromEntries(planBakedModels({
+        models, playerX: 0, playerZ: 0, budgetTriangles, shellPolicyForModel: m => (m.id === 'with-block' ? 'direct-coarse' : null),
+    }).map(p => [p.model.id, p.level]));
+    assert.deepEqual(plan(41_500), { front: 'fine', 'without-block': 'horizon' });
+    assert.equal(plan(100_000)['with-block'], 'coarse');
+
+    models[1].sceneX = 180;
+    assert.equal(plan(50_000)['with-block'], undefined, 'a silhouette within the shadows\' reach would be no better than the block');
+});
+
+test('a building on screen is not swapped for its silhouette, and collides with better than its silhouette', () => {
+    const loaded = { horizon: {}, fine: {} };
+    assert.equal(selectBestLoadedModelLevel(loaded, 'near', 'fine'), 'fine', 'stays until near arrives');
+    assert.equal(shouldAdoptArrivedModelLevel('near', 'fine', 'distant'), false);
+    assert.equal(shouldAdoptArrivedModelLevel('near', 'fine', 'near'), true);
+    assert.equal(selectBestLoadedModelLevel(loaded, 'coarse', 'horizon'), 'horizon');
+
+    assert.equal(isBetterCollisionLevel('horizon', null), true);
+    assert.equal(isBetterCollisionLevel('near', 'horizon'), true);
+    assert.equal(isBetterCollisionLevel('coarse', 'near'), true);
+    assert.equal(isBetterCollisionLevel('fine', 'coarse'), false);
+    assert.equal(isBetterCollisionLevel('fine', 'far'), false);
 });
 
 test('loaded landmarks never blank out when stepping down LOD and evict fine before far silhouettes', () => {
