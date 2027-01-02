@@ -678,7 +678,7 @@ export function planBakedModels({
     // 1. Every model stands at its lightest level before any gets detail: one left out leaves its lot bare. A model whose
     // own stand-in block is on screen costs nothing yet, so it waits for its real detail below. The share is capped, so
     // that a dense horizon cannot take what the buildings in front of the walker need: half of the budget where the
-    // silhouettes are light, 28 % where 'far' is the lightest there is, more for either from the air.
+    // silhouettes are light, 28 % for a list whose buildings have nothing lighter than 'far', more for either from the air.
     const planned = [];
     const deferred = [];
     let usedTris = 0;
@@ -690,7 +690,7 @@ export function planBakedModels({
         }
         const level = lightestModelLevel(c.model);
         const tris = estimateLevelTriangles(c.model, level, 0.14);
-        const cap = Math.round(budgetTriangles * (near ? 1 : airborne ? 0.58 : level === 'far' ? 0.28 : 0.5));
+        const cap = Math.round(budgetTriangles * (near ? 1 : airborne ? 0.58 : level === 'far' && !c.model.civil ? 0.28 : 0.5));
         if (usedTris + tris <= cap || planned.length === 0) {
             usedTris += tris;
             planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level, tris, shellPolicy: c.shellPolicy });

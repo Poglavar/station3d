@@ -578,6 +578,10 @@ test('planBakedModels stands every model at its lightest level before detail tak
     assert.equal(level['skyline-39'], 'horizon');
     assert.ok(planned.reduce((sum, p) => sum + p.tris, 0) <= 120_000);
 
+    const bridge = sixLevelModel('bridge', 990, { civil: { role: 'bespoke-civil' }, levelTriangles: { far: 900, coarse: 2_000, fine: 4_000 } });
+    const withBridge = planBakedModels({ models: [...models, bridge], playerX: 0, playerZ: 0, budgetTriangles: 120_000 });
+    assert.ok(withBridge.some(p => p.model.id === 'bridge'), 'a structure stands as well, though it has nothing lighter than far');
+
     const roomy = Object.fromEntries(planBakedModels({ models, playerX: 0, playerZ: 0, budgetTriangles: 2_000_000 }).map(p => [p.model.id, p.level]));
     assert.equal(roomy.street, 'fine', 'what is left sharpens the foreground');
     assert.equal(roomy['skyline-0'], 'far');
