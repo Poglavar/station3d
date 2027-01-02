@@ -6,7 +6,11 @@ import { geoToLocal } from './math.js';
 import { buildBakedTileSpatialIndex, createBakedTileCollision, seedOfId } from './baked-city-tile.js';
 
 export const LMD1_MAGIC = 0x31444d4c; // 'LMD1' little-endian
+// The levels every model has, lightest first: what the tile baker makes and its model route serves.
 export const MODEL_LEVELS = Object.freeze(['far', 'coarse', 'fine']);
+// Every level that can be drawn, lightest first. The building API stores all six (simplified to within 1.2, 0.8,
+// 0.25, 0.09, 0.035 and 0 m); a model has the lighter ones and 'near' only where the server's list counts them.
+export const DRAWN_MODEL_LEVELS = Object.freeze(['horizon', 'distant', 'far', 'coarse', 'near', 'fine']);
 export const DEFAULT_MODEL_TRIANGLE_BUDGET = 1_200_000;
 export const DEFAULT_SHELL_SUBSTITUTE_MAX_HEIGHT_M = 30;
 
@@ -113,6 +117,14 @@ export function resolveBakedModelUrl({
 // collision building on the main thread (even when an LMD1 header omits `detail`).
 export function shouldPrepareModelCollisionInWorker(level, hasCollision, explicitNeed = false) {
     return Boolean(explicitNeed || level === 'coarse' || !hasCollision);
+}
+
+// Whether an arrived level should give a model its walls and roofs to collide with: 'coarse' always, being light and
+// within 9 cm; otherwise the first to arrive, until something better than a silhouette more than 25 cm off comes.
+export function isBetterCollisionLevel(level, currentLevel) {
+    if (!currentLevel || level === 'coarse') return true;
+    return (currentLevel === 'horizon' || currentLevel === 'distant')
+        && DRAWN_MODEL_LEVELS.indexOf(level) > DRAWN_MODEL_LEVELS.indexOf(currentLevel);
 }
 
 const FALLBACK_GREY = 128;
@@ -508,6 +520,18 @@ export function extractCivilLandmarkCollisionParts(decoded, id) {
     return { support, barriers };
 }
 
+// Whether a model can be fetched at a level. A bespoke civil structure comes through the tile baker, which conforms it
+// to the solved ground and makes MODEL_LEVELS only.
+function hasModelLevel(model, level) {
+    if (MODEL_LEVELS.includes(level)) return true;
+    return !model?.civil?.role && Number(model?.levelTriangles?.[level]) > 0;
+}
+
+// The lightest level a model can be fetched at: what stands first, and what stands when the budget allows no more.
+export function lightestModelLevel(model) {
+    return DRAWN_MODEL_LEVELS.find(level => hasModelLevel(model, level));
+}
+
 function estimateLevelTriangles(model, level, fallbackRatio) {
     const known = model?.levels?.[level]?.triangles ?? model?.levelTriangles?.[level];
     if (Number.isFinite(known) && known > 0) return known;
@@ -517,16 +541,19 @@ function estimateLevelTriangles(model, level, fallbackRatio) {
 // Picks the best already-loaded LOD mesh for a target level without ever
 // blanking out a loaded landmark. Prefers the highest loaded level <= target,
 // then falls back upward to the nearest loaded higher-detail mesh until the
-// lighter level finishes downloading.
-export function selectBestLoadedModelLevel(levels, targetLevel) {
+// lighter level finishes downloading. A heavier mesh that is on screen stays there until the target arrives, so a
+// building does not turn into its silhouette for a moment as the player walks away from it.
+export function selectBestLoadedModelLevel(levels, targetLevel, drawnLevel = null) {
     if (!levels || !targetLevel) return null;
-    const targetRank = MODEL_LEVELS.indexOf(targetLevel);
+    const targetRank = DRAWN_MODEL_LEVELS.indexOf(targetLevel);
     if (targetRank < 0) return null;
-    for (let r = targetRank; r >= 0; r -= 1) {
-        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    if (levels[targetLevel]) return targetLevel;
+    if (drawnLevel && levels[drawnLevel] && DRAWN_MODEL_LEVELS.indexOf(drawnLevel) > targetRank) return drawnLevel;
+    for (let r = targetRank - 1; r >= 0; r -= 1) {
+        if (levels[DRAWN_MODEL_LEVELS[r]]) return DRAWN_MODEL_LEVELS[r];
     }
-    for (let r = targetRank + 1; r < MODEL_LEVELS.length; r += 1) {
-        if (levels[MODEL_LEVELS[r]]) return MODEL_LEVELS[r];
+    for (let r = targetRank + 1; r < DRAWN_MODEL_LEVELS.length; r += 1) {
+        if (levels[DRAWN_MODEL_LEVELS[r]]) return DRAWN_MODEL_LEVELS[r];
     }
     return null;
 }
@@ -535,32 +562,32 @@ export function selectBestLoadedModelLevel(levels, targetLevel) {
 // currently drawn mesh: upgrades toward wanted, or steps down cleanly from an
 // upward-fallback mesh once the requested lighter LOD arrives.
 export function shouldAdoptArrivedModelLevel(wantedLevel, drawnLevel, arrivedLevel) {
-    const wantedIdx = wantedLevel ? MODEL_LEVELS.indexOf(wantedLevel) : -1;
-    const arrivedIdx = arrivedLevel ? MODEL_LEVELS.indexOf(arrivedLevel) : -1;
+    const wantedIdx = wantedLevel ? DRAWN_MODEL_LEVELS.indexOf(wantedLevel) : -1;
+    const arrivedIdx = arrivedLevel ? DRAWN_MODEL_LEVELS.indexOf(arrivedLevel) : -1;
     if (wantedIdx < 0 || arrivedIdx < 0) return false;
-    const drawnIdx = drawnLevel ? MODEL_LEVELS.indexOf(drawnLevel) : -1;
+    const drawnIdx = drawnLevel ? DRAWN_MODEL_LEVELS.indexOf(drawnLevel) : -1;
     if (drawnIdx < 0) return true;
     if (arrivedIdx <= wantedIdx && arrivedIdx > drawnIdx) return true;
-    if (drawnIdx > wantedIdx && arrivedIdx <= wantedIdx) return true;
+    if (drawnIdx > wantedIdx && arrivedIdx === wantedIdx) return true;
     return false;
 }
 
 // Chooses unused cached LOD geometries to dispose when total kept triangles
-// exceed maxKeptTriangles. Frees heavy unused 'fine' meshes first, then
-// 'coarse', keeping lightweight 'far' silhouettes resident longest (LRU within
+// exceed maxKeptTriangles. Frees heavy unused 'fine' and 'near' meshes first, then
+// 'coarse', keeping the lightweight silhouettes resident longest (LRU within
 // each tier). Never evicts a model's currently drawn level.
 export function selectModelLevelsToEvict(models, maxKeptTriangles) {
     const cap = Math.max(0, Number(maxKeptTriangles) || 0);
     let total = 0;
     const evictable = [];
     for (const m of models || []) {
-        for (const level of MODEL_LEVELS) {
+        for (const level of DRAWN_MODEL_LEVELS) {
             const slot = m?.levels?.[level];
             if (!slot) continue;
             const tris = Number(slot.triangles) || 0;
             total += tris;
             if (m.drawn !== level) {
-                const tierPriority = level === 'fine' ? 0 : level === 'coarse' ? 1 : 2;
+                const tierPriority = level === 'fine' || level === 'near' ? 0 : level === 'coarse' ? 1 : 2;
                 evictable.push({
                     record: m,
                     level,
@@ -582,7 +609,7 @@ export function selectModelLevelsToEvict(models, maxKeptTriangles) {
     return chosen;
 }
 
-// Plans which custom 3D models should be drawn and at which LOD level (far/coarse/fine)
+// Plans which custom 3D models should be drawn and at which LOD level (DRAWN_MODEL_LEVELS)
 // around the player's local (x, z, optional y) position within a hard triangle budget.
 // Reserves budget for foreground 'fine' buildings so dense city centers (hundreds of
 // distant landmarks) can never starve buildings right in front of the player into 'far',
@@ -596,8 +623,10 @@ export function planBakedModels({
     camFwdX = null,
     camFwdZ = null,
     maxRangeM = 1100,
+    closeRangeM = 45,
     fineRangeM = 135,
     coarseRangeM = 380,
+    farRangeM = 700,
     budgetTriangles = DEFAULT_MODEL_TRIANGLE_BUDGET,
     shellPolicyForModel = null,
 }) {
@@ -636,7 +665,7 @@ export function planBakedModels({
         }
         if (m.drawn) {
             sortDist = Math.max(0, sortDist - 45);
-        } else if (m.levels && (m.levels.far || m.levels.coarse || m.levels.fine)) {
+        } else if (m.levels && DRAWN_MODEL_LEVELS.some(level => m.levels[level])) {
             sortDist = Math.max(0, sortDist - 20);
         }
         candidates.push({ model: m, edgeDist, centerDist, sortDist, shellPolicy });
@@ -644,48 +673,61 @@ export function planBakedModels({
     candidates.sort((a, b) => a.sortDist - b.sortDist || a.edgeDist - b.edgeDist);
 
     const airborne = Number.isFinite(minAgl) && minAgl > 90;
-    // Phase 1: grant lightweight 'far' silhouettes up to a capped base share (28% on the
-    // ground so foreground 'fine' buildings are never starved; 58% when airborne so the
-    // whole visible city skyline stays populated instead of being crowded out by nearby roofs).
-    const farBaseCap = Math.round(budgetTriangles * (airborne ? 0.58 : 0.28));
+    // 1. Every model stands at its lightest level before any gets detail: one left out leaves its lot bare. A model whose
+    // own stand-in block is on screen costs nothing yet, so it waits for its real detail below. The share is capped, so
+    // that a dense horizon cannot take what the buildings in front of the walker need: half of the budget where the
+    // silhouettes are light, 28 % where 'far' is the lightest there is, more for either from the air.
     const planned = [];
     const deferred = [];
     let usedTris = 0;
     for (const c of candidates) {
-        const farTris = estimateLevelTriangles(c.model, 'far', 0.14);
-        const mustAdmit = planned.length === 0 || c.edgeDist <= fineRangeM;
-        if (mustAdmit ? (usedTris + farTris <= budgetTriangles || planned.length === 0) : (usedTris + farTris <= farBaseCap)) {
-            usedTris += farTris;
-            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris, shellPolicy: c.shellPolicy });
+        const near = planned.length === 0 || c.edgeDist <= fineRangeM;
+        if (c.shellPolicy === 'direct-coarse' && !near) {
+            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: null, tris: 0, shellPolicy: c.shellPolicy });
+            continue;
+        }
+        const level = lightestModelLevel(c.model);
+        const tris = estimateLevelTriangles(c.model, level, 0.14);
+        const cap = Math.round(budgetTriangles * (near ? 1 : airborne ? 0.58 : level === 'far' ? 0.28 : 0.5));
+        if (usedTris + tris <= cap || planned.length === 0) {
+            usedTris += tris;
+            planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level, tris, shellPolicy: c.shellPolicy });
         } else {
-            deferred.push(c);
+            deferred.push({ ...c, level, tris });
         }
     }
 
-    // Phase 2: prioritize crisp 'fine' detail for buildings immediately around the walker
-    // before spending triangle budget on mid-distance 'coarse' upgrades.
-    for (const [targetLevel, rangeLimit, fallbackRatio] of [
-        ['fine', fineRangeM, 1.0],
+    // 2. Detail, nearest first, each level only as far as it can be told from the next lighter one: full detail right
+    // around the walker, 'near' (3.5 cm off) for the rest of the foreground or full detail where a model has no 'near',
+    // 'coarse' to the middle distance. What is left sharpens the foreground to full detail, then the silhouettes.
+    for (const [passLevel, rangeM, passRatio] of [
+        ['fine', closeRangeM, 1.0],
+        ['near', fineRangeM, 0.6],
         ['coarse', coarseRangeM, 0.24],
+        ['fine', fineRangeM, 1.0],
+        ['far', farRangeM, 0.14],
+        ['distant', Infinity, 0.14],
     ]) {
         for (const item of planned) {
-            if (item.level === 'fine' || item.edgeDist > rangeLimit) continue;
-            const targetTris = Math.max(item.tris, estimateLevelTriangles(item.model, targetLevel, fallbackRatio));
-            const delta = Math.max(0, targetTris - item.tris);
-            if (usedTris + delta > budgetTriangles) continue;
-            usedTris += delta;
-            item.level = targetLevel;
-            item.tris = targetTris;
+            if (item.edgeDist > rangeM) continue;
+            const level = passLevel === 'near' && !hasModelLevel(item.model, 'near') ? 'fine' : passLevel;
+            const fallbackRatio = level === passLevel ? passRatio : 1.0;
+            if (DRAWN_MODEL_LEVELS.indexOf(item.level) >= DRAWN_MODEL_LEVELS.indexOf(level) || !hasModelLevel(item.model, level)) continue;
+            const tris = Math.max(item.tris, estimateLevelTriangles(item.model, level, fallbackRatio));
+            if (usedTris + tris - item.tris > budgetTriangles) continue;
+            usedTris += tris - item.tris;
+            item.level = level;
+            item.tris = tris;
         }
     }
 
-    // Phase 3: fill any leftover budget with additional distant 'far' silhouettes.
+    // 3. The silhouettes the capped share had no room for, while the budget lasts.
     for (const c of deferred) {
-        const farTris = estimateLevelTriangles(c.model, 'far', 0.14);
-        if (usedTris + farTris > budgetTriangles) continue;
-        usedTris += farTris;
-        planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: 'far', tris: farTris, shellPolicy: c.shellPolicy });
+        if (usedTris + c.tris > budgetTriangles) continue;
+        usedTris += c.tris;
+        planned.push({ model: c.model, edgeDist: c.edgeDist, sortDist: c.sortDist, level: c.level, tris: c.tris, shellPolicy: c.shellPolicy });
     }
 
-    return planned;
+    // A model still without a level leaves its place to its block.
+    return planned.filter(item => item.level);
 }
